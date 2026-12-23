@@ -634,6 +634,11 @@ struct __attribute__((aligned(64))) RtSched {
     InstarProc **dirty_ready;
     int dirty_ready_len;
     int dirty_ready_cap;
+    // Set (under wake_mu) whenever a finished blocking job or a system event is
+    // queued for this worker, cleared by the worker before it drains them. The
+    // worker reads it while it spins before parking, so a finished blocking
+    // call is picked up at once instead of after the whole spin.
+    _Atomic bool wake_hint;
 
     // Worker-routed external sys events & non-worker external envelopes (protected by wake_mu)
     RtSysEvent *sys_ev_head;

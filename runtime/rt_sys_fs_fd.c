@@ -200,6 +200,7 @@ typedef enum {
     FSX_FSTAT,
     FSX_CHMOD,
     FSX_SYMLINK,
+    FSX_LINK,
     FSX_READLINK,
     FSX_TRUNCATE,
     FSX_UTIMES,
@@ -301,6 +302,9 @@ static void fsx_worker(void *ud) {
     }
     case FSX_SYMLINK:
         if (symlink(j->p1, j->p2) != 0) j->err = errno;
+        break;
+    case FSX_LINK:
+        if (link(j->p1, j->p2) != 0) j->err = errno;
         break;
     case FSX_READLINK: {
         char linkbuf[PATH_MAX + 1];
@@ -485,6 +489,20 @@ V instar_sys_fs_symlink(int n, V *args) {
     FsPosixJob *j = (FsPosixJob *)calloc(1, sizeof(FsPosixJob));
     if (!j) return rt_err(vs("out of memory"));
     j->op = FSX_SYMLINK;
+    j->p1 = strdup(str(args[0]));
+    j->p2 = strdup(str(args[1]));
+    bool ran = rt_dirty_submit_owned(fsx_worker, fsx_cleanup, j);
+    V res = (ran && j->err == 0) ? rt_ok(VUNIT) : fsx_err_v(j, ran);
+    rt_release();
+    return res;
+}
+
+V instar_sys_fs_link(int n, V *args) {
+    if (n < 2 || !rt_c_string(args[0]) || !rt_c_string(args[1]))
+        return rt_err(vs("fs::link expects (existing_path, link_path)"));
+    FsPosixJob *j = (FsPosixJob *)calloc(1, sizeof(FsPosixJob));
+    if (!j) return rt_err(vs("out of memory"));
+    j->op = FSX_LINK;
     j->p1 = strdup(str(args[0]));
     j->p2 = strdup(str(args[1]));
     bool ran = rt_dirty_submit_owned(fsx_worker, fsx_cleanup, j);

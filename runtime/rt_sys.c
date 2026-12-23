@@ -60,6 +60,7 @@ bool sys_post_event(RtSysEvent *ev) {
     if (dst_w->sys_ev_tail) dst_w->sys_ev_tail->next = ev;
     else dst_w->sys_ev_head = ev;
     dst_w->sys_ev_tail = ev;
+    atomic_store_explicit(&dst_w->wake_hint, true, memory_order_release);
     pthread_mutex_unlock(&dst_w->wake_mu);
 
     if (dst_w->wake_pipe[1] >= 0) {

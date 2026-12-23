@@ -112,6 +112,16 @@ test posix_fs_open_file_and_clone
     Err(e) => panic(e)
   assert(cst2.mtime_ns == 1_700_000_123_000_000_000)
 
+  // Hard link shares the inode and reports nlink 2
+  let hardp = sub + "/hard.bin"
+  assert(fs::link(cloned, hardp) == Ok(()))
+  let hst = match fs::lstat(hardp)
+    Ok(s) => s
+    Err(e) => panic(e)
+  assert(hst.ino == cst2.ino and hst.nlink == 2)
+  assert(fs::link(cloned, hardp) != Ok(()))
+  assert(fs::remove(hardp) == Ok(()))
+
   // Symlink + O_NOFOLLOW check
   let linkp = sub + "/link.bin"
   assert(fs::symlink("data.bin", linkp) == Ok(()))

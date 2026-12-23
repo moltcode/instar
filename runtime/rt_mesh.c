@@ -1092,6 +1092,9 @@ void rt_worker_loop(RtSched *w) {
 
         rt_mesh_flush_outboxes(w);
         rt_mesh_drain_inbox(w);
+        // Clear before draining: a completion queued after the drain sets the
+        // hint again and ends the spin below.
+        atomic_store_explicit(&w->wake_hint, false, memory_order_release);
         rt_dirty_drain_ready();
         rt_sys_drain_events();
         rt_timers_fire_due();
@@ -1139,8 +1142,10 @@ void rt_worker_loop(RtSched *w) {
         if (w->worker_id == 0 && atomic_load_explicit(&eng->total_live_procs, memory_order_acquire) <= 0)
             break;
 
-        // Bounded user-space adaptive spin (~15-20 us) before kernel poll() on multi-worker meshes.
-        // Note: ARM64 `yield` is ~1-2 cycles (~0.5 ns), whereas x86 `pause` is ~40-140 cycles.
+        // Bounded user-space spin before kernel poll() on multi-worker meshes. It ends early on a
+        // message from another worker, an external envelope, or a finished blocking job (wake_hint).
+        // The full spin measures about 100 us on Apple silicon, so anything it does not watch for
+        // is delayed by that much.
         if (!eng->use_vclock &&
             (atomic_load_explicit(&eng->worker_gate, memory_order_relaxed) & RT_WGATE_COUNT_MASK) > 1U) {
 #if defined(__aarch64__)
@@ -1152,6 +1157,7 @@ void rt_worker_loop(RtSched *w) {
             for (int spin = 0; spin < max_spin; spin++) {
                 if (atomic_load_explicit(&w->pending_from_mask, memory_order_acquire) != 0 ||
                     atomic_load_explicit(&w->has_ext_inbox, memory_order_acquire) ||
+                    atomic_load_explicit(&w->wake_hint, memory_order_acquire) ||
                     atomic_load_explicit(&eng->shutting_down, memory_order_relaxed) ||
                     (w->worker_id == 0 &&
                      atomic_load_explicit(&eng->total_live_procs, memory_order_relaxed) <= 0)) {

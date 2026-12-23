@@ -35,6 +35,7 @@ extern fn instar_sys_fs_stat(path: String) -> Result<StatInfo, String>
 extern fn instar_sys_fs_fstat(handle: Int) -> Result<StatInfo, String>
 extern fn instar_sys_fs_chmod(path: String, mode: Int) -> Result<Unit, String>
 extern fn instar_sys_fs_symlink(target: String, link_path: String) -> Result<Unit, String>
+extern fn instar_sys_fs_link(existing_path: String, link_path: String) -> Result<Unit, String>
 extern fn instar_sys_fs_readlink(path: String) -> Result<String, String>
 extern fn instar_sys_fs_truncate(path: String, size: Int) -> Result<Unit, String>
 extern fn instar_sys_fs_utimes(path: String, atime_ns: Int, mtime_ns: Int) -> Result<Unit, String>
@@ -86,6 +87,9 @@ fn fs::chmod(path: String, mode: Int) -> Result<Unit, String>
   instar_sys_fs_chmod(path, mode)
 fn fs::symlink(target: String, link_path: String) -> Result<Unit, String>
   instar_sys_fs_symlink(target, link_path)
+// Hard link: link_path becomes another name for existing_path.
+fn fs::link(existing_path: String, link_path: String) -> Result<Unit, String>
+  instar_sys_fs_link(existing_path, link_path)
 fn fs::readlink(path: String) -> Result<String, String>
   instar_sys_fs_readlink(path)
 fn fs::truncate(path: String, size: Int) -> Result<Unit, String>

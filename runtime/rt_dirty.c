@@ -81,6 +81,7 @@ static void *dirty_worker_main(void *arg) {
                     s->dirty_ready_cap = ncap;
                 }
                 s->dirty_ready[s->dirty_ready_len++] = caller;
+                atomic_store_explicit(&s->wake_hint, true, memory_order_release);
                 notify_wake = true;
             }
             pthread_mutex_unlock(&s->wake_mu);

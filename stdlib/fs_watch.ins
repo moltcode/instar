@@ -1,0 +1,26 @@
+// Non-blocking filesystem watcher delivering created/modified/removed events
+// to an owning actor mailbox, auto-stopped when the owner actor exits.
+
+struct FsWatch {
+  id: Int,
+  path: String,
+}
+
+type FsEvent {
+  FsChanged(Int, String, String),
+}
+
+extern fn instar_sys_watch_start<M>(path: String, tagger: fn(FsEvent) -> M, owner: Pid<M>) -> Result<FsWatch, String>;
+extern fn instar_sys_watch_stop(id: Int) -> Unit;
+
+fn fs_watch::start_into<M>(path: String, on_event: fn(FsEvent) -> M, owner: Pid<M>) -> Result<FsWatch, String> {
+  instar_sys_watch_start(path, on_event, owner)
+}
+
+fn fs_watch::start(path: String, owner: Pid<FsEvent>) -> Result<FsWatch, String> {
+  instar_sys_watch_start(path, |e| e, owner)
+}
+
+fn fs_watch::close(w: FsWatch) -> Unit {
+  instar_sys_watch_stop(w.id)
+}

@@ -1,0 +1,28 @@
+import std::json
+import std::list
+import std::text
+
+struct Project
+  id: String
+  name: String
+  hidden: Bool
+
+struct ProjectPage
+  total: Int
+  projects: List<Project>
+
+fn search(projects: List<Project>, query: String, limit: Int) -> ProjectPage
+  let needle = query.trim().lower_ascii()
+  let hits = projects.keep { not it.hidden and it.name.lower_ascii().contains(needle) }
+  ProjectPage { total: hits.len(), projects: hits.take(limit) }
+
+fn main() -> Unit
+  let projects = [
+    Project { id: "one", name: "Instar Runtime", hidden: false },
+    Project { id: "two", name: "Instar Experiments", hidden: true },
+    Project { id: "three", name: "Instar Compiler", hidden: false },
+  ]
+  let page = search(projects, " instar ", 1)
+  assert(page.total == 2)
+  assert(page.projects.len() == 1)
+  print(json::from(page).encode())

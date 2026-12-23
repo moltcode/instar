@@ -1,0 +1,329 @@
+// A package has exactly one directory. No network fetches, latest-version
+// selection or mutable package index. Only source reached by imports is read.
+#ifndef INSTAR_WORKSPACE_H
+#define INSTAR_WORKSPACE_H
+#include <ctype.h>
+
+enum { MAX_MODULES = 512, MAX_DEPTH = 64, NAME_CAP = 65 };
+typedef struct {
+    char name[NAME_CAP * 2 + 2];
+    bool active;
+} Module;
+static Module modules[MAX_MODULES];
+static int modules_n;
+static char workspace[PATH_MAX];
+static bool package_mode, has_tests;
+
+static const char *leaf(const char *path) {
+    const char *p = strrchr(path, '/');
+    return p ? p + 1 : path;
+}
+static void parent(char *dir) {
+    char *slash = strrchr(dir, '/');
+    if (slash) slash[slash == dir] = 0;
+}
+static bool directory(const char *p) {
+    struct stat st;
+    return !stat(p, &st) && S_ISDIR(st.st_mode);
+}
+static void workspace_of(const char *input) {
+    if (!realpath(input, workspace)) ioerr(input);
+    if (!directory(workspace)) parent(workspace);
+    if (!strcmp(leaf(workspace), "src") || !strcmp(leaf(workspace), "tests")) parent(workspace);
+    char ancestor[PATH_MAX];
+    strcpy(ancestor, workspace);
+    package_mode = false;
+    while (strcmp(ancestor, "/")) {
+        if (!strcmp(leaf(ancestor), "apps") || !strcmp(leaf(ancestor), "packages")) {
+            parent(ancestor);
+            strcpy(workspace, ancestor);
+            package_mode = true;
+            break;
+        }
+        parent(ancestor);
+    }
+}
+static _Noreturn void import_error(const char *file, int line, const char *msg, const char *module) {
+    char detail[512];
+    snprintf(detail, sizeof detail, "%s %s", msg, module);
+    lm_diagnostic(file, lm_json, "L200", detail, line, 1, 0, 0);
+    exit(1);
+}
+static bool part_name(const char *name) {
+    return (islower((unsigned char)name[0]) || name[0] == '_') && strlen(name) < NAME_CAP &&
+           strspn(name, "abcdefghijklmnopqrstuvwxyz_0123456789") == strlen(name);
+}
+
+static bool package_path(char *dest, const char *base, const char *name) {
+    const char *folders[] = {"", "apps", "packages"};
+    bool got = false;
+    for (int i = 0; i < 3; i++) {
+        char dir[PATH_MAX], candidate[PATH_MAX];
+        if (i) path(dir, base, folders[i]);
+        else strcpy(dir, base);
+        path(candidate, dir, name);
+        if (!directory(candidate)) continue;
+        if (got) import_error(base, 1, "multiple directories for package", name);
+        strcpy(dest, candidate);
+        got = true;
+    }
+    return got;
+}
+
+static void source_path(char *dst, const char *name, const char *sub, const char *file, int line) {
+    char base[PATH_MAX], dir[PATH_MAX];
+    if (!part_name(name) || (*sub && !part_name(sub)))
+        import_error(file, line, "invalid import", name);
+    if (!strcmp(name, "std")) {
+        if (!*sub || !strcmp(sub, "prelude")) import_error(file, line, "invalid std import", sub);
+        path(dir, root, "stdlib");
+    } else {
+        if (!package_path(base, workspace, name)) {
+            // Flat sibling packages also work when called from inside a package.
+            char up[PATH_MAX];
+            strcpy(up, workspace);
+            parent(up);
+            if (package_mode || !package_path(base, up, name))
+                import_error(file, line, "missing package", name);
+            strcpy(workspace, up);
+        }
+        package_mode = true;
+        path(dir, base, "src");
+        if (!directory(dir)) strcpy(dir, base);
+        if (!*sub) {
+            strcpy(dst, dir);
+            return;
+        }
+    }
+    char leafname[NAME_CAP + 6];
+    snprintf(leafname, sizeof leafname, "%s.ins", sub);
+    path(dst, dir, leafname);
+    struct stat st;
+    if (!stat(dst, &st) && S_ISREG(st.st_mode)) return;
+    path(dst, dir, sub);
+    if (strcmp(name, "std") && directory(dst)) return;
+    import_error(file, line, "missing module", sub);
+}
+
+// Only recognize imports at declaration boundaries. The Instar parser still
+// checks their complete syntax. Skip quoted text and comments without lexing a
+// second copy of the program into memory.
+// `indent` becomes the column of a byte that is the first one on its line. Set it to -1 after use.
+static int next_byte(FILE *in, int *line, int *indent) {
+    int c;
+    for (;;) {
+        c = getc_unlocked(in);
+        if (c == '/') {
+            int d = getc_unlocked(in);
+            if (d == '/') {
+                while ((c = getc_unlocked(in)) != EOF && c != '\n') {}
+            } else if (d != EOF) ungetc(d, in);
+        }
+        if (c == '\n') (*line)++;
+        if (c == EOF || !isspace(c)) return c;
+        if (c == '\n') *indent = 0;
+        else if (*indent >= 0) ++*indent;
+    }
+}
+// An import ends at ';' or, in indented source, at the end of its line.
+static int import_end(FILE *in, int *line, int *indent) {
+    int c;
+    do c = getc_unlocked(in); while (c == ' ' || c == '\t' || c == '\r');
+    if (c == '/') {
+        int d = getc_unlocked(in);
+        if (d == '/') {
+            while ((c = getc_unlocked(in)) != EOF && c != '\n') {}
+        } else if (d != EOF) ungetc(d, in);
+    }
+    if (c == '\n') {
+        (*line)++;
+        *indent = 0;
+        return ';';
+    }
+    return c == EOF ? ';' : c;
+}
+static bool read_word(FILE *in, int c, char *word) {
+    int n = 0;
+    while (isalnum(c) || c == '_') {
+        if (n < NAME_CAP - 1) word[n] = (char)c;
+        n++;
+        c = getc_unlocked(in);
+    }
+    if (c != EOF) ungetc(c, in);
+    word[n < NAME_CAP ? n : 0] = 0;
+    return n && n < NAME_CAP;
+}
+
+static void visit_module(int id, int begin, int end, int depth);
+// A root command may traverse a shared dependency once per independent
+// app. Print each edge once. 512 x 512 bits plus 512 short module names.
+static char vertices[MAX_MODULES][sizeof modules[0].name];
+static uint64_t edges[MAX_MODULES][MAX_MODULES / 64];
+static int vertex_count;
+static int vertex(const char *name) {
+    for (int i = 0; i < vertex_count; i++)
+        if (!strcmp(vertices[i], name)) return i;
+    if (vertex_count == MAX_MODULES) die("more than 512 modules in dependency graph");
+    strcpy(vertices[vertex_count], name);
+    return vertex_count++;
+}
+static void edge(int owner, const char *key) {
+    if (strcmp(lm_mode, "deps")) return;
+    int from = vertex(modules[owner].name), id = vertex(key);
+    uint64_t *bits = &edges[from][id / 64];
+    uint64_t bit = UINT64_C(1) << (id % 64);
+    if (!(*bits & bit)) printf("%s -> %s\n", modules[owner].name, key);
+    *bits |= bit;
+}
+static void dependency(int owner, const char *file, int line, const char *name, const char *sub,
+                       int depth) {
+    char key[NAME_CAP * 2 + 2];
+    snprintf(key, sizeof key, "%s%s%s", name, *sub ? "::" : "", sub);
+    for (int i = 0; i < modules_n; i++) {
+        if (strcmp(key, modules[i].name)) continue;
+        edge(owner, key);
+        if (modules[i].active) import_error(file, line, "import cycle through", key);
+        return;
+    }
+    if (modules_n == MAX_MODULES || depth >= MAX_DEPTH)
+        import_error(file, line, "dependency limit reached at", key);
+    int id = modules_n++;
+    edge(owner, key);
+    strcpy(modules[id].name, key);
+    char source[PATH_MAX];
+    source_path(source, name, sub, file, line);
+    int first = file_count;
+    if (directory(source)) {
+        if (!collect(source)) import_error(file, line, "empty package", key);
+    } else add_file(source);
+    qsort(files + first, file_count - first, sizeof *files, by_name);
+    visit_module(id, first, file_count, depth + 1);
+}
+static void visit_module(int id, int begin, int end, int depth) {
+    modules[id].active = true;
+    for (int i = begin; i < end; i++) {
+        const char *file = files[i].file;
+        FILE *in = fopen(file, "rb");
+        if (!in) ioerr(file);
+        int line = 1, nested = 0, prev = ';', indent = 0, margin = 0, c;
+        bool body = false;
+        while ((c = next_byte(in, &line, &indent)) != EOF) {
+            // An indented body has no braces, so nesting alone can't tell a declaration from
+            // a statement or field inside one. The body starts when a declaration goes on in a
+            // deeper line than it began, and lasts until a line is back at that column.
+            bool ended = prev == ';' || prev == '}', back = indent >= 0 && indent <= margin;
+            if (!nested && indent >= 0) body = !back && (body || !ended);
+            bool declares = !nested && !body && (back || ended);
+            if (declares && indent >= 0) margin = indent;
+            indent = -1;
+            prev = c;
+            if (c == '"') {
+                while ((c = getc_unlocked(in)) != EOF && c != '"') {
+                    if (c == '\\') c = getc_unlocked(in);
+                    if (c == '\n') line++;
+                }
+            } else if (c == '{' || c == '(' || c == '[') nested++;
+            else if (c == '}' || c == ')' || c == ']') nested--;
+            else if (isalpha(c) || c == '_') {
+                char word[NAME_CAP], name[NAME_CAP], sub[NAME_CAP] = "";
+                if (!read_word(in, c, word) || !declares) continue;
+                if (!id && !strcmp(word, "test")) {
+                    // Match the compiled suite's substring filter even for
+                    // test names longer than a package identifier.
+                    static char test_name[65537];
+                    size_t used = 0;
+                    c = next_byte(in, &line, &indent);
+                    while (isalnum(c) || c == '_') {
+                        if (used < sizeof test_name - 1) test_name[used++] = (char)c;
+                        c = getc_unlocked(in);
+                    }
+                    test_name[used] = 0;
+                    if (c != EOF) ungetc(c, in);
+                    if (strstr(test_name, lm_query)) has_tests = true;
+                }
+                if (strcmp(word, "import")) continue;
+                int at = line;
+                if (!read_word(in, next_byte(in, &line, &indent), name))
+                    import_error(file, at, "invalid package", "");
+                c = import_end(in, &line, &indent);
+                if (c == ':' && getc_unlocked(in) == ':') {
+                    if (!read_word(in, next_byte(in, &line, &indent), sub))
+                        import_error(file, at, "invalid module in", name);
+                    c = import_end(in, &line, &indent);
+                }
+                if (c != ';') import_error(file, at, "expected a line break after import", name);
+                prev = ';';
+                dependency(id, file, at, name, sub, depth);
+            }
+        }
+        if (ferror(in) || fclose(in)) ioerr(file);
+    }
+    modules[id].active = false;
+}
+static void discover(const char *input) {
+    workspace_of(input);
+    char dir[PATH_MAX];
+    if (!realpath(input, dir)) ioerr(input);
+    if (directory(input)) {
+        char src[PATH_MAX], tests[PATH_MAX];
+        path(src, input, "src");
+        path(tests, input, "tests");
+        collect(src);
+        if (!file_count) collect(input);
+        if (!strcmp(lm_mode, "test") || !strcmp(lm_mode, "check")) collect(tests);
+    } else {
+        add_file(input);
+        parent(dir);
+    }
+    if (!file_count) die("no .ins files in module");
+    if (!strcmp(leaf(dir), "src") || !strcmp(leaf(dir), "tests")) parent(dir);
+    qsort(files, file_count, sizeof *files, by_name);
+    has_tests = false;
+    modules_n = 1;
+    snprintf(modules[0].name, sizeof modules[0].name, "%s", leaf(dir));
+    if (strcmp(lm_mode, "tool") && strcmp(lm_mode, "api"))
+        visit_module(0, 0, file_count, 0);
+}
+// A root command visits packages separately so that two apps can both own
+// main(). Sort package paths before compiling to keep diagnostics reproducible.
+static int cmp_path(const void *x, const void *y) {
+    return strcmp(*(const char *const *)x, *(const char *const *)y);
+}
+static char *targets[MAX_MODULES];
+static int workspace_targets(const char *input, bool apps_only) {
+    if (!directory(input)) return 0;
+    int n = 0;
+    const char *roots[] = {"apps","packages"};
+    for (int i = 0; i < (apps_only ? 1 : 2); i++) {
+        char dir[PATH_MAX];
+        path(dir, input, roots[i]);
+        if (!directory(dir)) continue;
+        DIR *d = opendir(dir);
+        if (!d) ioerr(dir);
+        struct dirent *e;
+        while ((e = readdir(d))) {
+            if (e->d_name[0] == '.') continue;
+            char app[PATH_MAX], src[PATH_MAX];
+            path(app, dir, e->d_name);
+            if (!directory(app)) continue;
+            path(src, app, "src");
+            collect(src);
+            if (!file_count) collect(app);
+            if (!file_count) continue;
+            cleanup();
+            if (!part_name(e->d_name)) import_error(input, 1, "invalid package name", e->d_name);
+            char resolved[PATH_MAX];
+            package_path(resolved, input, e->d_name);
+            if (n == MAX_MODULES) die("too many workspace packages");
+            targets[n] = strdup(app);
+            if (!targets[n++]) ioerr(app);
+        }
+        closedir(d);
+    }
+    qsort(targets, n, sizeof *targets, cmp_path);
+    return n;
+}
+static void free_targets(int n) {
+    for (int i = 0; i < n; i++) free(targets[i]);
+}
+#endif

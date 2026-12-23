@@ -1,0 +1,360 @@
+import std::task;
+import std::text;
+
+type Event { Item(Int), Read(Reply<Int>), Quit }
+actor wait_for(wanted: Int) receives Event {
+  receive {
+    Item(x) if x == wanted => drain(0),
+    Quit => stop,
+    _ => defer,
+    after 1s => stop(Custom("unexpected timeout")),
+  }
+}
+actor drain(n: Int) receives Event {
+  receive {
+    Item(x) => drain(n + x),
+    Read(r) => { reply(r, n); drain(n) },
+    Quit => stop,
+  }
+}
+actor spinner() receives Event { spinner() }
+actor exploding() receives Event {
+  receive {
+    Read(r) => panic("broken"),
+    _ => defer,
+  }
+}
+actor refuse() receives Event { receive { Quit => stop, _ => defer } }
+
+test selective {
+  let p = spawn wait_for(3);
+  assert(send(p, Item(8)) == Ok(()));
+  assert(send(p, Item(3)) == Ok(()));
+  assert(call(p, Read, 1s) == Ok(8));
+  assert(call(p, Read, 0ms) == Err(Timeout));
+  assert(send(p, Quit) == Ok(()));
+}
+
+test preemption {
+  let spin = spawn spinner();
+  let ping = spawn drain(7);
+  assert(call(ping, Read, 1s) == Ok(7));
+  kill(spin);
+  let _ = send(ping, Quit);
+}
+
+fn batched_sum() -> Int {
+  var sum = 0;
+  100.times { 200.times |col| { sum = sum + col; }; };
+  sum
+}
+
+actor check_batched_loop() receives Event {
+  receive {
+    Read(r) => {
+      let before = actor_yields(self());
+      let sum = batched_sum();
+      assert(actor_yields(self()) > before);
+      reply(r, sum);
+      stop
+    },
+    _ => defer,
+  }
+}
+
+test preemptive_scalar_batches {
+  let p = spawn check_batched_loop();
+  assert(call(p, Read, 1s) == Ok(1_990_000));
+}
+
+fn actor_reductions(pid: Pid<Event>) -> Int { match sys::info(pid) { Some(info) => info.reductions, None => -1 } }
+fn doubled_text(s: String, times: Int) -> String { if times == 0 { s } else { doubled_text(s + s, times - 1) } }
+
+// Splits text that is nothing but separators, so every search ends at once. What it costs comes off
+// the turn all the same. A million of them held a worker for 0.2 s.
+actor check_split(part: String, times: Int, least: Int) receives Event
+  receive
+    Read(r) =>
+      let hay = doubled_text(part, times)
+      let before = actor_reductions(self())
+      let pieces = hay.split(part).len()
+      let halfway = actor_reductions(self())
+      assert(hay.replace(part, "").len() == 0)
+      let finished = actor_reductions(self())
+      assert(halfway - before >= pieces * least / 4 and finished - halfway >= pieces * least / 4)
+      reply(r, pieces)
+      stop
+    _ => defer
+
+test a_search_with_many_matches_gives_turns
+  assert(call(spawn check_split("ab", 16, 2), Read, 5s) == Ok(65537))
+  assert(call(spawn check_split("012345678901234567890123456789012", 14, 16), Read, 5s) == Ok(16385))
+
+fn kernel_sum(count: Int) -> Int {
+  nonpreemptive {
+    var total = 0;
+    count.times { total = nonpreemptive { total + it }; };
+    total
+  }
+}
+
+fn actor_yields(pid: Pid<Event>) -> Int {
+  match sys::info(pid) { Some(info) => info.yields, None => -1 }
+}
+
+actor check_kernel() receives Event {
+  receive {
+    Read(r) => {
+      let before = actor_yields(self());
+      let sum = kernel_sum(20_000);
+      assert(actor_yields(self()) == before);
+      reply(r, sum);
+      stop
+    },
+    _ => defer,
+  }
+}
+
+test nonpreemptive_scheduler {
+  let p = spawn check_kernel();
+  assert(call(p, Read, 1s) == Ok(199_990_000));
+}
+
+fn kernel_early_return(n: Option<Int>) -> Option<Int> {
+  let result = nonpreemptive {
+    let x = n?;
+    if x > 0 { return n; };
+    -x
+  };
+  Some(result)
+}
+
+test nonpreemptive_scalars {
+  let values = [2, 4];
+  let map = {"first": 1, "second": 2};
+  assert(nonpreemptive { values.len() + len(map) } == 4);
+  assert(nonpreemptive { -2.0 * 3.5 + 1.0 } == -6.0);
+  assert(nonpreemptive { (-9223372036854775808 % -1) + 7 / 3 } == 2);
+  assert(nonpreemptive { () == () && 4ms >= 3ms });
+  assert(kernel_early_return(Some(7)) == Some(7));
+  assert(kernel_early_return(Some(-3)) == Some(3));
+  assert(kernel_early_return(None) == None);
+}
+
+test isolation {
+  let p = spawn exploding();
+  assert(call(p, Read, 1s) == Err(Exited(Panic("broken"))));
+  assert(!is_alive(p));
+  assert(call(p, Read, 1s) == Err(NoProc));
+  assert(send(p, Quit) == Err(Dead));
+}
+
+test backpressure {
+  let p = spawn_with(SpawnOpts {
+    mailbox_limit: Some(1), overflow: Reject, max_heap_bytes: None,
+  }, refuse());
+  assert(send(p, Item(1)) == Ok(()));
+  assert(send(p, Item(2)) == Err(SendError::MailboxFull));
+  assert(call(p, Read, 1s) == Err(CallError::MailboxFull));
+  kill(p);
+}
+
+type Watch { Ended(ExitReason), Why(Reply<ExitReason>) }
+actor watch(p: Pid<Event>) receives Watch {
+  let _ = monitor(p, |why| Ended(why));
+  kill(p);
+  receive {
+    Ended(why) => report(why),
+    _ => defer,
+  }
+}
+actor report(why: ExitReason) receives Watch {
+  receive {
+    Why(r) => { reply(r, why); stop },
+    Ended(_) => stop,
+  }
+}
+test monitors {
+  let target = spawn refuse();
+  let p = spawn watch(target);
+  assert(call(p, Why, 1s) == Ok(Killed));
+}
+
+test indexes {
+  let t: Table<String, Int> = Table::new(TableOpts {
+    kind: Ordered, heir: None, max_entries: Some(8),
+  });
+  assert(t.put("a2", 1) == None);
+  assert(t.update_counter("a1", 4) == 4);
+  assert(t.update_counter("a1", 1) == 5);
+  assert(t.get("a1") == Some(5));
+  assert(t.keys() == ["a1", "a2"]);
+  assert(t.scan_prefix("a") == ["a1", "a2"]);
+  assert(t.range("a2", "b") == ["a2"]);
+  let reg: Registry<String, Event> = Registry::new("events");
+  let p = spawn drain(9);
+  assert(reg.register("alpha", p) == Ok(()));
+  assert(reg.lookup("alpha") == Some(p));
+  assert(reg.match_prefix("al") == ["alpha"]);
+  let _ = send(p, Quit);
+}
+
+fn table_opts(kind: TableKind, limit: Option<Int>) -> TableOpts { TableOpts { kind: kind, heir: None, max_entries: limit } }
+struct Spot { row: Int, col: Int }
+type Shelf { Low(Int), High(Int, List<String>), Bare }
+test ordered_tables_sort_any_key_with_an_order {
+  let spots: Table<Spot, Int> = Table::new(table_opts(Ordered, None));
+  [Spot { row: 2, col: 1 }, Spot { col: 9, row: 1 }, Spot { row: 1, col: 3 }, Spot { row: 10, col: 0 }].each { let _ = spots.put(it, 0); };
+  assert(spots.keys().map { "{it.row}.{it.col}" } == ["1.3", "1.9", "2.1", "10.0"]);
+  assert(spots.range(Spot { col: 4, row: 1 }, Spot { row: 2, col: 1 }).map { it.col } == [9, 1]);
+  // Variants go by name, then by payload. A shorter list comes before a longer one.
+  let shelves: Table<Shelf, Int> = Table::new(table_opts(Hash, None));
+  [Low(2), High(1, ["b"]), Bare, High(1, ["a", "z"]), High(1, []), Low(-3)].each { let _ = shelves.put(it, 0); };
+  assert(shelves.range(Bare, Low(2)) == [Bare, High(1, []), High(1, ["a", "z"]), High(1, ["b"]), Low(-3), Low(2)]);
+  assert(shelves.range(High(1, ["a"]), Low(0)) == [High(1, ["a", "z"]), High(1, ["b"]), Low(-3)]);
+}
+
+fn why_it_panics(work: fn() -> Int) -> String { match task::await(task::async(work), 5s) { Ok(n) => "returned {n}", Err(e) => e } }
+fn put_map_key(kind: TableKind) -> Int {
+  let t: Table<Map<String, Int>, Int> = Table::new(table_opts(kind, None));
+  let _ = t.put({ "a": 1 }, 7);
+  match t.get({ "a": 1 }) { Some(n) => n, None => 0 }
+}
+test tables_refuse_what_they_cannot_do {
+  let no_order = "table key has no order (it holds a map, a function or a handle)";
+  assert(put_map_key(Hash) == 7 && why_it_panics(|| put_map_key(Ordered)) == "task panicked: " + no_order);
+  let negative: fn() -> Int = || {
+    let t: Table<String, Int> = Table::new(table_opts(Hash, Some(-5)));
+    t.len()
+  };
+  assert(why_it_panics(negative) == "task panicked: Table::new max_entries is negative");
+  let full: Table<String, Int> = Table::new(table_opts(Hash, Some(0)));
+  assert(full.len() == 0);
+}
+
+test supervisor {
+  let tree = Supervisor::start(
+    SupervisorOpts { strategy: OneForOne, max_restarts: 5, within: 10s },
+    [ChildSpec::permanent("worker", || (spawn_link drain(0)).any())],
+  );
+  match tree {
+    Ok(sup) => { assert(is_alive(sup)); Supervisor::stop(sup) },
+    Err(_) => panic("startup failed"),
+  }
+}
+
+fn restart_limit_error(limit: Int) -> String {
+  let opts = SupervisorOpts { strategy: OneForOne, max_restarts: limit, within: 10s };
+  match Supervisor::start(opts, [ChildSpec::permanent("worker", || (spawn_link drain(0)).any())]) {
+    Ok(sup) => { Supervisor::stop(sup); "started" },
+    Err(StartFailed(_, Custom(why))) => why,
+    Err(_) => "another error",
+  }
+}
+test supervisor_restart_limits_are_bounded {
+  let limit = "max_restarts goes up to 65536";
+  assert(restart_limit_error(65536) == "started");
+  assert(restart_limit_error(65537) == limit && restart_limit_error(2147483647) == limit);
+  assert(restart_limit_error(9223372036854775807) == limit);
+  match DynamicSupervisor::start(2147483647, 10s) { Ok(_) => panic("started"), Err(_) => {} };
+}
+
+fn supervisor_heap(sup: Pid<DynamicSupMsg>) -> Int {
+  match sys::info(sup) { Some(i) => i.heap_bytes, None => panic("supervisor is gone") }
+}
+test dynamic_supervisor_forgets_finished_children {
+  // Each finished child used to cost its supervisor 544 bytes for good.
+  let sup = match DynamicSupervisor::start(5, 10s) { Ok(s) => s, Err(_) => panic("start") };
+  2000.times {
+    match DynamicSupervisor::start_child(sup, || spawn drain(0)) { Ok(p) => { let _ = send(p, Quit); }, Err(_) => panic("child") };
+  };
+  assert(is_alive(sup) && supervisor_heap(sup) < 500000);
+  kill(sup);
+}
+
+type LeafMsg { LeafPing(Reply<Int>), LeafExit(ExitReason) }
+actor leaf() receives LeafMsg {
+  receive {
+    LeafPing(r) => { reply(r, 1); leaf() },
+    LeafExit(why) => stop(why),
+  }
+}
+fn named_leaf(names: Registry<String, LeafMsg>, name: String) -> fn() -> AnyPid {
+  || { let p = spawn leaf(); assert(names.register(name, p) == Ok(())); p.any() }
+}
+fn found<M>(names: Registry<String, M>, name: String) -> Pid<M> { match names.lookup(name) { Some(p) => p, None => panic("no " + name) } }
+fn one_for_one() -> SupervisorOpts { SupervisorOpts { strategy: OneForOne, max_restarts: 5, within: 10s } }
+fn started(specs: List<ChildSpec>) -> Pid<SupervisorMsg> { match Supervisor::start(one_for_one(), specs) { Ok(p) => p, Err(_) => panic("start") } }
+fn gone_soon<M>(p: Pid<M>, tries: Int) -> Bool { if !is_alive(p) { true } else if tries == 0 { false } else { sleep(5ms); gone_soon(p, tries - 1) } }
+
+test a_child_that_shuts_down_leaves_its_siblings {
+  let names: Registry<String, LeafMsg> = Registry::new("shutdown leaves");
+  let sup = started([
+    ChildSpec::temporary("one", named_leaf(names, "one")),
+    ChildSpec::permanent("two", named_leaf(names, "two")),
+    ChildSpec::permanent("three", named_leaf(names, "three")),
+  ]);
+  let two = found(names, "two");
+  let three = found(names, "three");
+  let one = found(names, "one");
+  assert(send(one, LeafExit(Shutdown)) == Ok(()) && gone_soon(one, 200));
+  // A permanent child comes back, whatever its reason was.
+  assert(send(two, LeafExit(Shutdown)) == Ok(()) && gone_soon(two, 200));
+  sleep(50ms);
+  assert(is_alive(sup) && is_alive(three) && names.lookup("one") == None);
+  assert(call(found(names, "two"), LeafPing, 1s) == Ok(1));
+  Supervisor::stop(sup);
+  assert(gone_soon(sup, 200) && !is_alive(three));
+}
+
+test a_killed_supervisor_takes_the_tree_below_it {
+  let names: Registry<String, LeafMsg> = Registry::new("nested leaves");
+  let sups: Registry<String, SupervisorMsg> = Registry::new("nested supervisors");
+  let inner: fn() -> AnyPid = || {
+    let p = started([ChildSpec::permanent("leaf", named_leaf(names, "leaf"))]);
+    assert(sups.register("inner", p) == Ok(()));
+    p.any()
+  };
+  let outer = started([ChildSpec::permanent("inner", inner)]);
+  let middle = found(sups, "inner");
+  let bottom = found(names, "leaf");
+  kill(outer);
+  assert(gone_soon(middle, 200) && gone_soon(bottom, 200));
+}
+
+// This recursive call has work after the call, so it consumes real stack.
+fn descend(n: Int) -> Int {
+  if n == 0 { 0 } else { descend(n - 1) + 1 }
+}
+actor recursive() receives Event {
+  receive {
+    Read(r) => { reply(r, descend(100000)); stop },
+    _ => defer,
+  }
+}
+test stack_isolation {
+  let p = spawn recursive();
+  assert(call(p, Read, 1s) == Err(Exited(Panic("stack too deep"))));
+  let other = spawn drain(42);
+  assert(call(other, Read, 1s) == Ok(42));
+  let _ = send(other, Quit);
+}
+
+type Reading { At(Int, Float, Reply<String>) }
+
+actor thermometer() receives Reading
+  receive
+    At(depth, _, r) if depth == -1 =>
+      reply(r, "just below")
+      stop
+    At(_, degrees, r) if -degrees > 0.5 =>
+      reply(r, "frost")
+      stop
+    At(_, _, r) =>
+      reply(r, "mild")
+      stop
+
+test a_receive_guard_may_negate_what_cannot_overflow
+  assert(call(spawn thermometer(), |r| At(-1, 3.0, r), 1s) == Ok("just below"))
+  assert(call(spawn thermometer(), |r| At(0, -3.0, r), 1s) == Ok("frost"))
+  assert(call(spawn thermometer(), |r| At(0, 3.0, r), 1s) == Ok("mild"))

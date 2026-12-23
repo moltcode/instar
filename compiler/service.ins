@@ -1,0 +1,220 @@
+// Services lower to ordinary union, actor and function declarations. The
+// generated receive still goes through exhaustiveness and reply checking.
+fn capitalized(n: String) -> String {
+  let i=index_of("abcdefghijklmnopqrstuvwxyz",char_at(n,0));
+  if i<0 {return n;};
+  return char_at("ABCDEFGHIJKLMNOPQRSTUVWXYZ",i)+part(n,1,len(n));
+}
+// Append generated source as tokens. Errors in them point at the token `origin`.
+fn splice(s: Buffer, source: String, origin: Int) -> Unit {
+  var i=0;
+  while i<len(source) {
+    if index_of(" \r\t\n",char_at(source,i))>=0 {i=i+1;} else {
+      let end=token_end(s,source,i);
+      if end<0 {problem(s,origin,"L003","unterminated string");};
+      if len(s)>=1000000 {bad(s,"expansion exceeds token budget");};
+      mark_token(s,token_at(s,origin,0),token_at(s,origin,1),token_at(s,origin,2));
+      push(s,part(source,i,end));
+      i=end;
+    };
+  };
+}
+fn service_copy(s: Buffer, start: Int, end: Int) -> Unit {
+  var i=start;
+  while i<end {
+    if len(s)>=1000000 {bad(s,"service expansion exceeds token budget");};
+    if index_of(item(s,i),"instar__")==0 {problem(s,i,"L003","reserved service binding");};
+    mark_token(s,token_at(s,i,0),token_at(s,i,1),token_at(s,i,2));
+    push(s,item(s,i));
+    i=i+1;
+  };
+}
+fn service_type(s: Buffer) -> String {
+  let tokens=buffer();
+  var i=pos(s);
+  read_type(s);
+  while i<pos(s) {push(tokens,item(s,i));i=i+1;};
+  return join(tokens,"");
+}
+fn service_params(s: Buffer, state: Buffer) -> Buffer {
+  let params=buffer();
+  let labels=buffer();
+  let fields=buffer();
+  need(s,"(");
+  while !eat(s,")") {
+    let n=ident(s,false);
+    if index_of(n,"instar__")==0 || lookup(state,n)!="" || lookup(params,n)!="" {bad(s,"duplicate or reserved service argument "+n);};
+    need(s,":");
+    let t=service_type(s);
+    put(params,n,t);
+    push(params,n);
+    push(labels,n+":"+t);
+    push(fields,t);
+    if peek(s)!=")" {need(s,",");};
+  };
+  put(params,"signature:",join(labels,","));
+  put(params,"types:",join(fields,","));
+  return params;
+}
+fn comma(a: String, b: String) -> String {
+  if a=="" {return b;};
+  if b=="" {return a;};
+  return a+","+b;
+}
+fn service_action(s: Buffer, service: String, state: Buffer, protocol: String, actions: Buffer) -> Unit {
+  let at=pos(s);
+  let kind=take(s);
+  if !has("call cast",kind) {bad(s,"expected call or cast");};
+  let method_name=ident(s,false);
+  if has("start child",method_name) || !lower(method_name) {bad(s,"reserved service method "+method_name);};
+  let label=capitalized(service)+capitalized(method_name);
+  if lookup(actions,"start:"+label)!="" {bad(s,"duplicate service method "+method_name);};
+  let params=service_params(s,state);
+  let client=service+"::"+method_name;
+  var result="Unit";
+  var timeout="5s";
+  if kind=="call" {
+    need_result(s,method_name);
+    result=service_type(s);
+    if eat(s,"within") {
+      if !digit(peek(s)) {bad(s,"expected a timeout duration");};
+      timeout=take(s);
+    };
+  };
+  let start=pos(s);
+  if eat(s,"with") {
+    while peek(s)!="" && peek(s)!="{" {take(s);};
+  };
+  skip_block(s);
+  let end=pos(s);
+  push(actions,text(at));
+  put(actions,"start:"+label,text(start));
+  put(actions,"end:"+label,text(end));
+  put(actions,"label:"+text(at),label);
+  put(actions,"result:"+label,result);
+  let args=comma("instar__pid:Pid<"+protocol+">",lookup(params,"signature:"));
+  let head="fn "+client+"("+args+")->";
+  var names=join(params,",");
+  var types=lookup(params,"types:");
+  if kind=="call" {
+    names=comma(names,"instar__r");
+    types=comma(types,"Reply<"+result+">");
+    put(actions,"call:"+label,"yes");
+    put(actions,"client:"+label,head+"Result<"+result+",CallError>{call(instar__pid,|instar__r|"+label+"("+names+"),"+timeout+")}");
+  } else {
+    var event=label;
+    if names!="" {event=label+"("+names+")";};
+    put(actions,"client:"+label,head+"Result<Unit,SendError>{send(instar__pid,"+event+")}");
+  };
+  if types!="" {
+    splice(s,label+"("+types+"),",at);
+    put(actions,"pattern:"+label,label+"("+names+")");
+  } else {
+    splice(s,label+",",at);
+    put(actions,"pattern:"+label,label);
+  };
+}
+fn service_arm(s: Buffer, state: Buffer, actions: Buffer, at: Int, transition: String) -> Unit {
+  let label=lookup(actions,"label:"+text(at));
+  splice(s,lookup(actions,"pattern:"+label)+"=>{",at);
+  var i=0;
+  while i<len(state) {
+    let n=item(state,i);
+    splice(s,"var "+n+"="+n+";",at);
+    i=i+1;
+  };
+  let call=lookup(actions,"call:"+label)!="";
+  if call {
+    put(s,"service_result:"+text(len(s)+1),"yes");
+    splice(s,"let instar__result:"+lookup(actions,"result:"+label)+"=",at);
+  };
+  service_copy(s,num(lookup(actions,"start:"+label)),num(lookup(actions,"end:"+label)));
+  splice(s,";",at);
+  if call {splice(s,"reply(instar__r,instar__result);",at);};
+  splice(s,transition+"},",at);
+}
+fn expand_service(s: Buffer) -> Unit {
+  let at=pos(s);
+  let n=ident(s,false);
+  if !lower(n) {bad(s,"service names start with a lowercase letter");};
+  let state=service_params(s,buffer());
+  var pstart=0;
+  var pend=0;
+  if peek(s)=="with" {
+    pstart=pos(s);
+    take(s);
+    while peek(s)!="" && peek(s)!="{" {take(s);};
+    pend=pos(s);
+  };
+  let args=lookup(state,"signature:");
+  let transition=n+"("+join(state,",")+")";
+  let protocol=capitalized(n)+"Msg";
+  let actions=buffer();
+  need(s,"{");
+  let last=len(s);
+  splice(s,"type "+protocol+" {",at);
+  while !eat(s,"}") {
+    if pos(s)>=last {bad(s,"unclosed service");};
+    service_action(s,n,state,protocol,actions);
+  };
+  if len(actions)==0 {bad(s,"empty service");};
+  splice(s,"} actor "+n+"("+args+") receives "+protocol+" ",at);
+  if pstart<pend {service_copy(s,pstart,pend);};
+  splice(s,"{receive {",at);
+  var i=0;
+  while i<len(actions) {
+    service_arm(s,state,actions,num(item(actions,i)),transition);
+    i=i+1;
+  };
+  splice(s,"}}",at);
+  splice(s,"fn "+n+"::start("+args+")->Pid<"+protocol+">{spawn "+transition+"}",at);
+  splice(s,"fn "+n+"::child("+args+")->ChildSpec{ChildSpec::permanent("+quote(n)+",|| (spawn_link "+transition+").any())}",at);
+  i=0;
+  while i<len(actions) {
+    let label=lookup(actions,"label:"+item(actions,i));
+    splice(s,lookup(actions,"client:"+label),num(item(actions,i)));
+    i=i+1;
+  };
+  mark_token(s,token_at(s,at,0),token_at(s,at,1),token_at(s,at,2));
+}
+
+// An early return from a service call completes the reply, then takes the
+// same tail transition as a successful call. A nested lambda returns to
+// its own caller. The result slot is part of the actor's ordinary GC frame.
+fn return_code(s: Buffer, v: String) -> String {
+  var poll="";
+  if lookup(s,"in_loop")!="" {poll="lm_loop_flush(&loop_budget);";};
+  if lookup(s,"nonpreemptive")!="" {poll=poll+"lm_poll();";};
+  if lookup(s,"lambda")=="" && lookup(s,"actor")!="" {
+    let jump=lookup(s,"service_exit");
+    if jump=="" {bad(s,"return requires a function or service call");};
+    put(s,"service_jump","yes");
+    return "{"+poll+lookup(s,"service_slot")+"="+v+";goto "+jump+";}";
+  };
+  let code="return "+leave(v);
+  if poll!="" {return "{"+poll+code+"}";};
+  return code;
+}
+fn service_result(s: Buffer, o: Buffer, t: String) -> Unit {
+  let dst=slot(s,t);
+  let id=fresh(s);
+  let end="end_call_"+id;
+  let cut=num(lookup(s,"slots"));
+  put(s,"service_slot",dst);
+  put(s,"service_exit",end);
+  put(s,"service_jump","");
+  put(s,"result",t);
+  put(s,"scoped","yes");
+  line(o,"int sm_"+id+"=lm_region_mark(&fr);");
+  let x=expression(s,o,t,false);
+  line(o,dst+"="+x+";");
+  if lookup(s,"service_jump")!="" {
+    line(o,end+": "+dst+"=lm_alloc_unwind(&fr,sm_"+id+","+text(cut)+","+text(num(lookup(s,"slots")))+","+dst+");");
+  } else {
+    line(o,"(void)sm_"+id+";");
+  };
+  put(s,"service_exit","");
+  put(s,"result","Never");
+  bind(s,"instar__result",dst);
+  need(s,";");
+}

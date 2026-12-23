@@ -1,0 +1,219 @@
+// Instar read as rules: indentation instead of braces, patterns instead of
+// branches, and verbs instead of loops.
+
+import std::list
+import std::option
+
+type Shape
+  Circle(Int)
+  Square(Int)
+
+struct Tally
+  seen: Int
+  kept: List<String>
+
+fn area(shape: Shape) -> Int match shape
+  Circle(r) => 3 * r * r
+  Square(side) =>
+    let a = side * side
+    a
+
+fn grade(score: Int) -> String
+  if score > 90
+    "A"
+  else if score > 75 and score <= 90
+    "B"
+  else if not (score < 50)
+    "C"
+  else
+    "F"
+
+fn size_word(xs: List<Int>) -> String match xs
+  [] => "none"
+  [_] => "one"
+  [a, b] if a == b => "pair"
+  [_, _] => "two"
+  [_, _, ..] => "many"
+
+fn flags(words: List<String>) -> List<String> match words
+  [] => []
+  ["--", .._] => []
+  ["--" + name, ..rest] => [name] + flags(rest)
+  [_, ..rest] => flags(rest)
+
+fn handle(raw: String) -> String match raw
+  "@" + name => name
+  name => name
+
+fn first_empty(xs: List<String>) -> Result<Int, String>
+  xs.each |x|
+    if x == ""
+      return Err("empty")
+  Ok(xs.len())
+
+fn lengths(xs: List<String>) -> Result<List<Int>, String>
+  Ok(xs.map { checked_len(it)? })
+
+fn checked_len(x: String) -> Result<Int, String>
+  if x == "" { Err("empty") } else { Ok(x.len()) }
+
+fn count_down(n: Int, steps: Int) -> Int
+  if n == 0
+    steps
+  else
+    count_down(n - 1, steps + 1)
+
+fn countdown_list(n: Int, seen: List<Int>) -> List<Int>
+  if n == 0
+    seen
+  else
+    countdown_list(n - 1, seen + [n])
+
+fn tally(words: List<String>) -> Tally
+  let start = Tally { seen: 0, kept: [] }
+  let long = words.keep { it.len() > 2 }
+  { ..start, seen: words.len(), kept: long }
+
+test rules_and_layout
+  assert(area(Circle(2)) + area(Square(3)) == 21)
+  assert(grade(95) + grade(80) + grade(60) + grade(10) == "ABCF")
+  assert(size_word([]) == "none" and size_word([7]) == "one")
+  assert(size_word([4, 4]) == "pair" and size_word([4, 5]) == "two")
+  assert(size_word([1, 2, 3]) == "many")
+  assert(flags(["a", "--json", "b", "--x", "--", "--raw"]) == ["json", "x"])
+  assert(handle("@neo") == "neo" and handle("neo") == "neo")
+  let t = tally(["al", "bob", "carla"])
+  assert(t.seen == 3 and t.kept == ["bob", "carla"])
+
+test verbs
+  let names = ["al", "bob", "carla", "dmitri"]
+  assert(names.map { it.len() } == [2, 3, 5, 6])
+  assert(names.map { |name| name.len() * 10 } == [20, 30, 50, 60])
+  assert(names.keep { it.len() > 2 }.map { it.len() } == [3, 5, 6])
+  assert(names.find { it.len() > 3 } == Some("carla"))
+  assert(names.find { it == "zed" } == None)
+  assert(names.any { it == "bob" } and not names.any { it == "zed" })
+  assert(names.all { it.len() > 1 } and not names.all { it.len() > 2 })
+  assert(names.count { it.len() > 2 } == 3)
+  assert(names.sum { it.len() } == 16)
+  assert(10.sum { (it * 3) % 7 } == 30)
+  assert(5.map { it * it } == [0, 1, 4, 9, 16])
+  var total = 0
+  4.times { total = total + it }
+  assert(total == 6)
+  let empty: List<String> = []
+  assert(empty.keep { it == "x" } == [] and empty.find { it == "x" } == None)
+  assert([1, 2] + [3] == [1, 2, 3])
+
+fn half_sorted(xs: List<Int>) -> Result<List<Int>, String>
+  Ok(xs.sort { if it % 2 == 0 { it / 2 } else { return Err("odd {it}") } })
+
+// The number of places where the next item does not belong after this one.
+fn misplaced(xs: List<Int>) -> Int
+  (xs.len() - 1).count { list::at(xs, it) > list::at(xs, it + 1) }
+
+test sort_verb
+  let names = ["dmitri", "bob", "al", "carla", "eve", "bo"]
+  assert(names.sort { it } == ["al", "bo", "bob", "carla", "dmitri", "eve"])
+  assert(names.sort { |name| -name.len() } == ["dmitri", "carla", "bob", "eve", "al", "bo"])
+  assert(names.sort { it }.sort { it.len() } == ["al", "bo", "bob", "eve", "carla", "dmitri"])
+  assert(names.sort { 0 } == names)
+  assert(names.sort { [text(it.len()), it] }.map { it.len() } == [2, 2, 3, 3, 5, 6])
+  assert([Some(2), None, Some(1)].sort { it } == [None, Some(1), Some(2)])
+  assert([true, false].sort { it } == [false, true] and [2s, 5ms].sort { it } == [5ms, 2s])
+  let empty: List<Int> = []
+  assert(empty.sort { it } == [] and [7].sort { it } == [7])
+  assert(half_sorted([8, 2, 4]) == Ok([2, 4, 8]) and half_sorted([8, 3, 4]) == Err("odd 3"))
+  var picked = [3, 1, 2]
+  assert(picked.sort { picked = []; it } == [1, 2, 3] and picked == [])
+
+test sort_every_length
+  70.times |count|
+    let mixed = count.map { it * 7919 % 67 }
+    let sorted = mixed.sort { it }
+    assert(sorted.len() == count and misplaced(sorted) == 0 and sorted.sum { it } == mixed.sum { it })
+  let many = 100003.map { it * 7919 % 100003 }
+  assert(many.sort { it } == 100003.map { it })
+  assert(many.sort { -it } == 100003.map { 100002 - it })
+
+// NaN is not less than any number, so it goes last wherever it started.
+test sort_floats
+  let nan = 0.0 / 0.0
+  let sorted = [nan, 2.5, -1.0, nan, 0.5].sort { it }
+  assert(sorted.take(3) == [-1.0, 0.5, 2.5])
+  assert(sorted.drop(3).all { it != it })
+
+test early_exit_from_verbs
+  assert(first_empty(["a", "", "b"]) == Err("empty"))
+  assert(first_empty(["a"]) == Ok(1))
+  assert(lengths(["a", "bb"]) == Ok([1, 2]))
+  assert(lengths(["a", "", "c"]) == Err("empty"))
+
+test self_calls_are_jumps
+  // A million calls would overflow the 256 KiB actor stack if each took a frame.
+  assert(count_down(1000000, 0) == 1000000)
+  assert(countdown_list(3, []) == [3, 2, 1])
+
+test verbs_in_nonpreemptive_blocks
+  let n = 20000
+  let sum = nonpreemptive
+    n.sum { (it * 3) % 7 }
+  assert(sum == 59997)
+
+test layout_after_multiline_text
+  let first = "one
+two"
+  let second = [first, "x
+
+y"]
+  if first.len() > 3
+    let deep = "a
+  b"
+    assert(deep == "a\n  b")
+  assert(second == ["one\ntwo", "x\n\ny"])
+
+// The braces in text hold any expression.
+struct Crate
+  label: String
+  apples: Int
+
+fn doubled(n: Int) -> Int
+  n * 2
+
+// A brace written as an escape is text, whatever stands next to it.
+test an_escaped_brace_is_text
+  let name = "Ada"
+  let open = "\u007b"
+  let close = "\u007D"
+  assert(open.len() == 1 and "\u007bname\u007d" == open + "name" + close and "\u007Bname}" == open + "name" + close)
+  assert("\u007b{name}\u007d" == open + "Ada" + close and "{name}\u007d \u007b{name}" == "Ada" + close + " " + open + "Ada")
+  assert("\\u007bname" == "\\" + "u007bname" and "λ\u007b{name.len()}\n" == "λ" + open + "3\n")
+  assert(match "\u007bname\u007d" { "\u007bname\u007d" => true, _ => false })
+
+test code_in_text
+  let crate = Crate { label: "Fuji", apples: 3 }
+  let sizes = [1, 2, 3]
+  var seen = 1
+  assert("{crate.apples + 1} {sizes.len()} {doubled(crate.apples)} {(1 + 2) * 3}" == "4 3 6 9")
+  assert("{ crate.label } {-seen} {not (seen == 1)}" == "Fuji -1 false")
+  assert("{sizes.map { it * 2 }.sum()} {[\"a\", \"}\"].join(\"{\")}" == "12 a{}")
+  assert(sizes.map { "<{it + seen}>" }.join("") == "<2><3><4>")
+  // The pieces are read from left to right.
+  assert("{seen} {sizes.count { seen = seen + it; true }} {seen}" == "1 3 7")
+  // Braces in text are doubled, and JSON needs nothing.
+  assert("{{crate.apples + 1}} {{x: 3}} {} {\"a\": 1}" == "{" + "crate.apples + 1} " + "{" + "x: 3} {" + "} {" + "\"a\": 1}")
+
+fn biggest(sizes: List<Int>) -> Option<Int>
+  var best = None
+  sizes.each { if it > best.unwrap_or(0) { best = Some(it) } }
+  best
+
+test the_first_use_settles_a_type
+  var ages = {}
+  ages = ages.insert("Ann", 3)
+  ages = ages.insert("Bo", ages.get("Ann").unwrap_or(0) + 1)
+  assert(ages == { "Ann": 3, "Bo": 4 })
+  var prices = []
+  2.times { prices = prices.push(1.5) }
+  assert(prices.at(0) + prices.at(1) == 3.0)
+  assert(biggest([3, 9, 4]) == Some(9) and biggest([]) == None)

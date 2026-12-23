@@ -1,0 +1,16 @@
+import std::result
+import std::task
+
+service bank(balance: Int)
+  call deposit(amount: Int) -> Int
+    balance = balance + amount
+    balance
+
+fn customer(account: Pid<BankMsg>, times: Int) -> Unit
+  times.times { let _ = bank::deposit(account, 1) }
+
+fn main() -> Unit
+  let account = bank::start(0)
+  let visits = 4.map { task::async(|| customer(account, 25000)) }
+  visits.each { let _ = task::await(it, 30s) }
+  print(bank::deposit(account, 0).unwrap_or(0))

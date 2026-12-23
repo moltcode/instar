@@ -1,0 +1,322 @@
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
+#define _DEFAULT_SOURCE
+#include "value.h"
+#include "diagnostic.h"
+#include "driver_internal.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+V L_compile(V *, V *);
+
+static const char *which_kind = "";
+void lm_found(const char *kind, const char *name, int line, int col) {
+    if (*which_kind && strcmp(which_kind, kind))
+        return;
+    if (lm_json) {
+        fputs("{\"file\":", stdout);
+        lm_quote_json(stdout, lm_path);
+        printf(",\"line\":%d,\"column\":%d,\"kind\":", line, col);
+        lm_quote_json(stdout, kind);
+        fputs(",\"name\":", stdout);
+        lm_quote_json(stdout, name);
+        puts("}");
+    } else
+        printf("%s:%d:%d: %s %s\n", lm_path, line, col, kind, name);
+}
+
+static char root[PATH_MAX], tmp[PATH_MAX], executable[PATH_MAX];
+static bool release;
+static const char *target_spec = "";
+static char link_inputs[16][PATH_MAX];
+static int link_count;
+static const char *output = "a.out";
+static char **program_args;
+
+static void translate(const char *file, FILE *in, FILE *out) {
+    lm_path = file;
+    lm_input = in ? in : fopen(file, "rb");
+    if (!lm_input)
+        ioerr(file);
+    lm_output = out;
+    L_compile(NULL, NULL);
+    lm_cleanup();
+    if (fclose(lm_input) || fflush(out))
+        ioerr(file);
+}
+static void walk(const char *file, int depth) {
+    if (depth > 64)
+        die("directory nesting exceeds 64");
+    struct stat st;
+    if (depth ? lstat(file, &st) : stat(file, &st))
+        ioerr(file);
+    if (S_ISREG(st.st_mode)) {
+        if (depth == 0 || ends(file, ".ins"))
+            translate(file, NULL, stdout);
+        return;
+    }
+    if (!S_ISDIR(st.st_mode))
+        return;
+    DIR *dir = opendir(file);
+    if (!dir)
+        ioerr(file);
+    struct dirent *e;
+    while ((e = readdir(dir))) {
+        if (e->d_name[0] == '.' || !strcmp(e->d_name, "bin"))
+            continue;
+        char sub[PATH_MAX];
+        path(sub, file, e->d_name);
+        walk(sub, depth + 1);
+    }
+    closedir(dir);
+}
+
+#include "driver_source.inc"
+#include "driver_program.inc"
+
+static bool declares(const char *module, const char *name) {
+    char file[PATH_MAX], line[1024];
+    snprintf(line, sizeof line, "stdlib/%s.ins", module);
+    path(file, root, line);
+    FILE *in = fopen(file, "r");
+    if (!in) return false;
+    bool found = false;
+    size_t n = strlen(name);
+    while (!found && fgets(line, sizeof line, in)) {
+        const char *words[] = {"extern fn ", "fn ", "type ", "struct "};
+        for (int i = 0; i < 4 && !found; i++) {
+            size_t w = strlen(words[i]);
+            if (strncmp(line, words[i], w) || strncmp(line + w, name, n)) continue;
+            unsigned char next = (unsigned char)line[w + n];
+            found = !isalnum(next) && next != '_' && next != ':';
+        }
+    }
+    fclose(in);
+    return found;
+}
+// The std module that declares a type, or a function such as text::split. "" if there is none.
+// Only errors ask, so that they can name the import that is missing.
+const char *lm_library_home(const char *name) {
+    static char module[NAME_CAP];
+    const char *sep = strstr(name, "::");
+    if (sep) {
+        snprintf(module, sizeof module, "%.*s", (int)(sep - name), name);
+        return part_name(module) && strcmp(module, "prelude") && declares(module, name) ? module : "";
+    }
+    char dir[PATH_MAX];
+    path(dir, root, "stdlib");
+    DIR *in = opendir(dir);
+    if (!in) return "";
+    bool found = false;
+    struct dirent *e;
+    while (!found && (e = readdir(in))) {
+        if (!ends(e->d_name, ".ins") || !strcmp(e->d_name, "prelude.ins")) continue;
+        snprintf(module, sizeof module, "%.*s", (int)strlen(e->d_name) - 4, e->d_name);
+        found = declares(module, name);
+    }
+    closedir(in);
+    return found ? module : "";
+}
+
+static void check_one(const char *target, FILE *out) {
+    discover(target);
+    if (package_mode) program(target);
+    else translate(target, snapshot(target, NULL), out);
+    cleanup();
+}
+static void workspace_test(int n) {
+    char *compiler = executable;
+    int ran = 0;
+    for (int i = 0; i < n; i++) {
+        discover(targets[i]);
+        cleanup();
+        if (!has_tests) continue;
+        char *args[45];
+        int j = 0;
+        args[j++] = compiler;
+        args[j++] = "test";
+        if (lm_json) args[j++] = "--json";
+        args[j++] = targets[i];
+        if (release) args[j++] = "--release";
+        args[j++] = "--filter";
+        args[j++] = (char *)lm_query;
+        for (int k = 0; k < link_count; k++) {
+            args[j++] = "--link";
+            args[j++] = link_inputs[k];
+        }
+        args[j] = NULL;
+        int status;
+        pid_t pid;
+        int rc = posix_spawn(&pid, compiler, NULL, NULL, args, environ);
+        if (rc) { errno = rc; ioerr(compiler); }
+        while (waitpid(pid, &status, 0) < 0) if (errno != EINTR) ioerr(compiler);
+        if (!WIFEXITED(status) || WEXITSTATUS(status)) exit(1);
+        ran++;
+    }
+    if (!ran) {
+        lm_diagnostic(".", lm_json, "L003", "no matching tests", 1, 1, 0, 0);
+        exit(1);
+    }
+}
+static void list_modules(void) {
+    char dir[PATH_MAX];
+    path(dir, root, "stdlib");
+    collect(dir);
+    qsort(files, file_count, sizeof *files, by_name);
+    for (int i = 0; i < file_count; i++) {
+        const char *name = leaf(files[i].file);
+        if (strcmp(name, "prelude.ins")) printf("std::%.*s\n", (int)strlen(name) - 4, name);
+    }
+}
+static void usage(void) {
+    puts("instar check [--json] [INPUT...]\n"
+         "instar find [--json] [--kind KIND] QUERY [FILE|DIRECTORY...]\n"
+         "instar deps [INPUT]\ninstar api [PACKAGE|std::MODULE]\n"
+         "instar emit INPUT\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE]\n"
+         "instar run INPUT [--release] [--link FILE] [-- ARG...]\n"
+         "instar test [INPUT] [--filter TEXT] [--release] [--link FILE]\ninstar selfhost\n"
+         "INPUT can be a file, a directory of .ins files or a project with src/ and tests/.");
+}
+int main(int argc, char **argv) {
+    if (argc < 2 || !strcmp(argv[1], "help") || !strcmp(argv[1], "--help")) {
+        usage();
+        return 0;
+    }
+    lm_mode = argv[1];
+    bool emit = !strcmp(lm_mode, "emit") || !strcmp(lm_mode, "tool");
+    bool check = !strcmp(lm_mode, "check");
+    bool find = !strcmp(lm_mode, "find");
+    bool deps = !strcmp(lm_mode, "deps");
+    bool api = !strcmp(lm_mode, "api");
+    bool test = !strcmp(lm_mode, "test");
+    if (!api && !deps && !emit && !check && !find && !test && strcmp(lm_mode, "run") && strcmp(lm_mode, "build"))
+        die("unknown command");
+    if (!realpath(argv[0], executable))
+        ioerr(argv[0]);
+    strcpy(root, executable);
+    for (int i = 0; i < 2; i++) {
+        char *p = strrchr(root, '/');
+        if (!p)
+            die("invalid compiler directory");
+        *p = 0;
+    }
+    umask(077);
+    atexit(cleanup);
+    int i = 2;
+    while (i < argc) {
+        if (!strcmp(argv[i], "--json")) {
+            lm_json = 1;
+            i++;
+        } else if (!strcmp(argv[i], "--kind")) {
+            if (i + 1 == argc)
+                die("--kind needs a value");
+            which_kind = argv[i + 1];
+            i += 2;
+        } else
+            break;
+    }
+    bool suite = (test || deps) && (i == argc || argv[i][0] == '-');
+    if (api && (i == argc || !strcmp(argv[i], "std"))) {
+        list_modules();
+        return 0;
+    }
+    if (i >= argc && !suite && !check)
+        die("missing input");
+    if (api) {
+        if (i + 1 != argc) die("expected one API target");
+        char *arg = argv[i];
+        if (!strncmp(arg, "std::", 5)) lm_query = arg + 5;
+        char target[PATH_MAX];
+        if (!access(arg, F_OK)) {
+            if (!realpath(arg, target)) ioerr(arg);
+        } else {
+            workspace_of(".");
+            char *sub = strstr(arg, "::");
+            if (sub) { *sub = 0; sub += 2; }
+            source_path(target, arg, sub ? sub : "", ".", 1);
+        }
+        discover(target);
+        translate(target, snapshot(target, NULL), stdout);
+        return 0;
+    }
+    if (find) {
+        lm_query = argv[i++];
+        if (i == argc)
+            walk(".", 0);
+        for (; i < argc; i++)
+            walk(argv[i], 0);
+        return 0;
+    }
+    if (check) {
+        FILE *out = fopen("/dev/null", "w");
+        if (!out)
+            ioerr("/dev/null");
+        do {
+            const char *input = i < argc ? argv[i++] : ".";
+            int n = workspace_targets(input, false);
+            if (!n) check_one(input, out);
+            for (int k = 0; k < n; k++) check_one(targets[k], out);
+            free_targets(n);
+        } while (i < argc);
+        fclose(out);
+        return 0;
+    }
+    const char *file = suite ? "." : argv[i++];
+    int targets_n = workspace_targets(file, !deps && !test);
+    if (deps) {
+        for (int j = 0; j < (targets_n ? targets_n : 1); j++) {
+            discover(targets_n ? targets[j] : file);
+            if (modules_n == 1) puts(modules[0].name);
+            cleanup();
+        }
+        free_targets(targets_n);
+        return 0;
+    }
+    if (targets_n && !test) {
+        if (targets_n != 1) die("select an app directory to run, emit or build");
+        file = targets[0];
+    }
+    if (emit) {
+        discover(file);
+        translate(file, snapshot(file, NULL), stdout);
+        free_targets(targets_n);
+        return 0;
+    }
+    while (i < argc) {
+        const char *flag = argv[i++];
+        if (!strcmp(flag, "--release"))
+            release = true;
+        else if (!strcmp(flag, "--link") && i < argc) {
+            if (link_count == 16) die("at most 16 linked inputs");
+            char *arg = argv[i++];
+            if (!ends(arg, ".c") && !ends(arg, ".o") && !ends(arg, ".a"))
+                die("--link expects a .c, .o or .a file");
+            if (!realpath(arg, link_inputs[link_count++])) ioerr(arg);
+        } else if (!strcmp(flag, "-o") && i < argc && !strcmp(lm_mode, "build"))
+            output = argv[i++];
+        else if (!strcmp(flag, "--target") && i < argc && !strcmp(lm_mode, "build"))
+            target_spec = instar_driver_canonical_target(argv[i++]);
+        else if (!strcmp(flag, "--filter") && i < argc && test)
+            lm_query = argv[i++];
+        else if (!strcmp(flag, "--") && !strcmp(lm_mode, "run"))
+            break;
+        else
+            die("invalid option");
+    }
+    program_args = argv + i - 1;
+    if (targets_n && test) workspace_test(targets_n);
+    else {
+        discover(file);
+        program(file);
+    }
+    free_targets(targets_n);
+    return 0;
+}

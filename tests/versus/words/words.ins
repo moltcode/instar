@@ -1,0 +1,10 @@
+import std::list
+import std::map
+import std::result
+import std::text
+
+fn main() -> Unit
+  let text = fs::read_file(args().at(1)).unwrap_or("")
+  let counts = text.words().tally()
+  let top = counts.entries().sort { it.key }.sort { -it.value }.take(10)
+  top.each { print("{it.key} {it.value}") }

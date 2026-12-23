@@ -1,0 +1,13 @@
+fn has_divisor(n: Int, d: Int) -> Bool
+  if d * d > n
+    false
+  else if n % d == 0
+    true
+  else
+    has_divisor(n, d + 2)
+
+fn is_prime(n: Int) -> Bool
+  n == 2 or n > 2 and n % 2 == 1 and not has_divisor(n, 3)
+
+fn main() -> Unit
+  print(500000.count { is_prime(it) })

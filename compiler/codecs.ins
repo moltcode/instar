@@ -1,0 +1,205 @@
+// The self-hosted compiler emits only schemas reached from a concrete call.
+// Forward declarations make recursive records and mutually recursive sums legal.
+fn schema_emit(id: String, kind: String, name: String, keys: Buffer, refs: Buffer, layout: String) -> Unit {
+  var labels="NULL";
+  var fields="NULL";
+  if len(keys)>0 {labels="(const char*[]){"+join(keys,",")+"}";};
+  if len(refs)>0 {fields="(const LmSchema*[]){"+join(refs,",")+"}";};
+  emit("static const LmSchema "+id+"={"+quote(kind)+","+quote(name)+","+text(len(refs))+","+labels+","+fields+","+layout+"};\n");
+}
+fn schema_children(s: Buffer, refs: Buffer, ts: String, vars: Buffer, depth: Int) -> Unit {
+  let fields=split(ts);
+  var i=0;
+  while i<len(fields) {
+    push(refs,"&"+schema(s,subst(s,item(fields,i),vars),depth+1));
+    i=i+1;
+  };
+}
+fn schema(s: Buffer, t: String, depth: Int) -> String {
+  let key="codec:"+t;
+  if lookup(s,key)!="" {return lookup(s,key);};
+  if depth>48 {bad(s,"JSON type nesting exceeds 48");};
+  let id="schema_"+fresh(s);
+  put(s,key,id);
+  emit("static const LmSchema "+id+";\n");
+  let n=outer(t);
+  let refs=buffer();
+  let names=buffer();
+  let vars=instantiate(s,lookup(s,"vars:"+n));
+  let params=split(lookup(s,"vars:"+n));
+  var i=0;
+  while i<len(params) {
+    put(vars,item(params,i),arg(t,i));
+    i=i+1;
+  };
+  var k=n;
+  var layout="NULL";
+  if has("Option List Map",n) {
+    if n=="Map" && arg(t,0)!="String" {bad(s,"JSON maps need String keys");};
+    let a=split(inner(t));
+    push(refs,"&"+schema(s,item(a,len(a)-1),depth+1));
+  } else {
+    if !has("Int Float String Bool Unit Json",n) {
+      k=lookup(s,"kind:"+n);
+      if k=="struct" {
+        layout="&"+record_layout(s,n);
+        let labels=split(lookup(s,"names:"+n));
+        i=0;
+        while i<len(labels) {
+          let field=item(labels,i);
+          push(names,quote(field));
+          push(refs,"&"+schema(s,subst(s,lookup(s,"field:"+n+"."+field),vars),depth+1));
+          i=i+1;
+        };
+      } else {
+        if k!="type" {bad(s,"not a concrete JSON data type: "+t);};
+        let cases=split(lookup(s,"variants:"+n));
+        i=0;
+        while i<len(cases) {
+          let label=item(cases,i);
+          let variant_id="schema_"+fresh(s);
+          let payload=buffer();
+          schema_children(s,payload,lookup(s,"params:"+n+"::"+label),vars,depth);
+          schema_emit(variant_id,"case",label,buffer(),payload,"NULL");
+          push(refs,"&"+variant_id);
+          push(names,quote(label));
+          i=i+1;
+        };
+      };
+    };
+  };
+  schema_emit(id,k,n,names,refs,layout);
+  return id;
+}
+// Every name that a body may call, also in the code inside its text.
+fn callees(s: Buffer, from: Int, end: Int) -> Buffer {
+  let names=buffer();
+  var i=from;
+  while i<end {
+    let token=item(s,i);
+    if identifier(token) {
+      let next=item(s,i+1);
+      if next=="::" {push(names,token+"::"+item(s,i+2));} else {
+        push(names,token);
+        if next=="(" && item(s,i-1)=="." {push_methods(names,token);};
+      };
+    };
+    if char_at(token,0)=="\"" && index_of(token,"{")>=0 {
+      let off=token_at(s,i,2);
+      source_position(token_at(s,i,0),token_at(s,i,1),off,off+len(token));
+      callees_in_text(names,code_in_text(token));
+    };
+    i=i+1;
+  };
+  return names;
+}
+fn callees_in_text(names: Buffer, code: String) -> Unit {
+  var i=0;
+  while i<len(code) {
+    let start=i;
+    i=word_end(code,i);
+    if char_at(code,i)==":" && char_at(code,i+1)==":" {i=word_end(code,i+2);};
+    if i>start {
+      let name=part(code,start,i);
+      push(names,name);
+      if char_at(code,start-1)=="." {push_methods(names,name);};
+    } else {i=i+1;};
+  };
+}
+fn word_end(code: String, from: Int) -> Int {
+  var i=from;
+  while i<len(code) && (identifier(char_at(code,i)) || digit(char_at(code,i))) {i=i+1;};
+  return i;
+}
+// The type before the dot is not known yet, so x.at(0) could call any of these.
+fn push_methods(names: Buffer, n: String) -> Unit {
+  let modules=split("list,map,set,option,result,text,bytes,json");
+  var i=0;
+  while i<len(modules) {push(names,item(modules,i)+"::"+n);i=i+1;};
+}
+// Generic functions share one implementation. Carry only the static
+// descriptors they actually use, including those required by callees.
+// Compile generic helpers before their callers, independent of file order.
+fn generic_body(s: Buffer, n: String, depth: Int) -> Unit {
+  if lookup(s,"end:"+n)=="" || lookup(s,"built:"+n)!="" {return ();};
+  if depth>128 {bad(s,"generic call nesting exceeds 128");};
+  put(s,"built:"+n,"active");
+  let names=callees(s,num(lookup(s,"body:"+n)),num(lookup(s,"end:"+n)));
+  var i=0;
+  while i<len(names) {generic_body(s,item(names,i),depth+1);i=i+1;};
+  compile_fn(s,n);
+  if lookup(s,"pending:"+n)!="" && lookup(s,"evidence:"+n)!="" {bad(s,"cyclic generic JSON dependency");};
+  put(s,"built:"+n,"done");
+}
+// The other functions follow in the same order, so that a call knows whether its callee is quiet.
+// Functions that call each other, or sit at the end of a very long chain, are just not quiet.
+fn plain_body(s: Buffer, n: String, depth: Int) -> Unit {
+  if lookup(s,"last:"+n)=="" || lookup(s,"built:"+n)!="" || depth>128 {return ();};
+  put(s,"built:"+n,"active");
+  let names=callees(s,num(lookup(s,"body:"+n)),num(lookup(s,"last:"+n)));
+  var i=0;
+  while i<len(names) {plain_body(s,item(names,i),depth+1);i=i+1;};
+  compile_fn(s,n);
+  put(s,"built:"+n,"done");
+}
+fn depends_on(t: String, vars: String) -> Bool {
+  if vars=="" {return false;};
+  if index_of(","+vars+",",","+t+",")>=0 && index_of(t,",")<0 {return true;};
+  let args=split(inner(t));
+  var i=0;
+  while i<len(args) {
+    if depends_on(item(args,i),vars) {return true;};
+    i=i+1;
+  };
+  return false;
+}
+fn schema_ref(s: Buffer, t: String) -> String {
+  let n=lookup(s,"fn");
+  if !depends_on(t,lookup(s,"vars:"+n)) {return "&"+schema(s,t,0);};
+  if lookup(s,"lambda")!="" {bad(s,"decode generic data outside the closure");};
+  let key="evidence:"+n;
+  let ts=split(lookup(s,key));
+  var i=0;
+  while i<len(ts) && item(ts,i)!=t {i=i+1;};
+  if i==len(ts) {
+    if i>=128 {bad(s,"too many generic JSON shapes");};
+    push(ts,t);
+    put(s,key,join(ts,","));
+  };
+  return "((const LmSchema*)env["+text(i)+"].ptr)";
+}
+fn codec_env(s: Buffer, key: String, vars: Buffer) -> String {
+  if lookup(s,"built:"+key)=="active" {
+    if key==lookup(s,"fn") && lookup(s,"lambda")=="" {return "env";};
+    put(s,"pending:"+key,"yes");
+  };
+  if lookup(s,"end:"+key)!="" && lookup(s,"built:"+key)=="" {put(s,"pending:"+key,"yes");};
+  let required=lookup(s,"evidence:"+key);
+  if required=="" {return "NULL";};
+  let shapes=split(required);
+  let refs=buffer();
+  var i=0;
+  while i<len(shapes) {
+    let data=known(s,subst(s,item(shapes,i),vars));
+    push(refs,"{.kind=V_UNIT,.ptr=(void*)"+schema_ref(s,data)+"}");
+    i=i+1;
+  };
+  return "(V[]){"+join(refs,",")+"}";
+}
+fn decode_as(s: Buffer, o: Buffer, n: String, piped: String) -> String {
+  require_preemptible(s,"JSON decoders");
+  if lookup(s,"kind:Json")!="type" {bad(s,"import std::json before decoding");};
+  if lookup(s,"guard")!="" {bad(s,"decoding in a guard");};
+  let t=read_type(s);
+  validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));
+  need(s,">");
+  need(s,"(");
+  var input="Json";
+  var parse="false";
+  if n=="json::parse" {input="String";parse="true";};
+  var x=piped;
+  if x=="" {x=expression(s,o,input,false);} else {fit(s,input,ty(s,x));};
+  need(s,")");
+  let ref=schema_ref(s,t);
+  return temp(s,o,"Result<"+t+",String>","lm_json_read_as("+x+","+ref+","+parse+")");
+}

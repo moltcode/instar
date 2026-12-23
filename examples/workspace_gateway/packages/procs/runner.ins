@@ -1,0 +1,51 @@
+// YAML project configuration loader + checkout-scoped task runner package.
+
+import std::fs;
+import std::json;
+import std::map;
+import std::option;
+import std::path;
+import std::process;
+import std::text;
+import std::yaml;
+
+struct ProcEntryCfg {
+  label: Option<String>,
+  command: String,
+  args: Option<List<String>>,
+}
+
+struct ProjectYamlCfg {
+  version: Int,
+  processes: Option<Map<String, ProcEntryCfg>>,
+  scripts: Option<Map<String, ProcEntryCfg>>,
+}
+
+struct ScriptReq {
+  checkout: String,
+  script_id: String,
+}
+
+struct ScriptRunResult {
+  id: String,
+  code: Int,
+  output: String,
+}
+
+fn procs::load_config(checkout_root: String) -> Result<ProjectYamlCfg, String> {
+  let raw = fs::read_file(path::join(checkout_root, ".instar/project.yaml"))?;
+  json::into<ProjectYamlCfg>(yaml::parse(raw)?)
+}
+
+fn procs::run_script(allowed_root: String, req: ScriptReq) -> Result<ScriptRunResult, String> {
+  let root = path::normalize(allowed_root);
+  if path::normalize(req.checkout) != root { return Err("unauthorized_checkout"); };
+  let cfg = procs::load_config(root)?;
+  let empty: Map<String, ProcEntryCfg> = Map::new();
+  let spec = match option::unwrap_or(cfg.scripts, empty).get(req.script_id) {
+    Some(s) => s,
+    None => { return Err("script_not_found"); },
+  };
+  let out = process::run(spec.command, option::unwrap_or(spec.args, []), root)?;
+  Ok(ScriptRunResult { id: req.script_id, code: out.code, output: text::trim(out.stdout) })
+}

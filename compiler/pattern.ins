@@ -1,0 +1,350 @@
+// A pattern produces a pure test and bindings evaluated only after it succeeds.
+// The receive selector can therefore scan without executing a handler. Bindings that copy go to
+// `rests`: a receive makes them once an arm is chosen, so messages that wait cost no memory.
+fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests: Buffer, x: String, t: String, inbox: Bool) -> String {
+  let n=peek(s);
+  if outer(t)=="Reply" {
+    if !inbox || !lower(n) || lookup(s,"live")!="" {problem(s,pos(s),"L102","bind the final reply token by name");};
+    let r=load(s,bindings,t,x);
+    bind(s,ident(s,false),r);
+    put(s,"live",r);
+    return "_";
+  };
+  if eat(s,"_") {return "_";};
+  if n=="[" {return list_pattern(s,constants,tests,bindings,rests,x,t,inbox);};
+  if n=="true" || n=="false" || digit(n) || char_at(n,0)=="\"" || n=="-" || n=="(" {
+    if n=="(" && item(s,pos(s)+1)!=")" {bad(s,"expected unit pattern");};
+    if n=="-" && !digit(item(s,pos(s)+1)) {bad(s,"expected negative integer pattern");};
+    let v=atom(s,constants,t,false);
+    fit(s,t,ty(s,v));
+    if char_at(n,0)=="\"" && eat(s,"+") {
+      // "--" + name matches text that starts with "--" and binds the rest.
+      push(tests,"lm_text_starts("+x+","+v+")");
+      if !eat(s,"_") {
+        require_preemptible(s,"text rest patterns");
+        let label=ident(s,false);
+        bind(s,label,rest_binding(s,rests,"String","lm_text_from("+x+","+v+")",x+",size("+v+")",inbox));
+      };
+      return "^"+fresh(s);
+    };
+    push(tests,"equal("+x+","+v+")");
+    if n=="-" {return "-"+item(s,pos(s)-1);};
+    return n;
+  };
+  if !upper(n) {
+    let label=ident(s,false);
+    bind(s,label,load(s,bindings,t,x));
+    return "_";
+  };
+  let key=constructor(s,path(s),t);
+  let vars=instantiate(s,lookup(s,"vars:"+key));
+  fit(s,t,subst(s,lookup(s,"ret:"+key),vars));
+  let ps=split(lookup(s,"params:"+key));
+  let label=bare(key);
+  push(tests,"is_tag("+x+","+quote(label)+")");
+  let fields=buffer();
+  var simple=true;
+  if len(ps)>0 {
+    need(s,"(");
+    var i=0;
+    while i<len(ps) {
+      if i>0 {need(s,",");};
+      let typ=subst(s,item(ps,i),vars);
+      let p=pattern(s,constants,tests,bindings,rests,"lm_part("+x+","+text(i)+")",typ,inbox);
+      if p!="_" {simple=false;};
+      push(fields,p);
+      i=i+1;
+    };
+    eat(s,",");need(s,")");
+  };
+  if simple {return label;};
+  return label+"("+join(fields,",")+")";
+}
+// Until the arm is chosen, a receive guard sees the rest as `place`: the whole value and where
+// the rest of it starts.
+fn rest_binding(s: Buffer, rests: Buffer, t: String, code: String, place: String, inbox: Bool) -> String {
+  let v=temp(s,rests,t,code);
+  if inbox {put(s,"rest:"+v,place);};
+  return v;
+}
+fn is_rest(s: Buffer, v: String) -> Bool {return lookup(s,"selector")!="" && lookup(s,"rest:"+v)!="";}
+fn rest_view(s: Buffer, v: String) -> String {
+  if is_rest(s,v) {return "(LmRest){"+lookup(s,"rest:"+v)+"}";};
+  return "(LmRest){"+v+",0}";
+}
+fn rest_compare(s: Buffer, op: String, x: String, y: String) -> String {
+  let sides=rest_view(s,x)+","+rest_view(s,y)+")";
+  if op=="==" {return "vb(lm_rest_same("+sides+")";};
+  if op=="!=" {return "vb(!lm_rest_same("+sides+")";};
+  return "vb(lm_rest_order("+sides+op+"0)";
+}
+// [] matches an empty list, [a, b] exactly two items, and [first, ..rest]
+// one or more. The length test runs first, so item tests never go past the end.
+fn list_pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests: Buffer, x: String, t: String, inbox: Bool) -> String {
+  need(s,"[");
+  let lt=resolve(s,t);
+  if outer(lt)!="List" {bad(s,"a list pattern needs a List, found "+lt);};
+  let elem=arg(lt,0);
+  let length_test=len(tests);
+  push(tests,"");
+  var count=0;
+  var rest=false;
+  var simple=true;
+  while !eat(s,"]") {
+    if eat(s,"..") {
+      rest=true;
+      if peek(s)!="]" && !eat(s,"_") {
+        require_preemptible(s,"list rest patterns");
+        let label=ident(s,false);
+        let taken=text(count);
+        bind(s,label,rest_binding(s,rests,lt,"lm_list_from("+x+","+taken+")",x+","+taken,inbox));
+      };
+      eat(s,",");
+      if peek(s)!="]" {bad(s,"put ..rest last in a list pattern");};
+    } else {
+      let p=pattern(s,constants,tests,bindings,rests,"lm_part("+x+","+text(count)+")",elem,inbox);
+      if p!="_" {simple=false;};
+      count=count+1;
+      if peek(s)!="]" {need(s,",");};
+    };
+  };
+  var compare="==";
+  if rest {compare=">=";};
+  set(tests,length_test,"size("+x+")"+compare+text(count));
+  if rest && count==0 {return "_";};
+  // Patterns that only name their items cover a length: [=2] exactly two,
+  // [>=1] one or more. Patterns with literal items cover nothing.
+  if simple {
+    if rest {return "[>="+text(count)+"]";};
+    return "[="+text(count)+"]";
+  };
+  return "["+fresh(s)+"]";
+}
+// Rules on a list are complete when one [a, ..rest] covers every length from
+// some point on and exact patterns cover each shorter length.
+fn list_missing(seen: Buffer) -> String {
+  var from=0;
+  while from<=64 && lookup(seen,"[>="+text(from)+"]")=="" {from=from+1;};
+  if from>64 {
+    if lookup(seen,"[=0]")=="" {return "[]";};
+    return "[first, ..rest]";
+  };
+  var k=0;
+  while k<from {
+    if lookup(seen,"[="+text(k)+"]")=="" {
+      if k==0 {return "[]";};
+      var items="_";
+      var j=1;
+      while j<k {items=items+", _";j=j+1;};
+      return "["+items+"]";
+    };
+    k=k+1;
+  };
+  return "";
+}
+fn covered(seen: Buffer, label: String) -> Bool {
+  if lookup(seen,"_")!="" || lookup(seen,label)!="" {return true;};
+  let i=index_of(label,"(");
+  if i>=0 && lookup(seen,part(label,0,i))!="" {return true;};
+  return false;
+}
+fn remaining(s: Buffer, seen: Buffer, options: String) -> String {
+  var i=0;
+  var word="";
+  while i<=len(options) {
+    let c=char_at(options,i);
+    if c==" " || c=="" {
+      if word!="" && !covered(seen,word) {return word;};
+      word="";
+    } else {word=word+c;};
+    i=i+1;
+  };
+  return "";
+}
+// Close a single-payload constructor once every inner alternative has
+// an unguarded, irrefutable match, e.g. Ok(Some(x)) plus Ok(None).
+fn cover(s: Buffer, seen: Buffer, t: String, label: String) -> Unit {
+  put(seen,label,"yes");
+  let i=index_of(label,"(");
+  if i<1 {return ();};
+  let n=part(label,0,i);
+  let key=outer(t)+"::"+n;
+  let ps=split(lookup(s,"params:"+key));
+  if len(ps)!=1 {return ();};
+  let vars=instantiate(s,lookup(s,"vars:"+key));
+  fit(s,t,subst(s,lookup(s,"ret:"+key),vars));
+  let inner_name=outer(resolve(s,subst(s,item(ps,0),vars)));
+  var options=lookup(s,"cases:"+inner_name);
+  if inner_name=="Bool" {options="true false";};
+  if options=="" {return ();};
+  var start=0;
+  var j=0;
+  while j<=len(options) {
+    if j==len(options) || char_at(options,j)==" " {
+      if j>start && lookup(seen,n+"("+part(options,start,j)+")")=="" {return ();};
+      start=j+1;
+    };
+    j=j+1;
+  };
+  put(seen,n,"yes");
+}
+fn selector_operand(s: Buffer, v: String) -> String {
+  let selector=lookup(s,"selector");
+  if selector=="" || lookup(s,"raw:"+v)=="" {return v;};
+  let key=selector+":"+v;
+  let alias=lookup(s,key);
+  if alias!="" {return alias;};
+  let root=slot(s,ty(s,v));
+  put(s,key,root);
+  return root;
+}
+fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String {
+  let uid=fresh(s);
+  let selector="choose_"+uid;
+  let chosen="chosen_"+uid;
+  let checks=buffer();
+  let arms=buffer();
+  let results=buffer();
+  let seen=buffer();
+  let live=lookup(s,"live");
+  var x="";
+  if inbox {
+    require_preemptible(s,"receives");
+    if !tail || lookup(s,"actor")=="" {problem(s,pos(s)-1,"L103","receive must be an actor tail");};
+    spend(s);
+    x=slot(s,lookup(s,"actor"));
+  } else {x=expression(s,o,"",false);};
+  let scalar_count=num(lookup(s,"scalars"));
+  let t=ty(s,x);
+  var common="Never";
+  var final_live=live;
+  var timer="-1";
+  var i=0;
+  var last=false;
+  var only_empty=true;
+  need(s,"{");
+  while !eat(s,"}") {
+    put(s,"live",live);
+    open_scope(s);
+    let tests=buffer();
+    let bindings=buffer();
+    var rests=bindings;
+    if inbox {rests=buffer();};
+    let guard=buffer();
+    let index=text(i);
+    if inbox && eat(s,"after") {
+      if i==0 || timer!="-1" {bad(s,"put one timeout after receive arms");};
+      timer=scalar_expr(s,expression(s,o,"Duration",false),"Duration");
+      need(s,"=>");
+      line(arms,"case -1:{");
+      let v=parse_expr(s,arms,1,want,tail);
+      if ty(s,v)!="Never" {problem(s,pos(s)-1,"L103","timeout needs a transition or stop");};
+      line(arms,"break;}");
+      last=true;
+      if peek(s)!="}" && item(s,pos(s)+1)!="}" {bad(s,"after must be last");};
+    } else {
+      if last {bad(s,"place defer last");};
+      put(s,"guard","pattern");
+      let label=pattern(s,o,tests,bindings,rests,x,t,inbox);
+      put(s,"guard","");
+      if covered(seen,label) {bad(s,"unreachable pattern "+label);};
+      let guarded=eat(s,"if");
+      var accept="1";
+      if guarded {
+        // A receive guard runs inside the mailbox scan, so it stays a total
+        // scalar test. A match guard is ordinary code and may call functions.
+        if inbox {put(s,"guard","yes");put(s,"selector",selector);};
+        let held=lookup(s,"live");
+        accept=scalar_expr(s,expression(s,guard,"Bool",false),"Bool");
+        // A guard that spends the token and then fails would let a later arm reply again.
+        if lookup(s,"live")!=held {problem(s,pos(s)-1,"L102","reply may not be spent in a guard");};
+        put(s,"selector","");
+        put(s,"guard","");
+      } else {cover(s,seen,t,label);};
+      need(s,"=>");
+      if inbox && !guarded && label=="_" && len(bindings)+len(rests)==0 && eat(s,"defer") {last=true;} else {
+        if inbox && label=="_" {
+          if !requests_bound(s,seen,t) {
+            problem(s,pos(s)-1,"L102","wildcard would drop a reply, bind each request or defer");
+          };
+        };
+        var condition="1";
+        if len(tests)>0 {condition=join(tests,"&&");};
+        var select=chosen+"="+index+";";
+        if inbox {select="return "+index+";";} else {condition=chosen+"<0&&("+condition+")";};
+        line(checks,"if("+condition+"){"+join(bindings,"")+join(guard,"")+"if("+accept+"){"+select+"}}");
+        line(arms,"case "+index+":{");
+        if inbox {push(arms,join(rests,""));};
+        // {} is an empty map or a block that does nothing. `want` can come from the block
+        // around a match whose value nobody uses, so arms that return Unit decide.
+        // `{} == x` only starts with it, so look at what the arm turned out to be.
+        let from=pos(s);
+        let braces=peek(s)=="{" && item(s,from+1)=="}";
+        var v=parse_expr(s,arms,1,want,tail);
+        let empty=braces && pos(s)==from+2;
+        if empty && common=="Unit" {v="VUNIT";};
+        let branch=ty(s,v);
+        if branch=="Unit" && only_empty {
+          common="Never";
+          var j=0;
+          while j<len(results) {set(results,j,"VUNIT");j=j+1;};
+        };
+        only_empty=only_empty && (empty || branch=="Never");
+        if inbox && branch!="Never" {problem(s,pos(s)-1,"L103","receive arm needs a tail transition or stop");};
+        if branch!="Never" {
+          fit(s,common,branch);
+          if len(results)>0 && final_live!=lookup(s,"live") {problem(s,pos(s)-1,"L102","reply must be consumed on every branch");};
+          final_live=lookup(s,"live");
+          common=branch;
+          put(results,text(len(results)),text(len(arms)));
+          push(results,v);
+          line(arms,"");
+        };
+        line(arms,"break;}");
+        i=i+1;
+      };
+    };
+    close_scope(s);
+    if peek(s)!="}" {need(s,",");};
+  };
+  if i==0 {bad(s,"expected at least one consuming arm");};
+  if lookup(seen,"_")=="" {
+    var options=lookup(s,"cases:"+outer(t));
+    if t=="Bool" {options="true false";};
+
+    if t=="Unit" {options="(";};
+    var missing=remaining(s,seen,options);
+    if options=="" {missing="_";};
+    if outer(t)=="List" {missing=list_missing(seen);};
+    if missing!="" {problem(s,pos(s)-1,"L104","missing "+missing+" arm, handle it explicitly");};
+  };
+  put(s,"live",final_live);
+  let out=value_slot(s,common);
+  i=0;
+  while i<len(results) {
+    set(arms,num(lookup(results,text(i))),assign(s,out,item(results,i))+"\n");
+    i=i+1;
+  };
+  line(o,"int "+chosen+"=-1;");
+  if inbox {
+    emit("static int "+selector+"(V msg,V *v){"+x+"=msg;\n"+join(checks,"")+"return -1;}\n");
+    i=0;
+    while i<scalar_count {
+      let index=text(i);
+      let source=scalar_box(lookup(s,"scalar:"+index))+"(s_"+index+")";
+      let alias=lookup(s,selector+":"+source);
+      if alias!="" {line(o,alias+"="+source+";");};
+      i=i+1;
+    };
+    line(o,x+"=rt_receive("+timer+","+selector+",v,&"+chosen+");");
+  } else {line(o,join(checks,""));};
+  line(o,"switch("+chosen+"){\n"+join(arms,"")+"default:lm_fail(\"no matching arm\");}");
+  return out;
+}
+fn requests_bound(s: Buffer, seen: Buffer, t: String) -> Bool {
+  let wildcard=lookup(seen,"_");
+  put(seen,"_","");
+  let missing=remaining(s,seen,lookup(s,"requests:"+outer(t)));
+  put(seen,"_",wildcard);
+  return missing=="";
+}

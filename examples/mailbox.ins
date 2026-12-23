@@ -1,0 +1,63 @@
+// One-slot String mailbox.
+// Put never overwrites. Peek reads. Only Take empties the slot.
+
+type Msg
+  Put(String, Reply<Bool>)
+  Peek(Reply<Option<String>>)
+  Take(Reply<Option<String>>)
+  Stop
+
+actor slot(held: Option<String>) receives Msg
+  receive
+    Put(s, r) => match held
+      None =>
+        reply(r, true)
+        slot(Some(s))
+      Some(_) =>
+        reply(r, false)
+        slot(held)
+    Peek(r) =>
+      reply(r, held)
+      slot(held)
+    Take(r) =>
+      reply(r, held)
+      slot(None)
+    Stop => stop
+    after 30s => stop
+
+// Put, then Take only if the Put was accepted.
+// A failed Put gives Ok(None). A call failure returns early through `?`.
+fn put_then_take(p: Pid<Msg>, s: String) -> Result<Option<String>, CallError>
+  if call(p, |r| Put(s, r), 1s)?
+    call(p, Take, 1s)
+  else
+    Ok(None)
+
+fn main() -> Unit
+  let p = spawn slot(None)
+
+  // empty
+  assert(call(p, Peek, 1s) == Ok(None))
+
+  // two competing values in sequence: first wins, second is refused
+  assert(call(p, |r| Put("first", r), 1s) == Ok(true))
+  assert(call(p, |r| Put("second", r), 1s) == Ok(false))
+
+  // peek twice: value stays
+  assert(call(p, Peek, 1s) == Ok(Some("first")))
+  assert(call(p, Peek, 1s) == Ok(Some("first")))
+
+  // take returns the first value and empties the slot
+  assert(call(p, Take, 1s) == Ok(Some("first")))
+
+  // empty again
+  assert(call(p, Peek, 1s) == Ok(None))
+  assert(call(p, Take, 1s) == Ok(None))
+
+  // helper: success path, then a refused put leaves the slot untouched
+  assert(put_then_take(p, "third") == Ok(Some("third")))
+  assert(call(p, |r| Put("fourth", r), 1s) == Ok(true))
+  assert(put_then_take(p, "fifth") == Ok(None))
+  assert(call(p, Peek, 1s) == Ok(Some("fourth")))
+
+  let _ = send(p, Stop)

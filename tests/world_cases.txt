@@ -1,0 +1,503 @@
+# One case per block: ### name | area | expected output. PANIC = clean non-zero exit, NOCOMPILE = compile error.
+# Lines after the header are the body of main; lines after --- are top-level declarations.
+# Expected is what Python, Go and Rust agree on; where they differ, what Go and Rust print.
+### int_div | Integers | 3
+  print(7 / 2)
+### int_div_neg | Integers | -3
+  print(-7 / 2)
+### int_mod_neg | Integers | -1
+  print(-7 % 3)
+### int_overflow_add | Integers | PANIC
+  let big = 9223372036854775807
+  print(big + args().len())
+### int_overflow_mul | Integers | PANIC
+  let big = 4611686018427387904
+  print(big * (args().len() + 1))
+### int_div_zero | Integers | PANIC
+  print(1 / (args().len() - 1))
+### int_mod_zero | Integers | PANIC
+  print(1 % (args().len() - 1))
+### int_min_literal | Integers | -9223372036854775808
+  print(-9223372036854775807 - 1)
+### int_min_div_neg1 | Integers | PANIC
+  let m = -9223372036854775807 - args().len()
+  print(m / (0 - args().len()))
+### int_min_mod_neg1 | Integers | 0
+  let m = -9223372036854775807 - args().len()
+  print(m % (0 - args().len()))
+### int_min_abs | Integers | PANIC
+  let m = -9223372036854775807 - args().len()
+  print(math::abs(m))
+### int_neg_min | Integers | PANIC
+  let m = -9223372036854775807 - args().len()
+  print(-m)
+### int_hex_literal | Integers | 255
+  print(0xff)
+### int_underscore_literal | Integers | 1000000
+  print(1_000_000)
+### int_bit_and | Integers | 1
+  print(5 & 3)
+### int_shift | Integers | 1024
+  print(1 << 10)
+### int_pow | Integers | 1024
+  print(2 ** 10)
+### int_factorial_20 | Integers | 2432902008176640000
+  print(fact(20))
+---
+fn fact(n: Int) -> Int { if n < 2 { 1 } else { n * fact(n - 1) } }
+### int_factorial_21 | Integers | PANIC
+  print(fact(21))
+---
+fn fact(n: Int) -> Int { if n < 2 { 1 } else { n * fact(n - 1) } }
+### int_gcd | Integers | 6
+  print(math::gcd(48, 18))
+### int_compare_chain | Integers | true
+  print(1 < 2 and 2 <= 2 and 3 != 4)
+### float_add | Floats | 0.30000000000000004
+  print(0.1 + 0.2)
+### float_print_tenth | Floats | 0.1
+  print(0.1)
+### float_print_whole | Floats | 1
+  print(1.0)
+### float_print_large | Floats | 1e+21
+  print(1000000000000000000000.0)
+### float_inf | Floats | inf
+  print(1.0 / 0.0)
+### float_nan_ne | Floats | false
+  let nan = 0.0 / 0.0
+  print(nan == nan)
+### float_mul | Floats | 3.3000000000000003
+  print(3.0 * 1.1)
+### float_third | Floats | 0.3333333333333333
+  print(1.0 / 3.0)
+### float_int_mix | Floats | 2.5
+  print(5 / 2.0)
+### float_to_int | Floats | 3
+  print(3.7.to_int())
+### float_from_int | Floats | 3.5
+  print(3.to_float() + 0.5)
+### float_sqrt | Floats | 1.4142135623730951
+  print(math::sqrt(2.0))
+### float_round | Floats | 3
+  print(2.5.round())
+### float_parse | Floats | 3.14
+  print("3.14".parse_float().unwrap_or(0.0))
+### float_compare | Floats | true
+  print(0.1 + 0.2 > 0.3)
+### text_len_bytes | Text | 6
+  print("héllo".len())
+### text_upper | Text | ABC
+  print("abc".upper())
+### text_lower | Text | abc
+  print("ABC".lower_ascii())
+### text_split_empty_parts | Text | a|b||c
+  print("a,b,,c".split(",").join("|"))
+### text_split_empty_text | Text | 1
+  print("".split(",").len())
+### text_split_empty_sep | Text | PANIC
+  print("abc".split("").len())
+### text_trim | Text | [hi]
+  print("[" + "  hi \t\n".trim() + "]")
+### text_replace_overlap | Text | ba
+  print("aaa".replace("aa", "b"))
+### text_replace_empty_old | Text | PANIC
+  print("abc".replace("", "-"))
+### text_find | Text | 2
+  print("hello".find("l").unwrap_or(-1))
+### text_find_missing | Text | -1
+  print("hello".find("z").unwrap_or(-1))
+### text_find_empty | Text | 0
+  print("hello".find("").unwrap_or(-1))
+### text_contains | Text | true
+  print("hello".contains("ell") and "hello".starts_with("he") and "hello".ends_with("lo"))
+### text_repeat | Text | ababab
+  print("ab".repeat_text(3))
+### text_substring | Text | ell
+  print("hello".slice(1, 3))
+### text_char_at | Text | e
+  print("hello".at(1))
+### text_reverse | Text | olleh
+  print("hello".reverse())
+### text_chars | Text | 5
+  print("héllo".chars().len())
+### text_escapes | Text | a"b\c
+  print("a\"b\\c")
+### text_interp_expr | Text | 3 items
+  print("{[1, 2, 3].len()} items")
+### text_pad | Text | 007
+  print("7".pad_left(3, "0"))
+### text_lines_trailing | Text | 2
+  print("a\nb\n".lines().len())
+### text_lines_crlf | Text | a|b
+  print("a\r\nb\r\n".lines().join("|"))
+### text_lines_blank_middle | Text | 3
+  print("a\n\nb".lines().len())
+### text_lines_only_newline | Text | 1
+  print("\n".lines().len())
+### text_words_mixed | Text | a|b|c
+  print("  a  b\tc\n".words().join("|"))
+### text_words_nbsp | Text | 2
+  print("a\u00a0b".words().len())
+### text_words_empty | Text | 0
+  print("   ".words().len())
+### parse_plain | Parsing | 42
+  print("42".parse_int().unwrap_or(-999))
+### parse_negative | Parsing | -42
+  print("-42".parse_int().unwrap_or(-999))
+### parse_plus | Parsing | 42
+  print("+42".parse_int().unwrap_or(-999))
+### parse_space | Parsing | -999
+  print(" 42".parse_int().unwrap_or(-999))
+### parse_empty | Parsing | -999
+  print("".parse_int().unwrap_or(-999))
+### parse_trailing | Parsing | -999
+  print("12abc".parse_int().unwrap_or(-999))
+### parse_max | Parsing | 9223372036854775807
+  print("9223372036854775807".parse_int().unwrap_or(-999))
+### parse_over | Parsing | -999
+  print("9223372036854775808".parse_int().unwrap_or(-999))
+### parse_min | Parsing | -9223372036854775808
+  print("-9223372036854775808".parse_int().unwrap_or(-999))
+### parse_under | Parsing | -999
+  print("-9223372036854775809".parse_int().unwrap_or(-999))
+### parse_minus_only | Parsing | -999
+  print("-".parse_int().unwrap_or(-999))
+### parse_leading_zero | Parsing | 7
+  print("007".parse_int().unwrap_or(-999))
+### parse_hex | Parsing | -999
+  print("0x10".parse_int().unwrap_or(-999))
+### parse_fullwidth | Parsing | -999
+  print("１２".parse_int().unwrap_or(-999))
+### list_sort | Lists | 1,2,3
+  print([3, 1, 2].sort { it }.map { "{it}" }.join(","))
+### list_sort_desc | Lists | 3,2,1
+  print([3, 1, 2].sort { -it }.map { "{it}" }.join(","))
+### list_sort_stable | Lists | b1,a1,c2,d2
+  print(["c2", "b1", "d2", "a1"].sort { it.ends_with("2") }.join(","))
+### list_sort_text_bytes | Lists | Z,a,é
+  print(["é", "a", "Z"].sort { it }.join(","))
+### list_at_out_of_bounds | Lists | PANIC
+  print([1, 2, 3].at(args().len() + 4))
+### list_at_negative | Lists | PANIC
+  print([1, 2, 3].at(0 - args().len()))
+### list_first_empty | Lists | none
+  let xs: List<Int> = []
+  print(match xs.first() { Some(_) => "some", None => "none" })
+### list_sum_empty | Lists | 0
+  let xs: List<Int> = []
+  print(xs.sum())
+### list_take_beyond | Lists | 2
+  print([1, 2].take(5).len())
+### list_drop_beyond | Lists | 0
+  print([1, 2].drop(5).len())
+### list_reverse | Lists | 3,2,1
+  print([1, 2, 3].reverse().map { "{it}" }.join(","))
+### list_equal_nested | Lists | true
+  print([[1, 2], [3]] == [[1, 2], [3]])
+### list_concat | Lists | 4
+  print(([1, 2] + [3, 4]).len())
+### list_contains | Lists | true
+  print([1, 2, 3].contains(2))
+### list_count_keep | Lists | 2 2
+  print("{[1, 2, 3, 4].count { it % 2 == 0 }} {[1, 2, 3, 4].keep { it > 2 }.len()}")
+### list_fold | Lists | 24
+  print([1, 2, 3, 4].fold(1, |acc, x| acc * x))
+### list_min_max | Lists | 1 3
+  print("{[3, 1, 2].min()} {[3, 1, 2].max()}")
+### list_unique | Lists | 3
+  print([1, 2, 2, 3, 1].unique().len())
+### list_zip | Lists | 2
+  print([1, 2].zip(["a", "b"]).len())
+### list_index_each | Lists | 0a,1b
+  print(["a", "b"].indexed().map { "{it.index}{it.value}" }.join(","))
+### list_flatten | Lists | 3
+  print([[1], [2, 3]].flatten().len())
+### list_range | Lists | 10
+  print(list::range(0, 5).sum())
+### list_range_backwards | Lists | 0
+  print(list::range(5, 0).len())
+### list_million_sum | Lists | 499999500000
+  print(1000000.map { it }.sum())
+### list_pattern_rest | Lists | 1+2
+  print(match [1, 2, 3] { [a, ..rest] => "{a}+{rest.len()}", [] => "empty" })
+### map_insert_order | Maps | b,a,c
+  let m = {"b": 1, "a": 2}.insert("c", 3)
+  print(map::keys(m).join(","))
+### map_overwrite_keeps_place | Maps | b,a
+  let m = {"b": 1, "a": 2}.insert("b", 9)
+  print(map::keys(m).join(","))
+### map_readd_goes_last | Maps | a,b
+  let m = {"b": 1, "a": 2}.remove("b").insert("b", 9)
+  print(map::keys(m).join(","))
+### map_missing | Maps | -1
+  print({"a": 1}.get("z").unwrap_or(-1))
+### map_equal_any_order | Maps | true
+  print({"a": 1, "b": 2} == {"b": 2, "a": 1})
+### map_len_100k | Maps | 100000
+  var m: Map<Int, Int> = Map::new()
+  100000.times { m = m.insert(it, it * 2) }
+  print(m.len())
+### map_tally | Maps | a=2,b=1
+  print(["a", "b", "a"].tally().entries().map { "{it.key}={it.value}" }.join(","))
+### map_int_keys | Maps | 20
+  print({1: 10, 2: 20}.get(2).unwrap_or(0))
+### map_struct_key | Maps | 5
+  print({P { x: 1, y: 2 }: 5}.get(P { x: 1, y: 2 }).unwrap_or(0))
+---
+struct P
+  x: Int
+  y: Int
+### set_ops | Maps | 2
+  print(set::from_list([1, 2, 3]).intersect(set::from_list([2, 3, 4])).size())
+### rec_fib | Algorithms | 832040
+  print(fib(30))
+---
+fn fib(n: Int) -> Int { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }
+### rec_deep_non_tail | Algorithms | 500000500000
+  print(depth(1000000))
+---
+fn depth(n: Int) -> Int { if n == 0 { 0 } else { n + depth(n - 1) } }
+### rec_tail_10m | Algorithms | 10000000
+  print(count(10000000, 0))
+---
+fn count(n: Int, acc: Int) -> Int { if n == 0 { acc } else { count(n - 1, acc + 1) } }
+### rec_mutual_1m | Algorithms | true
+  print(even(1000000))
+---
+fn even(n: Int) -> Bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: Int) -> Bool { if n == 0 { false } else { even(n - 1) } }
+### rec_ackermann | Algorithms | 9
+  print(ack(2, 3))
+---
+fn ack(m: Int, n: Int) -> Int { if m == 0 { n + 1 } else if n == 0 { ack(m - 1, 1) } else { ack(m - 1, ack(m, n - 1)) } }
+### algo_primes | Algorithms | 1229
+  print(10000.count { prime(it) })
+---
+fn prime(n: Int) -> Bool { n > 1 and not (n - 2).any { let d = it + 2; d * d <= n and n % d == 0 } }
+### algo_collatz | Algorithms | 111
+  print(collatz(27, 0))
+---
+fn collatz(n: Int, steps: Int) -> Int { if n == 1 { steps } else if n % 2 == 0 { collatz(n / 2, steps + 1) } else { collatz(3 * n + 1, steps + 1) } }
+### algo_fizzbuzz | Algorithms | 1 2 Fizz 4 Buzz Fizz 7 8 Fizz Buzz 11 Fizz 13 14 FizzBuzz
+  print(15.map { fizz(it + 1) }.join(" "))
+---
+fn fizz(n: Int) -> String { if n % 15 == 0 { "FizzBuzz" } else if n % 3 == 0 { "Fizz" } else if n % 5 == 0 { "Buzz" } else { "{n}" } }
+### algo_string_build_100k | Algorithms | 100000
+  var s = ""
+  100000.times { s = s + "x" }
+  print(s.len())
+### algo_binary_search | Algorithms | 7
+  print(bsearch(100.map { it * 3 }, 21, 0, 99))
+---
+fn bsearch(xs: List<Int>, want: Int, lo: Int, hi: Int) -> Int
+  if lo > hi { return -1 }
+  let mid = (lo + hi) / 2
+  let got = xs.at(mid)
+  if got == want { mid } else if got < want { bsearch(xs, want, mid + 1, hi) } else { bsearch(xs, want, lo, mid - 1) }
+### fn_closure_returned | Functions | 7
+  let add3 = adder(3)
+  print(add3(4))
+---
+fn adder(n: Int) -> fn(Int) -> Int { |x| x + n }
+### fn_higher_order | Functions | 16
+  print(twice(|x| x * 2, 4))
+---
+fn twice(f: fn(Int) -> Int, x: Int) -> Int { f(f(x)) }
+### fn_shadow | Functions | 2
+  let x = 1
+  let x = x + 1
+  print(x)
+### fn_early_return | Functions | neg
+  print(sign(-5))
+---
+fn sign(n: Int) -> String
+  if n < 0 { return "neg" }
+  "pos"
+### type_option_chain | Types | 6
+  print(half(12).and_then(|x| half(x)).unwrap_or(0) * 2)
+---
+fn half(n: Int) -> Option<Int> { if n % 2 == 0 { Some(n / 2) } else { None } }
+### type_result_question | Types | bad:x
+  print(match both("1", "x") { Ok(n) => "{n}", Err(e) => e })
+---
+fn num(s: String) -> Result<Int, String> { match s.parse_int() { Some(n) => Ok(n), None => Err("bad:" + s) } }
+fn both(a: String, b: String) -> Result<Int, String>
+  Ok(num(a)? + num(b)?)
+### type_struct_equal | Types | true
+  print(P { x: 1, y: 2 } == P { x: 1, y: 2 })
+---
+struct P
+  x: Int
+  y: Int
+### type_record_update | Types | 1 9
+  let p = P { x: 1, y: 2 }
+  let q = { ..p, y: 9 }
+  print("{q.x} {q.y}")
+---
+struct P
+  x: Int
+  y: Int
+### type_union_match | Types | 12
+  print(area(Rect(3, 4)))
+---
+type Shape
+  Circle(Int)
+  Rect(Int, Int)
+fn area(s: Shape) -> Int match s
+  Circle(r) => 3 * r * r
+  Rect(w, h) => w * h
+### type_print_list | Types | [1, 2, 3]
+  print([1, 2, 3])
+### type_print_option | Types | Some(1)
+  print(Some(1))
+### type_print_bool | Types | true
+  print(true)
+### json_roundtrip | JSON | {"a":[1,2,{"b":null}],"c":"x"}
+  print(json::decode("{\"a\":[1,2,{\"b\":null}],\"c\":\"x\"}").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_float_tenth | JSON | 0.1
+  print(json::decode("0.1").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_big_int | JSON | ERR
+  print(json::decode("9223372036854775808").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_surrogate_pair | JSON | "😀"
+  print(json::decode("\"\\ud83d\\ude00\"").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_lone_surrogate | JSON | ERR
+  print(json::decode("\"\\ud800\"").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_duplicate_keys | JSON | {"a":2}
+  print(json::decode("{\"a\":1,\"a\":2}").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_trailing_comma | JSON | ERR
+  print(json::decode("[1,2,]").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_leading_zero | JSON | ERR
+  print(json::decode("01").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_nan | JSON | ERR
+  print(json::decode("NaN").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_trailing_garbage | JSON | ERR
+  print(json::decode("1 2").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_control_char_escape | JSON | "\u0001\n\""
+  print(json::encode(Text("\u0001\n\"")))
+### json_huge_exponent | JSON | ERR
+  print(json::decode("1e400").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_raw_control_in_string | JSON | ERR
+  print(json::decode("\"a\tb\"").map(|j| json::encode(j)).unwrap_or("ERR"))
+### json_typed_missing_field | JSON | ERR
+  print(match json::parse<P>("{\"x\":1}") { Ok(p) => "{p.x}", Err(_) => "ERR" })
+---
+struct P
+  x: Int
+  y: Int
+### io_missing_file | IO | ERR
+  print(match fs::read_file("/nonexistent/zzz") { Ok(_) => "OK", Err(_) => "ERR" })
+### io_env_missing | IO | none
+  print(env::get("INSTAR_SURELY_UNSET_VAR").unwrap_or("none"))
+### io_panic_exit_code | IO | PANIC
+  panic("boom")
+### text_compare | Text | true false true
+  let a = "a" < "b"
+  let b = "a" < "Z"
+  let c = "10" < "9"
+  print("{a} {b} {c}")
+### fn_generic | Functions | 1 a
+  let s = same("a")
+  print("{same(1)} {s}")
+---
+fn same<T>(x: T) -> T { x }
+### fn_closure_capture | Functions | 15
+  let base = 10
+  let add: fn(Int) -> Int = |x| x + base
+  print(add(5))
+### json_deep_nesting | JSON | ERR
+  print(json::decode(rep("[", 18) + rep("]", 18)).map(|j| "OK").unwrap_or("ERR"))
+---
+fn rep(s: String, times: Int) -> String { if times == 0 { s } else { rep(s + s, times - 1) } }
+### json_nesting_64 | JSON | OK
+  print(json::decode(rep("[", 6) + rep("]", 6)).map(|j| "OK").unwrap_or("ERR"))
+---
+fn rep(s: String, times: Int) -> String { if times == 0 { s } else { rep(s + s, times - 1) } }
+### text_surrogate_literal | Text | 4
+  print("\ud83d\ude00".len())
+### text_raw_emoji | Text | 4
+  print("😀".len())
+### json_decimal_whole_roundtrip | JSON | true
+  print(json::decode(json::encode(Decimal(1.0))) == Ok(Decimal(1.0)))
+### json_decimal_whole_text | JSON | 1.0
+  print(json::encode(Decimal(1.0)))
+### rec_depth_10k | Algorithms | 50005000
+  print(depth(10000))
+---
+fn depth(n: Int) -> Int { if n == 0 { 0 } else { n + depth(n - 1) } }
+### rec_depth_100k | Algorithms | 5000050000
+  print(depth(100000))
+---
+fn depth(n: Int) -> Int { if n == 0 { 0 } else { n + depth(n - 1) } }
+### rec_mutual_100k | Algorithms | true
+  print(even(100000))
+---
+fn even(n: Int) -> Bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: Int) -> Bool { if n == 0 { false } else { even(n - 1) } }
+### rec_mutual_10k | Algorithms | true
+  print(even(10000))
+---
+fn even(n: Int) -> Bool { if n == 0 { true } else { odd(n - 1) } }
+fn odd(n: Int) -> Bool { if n == 0 { false } else { even(n - 1) } }
+### float_sort_nan | Floats | 1,2
+  let nan = 0.0 / 0.0
+  print([2.0, nan, 1.0].sort { it }.take(2).map { "{it}" }.join(","))
+### float_neg_zero | Floats | -0
+  print(-0.0)
+### float_small | Floats | 1e-07
+  print(0.0000001)
+### list_sort_strings_desc | Lists | c,b,a
+  print(["b", "c", "a"].sort { it }.reverse().join(","))
+### list_avg | Lists | 2
+  print([1, 2, 3].sum() / [1, 2, 3].len())
+### text_bytes_slice_utf8 | Text | ell
+  print(match "hello".bytes().slice(1, 3) { Some(b) => b.utf8().unwrap_or("?"), None => "none" })
+### text_cut_inside_char | Text | invalid
+  print(match "héllo".bytes().slice(0, 2) { Some(b) => b.utf8().unwrap_or("invalid"), None => "none" })
+### text_null_byte | Text | 3
+  print("a\u0000b".len())
+### text_equal | Text | true
+  print("abc" == "ab" + "c")
+### text_join_empty | Text | []
+  let xs: List<String> = []
+  print("[" + xs.join(",") + "]")
+### text_split_multichar | Text | a|b|c
+  print("a--b--c".split("--").join("|"))
+### text_trim_unicode_space | Text | 1
+  print("\u00a0x\u00a0".trim().len())
+### int_parse_then_math | Integers | 100
+  print("40".parse_int().unwrap_or(0) + "60".parse_int().unwrap_or(0))
+### int_large_literal_error | Integers | NOCOMPILE
+  print(9223372036854775808)
+### int_neg_div_floor_check | Integers | 2
+  print(7 / 3)
+### map_remove_missing | Maps | 1
+  print({"a": 1}.remove("zz").len())
+### map_nested | Maps | 2
+  print({"a": {"x": 1, "y": 2}}.get("a").map(|m| m.len()).unwrap_or(0))
+### type_nested_option | Types | inner-none
+  let v: Option<Option<Int>> = Some(None)
+  print(match v { Some(Some(_)) => "both", Some(None) => "inner-none", None => "none" })
+### type_match_guard | Types | big
+  print(match 50 { n if n > 10 => "big", _ => "small" })
+### type_match_text_prefix | Types | name=x
+  print(match "--x" { "--" + name => "name=" + name, _ => "plain" })
+### type_tuple_like | Types | 3
+  let p = Pair { a: 1, b: 2 }
+  print(p.a + p.b)
+---
+struct Pair
+  a: Int
+  b: Int
+### algo_string_build_timing | Algorithms | 200000
+  var s = ""
+  200000.times { s = s + "x" }
+  print(s.len())
+### algo_list_push_100k | Algorithms | 100000
+  var xs: List<Int> = []
+  100000.times { xs = xs.push(it) }
+  print(xs.len())
+### algo_sort_100k | Algorithms | 0
+  print(100000.map { (it * 7919) % 100003 }.sort { it }.first().unwrap_or(-1))
+### algo_word_freq | Algorithms | the=3
+  let top = "the cat and the dog and the bird".words().tally().entries().sort { -it.value }.first()
+  print(match top { Some(e) => "{e.key}={e.value}", None => "none" })

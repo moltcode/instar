@@ -1,0 +1,41 @@
+// Actor-owned interactive pseudo-terminals (openpty + TIOCSWINSZ resize).
+// Reaps the terminal session process group automatically when the owner exits.
+
+struct Pty {
+  id: Int,
+  os_pid: Int,
+}
+
+type PtyEvent {
+  PtyData(Int, Bytes),
+  PtyExited(Int, Int),
+}
+
+extern fn instar_sys_pty_open<M>(exe: String, args: List<String>, cwd: String, env: Map<String, String>, cols: Int, rows: Int, tagger: fn(PtyEvent) -> M, owner: Pid<M>) -> Result<Pty, String>;
+extern fn instar_sys_pty_write(id: Int, data: Bytes) -> Result<Unit, String>;
+extern fn instar_sys_pty_resize(id: Int, cols: Int, rows: Int) -> Result<Unit, String>;
+extern fn instar_sys_pty_close(id: Int) -> Unit;
+
+fn pty::open_into<M>(exe: String, args: List<String>, cwd: String, env: Map<String, String>, cols: Int, rows: Int, on_event: fn(PtyEvent) -> M, owner: Pid<M>) -> Result<Pty, String> {
+  instar_sys_pty_open(exe, args, cwd, env, cols, rows, on_event, owner)
+}
+
+fn pty::open(exe: String, args: List<String>, cwd: String, env: Map<String, String>, cols: Int, rows: Int, owner: Pid<PtyEvent>) -> Result<Pty, String> {
+  instar_sys_pty_open(exe, args, cwd, env, cols, rows, |e| e, owner)
+}
+
+fn pty::write(t: Pty, data: Bytes) -> Result<Unit, String> {
+  instar_sys_pty_write(t.id, data)
+}
+
+fn pty::write_text(t: Pty, text: String) -> Result<Unit, String> {
+  instar_sys_pty_write(t.id, bytes(text))
+}
+
+fn pty::resize(t: Pty, cols: Int, rows: Int) -> Result<Unit, String> {
+  instar_sys_pty_resize(t.id, cols, rows)
+}
+
+fn pty::close(t: Pty) -> Unit {
+  instar_sys_pty_close(t.id)
+}

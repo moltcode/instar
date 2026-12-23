@@ -1,0 +1,205 @@
+import std::bytes;
+import std::json;
+import std::list;
+import std::math;
+import std::option;
+import std::result;
+import std::task;
+import std::text;
+
+test transforms {
+  let ns = list::range(1, 7);
+  assert(ns.map(|x| x * 2).take(3) == [2, 4, 6]);
+  assert(ns.drop(3).reverse() == [6, 5, 4]);
+  assert(ns.first() == Some(1));
+  assert(ns.last() == Some(6));
+  assert(ns.sum() == 21);
+  assert(ns.fold(1, |product, x| product * x) == 720);
+  assert(math::clamp(-3, 1, 4) == 1);
+  assert(math::gcd(48, 18) == 6);
+  assert(ns.get(10).unwrap_or(8) == 8);
+  let r: Result<Int, String> = Ok(7);
+  assert(r.map(|x| x + 2) == Ok(9));
+}
+
+test text_and_bytes {
+  let words = "  Client Side  ".trim().lower_ascii().split(" ");
+  assert(words == ["client", "side"]);
+  assert(words.join("-") == "client-side");
+  assert("A\r\nB".lines() == ["A", "B"]);
+  assert("".lines() == []);
+  assert("\n".lines() == [""]);
+  assert("\r\n".lines() == [""]);
+  assert("a\n".lines() == ["a"]);
+  assert("a\r\n".lines() == ["a"]);
+  assert("a\nb\n".lines() == ["a", "b"]);
+  assert("a\nb\n\n".lines() == ["a", "b", ""]);
+  assert("A\r\nB\r\n".lines() == ["A", "B"]);
+  assert("a\r".lines() == ["a\r"]);
+  assert("".words() == []);
+  assert("   \t\n\r  ".words() == []);
+  assert("a  b\tc a\n".words() == ["a", "b", "c", "a"]);
+  assert("  café\tnaïve  λ\r\n".words() == ["café", "naïve", "λ"]);
+  let many_words = 200.map { "w{it % 17}" };
+  assert((many_words.join("  ") + "\n").words() == many_words);
+  assert((many_words.join("\r\n") + "\r\n").lines() == many_words);
+  assert("a:b".replace(":", "→") == "a→b");
+  assert("-25".parse_int() == Some(-25));
+  assert("9223372036854775808".parse_int() == None);
+  assert("AB".bytes().read_u16_be(0) == Some(16706));
+}
+
+test split_text {
+  assert("".split(",") == [""] && ",".split(",") == ["", ""] && "a,,b,".split(",") == ["a", "", "b", ""]);
+  assert("aaaaa".split("aa") == ["", "", "a"] && "ab".split("abc") == ["ab"] && "abc".split("abc") == ["", ""]);
+  assert("a\u0000b\u0000".split("\u0000") == ["a", "b", ""] && "λ→λ".split("→") == ["λ", "λ"]);
+  let edge = "0123456789012345678901234567890123456789"; // longer than the short search takes
+  assert(("x" + edge + edge + "y" + edge).split(edge) == ["x", "", "y", ""]);
+  let parts = 5000.map { text(it) };
+  assert(parts.join(edge).split(edge) == parts && parts.join(" ").split(" ") == parts);
+  // A longer text shares its equal parts, so both sides of 32 parts matter.
+  40.times {
+    let few = (it + 1).map { "part {it}" };
+    assert(few.join(",").split(",") == few && (few.join(",") + ",").split(",") == few + [""]);
+    assert((with Fixed(65536) { few.join(",").split(",") }) == few);
+  };
+}
+
+// Equal parts of one text are one String. Parts that only agree in length and at both ends are not.
+test split_shares_equal_parts
+  let ends = 300.map { "same start {it % 10}{it / 10 % 10}{it / 100} same end" }
+  let sizes = 300.map { "abcdefgh".repeat_text(it % 9) + "xyz".repeat_text(it % 3) }
+  [ends, sizes, ends + sizes + ends].each |parts|
+    [" | ", "|"].each { assert(parts.join(it).split(it) == parts) }
+
+fn repeat_text(s: String, n: Int) -> String { n.map { s }.join("") }
+
+test a_split_text_takes_the_room_of_its_different_parts
+  let all = 20000.map { "word {it % 100}" }.join(",")
+  Alloc::collect()
+  let before = Alloc::stats().live_bytes
+  let parts = all.split(",")
+  Alloc::collect()
+  // 16 bytes for each place in the list and a few KiB of text. Separate Strings took 1.3 MB.
+  let took = Alloc::stats().live_bytes - before
+  assert(took >= 320000 and took < 340000)
+  assert(parts.len() == 20000 and parts.at(19999) == "word 99")
+
+test replace_text
+  assert("".replace("a", "b") == "" and "abc".replace("d", "e") == "abc" and "a".replace("a", "") == "")
+  assert("aaaaa".replace("aa", "b") == "bba" and "a,b,".replace(",", "") == "ab" and ",,".replace(",", "::") == "::::")
+  assert("a\u0000b\u0000".replace("\u0000", "\n") == "a\nb\n" and "λ→λ".replace("λ", "→") == "→→→")
+  let long = "0123456789".repeat_text(4)
+  assert((long + "-" + long).replace(long, "x") == "x-x" and "x-x".replace("x", long) == long + "-" + long)
+  let parts = 5000.map { text(it) }
+  ["", " ", "\n", long].each |new|
+    [",", "\r\n", long].each { assert(parts.join(it).replace(it, new) == parts.join(new)) }
+
+test parse_int_boundaries {
+  assert("9223372036854775807".parse_int() == Some(9223372036854775807));
+  assert("-9223372036854775808".parse_int() == Some(-9223372036854775807 - 1));
+  assert(["9223372036854775808", "-9223372036854775809", "99999999999999999999"].all(|s| s.parse_int() == None));
+  assert(["", "+", "-", "1 ", " 1", "1-", "--1", "+-1", "0x1", "1.0", "1\u0000", "٣"].all(|s| s.parse_int() == None));
+  assert("+7".parse_int() == Some(7) && "-0".parse_int() == Some(0) && "00000000000000000000042".parse_int() == Some(42));
+}
+
+// Every place matches almost to the end. This took 7 seconds, without a turn for anyone else.
+test split_takes_time_in_proportion {
+  var hay = "aaaaaaaaaaaaaaaa";
+  16.times { hay = hay + hay; }; // 1 MiB
+  var needle = "aaaaaaaaaaaaaaaa";
+  15.times { needle = needle + needle; };
+  let split = task::async(|| hay.split(needle + "b") == [hay]);
+  assert(task::await(split, 3s) == Ok(true));
+}
+
+test value_builtin_boundaries {
+  let nul_text = "a\u0000λ";
+  assert(utf8(nul_text.bytes()) == Some(nul_text));
+  assert(utf8(nul_text.bytes().slice(2, 1).unwrap_or("".bytes())) == None);
+  assert(nul_text.find("\u0000λ") == Some(1));
+  assert(json::decode("\"a\\u0000\\ud83d\\udc4b\"") == Ok(Text("a\u0000👋")));
+
+  let empty: Map<String, Int> = Map::new();
+  let first = empty.insert(nul_text, 1).insert("other", 2);
+  let reordered = empty.insert("other", 2).insert(nul_text, 1);
+  assert(first == reordered);
+  let nested: Map<Map<String, Int>, String> = Map::new();
+  assert(nested.insert(first, "match").get(reordered) == Some("match"));
+  assert(first.insert(nul_text, 3).remove("other").get(nul_text) == Some(3));
+  assert(first.get(nul_text) == Some(1));
+}
+
+test client_json {
+  let request = "{\"id\":\"abc\",\"page\":2,\"ok\":true,\"meta\":null,\"items\":[1,-2.5,\"\\u2603\"]}";
+  match json::decode(request) {
+    Ok(obj) => {
+      assert(obj.string("id") == Some("abc"));
+      assert(obj.integer("page") == Some(2));
+      assert(obj.bool("ok") == Some(true));
+      assert(obj.get("meta") == Some(Null));
+      assert(obj.get("missing") == None);
+      assert(json::decode(json::encode(obj)) == Ok(obj));
+      let changed = obj.put("page", Integer(4));
+      assert(changed.integer("page") == Some(4));
+      assert(obj.integer("page") == Some(2));
+    },
+    Err(reason) => panic(reason),
+  }
+}
+
+test reject_bad_json {
+  let malformed = ["", "{", "01", "1e", "1.", "true false", "[1,]", "\"\\ud800\"", "{\"x\":0,\"x\":1}", "9223372036854775808"];
+  assert(malformed.all(|s| match json::decode(s) { Err(_) => true, Ok(_) => false }));
+}
+
+struct Entry { id: String, visible: Bool, size: Option<Int> }
+test plain_wire_record {
+  let entry = Entry { id: "p2", visible: true, size: None };
+  assert(json::from(entry) == json::object()
+    .put("id", Text("p2")).put("visible", Boolean(true)).put("size", Null));
+  assert(json::from([entry]) == Array([json::from(entry)]));
+}
+
+test capture {
+  assert(args().len() == 1);
+  assert(os::capture("/usr/bin/printf", ["%s", "a b"]) == Ok("a b"));
+  assert(os::capture("/usr/bin/printf", ["%s", "x\u0000y"]) == Err("invalid argument"));
+  assert(os::capture("/no/such/executable", []) == Err("spawn failed"));
+  assert(os::capture("relative", []) == Err("expected absolute executable and at most 63 arguments"));
+}
+
+test find_text {
+  var block = "x";
+  15.times { block = block + block; }; // 2^15 = 32768 bytes, which the offsets below rely on
+  let input = block + "λ\u0000y" + block;
+  assert(input.find("xλ\u0000y") == Some(32767));
+  assert(input.find("\u0000y") == Some(32770));
+  assert(input.find("λy") == None);
+  assert(input.find("") == Some(0));
+  assert("".find("abc") == None);
+  assert(input.contains(block + "λ"));
+  assert(!input.contains(block + "z"));
+}
+
+fn repeat_str(s: String, times: Int) -> String {
+  if times == 0 { s } else { repeat_str(s + s, times - 1) }
+}
+
+test float_shortest_roundtrip_and_json_escapes {
+  assert("{0.1}" == "0.1");
+  assert("{1.0 / 3.0}" == "0.3333333333333333");
+  assert("{0.0000001}" == "1e-07");
+  assert("{0.1 + 0.2}" == "0.30000000000000004");
+  assert("{3.0 * 1.1}" == "3.3000000000000003");
+  assert("{1.0}" == "1");
+  assert("{-0.0}" == "-0");
+  assert(json::encode(Decimal(0.1)) == "0.1");
+  assert(json::encode(Decimal(1.0)) == "1.0");
+  assert(json::encode(Decimal(1.0 / 3.0)) == "0.3333333333333333");
+  assert(json::encode(Text("\u0001\b\f\n\r\t\"\\")) == "\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\"");
+  let depth64 = repeat_str("[", 6) + repeat_str("]", 6);
+  assert(match json::decode(depth64) { Ok(_) => true, Err(_) => false });
+  let depth256 = repeat_str("[", 8) + repeat_str("]", 8);
+  assert(json::decode(depth256) == Err("JSON nesting depth exceeded"));
+}

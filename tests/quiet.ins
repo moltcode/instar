@@ -1,0 +1,140 @@
+// A function that only reads and counts is called without a scheduler poll, and without a frame
+// for the collector if it can't collect. Its loops must still take turns, its call trees must stay
+// bounded, and the values it holds must stay alive.
+
+import std::list
+import std::option
+import std::result
+
+type QuietMsg { Work(fn() -> Int, Reply<Int>), Turns(fn() -> Int, Reply<Int>) }
+
+fn turns_taken(info: Option<ProcInfo>) -> Int match info
+  Some(found) => found.yields
+  None => -1
+
+// Work replies with the result, and Turns with how often the actor let others run meanwhile.
+actor quiet_worker() receives QuietMsg
+  receive
+    Work(work, r) =>
+      reply(r, work())
+      stop
+    Turns(work, r) =>
+      let before = turns_taken(sys::info(any(self())))
+      let _ = work()
+      reply(r, turns_taken(sys::info(any(self()))) - before)
+      stop
+
+fn worked(work: fn() -> Int) -> Result<Int, CallError>
+  call(spawn quiet_worker(), |r| Work(work, r), 20s)
+
+fn turns(work: fn() -> Int) -> Int
+  call(spawn quiet_worker(), |r| Turns(work, r), 20s).unwrap_or(0)
+
+fn spin_forever(n: Int) -> Int
+  spin_forever(n)
+
+actor quiet_spinner() receives QuietMsg
+  receive
+    Work(_, r) =>
+      reply(r, 0)
+      with Heap { let _ = spin_forever(1); }
+      stop
+    _ => defer
+
+// A spinner on another worker dies at its next poll, so give it a moment, but not forever.
+fn all_dead(pids: List<Pid<QuietMsg>>, tries: Int) -> Bool
+  if not pids.any { is_alive(it) }
+    true
+  else if tries == 0
+    false
+  else
+    sleep(5ms)
+    all_dead(pids, tries - 1)
+
+test a_quiet_endless_call_leaves_room_for_others
+  let spinners = 12.map { spawn quiet_spinner() }
+  spinners.each { assert(call(it, |r| Work(|| 0, r), 5s) == Ok(0)) }
+  assert(worked(|| 7) == Ok(7))
+  spinners.each { kill(it) }
+  assert(worked(|| 8) == Ok(8))
+  assert(all_dead(spinners, 1000))
+
+fn tick_down(n: Int) -> Int
+  if n == 0 { 0 } else { tick_down(n - 1) }
+
+fn grid(side: Int) -> Int
+  side.sum { |y| side.sum { |x| (x + y) % 2 } }
+
+test quiet_loops_take_turns
+  assert(tick_down(3_000_000) == 0 and grid(1001) == 501000)
+  assert(turns(|| tick_down(3_000_000)) > 300)
+  assert(turns(|| grid(2000)) > 300)
+  // Every inner loop here is far shorter than one batch.
+  assert(turns(|| 200_000.sum { grid(3) }) > 100)
+
+// Each step calls the one before twice, so the last is 4,096 calls with no loop in sight.
+fn step0(n: Int) -> Int { n + 1 }
+fn step1(n: Int) -> Int { step0(step0(n)) }
+fn step2(n: Int) -> Int { step1(step1(n)) }
+fn step3(n: Int) -> Int { step2(step2(n)) }
+fn step4(n: Int) -> Int { step3(step3(n)) }
+fn step5(n: Int) -> Int { step4(step4(n)) }
+fn step6(n: Int) -> Int { step5(step5(n)) }
+fn step7(n: Int) -> Int { step6(step6(n)) }
+fn step8(n: Int) -> Int { step7(step7(n)) }
+fn step9(n: Int) -> Int { step8(step8(n)) }
+fn step10(n: Int) -> Int { step9(step9(n)) }
+fn step11(n: Int) -> Int { step10(step10(n)) }
+fn step12(n: Int) -> Int { step11(step11(n)) }
+
+test quiet_call_trees_stay_bounded
+  assert(step12(0) == 4096)
+  assert(turns(|| 2000.sum { step12(it) }) > 30)
+
+fn is_odd(n: Int) -> Bool { n % 2 == 1 }
+fn same_text(s: String) -> String { s }
+
+// The runtime walks the list itself here, so only the function it calls can take turns.
+test quiet_functions_as_values
+  let numbers = 200_000.map { it }
+  assert(numbers.filter(is_odd).len() == 100_000)
+  assert(turns(|| 10.sum { numbers.filter(is_odd).len() }) > 300)
+  let names = 3000.map { "name {it}" }
+  assert(names.map { it } == list::map(names, same_text))
+
+fn is_even_step(n: Int) -> Bool { if n == 0 { true } else { not is_odd_step(n - 1) == false } }
+fn is_odd_step(n: Int) -> Bool { if n == 0 { false } else { is_even_step(n - 1) } }
+fn climb(n: Int) -> Int
+  if n == 0 { 0 } else { step0(climb(n - 1)) }
+fn item_at(xs: List<Int>, i: Int) -> Int { xs.at(i) }
+fn item_after(xs: List<Int>, i: Int) -> Int { item_at(xs, i + 1) }
+
+test quiet_failures_end_only_their_actor
+  assert(climb(500) == 500 and is_odd_step(501))
+  assert(worked(|| climb(100_000_000)) == Err(Exited(Panic("stack too deep"))))
+  assert(worked(|| if is_even_step(100_000_000) { 1 } else { 0 }) == Err(Exited(Panic("stack too deep"))))
+  assert(worked(|| item_after([1, 2], 0)) == Ok(2))
+  assert(worked(|| item_after([1, 2], 1)) == Err(Exited(Panic("index out of bounds"))))
+  assert(worked(|| item_after([1, 2], -2)) == Err(Exited(Panic("index out of bounds"))))
+  assert(worked(|| step0(9223372036854775807)) == Err(Exited(Panic("integer overflow"))))
+
+fn longest(words: List<String>) -> Int
+  var best = 0
+  words.each { if it.len() > best { best = it.len() } }
+  best
+
+fn first_longer(words: List<String>, n: Int) -> String
+  words.each { if it.len() > n { return it } }
+  "none"
+
+fn fresh_words(count: Int) -> List<String>
+  count.map { "a word that is not very long {it}" }
+
+// Fresh values reach quiet functions while the collector is busy with the ones before them.
+test quiet_functions_keep_their_values
+  300.times
+    let words = fresh_words(1500)
+    let found = first_longer(words, 30)
+    assert(longest(words) == 33 and longest(fresh_words(1500)) == 33)
+    assert(found == "a word that is not very long 10" and first_longer(words, 40) == "none")
+  assert(longest([]) == 0)

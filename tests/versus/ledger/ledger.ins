@@ -1,0 +1,24 @@
+import std::list
+import std::map
+import std::option
+import std::result
+import std::text
+
+struct Ledger
+  totals: Map<String, Int>
+  bad: Int
+
+fn post(ledger: Ledger, line: String) -> Ledger match line.split(",")
+  [account, amount] => match amount.parse_int()
+    Some(cents) =>
+      let total = ledger.totals.get(account).unwrap_or(0) + cents
+      { ..ledger, totals: ledger.totals.insert(account, total) }
+    None => { ..ledger, bad: ledger.bad + 1 }
+  _ => { ..ledger, bad: ledger.bad + 1 }
+
+fn main() -> Unit
+  let lines = fs::read_file(args().at(1)).unwrap_or("").lines()
+  let ledger = lines.fold(Ledger { totals: {}, bad: 0 }, post)
+  let top = ledger.totals.entries().sort { -it.value }.at(0)
+  print("{top.key} {top.value}")
+  print("{ledger.bad} bad lines")

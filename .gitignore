@@ -1,0 +1,9 @@
+/.work/
+/bin/
+
+/*.o
+/runtime/*.o
+/runtime/*.a
+/runtime/test_rt
+/runtime/bench_rt
+/a.out

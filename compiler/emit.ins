@@ -1,0 +1,412 @@
+// Emit ordered statements. Heap values stay in explicit root slots.
+fn line(o: Buffer, code: String) -> Unit {push(o,code+"\n");}
+fn check_slots(s: Buffer) -> Unit {
+  if num(lookup(s,"slots"))+num(lookup(s,"scalars"))>=2048 {
+    bad(s,"split this function, more than 2048 slots");
+  };
+}
+fn slot(s: Buffer, typ: String) -> String {
+  check_slots(s);
+  let i=num(lookup(s,"slots"));
+  let v="v["+text(i)+"]";
+  put(s,"slots",text(i+1));
+  put(s,v,typ);
+  put(s,"var:"+v,"");
+  put(s,"rest:"+v,"");
+  if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,"");};
+  return v;
+}
+fn ty(s: Buffer, v: String) -> String {
+  if v=="VUNIT" {return "Unit";};
+  return resolve(s,lookup(s,v));
+}
+fn scalar_box(t: String) -> String {
+  if t=="Int" {return "vi";};
+  if t=="Bool" {return "vb";};
+  if t=="Float" {return "vf";};
+  if t=="Duration" {return "vd";};
+  return "";
+}
+fn scalar_member(t: String) -> String {
+  if t=="Float" {return ".f";};
+  return ".i";
+}
+fn scalar_expr(s: Buffer, v: String, t: String) -> String {
+  let raw=lookup(s,"raw:"+v);
+  if raw!="" {return raw;};
+  return "("+v+")"+scalar_member(t);
+}
+fn scalar_decl(t: String, id: String) -> String {
+  var c="int64_t";
+  if t=="Float" {c="double";};
+  if t=="Bool" {c="bool";};
+  return c+" s_"+id+"=0; (void)s_"+id+";\n";
+}
+fn assign(s: Buffer, v: String, code: String) -> String {
+  let raw=lookup(s,"raw:"+v);
+  if raw!="" {return raw+"="+scalar_expr(s,code,ty(s,v))+";";};
+  return v+"="+code+";";
+}
+fn value_slot(s: Buffer, typ: String) -> String {
+  let t=resolve(s,typ);
+  let box=scalar_box(t);
+  // Receive selectors share just the root array with their actor.
+  if box!="" && lookup(s,"guard")=="" {
+    check_slots(s);
+    let i=num(lookup(s,"scalars"));
+    let id=text(i);
+    let raw="s_"+id;
+    let v=box+"("+raw+")";
+    put(s,"scalars",text(i+1));
+    put(s,"scalar:"+id,t);
+    put(s,"raw:"+v,raw);
+    put(s,"var:"+v,"");
+    put(s,v,t);
+    return v;
+  };
+  return slot(s,typ);
+}
+fn temp(s: Buffer, o: Buffer, typ: String, code: String) -> String {
+  put(s,"busy","yes");
+  return load(s,o,typ,code);
+}
+// Code that only reads what is already there. It allocates nothing, runs no other actor and takes
+// a short, fixed time. Everything else goes through temp, so new code is busy until shown otherwise.
+fn load(s: Buffer, o: Buffer, typ: String, code: String) -> String {
+  let before=lookup(s,"slots");
+  let v=value_slot(s,typ);
+  line(o,assign(s,v,code));
+  if before!=lookup(s,"slots") && num(lookup(s,"slots"))%64==0 && lookup(s,"guard")=="" && lookup(s,"nonpreemptive")=="" {
+    put(s,"busy","yes");
+    line(o,"lm_poll();");
+  };
+  return v;
+}
+fn scalar_temp(s: Buffer, o: Buffer, t: String, code: String) -> String {
+  let v=value_slot(s,t);
+  let raw=lookup(s,"raw:"+v);
+  if raw!="" {
+    line(o,raw+"="+code+";");
+  } else {
+    // Guard temporaries share the selector's root array and never poll.
+    line(o,v+"="+scalar_box(t)+"("+code+");");
+  };
+  return v;
+}
+fn open_scope(s: Buffer) -> Unit {
+  let id=fresh(s);
+  put(s,"parent:"+id,lookup(s,"scope"));
+  put(s,"scope",id);
+}
+fn close_scope(s: Buffer) -> Unit {put(s,"scope",lookup(s,"parent:"+lookup(s,"scope")));}
+fn bind(s: Buffer, n: String, v: String) -> Unit {
+  let key=lookup(s,"scope")+":"+n;
+  if lookup(s,key)!="" {bad(s,"duplicate binding "+n);};
+  put(s,key,v);
+}
+fn local(s: Buffer, n: String) -> String {
+  var id=lookup(s,"scope");
+  while id!="" {
+    let v=lookup(s,id+":"+n);
+    if v!="" {return v;};
+    id=lookup(s,"parent:"+id);
+  };
+  return "";
+}
+fn values(a: Buffer) -> String {
+  if len(a)==0 {return "NULL";};
+  return "(V[]){"+join(a,",")+"}";
+}
+fn path(s: Buffer) -> String {
+  let n=take(s);
+  if eat(s,"::") {if eat(s,"stop"){return n+"::stop";};return n+"::"+ident(s,upper(peek(s)));};
+  return n;
+}
+fn bare(n: String) -> String {
+  let i=index_of(n,"::");
+  if i<0 {return n;};
+  return part(n,i+2,len(n));
+}
+fn constructor(s: Buffer, n: String, want: String) -> String {
+  if index_of(n,"::")>=0 {
+    if lookup(s,"ret:"+n)=="" {bad(s,"unknown constructor "+n);};
+    return n;
+  };
+  let candidate=outer(resolve(s,want))+"::"+n;
+  if lookup(s,"ret:"+candidate)!="" {return candidate;};
+  let owner=lookup(s,"owner:"+n);
+  if owner=="!" {bad(s,"ambiguous "+n+", qualify it with Type::");};
+  if owner=="" {bad(s,"unknown variant "+n);};
+  return owner+"::"+n;
+}
+// The collector looks for heap values in linked frames. A function links one if it has heap values
+// that a poll could look for, or allocator scopes to end.
+fn frame(s: Buffer, polls: Bool, counted: Bool) -> String {
+  let n=num(lookup(s,"slots"));
+  let scoped=lookup(s,"scoped")!="";
+  let framed=scoped || polls && n>0;
+  var how="0";
+  var top="NULL";
+  var link="";
+  if framed {how=how+"|LM_FRAMED";top="lm_top";link=" lm_top=&fr;";};
+  if scoped {how=how+"|LM_SCOPED";};
+  if counted {how=how+"|LM_COUNTED";};
+  return "V v["+text(n+1)+"]={0}; LmFrame fr={"+top+",v,"+text(n)+"};"+link+" enum{how="+how+"}; (void)a; unsigned loop_budget=LM_LOOP_BATCH; (void)loop_budget;";
+}
+fn leave(v: String) -> String {
+  return "lm_leave(&fr,&loop_budget,how,"+v+");";
+}
+// A quiet function allocates nothing, calls only quiet functions and does little between the polls
+// of its own loops. Its callers can count a call as one step, so it needs no poll on entry. That
+// poll also checks the stack: the cost adds up a whole call tree, which bounds its frames too.
+fn quiet(s: Buffer, n: String) -> Bool {
+  return lookup(s,"built:"+n)=="done" && lookup(s,"quiet:"+n)!="";
+}
+fn quiet_cost(s: Buffer) -> Int {
+  if lookup(s,"busy")!="" || lookup(s,"scoped")!="" || lookup(s,"actor")!="" {return 0;};
+  let cost=num(lookup(s,"cost"))+(num(lookup(s,"slots"))+num(lookup(s,"scalars")))/16+1;
+  if cost>32 {return 0;};
+  return cost;
+}
+// The runtime calls function values from C loops that have no polls of their own, and may pass
+// values that only the callee keeps alive. A quiet function does neither job, so wrap it.
+fn function_value(s: Buffer, n: String, arity: Int) -> String {
+  let direct="L_"+symbol(n);
+  if lookup(s,"kind:"+n)=="extern" || lookup(s,"built:"+n)=="done" && lookup(s,"quiet:"+n)=="" {return direct;};
+  let id="P_"+symbol(n);
+  if lookup(s,"wrapped:"+n)=="" {
+    put(s,"wrapped:"+n,"yes");
+    let args=buffer();
+    var i=0;
+    while i<arity {push(args,"a["+text(i)+"]");i=i+1;};
+    push(args,"VUNIT");
+    emit("static V "+id+"(V *env,V *a){(void)a;V v[]={"+join(args,",")+"}; LmFrame fr={lm_top,v,"+text(arity)+"}; lm_top=&fr; lm_poll(); return lm_return(&fr,"+direct+"(env,v));}\n");
+  };
+  return id;
+}
+fn emit_scalars(s: Buffer, start: Int) -> Unit {
+  var i=start;
+  while i<num(lookup(s,"scalars")) {
+    let id=text(i);
+    emit(scalar_decl(lookup(s,"scalar:"+id),id));
+    i=i+1;
+  };
+}
+fn spend(s: Buffer) -> Unit {
+  if lookup(s,"live")!="" {problem(s,pos(s)-1,"L102","live reply at transition, reply exactly once on every normal path");};
+}
+fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
+  require_preemptible(s,"closures");
+  let t=resolve(s,want);
+  if outer(t)!="fn" {bad(s,"add a function type annotation to this closure");};
+  let params=split(inner(t));
+  let arity=len(params)-1;
+  let n=num(lookup(s,"slots"));
+  let scalars=num(lookup(s,"scalars"));
+  let code=buffer();
+  let id="lambda_"+fresh(s);
+  let saved=lookup(s,"lambda");
+  let scoped=lookup(s,"scoped");
+  put(s,"scoped","");
+  put(s,"lambda",id);
+  put(s,"enclosing:"+id,saved);
+  open_scope(s);
+  var i=0;
+  if eat(s,"|") {
+    while !eat(s,"|") {
+      let label=ident(s,false);
+      let v=load(s,code,item(params,i),"a["+text(i)+"]");
+      bind(s,label,v);
+      i=i+1;
+      if peek(s)!="|" {need(s,",");};
+    };
+  } else {need(s,"||");};
+  if i!=arity {bad(s,"expected "+text(arity)+" closure parameters");};
+  let saved_ret=lookup(s,"result");
+  put(s,"result",item(params,arity));
+  let result=expression(s,code,item(params,arity),false);
+  put(s,"result",saved_ret);
+  close_scope(s);
+  put(s,"lambda",saved);
+  emit("static V "+id+"(V *env,V *a){\n"+frame(s,true,false)+"\n");
+  put(s,"scoped",scoped);
+  emit_scalars(s,scalars);
+  let captures=buffer();
+  i=0;
+  while i<n {
+    let target="v["+text(i)+"]";
+    if lookup(s,id+target)!="" {
+      emit(target+"=env["+text(len(captures))+"];\n");
+      push(captures,target);
+    };
+    i=i+1;
+  };
+  i=0;
+  while i<scalars {
+    let index=text(i);
+    let typ=lookup(s,"scalar:"+index);
+    let target=scalar_box(typ)+"(s_"+index+")";
+    if lookup(s,id+target)!="" {
+      emit(scalar_decl(typ,index)+assign(s,target,"env["+text(len(captures))+"]")+"\n");
+      push(captures,target);
+    };
+    i=i+1;
+  };
+  emit("(void)env; lm_poll();\n");
+  emit(join(code,"")+"return "+leave(result)+"}\n");
+  put(s,"slots",text(n));
+  put(s,"scalars",text(scalars));
+  return temp(s,o,t,"closure("+id+","+text(len(captures))+","+values(captures)+","+text(arity)+")");
+}
+// The driver calls the compiler's own entry point. Everything else is private, see entry.h.
+fn linkage(n: String) -> String {
+  if mode()=="tool" && n=="compile" {return "";};
+  return "LM_PRIVATE ";
+}
+fn compile_fn(s: Buffer, n: String) -> Unit {
+  let k=lookup(s,"kind:"+n);
+  let is_actor=k=="actor";
+  let o=buffer();
+  let params=split(lookup(s,"params:"+n));
+  let names=split(lookup(s,"names:"+n));
+  let ret=lookup(s,"ret:"+n);
+  let vars=lookup(s,"vars:"+n);
+  seek(s,num(lookup(s,"body:"+n)));
+  if len(params)>128 {bad(s,"too many parameters");};
+  if n=="main" && (ret!="Unit" || len(params)!=0 || k!="fn" || vars!="") {bad(s,"expected fn main() -> Unit");};
+  if is_actor && (lookup(s,"kind:"+outer(ret))!="type" || vars!="") {bad(s,"actor requires a closed union mailbox");};
+  put(s,"fn",n);
+  put(s,"generics",vars);
+  validate(s,ret,vars);
+  put(s,"slots","0");
+  put(s,"scalars","0");
+  put(s,"actor","");
+  put(s,"result",ret);
+  put(s,"live","");
+  put(s,"scope","");
+  put(s,"busy","");
+  put(s,"scoped","");
+  put(s,"polls","");
+  put(s,"repeats","");
+  put(s,"cost","0");
+  if is_actor {put(s,"actor",ret);put(s,"result","Never");};
+  open_scope(s);
+  var i=0;
+  while i<len(params) {
+    validate(s,item(params,i),vars);
+    let v=load(s,o,item(params,i),"a["+text(i)+"]");
+    bind(s,item(names,i),v);
+    put(s,"param:"+text(i),v);
+    i=i+1;
+  };
+  put(s,"param_roots",lookup(s,"slots"));
+  // What a call has to do first depends on the body.
+  let entry=len(o);
+  line(o,"");
+  var result="";
+  if eat(s,"with") {
+    result=with_expr(s,o,lookup(s,"result"),true);
+  } else {
+    // fn name(x: T) -> R match x { rules } makes the whole body one match.
+    if eat(s,"match") {
+      result=cases(s,o,lookup(s,"result"),true,false);
+    } else {
+      result=block(s,o,lookup(s,"result"),true);
+    };
+  };
+  close_scope(s);
+  close_types(s);
+  let cost=quiet_cost(s);
+  let repeats=lookup(s,"repeats")!="";
+  let counted=cost>0 && repeats;
+  var start="lm_poll();";
+  if repeats {start="goto restart; restart: lm_poll();";};
+  if cost>0 {start="";};
+  if counted {
+    start="goto enter; restart: if(--loop_budget==0)lm_loop_flush(&loop_budget); enter:;";
+    put(s,"polls","yes");
+  };
+  set(o,entry,start+"\n");
+  let body=join(o,"");
+  let header=frame(s,cost==0 || lookup(s,"polls")!="",counted);
+  if is_actor {
+    if ty(s,result)!="Never" {problem(s,pos(s)-1,"L103","expected actor tail transition, remove the final semicolon");};
+    emit("LM_PRIVATE void S_"+symbol(n)+"(State *st,V *a){(void)st;"+header+"\n");
+    emit_scalars(s,0);
+    emit(body+"(void)"+leave("VUNIT")+"}\n");
+    emit("LM_PRIVATE V L_"+symbol(n)+"(V *env,V *a){(void)env;return launch(S_"+n+","+text(len(params))+",a);}\n");
+  } else {
+    fit(s,ret,ty(s,result));
+    if cost>0 {
+      put(s,"quiet:"+n,text(cost));
+      put(s,"polls:"+n,lookup(s,"polls"));
+    };
+    // Inlining adds a callee's frame to its caller's, and a frame has a limit, see entry.h.
+    var apart="";
+    if num(lookup(s,"slots"))>16 {apart="LM_APART ";};
+    emit(linkage(n)+apart+"V L_"+symbol(n)+"(V *env,V *a){(void)env;"+header+"\n");
+    emit_scalars(s,0);
+    emit(body+"return "+leave(result)+"}\n");
+  };
+}
+fn compile() -> Unit {
+  let s=buffer();
+  let ds=buffer();
+  scan(s);
+  layout(s);
+  if mode()=="find" {search(s);return ();};
+  if mode()=="api" {signatures(s);return ();};
+  imports(s);
+  prelude(s);
+  declarations(s,ds);
+  emit("#include \"entry.h\"\n");
+  var i=0;
+  while i<len(ds) {
+    let n=item(ds,i);
+    verify_data(s,n);
+    if lookup(s,"kind:"+n)=="extern" {external(s,n);};
+    if lookup(s,"body:"+n)!="" {emit(linkage(n)+"V L_"+symbol(n)+"(V*,V*);\n");};
+    if lookup(s,"kind:"+n)=="actor" {emit("LM_PRIVATE void S_"+symbol(n)+"(State*,V*);\n");};
+    i=i+1;
+  };
+  i=0;
+  while i<len(ds) {
+    generic_body(s,item(ds,i),0);
+    i=i+1;
+  };
+  i=0;
+  while i<len(ds) {
+    plain_body(s,item(ds,i),0);
+    i=i+1;
+  };
+  i=0;
+  var tests=0;
+  let runner=buffer();
+  while i<len(ds) {
+    let n=item(ds,i);
+    if lookup(s,"body:"+n)!="" && lookup(s,"built:"+n)=="" {compile_fn(s,n);};
+    if lookup(s,"kind:"+n)=="test" {
+      line(runner,"if(strstr(\""+n+"\",filter)){ran=1;if(rt_run(L_"+symbol(n)+"))return 1;puts(\"PASS "+n+"\");lm_cleanup();}");
+      tests=tests+1;
+    };
+    i=i+1;
+  };
+  settle(s);
+  if mode()=="tool" || mode()=="check" {return ();};
+  // The last declaration can be in an imported module. Anchor project
+  // diagnostics at the start of the input, independent of scanner position.
+  if mode()=="test" {
+    if tests==0 {error_at("L003","no matching tests",1,1,0,0);};
+  } else {
+    if lookup(s,"body:main")=="" {error_at("L003","missing main",1,1,0,0);};
+  };
+  if mode()=="test" {
+    emit("#include \"compiler/diagnostic.h\"\n");
+    emit("int main(int argc,char **argv){rt_set_args(1,argv);int ran=0;const char *filter=argc>1?argv[1]:\"\";\n");
+    emit(join(runner,""));
+    emit("if(!ran)lm_diagnostic(argc>2?argv[2]:argv[0],argc>3,\"L003\",\"no matching tests\",1,1,0,0);return !ran;}\n");
+  } else {
+    emit("int main(int argc,char **argv){rt_set_args(argc,argv);\n");
+    emit("int rc=rt_run(L_main);lm_cleanup();return rc;}\n");
+  };
+}

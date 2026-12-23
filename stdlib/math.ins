@@ -1,0 +1,10 @@
+fn math::min(a: Int, b: Int) -> Int { if a < b { a } else { b } }
+fn math::max(a: Int, b: Int) -> Int { if a > b { a } else { b } }
+fn math::abs(n: Int) -> Int { if n < 0 { -n } else { n } }
+fn math::clamp(n: Int, low: Int, high: Int) -> Int {
+  assert(low <= high);
+  math::min(math::max(n, low), high)
+}
+fn math::gcd(a: Int, b: Int) -> Int {
+  if b == 0 { math::abs(a) } else { math::gcd(b, a % b) }
+}

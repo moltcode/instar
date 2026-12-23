@@ -1,0 +1,330 @@
+// Phoenix client round trips and bounded deferred pushes.
+
+import std::json;
+import std::list;
+import std::option;
+import std::rpc_frame;
+import std::time;
+import std::ws;
+
+struct RpcRefAlloc {
+  join_ref: Option<String>,
+  msg_ref: String,
+}
+
+struct RpcRawPush {
+  is_etf: Bool,
+  raw_bytes: Bytes,
+  raw_text: String,
+  wire_bytes: Int,
+}
+
+struct RpcWireRead {
+  frame: RpcFrame,
+  raw: RpcRawPush,
+}
+
+type RpcPopOutcome {
+  RpcPopFrame(RpcRawPush),
+  RpcPopEmpty,
+  RpcPopOverflow,
+}
+
+type RpcClientCmd {
+  RpcClientAllocRef(String, Int, Reply<Result<RpcRefAlloc, String>>),
+  RpcClientJoinFailed(String, String),
+  RpcClientEnqueue(RpcRawPush, Reply<Result<Unit, String>>),
+  RpcClientPop(Reply<RpcPopOutcome>),
+  RpcClientMarkClosed,
+  RpcClientStop,
+}
+
+struct RpcClient {
+  ws: WsConn,
+  use_etf: Bool,
+  state: Pid<RpcClientCmd>,
+}
+
+// ---------------------------------------------------------------------------
+// Pure-Instar Phoenix v2 ETF / JSON Client
+//
+// RAM accounting (Golden Rule 2):
+//   - Per-client state actor holds monotonic ref counter (8 B), active topic
+//     join_ref map capped at 64 entries (~4 KiB), and a compact raw-wire FIFO
+//     of interleaved pushes strictly capped at BOTH 256 frames AND 1 MiB
+//     (1,048,576 raw wire bytes; no decoded Json trees retained in queue).
+//   - Overflow is signaled explicitly (Err("rpc deferred push queue overflow"))
+//     rather than silently dropping write invalidations.
+//   - Stopped immediately on rpc::close() or once disconnected and drained.
+// ---------------------------------------------------------------------------
+actor rpc_client_state(
+  next_ref: Int,
+  joins: Map<String, String>,
+  deferred: List<RpcRawPush>,
+  deferred_bytes: Int,
+  overflowed: Bool,
+  closed: Bool,
+) receives RpcClientCmd {
+  receive {
+    RpcClientAllocRef(topic, mode, r) => {
+      let n = next_ref + 1;
+      let ref_s = text(n);
+      if mode == 1 {
+        if joins.contains(topic) || joins.len() < 64 {
+          reply(r, Ok(RpcRefAlloc { join_ref: Some(ref_s), msg_ref: ref_s }));
+          rpc_client_state(n, joins.insert(topic, ref_s), deferred, deferred_bytes, overflowed, closed)
+        } else {
+          reply(r, Err("rpc client can join up to 64 topics"));
+          rpc_client_state(n, joins, deferred, deferred_bytes, overflowed, closed)
+        }
+      } else {
+        if mode == 3 {
+          let jr = joins.get(topic);
+          let next_joins = joins.remove(topic);
+          reply(r, Ok(RpcRefAlloc { join_ref: jr, msg_ref: ref_s }));
+          rpc_client_state(n, next_joins, deferred, deferred_bytes, overflowed, closed)
+        } else {
+          let jr = if mode == 2 { joins.get(topic) } else { None };
+          reply(r, Ok(RpcRefAlloc { join_ref: jr, msg_ref: ref_s }));
+          rpc_client_state(n, joins, deferred, deferred_bytes, overflowed, closed)
+        }
+      }
+    },
+    RpcClientJoinFailed(topic, failed_ref) => {
+      let next_joins = if joins.get(topic) == Some(failed_ref) { joins.remove(topic) } else { joins };
+      rpc_client_state(next_ref, next_joins, deferred, deferred_bytes, overflowed, closed)
+    },
+    RpcClientEnqueue(raw, r) => {
+      if overflowed || deferred.len() >= 256 || deferred_bytes + raw.wire_bytes > 1048576 {
+        reply(r, Err("rpc deferred push queue overflow"));
+        rpc_client_state(next_ref, joins, deferred, deferred_bytes, true, closed)
+      } else {
+        let next_deferred = deferred.push(raw);
+        let next_bytes = deferred_bytes + raw.wire_bytes;
+        reply(r, Ok(()));
+        rpc_client_state(next_ref, joins, next_deferred, next_bytes, overflowed, closed)
+      }
+    },
+    RpcClientPop(r) => {
+      match deferred.get(0) {
+        Some(head) => {
+          let rest = list::drop(deferred, 1);
+          let next_bytes = if deferred_bytes >= head.wire_bytes {
+            deferred_bytes - head.wire_bytes
+          } else {
+            0
+          };
+          reply(r, RpcPopFrame(head));
+          if closed && rest.len() == 0 && !overflowed {
+            stop
+          } else {
+            rpc_client_state(next_ref, joins, rest, next_bytes, overflowed, closed)
+          }
+        },
+        None => {
+          if overflowed {
+            reply(r, RpcPopOverflow);
+            if closed {
+              stop
+            } else {
+              rpc_client_state(next_ref, joins, deferred, 0, false, closed)
+            }
+          } else {
+            reply(r, RpcPopEmpty);
+            if closed {
+              stop
+            } else {
+              rpc_client_state(next_ref, joins, deferred, 0, false, closed)
+            }
+          }
+        },
+      }
+    },
+    RpcClientMarkClosed => {
+      if deferred.len() == 0 && !overflowed {
+        stop
+      } else {
+        rpc_client_state(next_ref, joins, deferred, deferred_bytes, overflowed, true)
+      }
+    },
+    RpcClientStop => stop,
+  }
+}
+
+fn rpc_connect(url: String, token: String, use_etf: Bool) -> Result<RpcClient, String> {
+  let hdrs = if token.len() > 0 {
+    {"Authorization": "Bearer {token}"}
+  } else {
+    let empty: Map<String, String> = Map::new();
+    empty
+  };
+  let conn = ws::connect(url, hdrs, 5000)?;
+  let empty_joins: Map<String, String> = Map::new();
+  let empty_deferred: List<RpcRawPush> = [];
+  let state = spawn rpc_client_state(0, empty_joins, empty_deferred, 0, false, false);
+  Ok(RpcClient { ws: conn, use_etf: use_etf, state: state })
+}
+
+fn rpc::connect_etf(url: String, token: String) -> Result<RpcClient, String> {
+  rpc_connect(url, token, true)
+}
+
+fn rpc::connect_json(url: String, token: String) -> Result<RpcClient, String> {
+  rpc_connect(url, token, false)
+}
+
+fn rpc_decode_raw_push(raw: RpcRawPush) -> Result<RpcFrame, String> {
+  if raw.is_etf {
+    rpc_decode_etf_frame(raw.raw_bytes)
+  } else {
+    rpc_decode_json_frame(raw.raw_text)
+  }
+}
+
+// The time by which a wait of timeout_ms ends, or -1 when it has no limit.
+fn rpc_deadline(timeout_ms: Int) -> Int {
+  if timeout_ms < 0 || timeout_ms > 1_000_000_000_000 { -1 } else { time::mono_ms() + timeout_ms }
+}
+
+fn rpc_time_left(deadline: Int) -> Int {
+  let left = deadline - time::mono_ms();
+  if deadline < 0 { -1 } else { if left > 0 { left } else { 0 } }
+}
+
+// Pings and pongs don't restart the wait, so a peer that keeps sending them can't hold it open.
+fn rpc_recv_wire(client: RpcClient, deadline: Int) -> Result<Option<RpcWireRead>, String> {
+  match ws::recv(client.ws, rpc_time_left(deadline)) {
+    Ok(wsf) => match wsf {
+      WsBinary(raw) => {
+        let frame = rpc_decode_etf_frame(raw)?;
+        let push = RpcRawPush {
+          is_etf: true,
+          raw_bytes: raw,
+          raw_text: "",
+          wire_bytes: raw.len(),
+        };
+        Ok(Some(RpcWireRead { frame: frame, raw: push }))
+      },
+      WsText(raw) => {
+        let frame = rpc_decode_json_frame(raw)?;
+        let push = RpcRawPush {
+          is_etf: false,
+          raw_bytes: bytes(""),
+          raw_text: raw,
+          wire_bytes: raw.len(),
+        };
+        Ok(Some(RpcWireRead { frame: frame, raw: push }))
+      },
+      WsTimeout => Ok(None),
+      WsClosed => {
+        let _ = send(client.state, RpcClientMarkClosed);
+        Err("websocket closed")
+      },
+      WsPing(p) => {
+        let _ = ws::send_pong(client.ws, p);
+        if rpc_time_left(deadline) == 0 { Ok(None) } else { rpc_recv_wire(client, deadline) }
+      },
+      WsPong(_) => if rpc_time_left(deadline) == 0 { Ok(None) } else { rpc_recv_wire(client, deadline) },
+    },
+    Err(e) => {
+      let _ = send(client.state, RpcClientMarkClosed);
+      Err(e)
+    },
+  }
+}
+
+fn rpc::recv(client: RpcClient, timeout_ms: Int) -> Result<Option<RpcFrame>, String> {
+  match call(client.state, RpcClientPop, 5s) {
+    Ok(outcome) => match outcome {
+      RpcPopFrame(raw) => {
+        let frame = rpc_decode_raw_push(raw)?;
+        Ok(Some(frame))
+      },
+      RpcPopOverflow => Err("rpc deferred push queue overflow"),
+      RpcPopEmpty => match rpc_recv_wire(client, rpc_deadline(timeout_ms))? {
+        Some(wr) => Ok(Some(wr.frame)),
+        None => Ok(None),
+      },
+    },
+    Err(_) => match rpc_recv_wire(client, rpc_deadline(timeout_ms))? {
+      Some(wr) => Ok(Some(wr.frame)),
+      None => Ok(None),
+    },
+  }
+}
+
+fn rpc_roundtrip(
+  client: RpcClient,
+  topic: String,
+  event: String,
+  payload: Json,
+  mode: Int,
+) -> Result<Json, String> {
+  let alloc = match call(client.state, |r| RpcClientAllocRef(topic, mode, r), 5s) {
+    Ok(Ok(a)) => a,
+    Ok(Err(full)) => return Err(full),
+    Err(_) => return Err("rpc client closed"),
+  };
+  match rpc_send_frame(client.ws, client.use_etf, alloc.join_ref, Some(alloc.msg_ref), topic, event, payload) {
+    Ok(_) => {},
+    Err(e) => {
+      let _ = send(client.state, RpcClientMarkClosed);
+      return Err(e);
+    },
+  };
+  let got = rpc_await_reply(client, topic, alloc.msg_ref, 0, rpc_deadline(5000));
+  match got {
+    Err(_) if mode == 1 => { let _ = send(client.state, RpcClientJoinFailed(topic, alloc.msg_ref)); },
+    _ => {},
+  };
+  got
+}
+
+// Waits for the reply to msg_ref and queues pushes that arrive first. Gives up at
+// the deadline or after 256 interleaved frames.
+fn rpc_await_reply(client: RpcClient, topic: String, msg_ref: String, seen: Int, deadline: Int) -> Result<Json, String> {
+  if seen >= 256 { return Err("too many interleaved frames waiting for rpc reply"); };
+  let wr = match rpc_recv_wire(client, deadline)? {
+    Some(wr) => wr,
+    None => return Err("rpc reply timeout"),
+  };
+  let frame = wr.frame;
+  if frame.event == "phx_reply" && frame.topic == topic && frame.msg_ref == Some(msg_ref) {
+    return rpc_reply_result(frame.payload);
+  };
+  if frame.event != "phx_reply" {
+    match call(client.state, |r| RpcClientEnqueue(wr.raw, r), 5s) {
+      Ok(Ok(_)) => {},
+      Ok(Err(overflow_err)) => return Err(overflow_err),
+      Err(_) => return Err("rpc client closed"),
+    };
+  };
+  rpc_await_reply(client, topic, msg_ref, seen + 1, deadline)
+}
+
+fn rpc_reply_result(payload: Json) -> Result<Json, String> {
+  let status = option::unwrap_or(json::string(payload, "status"), "error");
+  let resp = option::unwrap_or(json::get(payload, "response"), json::object());
+  if status == "ok" { Ok(resp) } else { Err(json::encode(resp)) }
+}
+
+fn rpc::join(client: RpcClient, topic: String, payload: Json) -> Result<Json, String> {
+  rpc_roundtrip(client, topic, "phx_join", payload, 1)
+}
+
+fn rpc::leave(client: RpcClient, topic: String) -> Result<Json, String> {
+  rpc_roundtrip(client, topic, "phx_leave", json::object(), 3)
+}
+
+fn rpc::call(client: RpcClient, topic: String, event: String, payload: Json) -> Result<Json, String> {
+  rpc_roundtrip(client, topic, event, payload, 2)
+}
+
+fn rpc::heartbeat(client: RpcClient) -> Result<Json, String> {
+  rpc_roundtrip(client, "phoenix", "heartbeat", json::object(), 0)
+}
+
+fn rpc::close(client: RpcClient) -> Unit {
+  let _ = send(client.state, RpcClientStop);
+  let _ = ws::close(client.ws);
+}

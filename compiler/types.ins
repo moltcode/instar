@@ -1,0 +1,442 @@
+// Canonical types use Name<A,B>. In fn<A,B> the final entry is the result.
+// ?N is a fresh inference variable. Source type parameters remain rigid.
+fn outer(t: String) -> String {
+  let i=index_of(t,"<");
+  if i<0 { return t; };
+  return part(t,0,i);
+}
+fn inner(t: String) -> String {
+  let i=index_of(t,"<");
+  if i<0 { return ""; };
+  return part(t,i+1,len(t)-1);
+}
+fn split(t: String) -> Buffer {
+  let a=buffer();
+  if t=="" {return a;};
+  var n=0;
+  var start=0;
+  var i=0;
+  while i<len(t) {
+    let c=char_at(t,i);
+    if c=="<" {n=n+1;};
+    if c==">" {n=n-1;};
+    if c=="," && n==0 {push(a,part(t,start,i));start=i+1;};
+    i=i+1;
+  };
+  push(a,part(t,start,i));
+  return a;
+}
+fn combine(n: String, args: String) -> String {
+  if args=="" {return n;};
+  return n+"<"+args+">";
+}
+fn arg(t: String, i: Int) -> String {return item(split(inner(t)),i);}
+fn fresh(s: Buffer) -> String {
+  let v=text(num(lookup(s,"serial"))+1);
+  put(s,"serial",v);
+  return v;
+}
+fn hole(s: Buffer) -> String {return "?"+fresh(s);}
+fn follow(s: Buffer, t: String) -> String {
+  var x=t;
+  while char_at(x,0)=="?" && lookup(s,x)!="" {x=lookup(s,x);};
+  return x;
+}
+fn subst(s: Buffer, t: String, vars: Buffer) -> String {
+  if t=="" {return "";};
+  let x=follow(s,t);
+  if lookup(vars,x)!="" {return lookup(vars,x);};
+  if index_of(x,"<")<0 {return x;};
+  let a=split(inner(x));
+  var i=0;
+  while i<len(a) {set(a,i,subst(s,item(a,i),vars));i=i+1;};
+  let y=combine(outer(x),join(a,","));
+  if len(y)>4096 {bad(s,"type expansion exceeds 4096 bytes");};
+  return y;
+}
+fn resolve(s: Buffer, t: String) -> String {
+  if index_of(t,"?")<0 {return t;};
+  return subst(s,t,buffer());
+}
+fn instantiate(s: Buffer, generics: String) -> Buffer {
+  let names=split(generics);
+  let vars=buffer();
+  var i=0;
+  while i<len(names) {put(vars,item(names,i),hole(s));i=i+1;};
+  return vars;
+}
+fn occurs(variable: String, t: String) -> Bool {
+  if t==variable {return true;};
+  let a=split(inner(t));
+  var i=0;
+  while i<len(a) {
+    if occurs(variable,item(a,i)) {return true;};
+    i=i+1;
+  };
+  return false;
+}
+fn connect(s: Buffer, variable: String, t: String) -> Unit {
+  if index_of(t,variable)>=0 && occurs(variable,t) {bad(s,"infinite type, add an annotation");};
+  put(s,variable,t);
+}
+fn fit(s: Buffer, want: String, got: String) -> Unit {
+  if want=="" || want==got || got=="Never" || want=="Never" {return ();};
+  let x=resolve(s,want);
+  let y=resolve(s,got);
+  if x==y {return ();};
+  if char_at(x,0)=="?" {connect(s,x,y);return ();};
+  if char_at(y,0)=="?" {connect(s,y,x);return ();};
+  let a=split(inner(x));
+  let b=split(inner(y));
+  if outer(x)!=outer(y) || len(a)!=len(b) {
+    problem(s,pos(s)-1,"L100","expected "+x+", found "+y);
+  };
+  var i=0;
+  while i<len(a){fit(s,item(a,i),item(b,i));i=i+1;};
+}
+// The first use of a binding such as [], {} or None may settle its type. What nothing settled by
+// the end of the function is an error at the binding.
+fn still_open(s: Buffer, t: String) -> Unit {
+  let i=text(num(lookup(s,"open")));
+  put(s,"open:"+i,t);
+  put(s,"open_at:"+i,text(pos(s)));
+  put(s,"open",text(num(i)+1));
+}
+fn close_types(s: Buffer) -> Unit {
+  let n=num(lookup(s,"open"));
+  let back=pos(s);
+  var i=0;
+  while i<n {
+    seek(s,num(lookup(s,"open_at:"+text(i))));
+    known(s,lookup(s,"open:"+text(i)));
+    i=i+1;
+  };
+  seek(s,back);
+  put(s,"open","0");
+}
+fn known(s: Buffer, t: String) -> String {
+  let x=resolve(s,t);
+  if index_of(x,"?")>=0 {problem(s,pos(s)-1,"L105","cannot infer "+x+", add a complete type annotation");};
+  if has("Map Table Registry",outer(x)) {comparable(s,arg(x,0),"hash",buffer());};
+  return x;
+}
+fn close_angle(s: Buffer) -> Bool {
+  if eat(s,">") {return true;};
+  if peek(s)==">=" {set(s,pos(s),"=");return true;};
+  return false;
+}
+fn read_type(s: Buffer) -> String {
+  let a=buffer();
+  if eat(s,"fn") {
+    need(s,"(");
+    while !eat(s,")") {
+      push(a,read_type(s));
+      if !eat(s,","){need(s,")");return function_type(s,a);};
+    };
+    return function_type(s,a);
+  };
+  var n=ident(s,true);
+  if named(lookup(s,"generics"),n+"'") {n=n+"'";};
+  if eat(s,"<") {
+    push(a,read_type(s));
+    while eat(s,",") && peek(s)!=">" {push(a,read_type(s));};
+    if !close_angle(s){bad(s,"expected '>'");};
+  };
+  return combine(n,join(a,","));
+}
+fn function_type(s: Buffer, a: Buffer) -> String {
+  need(s,"->");push(a,read_type(s));return combine("fn",join(a,","));
+}
+fn validate(s: Buffer, t: String, vars: String) -> Unit {
+  let n=outer(t);
+  let a=split(inner(t));
+  let k=lookup(s,"arity:"+n);
+  if k=="" && n!="fn" && !named(vars,n) {bad(s,"unknown type "+n+import_hint(n));};
+  if n!="fn" && num(k)!=len(a) {bad(s,"wrong number of type arguments for "+n);};
+  if has("Map Table Registry",n) {comparable(s,item(a,0),"hash",buffer());};
+  if n=="Reply" {bad(s,"Reply belongs only in the last field of a request");};
+  var i=0;
+  while i<len(a) {validate(s,item(a,i),vars);i=i+1;};
+}
+fn named(names: String, n: String) -> Bool {return index_of(","+names+",",","+n+",")>=0;}
+// Type parameters belong to one declaration. When a type somewhere in the program has the
+// same name, the parameter is called T' internally, so neither can stand in for the other.
+fn type_parameter(s: Buffer) -> String {
+  let n=ident(s,true);
+  if lookup(s,"declared:"+n)!="" {return n+"'";};
+  return n;
+}
+fn list_names(s: Buffer) -> String {
+  if !eat(s,"<"){return "";};
+  let a=buffer();
+  push(a,type_parameter(s));
+  while eat(s,","){push(a,type_parameter(s));};
+  need(s,">");return join(a,",");
+}
+fn api(s: Buffer, n: String, vars: String, ps: String, result: String) -> Unit {
+  put(s,"vars:"+n,vars);
+  put(s,"params:"+n,ps);
+  put(s,"ret:"+n,result);
+}
+fn define_type(s: Buffer, n: String, vars: String, category: String) -> Unit {
+  if lookup(s,"arity:"+n)!="" {bad(s,"duplicate type "+n);};
+  put(s,"arity:"+n,text(len(split(vars))));
+  put(s,"kind:"+n,category);
+  put(s,"vars:"+n,vars);
+}
+fn variant(s: Buffer, owner: String, n: String, ps: String) -> Unit {
+  let key=owner+"::"+n;
+  if lookup(s,"ret:"+key)!="" {bad(s,"duplicate variant "+key);};
+  let vars=lookup(s,"vars:"+owner);
+  let old=lookup(s,"owner:"+n);
+  if old=="" {put(s,"owner:"+n,owner);} else {put(s,"owner:"+n,"!");};
+  var labels=lookup(s,"variants:"+owner);
+  if labels!="" {labels=labels+",";};
+  put(s,"variants:"+owner,labels+n);
+  put(s,"cases:"+owner,lookup(s,"cases:"+owner)+" "+n);
+  api(s,key,vars,ps,combine(owner,vars));
+  let fields=split(ps);
+  var i=0;
+  while i<len(fields) {
+    let t=item(fields,i);
+    if outer(t)=="Reply" {
+      if outer(t)!="Reply" || i!=len(fields)-1 || arg(t,0)=="" {bad(s,"request needs one final Reply<T>");};
+      put(s,"reply:"+key,arg(t,0));
+      put(s,"requests:"+owner,lookup(s,"requests:"+owner)+" "+n);
+    };
+    i=i+1;
+  };
+}
+fn union_type(s: Buffer, n: String, vars: String) -> Unit {
+  define_type(s,n,vars,"type");
+  need(s,"{");
+  while !eat(s,"}") {
+    let v=ident(s,true);
+    let args=buffer();
+    if eat(s,"(") {
+      push(args,read_type(s));
+      while eat(s,",") && peek(s)!=")" {push(args,read_type(s));};
+      need(s,")");
+    };
+    variant(s,n,v,join(args,","));
+    if peek(s)!="}" {need(s,",");};
+  };
+  if lookup(s,"cases:"+n)=="" {bad(s,"empty type "+n);};
+}
+fn named_fields(s: Buffer, n: String, end: String) -> Unit {
+  let names=buffer();
+  let types=buffer();
+  while !eat(s,end) {
+    let label=read_name(s,false,end=="}");
+    if lookup(names,label)!="" {bad(s,"duplicate field "+label);};
+    put(names,label,"yes");
+    need(s,":");
+    let t=read_type(s);
+    push(names,label);push(types,t);
+    put(s,"field:"+n+"."+label,t);
+    if peek(s)!=end {need(s,",");};
+  };
+  put(s,"names:"+n,join(names,","));
+  put(s,"params:"+n,join(types,","));
+}
+fn skip_block(s: Buffer) -> Unit {
+  need(s,"{");
+  var depth=1;
+  while depth>0 {
+    let t=take(s);
+    if t=="" {bad(s,"unclosed block");};
+    if t=="{" {depth=depth+1;};
+    if t=="}" {depth=depth-1;};
+  };
+}
+fn need_result(s: Buffer, n: String) -> Unit {
+  if !eat(s,"->") {bad(s,n+" needs a return type, such as -> Unit, found "+shown(s,pos(s)));};
+}
+fn declarations(s: Buffer, ds: Buffer) -> Unit {
+  var i=0;
+  while i<len(s) {
+    if has("type struct",item(s,i)) && upper(item(s,i+1)) {put(s,"declared:"+item(s,i+1),"yes");};
+    if item(s,i)=="service" {put(s,"declared:"+capitalized(item(s,i+1))+"Msg","yes");};
+    i=i+1;
+  };
+  while peek(s)!="" {
+    put(s,"generics","");
+    var k=take(s);
+    if k=="service" {expand_service(s);} else {
+      if k=="extern" {need(s,"fn");};
+      if !has("type struct actor fn extern test",k) {bad(s,"expected a declaration, found "+k);};
+      var n=ident(s,k=="type" || k=="struct");
+      if has("fn extern",k) && eat(s,"::") {n=n+"::"+ident(s,false);};
+      put(s,"decl:"+n,text(pos(s)-1));
+      let vars=list_names(s);
+      put(s,"generics",vars);
+      push(ds,n);
+      if k=="type" {union_type(s,n,vars);} else {
+        if k=="struct" {
+          define_type(s,n,vars,k);
+          need(s,"{");named_fields(s,n,"}");
+        } else {
+          if lookup(s,"ret:"+n)!="" {bad(s,"duplicate function "+n);};
+          put(s,"kind:"+n,k);
+          put(s,"vars:"+n,vars);
+          if k=="test" {put(s,"ret:"+n,"Unit");} else {
+            need(s,"(");named_fields(s,n,")");
+            if k=="actor" {need(s,"receives");} else {need_result(s,n);};
+            put(s,"ret:"+n,read_type(s));
+          };
+          if k=="extern" {
+            need(s,";");
+          } else {
+            put(s,"body:"+n,text(pos(s)));
+            if eat(s,"with") || k=="fn" && eat(s,"match") {
+              while peek(s)!="" && peek(s)!="{" {take(s);};
+            };
+            skip_block(s);
+            if k=="fn" {
+              if vars=="" {put(s,"last:"+n,text(pos(s)));} else {put(s,"end:"+n,text(pos(s)));};
+            };
+          };
+        };
+      };
+    };
+    imports(s);
+  };
+}
+
+fn verify_data(s: Buffer, n: String) -> Unit {
+  seek(s,num(lookup(s,"decl:"+n)));
+  let vars=lookup(s,"vars:"+n);
+  let names=split(vars);
+  var i=0;
+  while i<len(names) {
+    let v=item(names,i);
+    if lookup(s,"arity:"+v)!="" || lookup(names,v)!="" {bad(s,"duplicate type name "+v);};
+    put(names,v,"yes");
+    i=i+1;
+  };
+  if lookup(s,"kind:"+n)=="type" {
+    let cases=split(lookup(s,"variants:"+n));
+    i=0;
+    while i<len(cases) {
+      let key=n+"::"+item(cases,i);
+      let fields=split(lookup(s,"params:"+key));
+      var j=0;
+      while j<len(fields) {
+        let t=item(fields,j);
+        if outer(t)=="Reply" {
+          if j!=len(fields)-1 || len(split(inner(t)))!=1 {bad(s,"expected one final Reply<T>");};
+          validate(s,arg(t,0),vars);
+        } else {validate(s,t,vars);};
+        j=j+1;
+      };
+      i=i+1;
+    };
+  };
+  if lookup(s,"kind:"+n)=="struct" {
+    let fields=split(lookup(s,"params:"+n));
+    i=0;
+    while i<len(fields){validate(s,item(fields,i),vars);i=i+1;};
+  };
+}
+
+// Equality, hashing and order follow the whole value, including nominal payloads. `need` is "eq",
+// "hash" for a key or "order" for a sort. A Float has no hash and a Map has no order.
+// The PID itself is comparable regardless of its protocol.
+fn comparable(s: Buffer, t: String, need: String, visited: Buffer) -> Unit {
+  let n=outer(t);
+  if n=="Pid" {return ();};
+  if char_at(n,0)=="?" {later(s,"="+need,t);return ();};
+  if named(lookup(s,"vars:"+lookup(s,"fn")),n) {needs(s,n,need);return ();};
+  if need=="order" && n=="Map" {bad(s,"cannot order "+t);};
+  if has("fn Buffer Table Registry Reply Monitor",n) || need=="hash" && n=="Float" {
+    bad(s,"cannot compare or hash "+t);
+  };
+  let a=split(inner(t));
+  var i=0;
+  while i<len(a) {comparable(s,item(a,i),need,visited);i=i+1;};
+  if lookup(visited,n)!="" {return ();};
+  put(visited,n,"yes");
+  let vars=buffer();
+  let names=split(lookup(s,"vars:"+n));
+  i=0;
+  while i<len(names) && i<len(a) {put(vars,item(names,i),item(a,i));i=i+1;};
+  if lookup(s,"kind:"+n)=="struct" {comparable_all(s,lookup(s,"params:"+n),vars,need,visited);};
+  let cases=split(lookup(s,"variants:"+n));
+  i=0;
+  while i<len(cases) {
+    comparable_all(s,lookup(s,"params:"+n+"::"+item(cases,i)),vars,need,visited);
+    i=i+1;
+  };
+}
+fn comparable_all(s: Buffer, types: String, vars: Buffer, need: String, visited: Buffer) -> Unit {
+  let fields=split(types);
+  var i=0;
+  while i<len(fields) {
+    comparable(s,subst(s,item(fields,i),vars),need,visited);
+    i=i+1;
+  };
+}
+
+// A generic body is compiled once, for every type its callers choose. When it compares, hashes
+// or sorts a T, that becomes a need of the function, and each caller's type is checked against
+// it. Calls and unsolved inference variables are noted here and settled after the last body,
+// because by then every need is known, including those of functions that call each other.
+fn needs(s: Buffer, n: String, need: String) -> Unit {
+  let key="needs:"+lookup(s,"fn")+":"+n;
+  let old=lookup(s,key);
+  if old=="" {put(s,key,need);} else {
+    // What can be hashed or ordered can also be compared.
+    if need=="eq" || named(old,need) {return ();};
+    put(s,key,old+","+need);
+  };
+  put(s,"unsettled","yes");
+}
+fn later(s: Buffer, callee: String, types: String) -> Unit {
+  if lookup(s,"settling")!="" {return ();};
+  let i=text(num(lookup(s,"later")));
+  put(s,"later_fn:"+i,lookup(s,"fn"));
+  put(s,"later_at:"+i,text(pos(s)-1));
+  put(s,"later_callee:"+i,callee);
+  put(s,"later_types:"+i,combine("fn",types));
+  put(s,"later",text(num(i)+1));
+}
+fn generic_use(s: Buffer, n: String, vars: Buffer) -> Unit {
+  let names=split(lookup(s,"vars:"+n));
+  if len(names)==0 {return ();};
+  let a=buffer();
+  var i=0;
+  while i<len(names) {push(a,lookup(vars,item(names,i)));i=i+1;};
+  later(s,n,join(a,","));
+}
+fn settle_one(s: Buffer, id: String) -> Unit {
+  let callee=lookup(s,"later_callee:"+id);
+  let names=split(lookup(s,"vars:"+callee));
+  let direct=char_at(callee,0)=="=";
+  let count=len(names);
+  var types=buffer();
+  var i=0;
+  while direct && i==0 || i<count {
+    var wanted="";
+    if direct {wanted=part(callee,1,len(callee));} else {wanted=lookup(s,"needs:"+callee+":"+item(names,i));};
+    let all=split(wanted);
+    var j=0;
+    while j<len(all) {
+      if len(types)==0 {types=split(inner(resolve(s,lookup(s,"later_types:"+id))));};
+      put(s,"fn",lookup(s,"later_fn:"+id));
+      seek(s,num(lookup(s,"later_at:"+id)));
+      comparable(s,item(types,i),item(all,j),buffer());
+      j=j+1;
+    };
+    i=i+1;
+  };
+}
+fn settle(s: Buffer) -> Unit {
+  put(s,"settling","yes");
+  put(s,"unsettled","yes");
+  let n=num(lookup(s,"later"));
+  while lookup(s,"unsettled")!="" {
+    put(s,"unsettled","");
+    var i=0;
+    while i<n {settle_one(s,text(i));i=i+1;};
+  };
+}

@@ -1,0 +1,301 @@
+#define _XOPEN_SOURCE 700
+#define _DARWIN_C_SOURCE
+#define _DEFAULT_SOURCE
+#include "driver_internal.h"
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <spawn.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+const char *instar_driver_canonical_target(const char *t) {
+    if (!strcmp(t, "darwin-arm64") || !strcmp(t, "macos-arm64")) return "darwin-arm64";
+    if (!strcmp(t, "darwin-amd64") || !strcmp(t, "darwin-x64") || !strcmp(t, "macos-x86_64")) return "darwin-amd64";
+    if (!strcmp(t, "linux-arm64") || !strcmp(t, "linux-aarch64")) return "linux-arm64";
+    if (!strcmp(t, "linux-amd64") || !strcmp(t, "linux-x64") || !strcmp(t, "linux-x86_64")) return "linux-amd64";
+    die("unsupported --target (use darwin-arm64, darwin-amd64, linux-arm64, or linux-amd64)");
+}
+
+static bool have_prog(const char *prog) {
+    const char *pathvar = getenv("PATH");
+    if (!pathvar) return false;
+    char copy[4096];
+    snprintf(copy, sizeof copy, "%s", pathvar);
+    for (char *tok = strtok(copy, ":"); tok; tok = strtok(NULL, ":")) {
+        char cand[PATH_MAX];
+        if (snprintf(cand, sizeof cand, "%s/%s", tok, prog) < (int)sizeof cand && !access(cand, X_OK))
+            return true;
+    }
+    return false;
+}
+static void run_cmd(const char *root, char **args) {
+    char zglobal[PATH_MAX], zlocal[PATH_MAX];
+    path(zglobal, root, "bin/zig-cache");
+    path(zlocal, root, "bin/zig-local");
+    setenv("ZIG_GLOBAL_CACHE_DIR", zglobal, 0);
+    setenv("ZIG_LOCAL_CACHE_DIR", zlocal, 0);
+    pid_t pid;
+    int rc = posix_spawnp(&pid, args[0], NULL, NULL, args, environ);
+    if (rc) {
+        errno = rc;
+        ioerr(args[0]);
+    }
+    int status;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) ioerr("waitpid");
+    if (!WIFEXITED(status) || WEXITSTATUS(status))
+        exit(1);
+}
+static int setup_target_cc(const char *t, char **args, bool *is_darwin_out, bool *use_zig_ar) {
+    bool t_darwin = !strncmp(t, "darwin-", 7);
+    bool t_arm64 = ends(t, "-arm64");
+    *is_darwin_out = t_darwin;
+    *use_zig_ar = false;
+    int i = 0;
+#ifdef __APPLE__
+    if (t_darwin) {
+        char *cc = getenv("CC");
+        args[i++] = (cc && *cc) ? cc : "cc";
+#ifdef INSTAR_SDK
+        args[i++] = "-isysroot";
+        args[i++] = INSTAR_SDK;
+#endif
+        args[i++] = "-arch";
+        args[i++] = t_arm64 ? "arm64" : "x86_64";
+        return i;
+    }
+#endif
+#ifdef __linux__
+    if (!t_darwin) {
+#if defined(__aarch64__)
+        bool host_match = t_arm64;
+#elif defined(__x86_64__)
+        bool host_match = !t_arm64;
+#else
+        bool host_match = false;
+#endif
+        if (host_match) {
+            char *cc = getenv("CC");
+            args[i++] = (cc && *cc) ? cc : "cc";
+            return i;
+        }
+    }
+#endif
+    const char *override_cc = getenv("INSTAR_TARGET_CC");
+    if (override_cc && *override_cc) {
+        args[i++] = (char *)override_cc;
+        return i;
+    }
+    if (!t_darwin) {
+        const char *musl_gcc = t_arm64 ? "aarch64-linux-musl-gcc" : "x86_64-linux-musl-gcc";
+        const char *gnu_gcc = t_arm64 ? "aarch64-linux-gnu-gcc" : "x86_64-linux-gnu-gcc";
+        if (have_prog(musl_gcc)) {
+            args[i++] = (char *)musl_gcc;
+            args[i++] = "-static";
+            return i;
+        }
+        if (have_prog(gnu_gcc)) {
+            args[i++] = (char *)gnu_gcc;
+            return i;
+        }
+        if (have_prog("zig")) {
+            *use_zig_ar = true;
+            args[i++] = "zig";
+            args[i++] = "cc";
+            args[i++] = "-target";
+            args[i++] = t_arm64 ? "aarch64-linux-musl" : "x86_64-linux-musl";
+            args[i++] = "-static";
+            return i;
+        }
+    } else if (have_prog("zig")) {
+        *use_zig_ar = true;
+        args[i++] = "zig";
+        args[i++] = "cc";
+        args[i++] = "-target";
+        args[i++] = t_arm64 ? "aarch64-macos" : "x86_64-macos";
+        return i;
+    }
+    die("no cross-compiler found for --target (install zig, <arch>-linux-musl-gcc, or set INSTAR_TARGET_CC)");
+}
+static int collect_target_runtime(const char *root, const char *t, bool need_sql, char *val_obj, char out_objs[][PATH_MAX], int max_objs) {
+    char tdir_rel[128], tdir[PATH_MAX], ready[PATH_MAX], stamp[PATH_MAX], rt_dir[PATH_MAX];
+    snprintf(tdir_rel, sizeof tdir_rel, "bin/target-%s", t);
+    path(tdir, root, tdir_rel);
+    if (mkdir(tdir, 0700) && errno != EEXIST) ioerr(tdir);
+    int lock = open(tdir, O_RDONLY | O_CLOEXEC);
+    if (lock < 0 || flock(lock, LOCK_EX)) ioerr(tdir);
+
+    char val_ref[PATH_MAX];
+    path(val_obj, tdir, "value.o");
+    path(ready, tdir, need_sql ? "ready.sql" : "ready.core");
+    path(stamp, root, "runtime/libinstarrt.a");
+    path(val_ref, root, "value.o");
+    path(rt_dir, root, "runtime");
+    bool t_arm64 = ends(t, "-arm64");
+
+    struct stat st_rdy, st_val, st_ref, st_vref;
+    bool cached = !stat(ready, &st_rdy) && !stat(val_obj, &st_val) && !stat(stamp, &st_ref) &&
+                  !stat(val_ref, &st_vref) &&
+                  st_rdy.st_mtime >= st_ref.st_mtime && st_val.st_mtime >= st_ref.st_mtime &&
+                  st_rdy.st_mtime >= st_vref.st_mtime && st_val.st_mtime >= st_vref.st_mtime;
+
+    bool is_darwin = false, zig_ar = false;
+    char *cc_prefix[16];
+    int pfx = cached ? 0 : setup_target_cc(t, cc_prefix, &is_darwin, &zig_ar);
+
+    if (!cached) {
+        char val_src[PATH_MAX];
+        path(val_src, root, "value.c");
+        char *args[32];
+        int i = 0;
+        for (int k = 0; k < pfx; k++) args[i++] = cc_prefix[k];
+        args[i++] = "-std=c11";
+        args[i++] = "-Os";
+        args[i++] = "-ffunction-sections";
+        args[i++] = "-fdata-sections";
+        args[i++] = "-I";
+        args[i++] = (char *)root;
+        args[i++] = "-c";
+        args[i++] = val_src;
+        args[i++] = "-o";
+        args[i++] = val_obj;
+        args[i] = NULL;
+        run_cmd(root, args);
+    }
+
+    int obj_n = 0;
+    path(out_objs[obj_n], tdir, t_arm64 ? "ctx_arm64.o" : "ctx_x86_64.o");
+    if (!cached) {
+        char asm_src[PATH_MAX];
+        path(asm_src, rt_dir, t_arm64 ? "ctx_arm64.S" : "ctx_x86_64.S");
+        char *args[24];
+        int i = 0;
+        for (int k = 0; k < pfx; k++) args[i++] = cc_prefix[k];
+        args[i++] = "-O2";
+        args[i++] = "-c";
+        args[i++] = asm_src;
+        args[i++] = "-o";
+        args[i++] = out_objs[obj_n];
+        args[i] = NULL;
+        run_cmd(root, args);
+    }
+    obj_n++;
+
+    DIR *d = opendir(rt_dir);
+    if (!d) ioerr(rt_dir);
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        const char *nm = e->d_name;
+        if (!ends(nm, ".c")) continue;
+        if (strncmp(nm, "rt.", 3) && strncmp(nm, "rt_", 3)) continue;
+        if (!need_sql && !strncmp(nm, "rt_sql", 6)) continue;
+        if (obj_n >= max_objs) die("too many runtime objects");
+        char csrc[PATH_MAX], oname[128];
+        path(csrc, rt_dir, nm);
+        snprintf(oname, sizeof oname, "%.*s.o", (int)strlen(nm) - 2, nm);
+        path(out_objs[obj_n], tdir, oname);
+        if (!cached) {
+            char *args[36];
+            int i = 0;
+            for (int k = 0; k < pfx; k++) args[i++] = cc_prefix[k];
+            args[i++] = "-std=c11";
+            args[i++] = "-Os";
+            args[i++] = "-ffunction-sections";
+            args[i++] = "-fdata-sections";
+            args[i++] = "-I";
+            args[i++] = (char *)root;
+            args[i++] = "-I";
+            args[i++] = rt_dir;
+            args[i++] = "-c";
+            args[i++] = csrc;
+            args[i++] = "-o";
+            args[i++] = out_objs[obj_n];
+            args[i] = NULL;
+            run_cmd(root, args);
+        }
+        obj_n++;
+    }
+    closedir(d);
+
+    if (!cached) {
+        FILE *rf = fopen(ready, "wb");
+        if (!rf || fclose(rf)) ioerr(ready);
+    }
+    close(lock);
+    return obj_n;
+}
+
+void instar_driver_native(const struct NativeBuild *build, const char *cfile, const char *exe, bool need_sql) {
+    const char *root = build->root;
+    char value[PATH_MAX], rt[PATH_MAX], dest[PATH_MAX];
+    char target_objs[96][PATH_MAX];
+    int target_obj_n = 0;
+    if (exe[0] == '-') {
+        path(dest, ".", exe);
+        exe = dest;
+    }
+    char *args[160];
+    int i = 0;
+    bool is_darwin = false;
+    if (*build->target) {
+        bool zig_ar = false;
+        target_obj_n = collect_target_runtime(root, build->target, need_sql, value, target_objs, 96);
+        i = setup_target_cc(build->target, args, &is_darwin, &zig_ar);
+    } else {
+        path(value, root, "value.o");
+        path(rt, root, "runtime/libinstarrt.a");
+#ifdef __APPLE__
+        is_darwin = true;
+#endif
+        args[i++] = getenv("CC");
+        if (!args[0] || !*args[0])
+            args[0] = "cc";
+#ifdef INSTAR_SDK
+        args[i++] = "-isysroot";
+        args[i++] = INSTAR_SDK;
+#endif
+    }
+    args[i++] = "-std=c11";
+    args[i++] = build->release ? "-O2" : "-O0";
+    args[i++] = "-Wframe-larger-than=49152"; // an error in generated code, see entry.h
+    if (build->release && !is_darwin) {
+        args[i++] = "-ffunction-sections";
+        args[i++] = "-fdata-sections";
+    }
+    args[i++] = "-I";
+    args[i++] = (char *)root;
+    args[i++] = (char *)cfile;
+    for (int j = 0; j < build->link_count; j++) args[i++] = build->link_inputs[j];
+    args[i++] = value;
+    if (*build->target) {
+        for (int j = 0; j < target_obj_n; j++) args[i++] = target_objs[j];
+    } else {
+        args[i++] = rt;
+    }
+    if (build->release) {
+        if (is_darwin) {
+            args[i++] = "-Wl,-dead_strip";
+            args[i++] = "-Wl,-x";
+        } else {
+            args[i++] = "-Wl,--gc-sections";
+            args[i++] = "-s";
+        }
+    }
+    args[i++] = "-lpthread";
+    if (need_sql)
+        args[i++] = "-lsqlite3";
+    if (!is_darwin) {
+        args[i++] = "-lm";
+        if (!*build->target)
+            args[i++] = "-lutil";
+    }
+    args[i++] = "-o";
+    args[i++] = (char *)exe;
+    args[i] = NULL;
+    run_cmd(root, args);
+}

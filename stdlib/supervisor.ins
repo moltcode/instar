@@ -1,0 +1,15 @@
+// Resolve the name for every request. When a child exits its registry entry
+// goes away and the same factory registers the replacement PID.
+fn supervisor::named<M>(reg: Registry<String, M>, key: String, start: fn() -> Pid<M>) -> ChildSpec {
+  ChildSpec::permanent(key, || {
+    let child = start();
+    match reg.register(key, child) {
+      Ok(_) => child.any(),
+      Err(_) => { kill(child); panic("cannot register {key}") },
+    }
+  })
+}
+
+fn supervisor::start(children: List<ChildSpec>) -> Result<Pid<SupervisorMsg>, SupError> {
+  Supervisor::start(SupervisorOpts { strategy: OneForOne, max_restarts: 3, within: 5s }, children)
+}

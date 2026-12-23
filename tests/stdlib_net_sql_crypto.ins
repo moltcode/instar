@@ -1,0 +1,929 @@
+// End-to-end pure-Instar test suite for std::{crypto, sql, etf, net, http, ws, pubsub, task, rpc}.
+// Demonstrates a complete Phoenix v2 ETF + JSON RPC server backed by in-process SQLite3,
+// CSPRNG auth, live PubSub broadcasts, and multi-core parallel tasks — with zero C server wrapper.
+
+import std::crypto;
+import std::encoding;
+import std::etf;
+import std::http;
+import std::json;
+import std::net;
+import std::option;
+import std::pubsub;
+import std::rpc;
+import std::sql;
+import std::task;
+import std::ws;
+
+struct ProjectRow {
+  id: Int,
+  name: String,
+  path: String,
+}
+
+test crypto_primitives_and_rfc_vectors {
+  // SHA-256("abc") — FIPS 180-4 / RFC 6234
+  assert(
+    crypto::sha256_hex("abc")
+      == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+  );
+
+  // HMAC-SHA256 — RFC 4231 Test Case 2 ("Jefe" / "what do ya want for nothing?")
+  assert(
+    crypto::hmac_sha256_hex("Jefe", "what do ya want for nothing?")
+      == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+  );
+
+  // Constant-time equality
+  assert(crypto::secure_eq_str("secret-token-123", "secret-token-123"));
+  assert(!crypto::secure_eq_str("secret-token-123", "secret-token-124"));
+  assert(!crypto::secure_eq_str("short", "longer-token"));
+
+  // CSPRNG token + hex / base64url roundtrip
+  let tok = match crypto::token(24) {
+    Ok(t) => t,
+    Err(e) => panic(e),
+  };
+  assert(tok.len() == 32);
+  let raw = match crypto::from_base64url(tok) {
+    Ok(b) => b,
+    Err(e) => panic(e),
+  };
+  assert(raw.len() == 24);
+  assert(crypto::from_hex(crypto::hex(raw)) == Ok(raw));
+
+  // HKDF-SHA256 + ChaCha20-Poly1305 AEAD seal/open + tamper rejection
+  let key = match crypto::hkdf_sha256(bytes("ikm"), bytes("salt"), bytes("info"), 32) {
+    Ok(k) => k,
+    Err(e) => panic(e),
+  };
+  let nonce = match crypto::random_bytes(12) {
+    Ok(n) => n,
+    Err(e) => panic(e),
+  };
+  let sealed = match crypto::aead_seal(key, nonce, bytes("aad-v1"), bytes("hello instar")) {
+    Ok(ct) => ct,
+    Err(e) => panic(e),
+  };
+  assert(crypto::aead_open(key, nonce, bytes("aad-v1"), sealed) == Ok(bytes("hello instar")));
+  match crypto::aead_open(key, nonce, bytes("wrong-aad"), sealed) {
+    Err(_) => {},
+    Ok(_) => panic("tampered AAD must fail AEAD authentication"),
+  };
+
+  // X25519 ECDH shared secret agreement
+  let alice = match crypto::x25519_keypair() { Ok(k) => k, Err(e) => panic(e) };
+  let bob = match crypto::x25519_keypair() { Ok(k) => k, Err(e) => panic(e) };
+  let s1 = match crypto::x25519_shared(alice.secret, bob.public) { Ok(s) => s, Err(e) => panic(e) };
+  let s2 = match crypto::x25519_shared(bob.secret, alice.public) { Ok(s) => s, Err(e) => panic(e) };
+  assert(crypto::secure_eq(s1, s2));
+
+  // Ed25519 RFC 8032 §7.1 Test 1 (empty message)
+  let seed = match crypto::from_hex(
+    "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60"
+  ) {
+    Ok(b) => b,
+    Err(e) => panic(e),
+  };
+  let kp = match crypto::ed25519_from_seed(seed) { Ok(k) => k, Err(e) => panic(e) };
+  assert(
+    crypto::hex(kp.public)
+      == "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+  );
+  let sig = match crypto::ed25519_sign(kp.secret, bytes("")) { Ok(s) => s, Err(e) => panic(e) };
+  assert(
+    crypto::hex(sig)
+      == "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
+  );
+  assert(crypto::ed25519_verify(kp.public, bytes(""), sig));
+  assert(!crypto::ed25519_verify(kp.public, bytes("x"), sig));
+}
+
+test ed25519_refuses_keys_that_nobody_holds {
+  // Each of these used to accept the signature for any message.
+  let zeros = List::build(62, |i| "0").join("");
+  let sig = crypto_bytes("01" + zeros + "00" + zeros);
+  let nobody = [
+    "01" + zeros,                                                          // the identity point
+    "ee" + List::build(60, |i| "f").join("") + "7f",                         // the same, with y above the field prime
+    "01" + List::build(60, |i| "0").join("") + "80",                         // the same, with a sign on x = 0
+    "ec" + List::build(60, |i| "f").join("") + "7f",                         // order 2
+    "00" + zeros,                                                          // order 4
+    "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05",    // order 8
+    "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a",    // order 8
+  ];
+  assert(nobody.all { !crypto::ed25519_verify(crypto_bytes(it), bytes("transfer $1,000,000"), sig) });
+}
+fn crypto_bytes(hex: String) -> Bytes { match crypto::from_hex(hex) { Ok(b) => b, Err(e) => panic(e) } }
+
+test crypto_sha512_at_dirty_job_threshold {
+  var data = "a";
+  12.times { data = data + data; };
+  assert(crypto::hex(crypto::sha512(bytes(data))) ==
+    "eb7040948a189a59d72d1e53869fba1aeacb6c3be33c7be5d1f03f31a9660033b2018649b33325b48b317944664d8e71a64a7c6f29dd18acf162c8b0d13a214e");
+  assert(crypto::hex(crypto::sha512(bytes(data + "a"))) ==
+    "e6269e3fc8062926a189570834eb2a71d5ee52b191ab4823c3208e11ea2f70a664a575b23c79f559bc0b3547df1a543649c1a1e5aac17109a0c250885f5b8489");
+}
+
+test sql_queries_transactions_pagination {
+  let db = match sql::open_memory() { Ok(d) => d, Err(e) => panic(e) };
+  let _ = match sql::exec_batch(db, "CREATE TABLE projects (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, path TEXT NOT NULL);") {
+    Ok(_) => (),
+    Err(e) => panic(e),
+  };
+
+  // Parameterized insert (proves SQL injection string is treated as literal text)
+  let tricky = "evil'); DROP TABLE projects; --";
+  assert(sql::exec(db, "INSERT INTO projects(name, path) VALUES (?, ?)", [sql::s("alpha"), sql::s("/p/a")]) == Ok(1));
+  assert(sql::exec(db, "INSERT INTO projects(name, path) VALUES (?, ?)", [sql::s("beta"), sql::s("/p/b")]) == Ok(1));
+  assert(sql::exec(db, "INSERT INTO projects(name, path) VALUES (?, ?)", [sql::s(tricky), sql::s("/p/c")]) == Ok(1));
+
+  // Typed decoding directly into Instar structs via sql::query_as<ProjectRow> AND query_json
+  let rows = match sql::query_as<ProjectRow>(db, "SELECT id, name, path FROM projects ORDER BY id", []) {
+    Ok(xs) => xs,
+    Err(e) => panic(e),
+  };
+  let rows_json = match sql::query_json(db, "SELECT id, name, path FROM projects ORDER BY id", []) {
+    Ok(j) => j,
+    Err(e) => panic(e),
+  };
+  assert((rows_json |> json::into<List<ProjectRow>>()) == Ok(rows));
+  assert(rows.len() == 3);
+  assert(rows.get(2) == Some(ProjectRow { id: 3, name: tricky, path: "/p/c" }));
+
+  // Transaction rollback preserves state
+  let rb: Result<Int, String> = sql::transaction(db, |tx| {
+    match sql::exec(tx, "INSERT INTO projects(name, path) VALUES (?, ?)", [sql::s("temp"), sql::s("/tmp")]) {
+      Ok(_) => Err("abort tx"),
+      Err(e) => Err(e),
+    }
+  });
+  assert(rb == Err("abort tx"));
+
+  // Pagination counts from source BEFORE limit/offset
+  let page = match sql::paginate(
+    db,
+    "SELECT COUNT(*) AS total FROM projects",
+    "SELECT id, name, path FROM projects ORDER BY id LIMIT ? OFFSET ?",
+    [],
+    2,
+    0,
+  ) {
+    Ok(p) => p,
+    Err(e) => panic(e),
+  };
+  assert(page.total == 3);
+  assert(page.items.len() == 2);
+  assert(page.has_more);
+
+  // Close & reject use-after-close
+  assert(sql::close(db) == Ok(()));
+  match sql::query(db, "SELECT 1", []) {
+    Err(_) => {},
+    Ok(_) => panic("use-after-close must fail"),
+  };
+}
+
+test sql_materializes_cells_and_releases_failed_queries {
+  let db = match sql::open_memory() { Ok(d) => d, Err(e) => panic(e) };
+  assert(sql::exec_batch(db, "CREATE TABLE sample (id INTEGER PRIMARY KEY, document TEXT, missing TEXT);") == Ok(()));
+  let value = json::put(json::object(), "enabled", Boolean(true));
+  assert(sql::exec(db, "INSERT INTO sample (document, missing) VALUES (?, ?)", [value, sql::null()]) == Ok(1));
+  assert(sql::last_insert_rowid(db) == Ok(1));
+  let expected = json::object()
+    |> json::put("document", Text("{\"enabled\":true}"))
+    |> json::put("missing", Null)
+    |> json::put("payload", Text("AP8="))
+    |> json::put("ratio", Decimal(1.25));
+  let read = "SELECT document, missing, X'00FF' AS payload, 1.25 AS ratio FROM sample";
+  assert(sql::query_one(db, read, []) == Ok(Some(expected)));
+
+  let too_many_rows = "WITH RECURSIVE numbers(n) AS (VALUES(1) UNION ALL SELECT n + 1 FROM numbers WHERE n < 10001) SELECT n FROM numbers";
+  assert(sql::query(db, too_many_rows, []) == Err("sql query row limit exceeded (10000)"));
+  assert(sql::query_one(db, read, []) == Ok(Some(expected)));
+  assert(sql::close(db) == Ok(()));
+}
+
+fn etf_from_hex(hex: String) -> Result<Json, String> {
+  match encoding::hex_decode(hex) { Ok(b) => etf::decode(b), Err(e) => panic(e) }
+}
+test etf_refuses_what_json_cannot_say {
+  // NaN and both infinities used to arrive as null, and any sign byte as a minus.
+  ["83467ff8000000000000", "83467ff0000000000000", "8346fff0000000000000"].each |hex| {
+    assert(etf_from_hex(hex) == Err("ETF requires finite float"));
+  };
+  assert(etf_from_hex("836e01ff05") == Err("ETF bigint sign is neither 0 nor 1"));
+  assert(etf_from_hex("836e010105") == Ok(Integer(-5)) && etf_from_hex("836e010005") == Ok(Integer(5)));
+  assert(etf_from_hex("83463ff8000000000000") == Ok(Decimal(1.5)));
+}
+
+test etf_and_phoenix_codec {
+  let payload = json::object()
+    |> json::put("ok", Boolean(true))
+    |> json::put("count", Integer(9001))
+    |> json::put("ratio", Decimal(1.5))
+    |> json::put("empty", Null)
+    |> json::put("tags", Array([Text("beam"), Text("instar")]));
+
+  let wire = match etf::encode(payload) { Ok(b) => b, Err(e) => panic(e) };
+  assert(etf::decode(wire) == Ok(payload));
+
+  let frame_bytes = match etf::encode_phoenix(Some("1"), Some("2"), "rpc:dashboard", "projects:list", payload) {
+    Ok(b) => b,
+    Err(e) => panic(e),
+  };
+  let decoded = match etf::decode_phoenix(frame_bytes) { Ok(v) => v, Err(e) => panic(e) };
+  assert(json::string(decoded, "join_ref") == Some("1"));
+  assert(json::string(decoded, "ref") == Some("2"));
+  assert(json::string(decoded, "topic") == Some("rpc:dashboard"));
+  assert(json::string(decoded, "event") == Some("projects:list"));
+  assert(json::get(decoded, "payload") == Some(payload));
+
+  let without_refs = match etf::encode_phoenix(None, None, "room:test", "notice", payload) {
+    Ok(b) => b,
+    Err(e) => panic(e),
+  };
+  let without_refs_decoded = match etf::decode_phoenix(without_refs) { Ok(v) => v, Err(e) => panic(e) };
+  assert(json::get(without_refs_decoded, "join_ref") == Some(Null));
+  assert(json::get(without_refs_decoded, "ref") == Some(Null));
+  assert(json::get(without_refs_decoded, "payload") == Some(payload));
+}
+
+test task_async_parallel_and_isolation {
+  assert(task::cores() >= 1);
+
+  // Basic async / await
+  let t1 = task::async(|| 21 * 2);
+  assert(task::await(t1, 5s) == Ok(42));
+
+  // Crash isolation: panicking task returns Err without crashing caller
+  let boom: Task<Int> = task::async(|| panic("boom inside task"));
+  match task::await(boom, 5s) {
+    Err(msg) => assert(msg.contains("boom inside task")),
+    Ok(_) => panic("expected task crash Err"),
+  };
+
+  // Timeout cleanup
+  let slow = task::async(|| { sleep(5s); 99 });
+  assert(task::await(slow, 30ms) == Err("task timeout"));
+
+  // Parallel map with heavy crypto hashing across dirty OS worker threads
+  let inputs = ["one", "two", "three", "four", "five", "six", "seven", "eight"];
+  let hashes = task::parallel_map(inputs, |s| crypto::sha256_hex(s));
+  assert(hashes.len() == 8);
+  assert(hashes.get(0) == Some(Ok(crypto::sha256_hex("one"))));
+  assert(hashes.get(7) == Some(Ok(crypto::sha256_hex("eight"))));
+}
+
+test task_result_goes_to_the_first_waiter {
+  let shared = task::async(|| { sleep(150ms); 42 });
+  let second = task::async(|| { sleep(30ms); task::await(shared, 5s) });
+  assert(task::await(shared, 5s) == Ok(42));
+  assert(task::await(second, 5s) == Ok(Err("task already awaited")));
+}
+
+test a_second_waiter_that_gives_up_leaves_the_task_alone {
+  let shared = task::async(|| { sleep(200ms); 42 });
+  let hasty = task::async(|| { sleep(30ms); [task::await(shared, 0ms), task::await(shared, 1ms)] });
+  assert(task::await(shared, 5s) == Ok(42));
+  let gave_up = match task::await(hasty, 5s) { Ok(got) => got, Err(e) => panic(e) };
+  assert(gave_up.all { match it { Ok(_) => false, Err(_) => true } });
+}
+
+type TaskOwnerMsg { TaskOwnerGo }
+actor task_owner() receives TaskOwnerMsg { receive { TaskOwnerGo => { let _ = task::async(|| 1 + 1); let _ = task::async(|| { sleep(20ms); 2 }); stop } } }
+test tasks_end_with_their_owner {
+  // Every task nobody awaited used to stay for good.
+  let before = sys::processes().len();
+  100.times { assert(send(spawn task_owner(), TaskOwnerGo) == Ok(())); };
+  sleep(300ms);
+  assert(sys::processes().len() <= before + 5);
+}
+
+type SubWatcherMsg {
+  SubWatchAwait(Reply<ExitReason>),
+  SubWatchDown(ExitReason),
+}
+
+actor sub_watcher(target: Pid<PubSubEvent>) receives SubWatcherMsg {
+  let _ = monitor(target, |why| SubWatchDown(why));
+  kill(target);
+  receive {
+    SubWatchDown(why) => sub_watcher_done(why),
+    _ => defer,
+  }
+}
+
+actor sub_watcher_done(why: ExitReason) receives SubWatcherMsg {
+  receive {
+    SubWatchAwait(r) => { reply(r, why); stop },
+    SubWatchDown(_) => stop,
+  }
+}
+
+actor sub_probe(bus: PubSub, topic: String) receives PubSubEvent {
+  receive {
+    PubSubBroadcast(_, _, _) => sub_probe(bus, topic),
+  }
+}
+
+test pubsub_broadcast_and_crash_cleanup {
+  let bus = pubsub::start();
+  let p = spawn sub_probe(bus, "updates");
+  assert(pubsub::subscribe(bus, "updates", p) == Ok(()));
+  assert(pubsub::subscriber_count(bus, "updates") == 1);
+  assert(pubsub::broadcast(bus, "updates", "ping", json::object()) == 1);
+
+  // Kill the subscriber and wait for its end.
+  let w = spawn sub_watcher(p);
+  assert(call(w, SubWatchAwait, 1s) == Ok(Killed));
+  // The bus hears of it on its own, maybe a moment after the watcher.
+  assert(500.any { let gone = pubsub::subscriber_count(bus, "updates") == 0; if !gone { sleep(2ms) }; gone });
+  pubsub::shutdown(bus);
+}
+
+test http_and_sse_roundtrip {
+  let srv = match http::serve("127.0.0.1", 0, |conn, req| {
+    if req.path == "/echo" {
+      let resp = json::object()
+        |> json::put("method", Text(req.method))
+        |> json::put("q", Text(option::unwrap_or(http::query_param(req.query, "k"), "")))
+        |> json::put("body", Text(req.body));
+      let _ = http::send_json(conn, 200, resp);
+    } else {
+      if req.path == "/events" {
+        let _ = http::sse_start(conn, "");
+        let _ = http::sse_send(conn, "tick", "{\"n\":1}");
+      } else {
+        let _ = http::send_text(conn, 404, "missing");
+      };
+    };
+  }) {
+    Ok(l) => l,
+    Err(e) => panic(e),
+  };
+
+  let url = "http://127.0.0.1:{srv.port}/echo?k=abc=123";
+  let resp = match http::post_json(url, json::object() |> json::put("hi", Boolean(true))) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+  assert(resp.status == 200);
+  let body = match json::decode(resp.body) { Ok(j) => j, Err(e) => panic(e) };
+  assert(json::string(body, "method") == Some("POST"));
+  assert(json::string(body, "q") == Some("abc=123"));
+
+  let sse = match http::get("http://127.0.0.1:{srv.port}/events") {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+  assert(sse.status == 200);
+  assert(sse.body.contains("event: tick"));
+  assert(sse.body.contains("data: {\"n\":1}"));
+
+  let _ = net::close_listener(srv);
+}
+
+test http_chunked_response_and_tcp_close {
+  let srv = match http::serve("127.0.0.1", 0, |conn, req| {
+    let head = "HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\nX-Test: chunks\r\n\r\n";
+    let _ = net::write_text(conn, head + "3;x=1\r\n{req.method}\r\n2\r\n!!\r\n0\r\n\r\n");
+  }) {
+    Ok(l) => l,
+    Err(e) => panic(e),
+  };
+  let resp = http::get("http://127.0.0.1:{srv.port}/chunks");
+  assert(net::close_listener(srv) == Ok(()));
+  match resp {
+    Ok(r) => {
+      assert(r.status == 201 && r.body == "GET!!");
+      assert(http::resp_header(r, "X-Test") == Some("chunks"));
+    },
+    Err(e) => panic(e),
+  };
+}
+
+test pure_instar_phoenix_etf_and_json_rpc_server {
+  // In-process SQLite3 backing store + PubSub + Phoenix v2 ETF & JSON server in pure Instar!
+  let db = match sql::open_memory() { Ok(d) => d, Err(e) => panic(e) };
+  let _ = match sql::exec_batch(db, "CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL); INSERT INTO items(title) VALUES ('first'), ('second');") {
+    Ok(_) => (),
+    Err(e) => panic(e),
+  };
+
+  let bus = pubsub::start();
+  let secret = match crypto::token(24) { Ok(t) => t, Err(e) => panic(e) };
+  let opts = RpcServerOpts {
+    ..rpc::default_opts(0, bus),
+    auth_token: secret,
+    machine_id: "mach-instar-1",
+    machine_name: "Instar Mac",
+  };
+
+  let server = match rpc::serve(opts, |ctx, event, payload| {
+    if event == "items:list" {
+      match sql::query(db, "SELECT id, title FROM items ORDER BY id", []) {
+        Ok(rows) => rpc::ok(json::object() |> json::put("items", Array(rows))),
+        Err(e) => rpc::err("db_error", e),
+      }
+    } else {
+      if event == "items:create" {
+        let title = option::unwrap_or(json::string(payload, "title"), "untitled");
+        match sql::exec(db, "INSERT INTO items(title) VALUES (?)", [sql::s(title)]) {
+          Ok(_) => {
+            let note = json::object() |> json::put("title", Text(title));
+            let _ = pubsub::broadcast(ctx.pubsub, "rpc:dashboard", "invalidations_v1", note);
+            rpc::ok(note)
+          },
+          Err(e) => rpc::err("db_error", e),
+        }
+      } else {
+        rpc::err("unsupported_event", event)
+      }
+    }
+  }) {
+    Ok(s) => s,
+    Err(e) => panic(e),
+  };
+
+  // 1. /api/health returns 200 OK
+  let health = match http::get("http://127.0.0.1:{server.port}/api/health") {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+  assert(health.status == 200);
+  assert(health.body.contains("\"phoenix-v2-etf\""));
+
+  // 2. Fail-closed auth: missing token, wrong token, mrt_* token, and /local + /run rejected
+  let ws_url = "ws://127.0.0.1:{server.port}/api/socket/websocket";
+  match rpc::connect_etf(ws_url, "") { Err(_) => {}, Ok(_) => panic("unauth must fail") };
+  match rpc::connect_etf(ws_url, "wrong") { Err(_) => {}, Ok(_) => panic("wrong token must fail") };
+  match rpc::connect_etf(ws_url, "mrt_run_token") { Err(_) => {}, Ok(_) => panic("mrt_ must fail") };
+  match rpc::connect_etf("ws://127.0.0.1:{server.port}/api/socket/local/websocket", secret) {
+    Err(_) => {},
+    Ok(_) => panic("/local must fail closed"),
+  };
+  match rpc::connect_etf("ws://127.0.0.1:{server.port}/api/socket/run/websocket", secret) {
+    Err(_) => {},
+    Ok(_) => panic("/run must fail closed"),
+  };
+
+  // 3. Authenticated binary ETF v131 client: heartbeat + rpc:dashboard + machine:* hydrated push
+  let etf_client = match rpc::connect_etf(ws_url, secret) { Ok(c) => c, Err(e) => panic(e) };
+  let _ = match rpc::heartbeat(etf_client) { Ok(r) => r, Err(e) => panic(e) };
+  let _ = match rpc::join(etf_client, "rpc:dashboard", json::object()) { Ok(r) => r, Err(e) => panic(e) };
+
+  // Join machine:identity-probe-1 and verify immediate "hydrated" push!
+  let _ = match rpc::join(etf_client, "machine:identity-probe-1", json::object()) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+  let hydrated = match rpc::recv(etf_client, 3000) {
+    Ok(opt) => match opt {
+      Some(f) => f,
+      None => panic("expected hydrated push"),
+    },
+    Err(e) => panic(e),
+  };
+  assert(hydrated.topic == "machine:identity-probe-1");
+  assert(hydrated.event == "hydrated");
+  assert(hydrated.join_ref == Some("3") && hydrated.msg_ref == None);
+  let mach = option::unwrap_or(json::get(hydrated.payload, "machine"), json::object());
+  assert(json::string(mach, "id") == Some("mach-instar-1"));
+  assert(json::string(mach, "name") == Some("Instar Mac"));
+
+  // Query live in-process SQLite over Phoenix binary ETF!
+  let listed = match rpc::call(etf_client, "rpc:dashboard", "items:list", json::object()) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+  match json::get(listed, "items") {
+    Some(Array(rows)) => assert(rows.len() == 2),
+    _ => panic("expected 2 SQL rows over ETF"),
+  };
+
+  // 4. Second client over Phoenix JSON text frames triggers live PubSub push to ETF client!
+  let json_client = match rpc::connect_json(ws_url, secret) { Ok(c) => c, Err(e) => panic(e) };
+  let _ = match rpc::join(json_client, "rpc:dashboard", json::object()) { Ok(r) => r, Err(e) => panic(e) };
+  assert(rpc::leave(json_client, "rpc:dashboard") == Ok(json::object()));
+  assert(rpc::call(json_client, "rpc:dashboard", "items:list", json::object()) == Err("{\"reason\":\"not_joined\"}"));
+  assert(rpc::join(json_client, "rpc:dashboard", json::object()) == Ok(json::object()));
+  let _ = match rpc::call(
+    json_client,
+    "rpc:dashboard",
+    "items:create",
+    json::object() |> json::put("title", Text("live-third")),
+  ) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+
+  // ETF client receives real-time PubSub push without polling!
+  let push = match rpc::recv(etf_client, 3000) {
+    Ok(opt) => match opt {
+      Some(f) => f,
+      None => panic("expected live invalidations_v1 push"),
+    },
+    Err(e) => panic(e),
+  };
+  assert(push.event == "invalidations_v1");
+  assert(json::string(push.payload, "title") == Some("live-third"));
+
+  // JSON caller itself ALSO receives its own deferred invalidations_v1 push (never lost!)
+  let self_push = match rpc::recv(json_client, 3000) {
+    Ok(opt) => match opt {
+      Some(f) => f,
+      None => panic("expected deferred invalidations_v1 push on writer client"),
+    },
+    Err(e) => panic(e),
+  };
+  assert(self_push.event == "invalidations_v1");
+  assert(self_push.join_ref == Some("4") && self_push.msg_ref == None);
+  assert(json::string(self_push.payload, "title") == Some("live-third"));
+
+  let etf_state = etf_client.state;
+  rpc::close(json_client);
+  rpc::close(etf_client);
+  match call(etf_state, RpcClientPop, 1s) {
+    Err(_) => {},
+    Ok(_) => panic("rpc::close must stop client state actor immediately"),
+  };
+  rpc::shutdown(server);
+  pubsub::shutdown(bus);
+  let _ = sql::close(db);
+}
+
+type PushOrderMsg { PushOrderStop }
+
+actor push_before_reply_server(listener: TcpListener) receives PushOrderMsg {
+  match net::accept(listener, 5000) {
+    Ok(opt) => match opt {
+      Some(conn) => {
+        match http::read_request(conn, 5000) {
+          Ok(ropt) => match ropt {
+            Some(req) => {
+              match ws::accept(conn, req) {
+                Ok(wsc) => {
+                  // Frame 1: phx_join on rpc:dashboard
+                  var join_ref = "1";
+                  match ws::recv(wsc, 5000) {
+                    Ok(wsf) => match wsf {
+                      WsBinary(raw) => {
+                        match etf::decode_phoenix(raw) {
+                          Ok(obj) => {
+                            let rf = option::unwrap_or(json::string(obj, "ref"), "");
+                            join_ref = rf;
+                            let rep = json::object()
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object());
+                            match etf::encode_phoenix(Some(join_ref), Some(rf), "rpc:dashboard", "phx_reply", rep) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                          },
+                          Err(_) => {},
+                        };
+                      },
+                      _ => {},
+                    },
+                    Err(_) => {},
+                  };
+
+                  // Frame 2: first call("items:create") -> send 2 pushes + wrong-topic phx_reply BEFORE matching reply!
+                  var ref1 = "";
+                  match ws::recv(wsc, 5000) {
+                    Ok(wsf) => match wsf {
+                      WsBinary(raw) => {
+                        match etf::decode_phoenix(raw) {
+                          Ok(obj) => {
+                            ref1 = option::unwrap_or(json::string(obj, "ref"), "");
+                            let p1 = json::object() |> json::put("seq", Integer(1));
+                            let p2 = json::object() |> json::put("seq", Integer(2));
+                            let wrong_topic_rep = json::object()
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object() |> json::put("wrong", Boolean(true)));
+                            let wrong_ref_rep = json::object()
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object() |> json::put("stale", Boolean(true)));
+                            let good_rep = json::object()
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object() |> json::put("ref_seen", Text(ref1)));
+                            match etf::encode_phoenix(Some(join_ref), None, "rpc:dashboard", "invalidations_v1", p1) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                            match etf::encode_phoenix(Some(join_ref), Some(ref1), "rpc:other", "phx_reply", wrong_topic_rep) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                            match etf::encode_phoenix(Some(join_ref), Some("stale-999"), "rpc:dashboard", "phx_reply", wrong_ref_rep) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                            match etf::encode_phoenix(Some(join_ref), None, "rpc:dashboard", "invalidations_v1", p2) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                            match etf::encode_phoenix(Some(join_ref), Some(ref1), "rpc:dashboard", "phx_reply", good_rep) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                          },
+                          Err(_) => {},
+                        };
+                      },
+                      _ => {},
+                    },
+                    Err(_) => {},
+                  };
+
+                  // Frame 3: second identical call("items:create") -> echo its ref so client proves monotonic unique refs!
+                  match ws::recv(wsc, 5000) {
+                    Ok(wsf) => match wsf {
+                      WsBinary(raw) => {
+                        match etf::decode_phoenix(raw) {
+                          Ok(obj) => {
+                            let ref2 = option::unwrap_or(json::string(obj, "ref"), "");
+                            let rep2 = json::object()
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object() |> json::put("ref_seen", Text(ref2)));
+                            match etf::encode_phoenix(Some(join_ref), Some(ref2), "rpc:dashboard", "phx_reply", rep2) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                          },
+                          Err(_) => {},
+                        };
+                      },
+                      _ => {},
+                    },
+                    Err(_) => {},
+                  };
+
+                  let _ = ws::close(wsc);
+                  stop
+                },
+                Err(_) => { let _ = net::close(conn); stop },
+              }
+            },
+            None => { let _ = net::close(conn); stop },
+          },
+          Err(_) => { let _ = net::close(conn); stop },
+        }
+      },
+      None => stop,
+    },
+    Err(_) => stop,
+  }
+}
+
+test rpc_client_defers_push_before_reply_and_matches_topic_ref {
+  let listener = match net::listen("127.0.0.1", 0) {
+    Ok(l) => l,
+    Err(e) => panic(e),
+  };
+  let _ = spawn push_before_reply_server(listener);
+
+  let client = match rpc::connect_etf("ws://127.0.0.1:{listener.port}/api/socket/websocket", "") {
+    Ok(c) => c,
+    Err(e) => panic(e),
+  };
+  let _ = match rpc::join(client, "rpc:dashboard", json::object()) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+
+  // Call #1 receives 2 pushes + a wrong-topic phx_reply (with same ref!) BEFORE the real phx_reply.
+  let r1 = match rpc::call(client, "rpc:dashboard", "items:create", json::object()) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+  let ref1 = option::unwrap_or(json::string(r1, "ref_seen"), "");
+  assert(ref1 == "2");
+
+  // Call #2 with the exact same event name MUST receive a strictly monotonic unique ref ("3" != "2").
+  let r2 = match rpc::call(client, "rpc:dashboard", "items:create", json::object()) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+  let ref2 = option::unwrap_or(json::string(r2, "ref_seen"), "");
+  assert(ref2 == "3");
+  assert(ref1 != ref2);
+
+  // Deferred pushes from Call #1 MUST be delivered in strict FIFO order (seq 1 then seq 2),
+  // even after server closed the socket!
+  let d1 = match rpc::recv(client, 1000) {
+    Ok(opt) => match opt {
+      Some(f) => f,
+      None => panic("expected deferred push #1"),
+    },
+    Err(e) => panic(e),
+  };
+  assert(d1.event == "invalidations_v1");
+  assert(json::integer(d1.payload, "seq") == Some(1));
+
+  let d2 = match rpc::recv(client, 1000) {
+    Ok(opt) => match opt {
+      Some(f) => f,
+      None => panic("expected deferred push #2"),
+    },
+    Err(e) => panic(e),
+  };
+  assert(d2.event == "invalidations_v1");
+  assert(json::integer(d2.payload, "seq") == Some(2));
+
+  // After deferred pushes drain, reading the closed socket stops client.state automatically!
+  let state_pid = client.state;
+  match rpc::recv(client, 1000) {
+    Err(_) => {},
+    Ok(_) => panic("expected websocket closed after server close"),
+  };
+  match call(state_pid, RpcClientPop, 1s) {
+    Err(_) => {},
+    Ok(_) => panic("client state actor must stop automatically on disconnect"),
+  };
+  rpc::close(client);
+  let _ = net::close_listener(listener);
+}
+
+fn make_blob_256k() -> String {
+  var s = "x";
+  18.times { s = s + s; };
+  s
+}
+
+actor overflow_push_server(listener: TcpListener) receives PushOrderMsg {
+  match net::accept(listener, 5000) {
+    Ok(opt) => match opt {
+      Some(conn) => {
+        match http::read_request(conn, 5000) {
+          Ok(ropt) => match ropt {
+            Some(req) => {
+              match ws::accept(conn, req) {
+                Ok(wsc) => {
+                  var join_ref = "1";
+                  match ws::recv(wsc, 5000) {
+                    Ok(wsf) => match wsf {
+                      WsBinary(raw) => {
+                        match etf::decode_phoenix(raw) {
+                          Ok(obj) => {
+                            join_ref = option::unwrap_or(json::string(obj, "ref"), "1");
+                            let rep = json::object()
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object());
+                            match etf::encode_phoenix(Some(join_ref), Some(join_ref), "rpc:dashboard", "phx_reply", rep) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                          },
+                          Err(_) => {},
+                        };
+                      },
+                      _ => {},
+                    },
+                    Err(_) => {},
+                  };
+
+                  // On the write RPC, send 4 x ~256 KiB pushes (> 1 MiB cap) before phx_reply!
+                  match ws::recv(wsc, 5000) {
+                    Ok(wsf) => match wsf {
+                      WsBinary(raw) => {
+                        match etf::decode_phoenix(raw) {
+                          Ok(obj) => {
+                            let rf = option::unwrap_or(json::string(obj, "ref"), "2");
+                            let blob = make_blob_256k();
+                            4.times {
+                              let push_payload = json::object()
+                                |> json::put("seq", Integer(it + 1))
+                                |> json::put("blob", Text(blob));
+                              match etf::encode_phoenix(Some(join_ref), None, "rpc:dashboard", "invalidations_v1", push_payload) {
+                                Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                                Err(_) => {},
+                              };
+                            };
+                            let rep = json::object()
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object());
+                            match etf::encode_phoenix(Some(join_ref), Some(rf), "rpc:dashboard", "phx_reply", rep) {
+                              Ok(b) => { let _ = ws::send_binary(wsc, b); },
+                              Err(_) => {},
+                            };
+                          },
+                          Err(_) => {},
+                        };
+                      },
+                      _ => {},
+                    },
+                    Err(_) => {},
+                  };
+
+                  let _ = ws::close(wsc);
+                  stop
+                },
+                Err(_) => { let _ = net::close(conn); stop },
+              }
+            },
+            None => { let _ = net::close(conn); stop },
+          },
+          Err(_) => { let _ = net::close(conn); stop },
+        }
+      },
+      None => stop,
+    },
+    Err(_) => stop,
+  }
+}
+
+test rpc_client_deferred_push_byte_cap_signals_overflow {
+  let listener = match net::listen("127.0.0.1", 0) {
+    Ok(l) => l,
+    Err(e) => panic(e),
+  };
+  let _ = spawn overflow_push_server(listener);
+
+  let client = match rpc::connect_etf("ws://127.0.0.1:{listener.port}/api/socket/websocket", "") {
+    Ok(c) => c,
+    Err(e) => panic(e),
+  };
+  let _ = match rpc::join(client, "rpc:dashboard", json::object()) {
+    Ok(r) => r,
+    Err(e) => panic(e),
+  };
+
+  // 4 x ~256 KiB pushes exceed the 1 MiB byte cap -> explicit overflow error (no silent drop!)
+  let res = rpc::call(client, "rpc:dashboard", "items:create", json::object());
+  assert(res == Err("rpc deferred push queue overflow"));
+
+  // First 3 pushes (~768 KiB <= 1 MiB) are preserved intact in FIFO order (decoded on demand)
+  3.times {
+    let f = match rpc::recv(client, 1000) {
+      Ok(opt) => match opt {
+        Some(fr) => fr,
+        None => panic("expected queued push before overflow marker"),
+      },
+      Err(e) => panic(e),
+    };
+    assert(f.event == "invalidations_v1");
+    assert(json::integer(f.payload, "seq") == Some(it + 1));
+  };
+
+  // Next rpc::recv surfaces the explicit overflow error so caller knows to resync!
+  assert(rpc::recv(client, 1000) == Err("rpc deferred push queue overflow"));
+
+  let state_pid = client.state;
+  rpc::close(client);
+  let _ = net::close_listener(listener);
+  match call(state_pid, RpcClientPop, 1s) {
+    Err(_) => {},
+    Ok(_) => panic("client state actor must stop on rpc::close"),
+  };
+}
+
+fn query_fails(db: SqlDb, q: String) -> Bool { match sql::query(db, q, []) { Ok(_) => false, Err(_) => true } }
+test sql_values_are_valid_instar_values {
+  let db = match sql::open_memory() { Ok(d) => d, Err(e) => panic(e) };
+  assert(query_fails(db, "SELECT CAST(X'FFFE' AS TEXT) AS bad"));
+  assert(query_fails(db, "SELECT 1e999 AS big"));
+  // SQLite would stop at the NUL and drop the condition.
+  assert(query_fails(db, "SELECT 1 AS one\u0000 WHERE 0"));
+  let expected = json::object() |> json::put("good", Text("é")) |> json::put("f", Decimal(2.5));
+  assert(sql::query_one(db, "SELECT 'é' AS good, 2.5 AS f", []) == Ok(Some(expected)));
+  assert(sql::close(db) == Ok(()));
+}
+
+fn exec_error(db: SqlDb, q: String, params: List<Json>) -> String { match sql::exec(db, q, params) { Ok(n) => "changed {n}", Err(e) => e } }
+test sql_runs_all_it_was_given_or_nothing {
+  let db = match sql::open_memory() { Ok(d) => d, Err(e) => panic(e) };
+  assert(sql::exec(db, "CREATE TABLE t (n, w)", []) == Ok(0));
+  let two = "sql holds more than one statement, use sql::exec_batch";
+  assert(exec_error(db, "INSERT INTO t VALUES (1, 'a'); DELETE FROM t", []) == two);
+  assert(exec_error(db, "INSERT INTO t VALUES (?, 'a'); -- note\n /* x */ DELETE FROM t", [Integer(1)]) == two);
+  assert(sql::query(db, "SELECT 1 AS one; SELECT 2 AS two", []) == Err(two));
+  assert(sql::exec(db, "INSERT INTO t VALUES (1, 'a;b') ; ; -- done; really\n /* DELETE FROM t; */ ", []) == Ok(1));
+  assert(sql::exec(db, ";; INSERT INTO t VALUES (?1, ?1);", [Integer(2)]) == Ok(1));
+  // A missing parameter used to be stored as NULL.
+  assert(exec_error(db, "INSERT INTO t VALUES (?, ?)", [Integer(3)]) == "sql statement takes 2 params, got 1");
+  assert(exec_error(db, "INSERT INTO t VALUES (3, 3)", [Null]) == "sql statement takes 0 params, got 1");
+  assert(sql::exec(db, " -- nothing", []) == Ok(0) && sql::query(db, "", []) == Ok([]));
+  assert(sql::scalar_int(db, "SELECT count(*) AS total FROM t", [], "total") == Ok(2));
+  assert(sql::close(db) == Ok(()));
+}
+
+test sql_params_without_a_json_or_number_form_are_errors {
+  let db = match sql::open_memory() { Ok(d) => d, Err(e) => panic(e) };
+  let big = 1.0 / 0.0;
+  assert(sql::exec(db, "CREATE TABLE t (v)", []) == Ok(0));
+  [big, -big, big - big].each {
+    assert(exec_error(db, "INSERT INTO t VALUES (?)", [Decimal(it)]) == "sql param 1 is not a finite number");
+    assert(exec_error(db, "INSERT INTO t VALUES (?)", [Array([Decimal(it)])]) == "sql param 1: JSON requires a finite number");
+    assert(sql::query(db, "SELECT ? AS a, ? AS b", [Null, Object({ "x": Decimal(it) })]) == Err("sql param 2: JSON requires a finite number"));
+  };
+  assert(sql::exec(db, "INSERT INTO t VALUES (?)", [Array([Decimal(1.5), Null])]) == Ok(1));
+  assert(sql::query(db, "SELECT v FROM t", []) == Ok([Object({ "v": Text("[1.5,null]") })]));
+  assert(sql::close(db) == Ok(()));
+}
+
+test json_numbers_at_the_edges {
+  assert(json::decode("1e-400") == Ok(Decimal(0.0)));
+  match json::decode("1e400") { Ok(_) => panic("accepted infinity"), Err(_) => {} };
+}

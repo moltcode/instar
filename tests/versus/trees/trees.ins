@@ -1,0 +1,13 @@
+type Tree
+  Leaf
+  Node(Tree, Tree)
+
+fn grow(depth: Int) -> Tree
+  if depth == 0 { Leaf } else { Node(grow(depth - 1), grow(depth - 1)) }
+
+fn count(tree: Tree) -> Int match tree
+  Leaf => 1
+  Node(left, right) => 1 + count(left) + count(right)
+
+fn main() -> Unit
+  print(20.sum { count(grow(16)) })

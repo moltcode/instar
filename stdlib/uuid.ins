@@ -1,0 +1,9 @@
+// Cryptographic UUIDv4 and time-ordered UUIDv7 generation & validation.
+
+extern fn instar_sys_uuid_v4() -> String;
+extern fn instar_sys_uuid_v7() -> String;
+extern fn instar_sys_uuid_is_valid(s: String) -> Bool;
+
+fn uuid::v4() -> String { instar_sys_uuid_v4() }
+fn uuid::v7() -> String { instar_sys_uuid_v7() }
+fn uuid::is_valid(s: String) -> Bool { instar_sys_uuid_is_valid(s) }

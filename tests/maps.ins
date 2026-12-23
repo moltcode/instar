@@ -1,0 +1,217 @@
+// A map with more than eight entries is a hash trie. These tests run it against a plain list
+// of entries, which is slow and obviously right.
+
+import std::json
+import std::list
+import std::map
+import std::option
+import std::set
+
+// Field order does not change a record's hash, so Point { x: 1, y: 2 } and
+// Point { x: 2, y: 1 } are different keys with the same 64-bit hash.
+struct Point
+  x: Int
+  y: Int
+
+struct MapModel
+  map: Map<Point, Int>
+  list: List<MapEntry<Point, Int>>
+
+fn listed(model: MapModel, key: Point) -> Option<Int>
+  match model.list.find { it.key == key }
+    Some(entry) => Some(entry.value)
+    None => None
+
+fn model_put(model: MapModel, key: Point, value: Int) -> MapModel
+  let entry = MapEntry { key: key, value: value }
+  let next = model.map.insert(key, value)
+  if model.list.any { it.key == key }
+    MapModel { map: next, list: model.list.map { if it.key == key { entry } else { it } } }
+  else
+    MapModel { map: next, list: model.list + [entry] }
+
+fn model_drop(model: MapModel, key: Point) -> MapModel
+  MapModel { map: model.map.remove(key), list: model.list.keep { it.key != key } }
+
+fn rebuilt(list: List<MapEntry<Point, Int>>) -> Map<Point, Int>
+  map::from_entries(list.reverse())
+
+// The same entries added in another order are the same map, and the same key of another map.
+fn check_model(model: MapModel) -> Unit
+  assert(model.map.len() == model.list.len())
+  assert(map::entries(model.map) == model.list)
+  let twin = rebuilt(model.list)
+  assert(model.map == twin and twin == model.map)
+  let outer: Map<Map<Point, Int>, String> = Map::new()
+  assert(outer.insert(model.map, "found").get(twin) == Some("found"))
+
+fn map_step(model: MapModel, seed: Int, step: Int, keep: Int) -> MapModel
+  let key = Point { x: seed / 64 % 12, y: seed / 4096 % 12 }
+  let old = model.map
+  let next = if seed / 1000000 % 100 < keep { model_put(model, key, step) } else { model_drop(model, key) }
+  assert(next.map.get(key) == listed(next, key) and next.map.contains(key) == (next.map.get(key) != None))
+  // The old version still reads as it did.
+  assert(old.get(key) == listed(model, key) and old.len() == model.list.len())
+  if step % 16 == 0
+    check_model(next)
+  next
+
+fn run_model(model: MapModel, seed: Int, step: Int, last: Int, keep: Int) -> MapModel
+  if step == last
+    model
+  else
+    run_model(map_step(model, seed, step, keep), (seed * 1103515245 + 12345) % 2147483648, step + 1, last, keep)
+
+// Grow to most of the 144 keys, shrink to a few, and grow again.
+fn grow_and_shrink(seed: Int) -> MapModel
+  let empty = MapModel { map: Map::new(), list: [] }
+  let full = run_model(empty, seed, 0, 400, 85)
+  let small = run_model(full, seed + 1, 400, 900, 8)
+  let again = run_model(small, seed + 2, 900, 1200, 70)
+  check_model(full)
+  check_model(small)
+  check_model(again)
+  again
+
+fn numbered(count: Int) -> Map<String, Int>
+  var out: Map<String, Int> = Map::new()
+  count.times |i|
+    let n = i * 7919 % count
+    out = out.insert("key {n}", n)
+  out
+
+test map_matches_list
+  5.times { assert(grow_and_shrink(it * 7717 + 11).map.len() > 8) }
+
+test map_in_allocators
+  let plain = grow_and_shrink(5)
+  assert(with Arena { grow_and_shrink(5) } == plain)
+  assert(with Pool { grow_and_shrink(5) } == plain)
+  assert(with TurnArena { grow_and_shrink(5) } == plain)
+
+test map_sizes_around_the_switch
+  12.times |count|
+    let grown = numbered(count)
+    assert(grown.len() == count and map::keys(grown).len() == count)
+    count.times { assert(grown.get("key {it}") == Some(it)) }
+    let shrunk = numbered(count + 1).remove("key {count}")
+    assert((count + 1).count { shrunk.contains("key {it}") } == count)
+
+// An update keeps a key's place. A key that was removed comes back last.
+test map_order
+  let names = 20.map { text(it) }
+  var ages: Map<String, Int> = Map::new()
+  names.each { ages = ages.insert(it, 0) }
+  assert(map::keys(ages.insert("3", 9)) == names)
+  assert(map::keys(ages.remove("3").insert("3", 9)) == names.keep { it != "3" } + ["3"])
+  let small = {"a": 1, "b": 2, "c": 3}
+  assert(map::keys(small.insert("a", 9)) == ["a", "b", "c"])
+  assert(map::keys(small.remove("a").insert("a", 9)) == ["b", "c", "a"])
+
+// Adding and removing for a long time leaves no trace in the size or the order.
+test map_as_a_queue
+  var queue: Map<Int, Int> = Map::new()
+  20.times { queue = queue.insert(it, it) }
+  5000.times { queue = queue.remove(it).insert(it + 20, it) }
+  assert(map::keys(queue) == list::range(5000, 5020))
+
+fn counted_by_hand(xs: List<Point>) -> Map<Point, Int>
+  var counts: Map<Point, Int> = Map::new()
+  xs.each |x|
+    let before = match counts.get(x)
+      Some(n) => n
+      None => 0
+    counts = counts.insert(x, before + 1)
+  counts
+
+// Half of these points have the same 64-bit hash as another one.
+fn points(count: Int, spread: Int) -> List<Point>
+  count.map { Point { x: it * 7919 % spread, y: it * 104729 % spread } }
+
+test tally_matches_counting_by_hand
+  [0, 1, 7, 8, 9, 16, 17, 33, 500, 3000].each |count|
+    [1, 3, 11, 60].each |spread|
+      let xs = points(count, spread)
+      let counts = xs.tally()
+      let expected = counted_by_hand(xs)
+      assert(counts == expected and map::entries(counts) == map::entries(expected))
+      // The result is an ordinary map from here on.
+      let extra = Point { x: -1, y: 0 }
+      assert(counts.insert(extra, 5).remove(extra) == expected)
+  assert(["b", "a", "b"].tally() == {"b": 2, "a": 1})
+  assert(map::keys(["b", "a", "b"].tally()) == ["b", "a"])
+
+// Asks for a T that has both a hash and an order.
+fn most_common<T>(xs: List<T>) -> List<T>
+  let counts = xs.tally()
+  map::keys(counts).sort { it }.sort { 0 - option::unwrap_or(counts.get(it), 0) }
+
+test sort_and_tally_in_a_generic_function
+  assert(most_common(["b", "c", "a", "c", "b", "c"]) == ["c", "b", "a"])
+  assert(most_common([Some(2), None, Some(2)]) == [Some(2), None])
+  assert(most_common([[3, 1], [2], [2]]) == [[2], [3, 1]])
+
+test tally_in_allocators
+  let xs = points(2000, 40)
+  let plain = xs.tally()
+  assert(with Arena { xs.tally() } == plain and with Pool { xs.tally() } == plain)
+  assert(with TurnArena { xs.tally() } == plain)
+  assert(with Arena { points(2000, 40).sort { it } } == xs.sort { it })
+
+struct Wide
+  a: Int
+  b: Int
+  c: Int
+  d: Int
+  e: Int
+  f: Int
+  g: Int
+  h: Int
+  i: Int
+  j: Option<String>
+
+test map_json
+  let many = numbered(300)
+  let text = json::encode(json::from(many))
+  assert(text.contains("\"key 0\":0,\"key 119\":119"))
+  assert(json::parse<Map<String, Int>>(text) == Ok(many))
+  assert(json::decode(text) == Ok(json::from(many)))
+  let wide = Wide { a: 1, b: 2, c: 3, d: 4, e: 5, f: 6, g: 7, h: 8, i: 9, j: Some("ten") }
+  assert(json::into<Wide>(json::from(wide)) == Ok(wide))
+  assert(json::into<Wide>(json::from({ ..wide, j: None })) == Ok({ ..wide, j: None }))
+  assert(json::params({ ..wide, j: None }) == json::from({ ..wide, j: None }).without_j())
+
+fn json::without_j(value: Json) -> Json match value
+  Object(fields) => Object(fields.remove("j"))
+  other => other
+
+service shelf(held: Map<Point, Int>)
+  call swap(next: Map<Point, Int>) -> Map<Point, Int>
+    let old = held
+    held = next
+    old
+
+// A message copies the whole map to another actor's heap.
+test map_in_messages
+  let first = grow_and_shrink(21).map
+  let second = grow_and_shrink(22).map
+  let p = shelf::start(first)
+  assert(shelf::swap(p, second) == Ok(first))
+  assert(shelf::swap(p, first) == Ok(second))
+
+test map_len_in_nonpreemptive_blocks
+  let many = numbered(50)
+  let one = {"a": 1}
+  let counted = nonpreemptive
+    many.len() + one.len()
+  assert(counted == 51)
+
+test map_and_set_functions_are_methods
+  let ages = { "Ann": 3, "Bo": 4 }
+  assert(ages.keys() == ["Ann", "Bo"] and ages.values() == [3, 4])
+  assert(ages.entries().sort { -it.value }.at(0).key == "Bo")
+  assert(ages.merge({ "Cy": 5 }).len() == 3)
+  let few = set::from_list([1, 2, 2])
+  assert(few.size() == 2 and few.has(1) and not few.has(3))
+  assert(few.add(3).diff(few).to_list() == [3])
+  assert(few.union(set::from_list([9])).remove(1).to_list() == [2, 9])

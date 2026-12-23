@@ -1,0 +1,64 @@
+// Actor-owned streaming child processes and synchronous command execution.
+// Spawned child processes run in their own OS process group and are reaped
+// automatically if the owning actor stops, crashes, or is killed.
+
+struct Proc {
+  id: Int,
+  os_pid: Int,
+}
+
+type ProcEvent {
+  ProcStdout(Int, Bytes),
+  ProcStderr(Int, Bytes),
+  ProcExited(Int, Int),
+}
+
+struct CmdOut {
+  code: Int,
+  stdout: String,
+  stderr: String,
+}
+
+extern fn instar_sys_proc_spawn<M>(exe: String, args: List<String>, cwd: String, env: Map<String, String>, tagger: fn(ProcEvent) -> M, owner: Pid<M>) -> Result<Proc, String>;
+extern fn instar_sys_proc_write(id: Int, data: Bytes) -> Result<Unit, String>;
+extern fn instar_sys_proc_close_stdin(id: Int) -> Unit;
+extern fn instar_sys_proc_signal(id: Int, sig: Int) -> Result<Unit, String>;
+extern fn instar_sys_proc_kill(id: Int) -> Unit;
+extern fn instar_sys_proc_alive(id: Int) -> Bool;
+extern fn instar_sys_proc_run(exe: String, args: List<String>, cwd: String) -> Result<CmdOut, String>;
+
+fn process::start_into<M>(exe: String, args: List<String>, cwd: String, env: Map<String, String>, on_event: fn(ProcEvent) -> M, owner: Pid<M>) -> Result<Proc, String> {
+  instar_sys_proc_spawn(exe, args, cwd, env, on_event, owner)
+}
+
+fn process::start(exe: String, args: List<String>, cwd: String, env: Map<String, String>, owner: Pid<ProcEvent>) -> Result<Proc, String> {
+  instar_sys_proc_spawn(exe, args, cwd, env, |e| e, owner)
+}
+
+fn process::write(p: Proc, data: Bytes) -> Result<Unit, String> {
+  instar_sys_proc_write(p.id, data)
+}
+
+fn process::write_text(p: Proc, text: String) -> Result<Unit, String> {
+  instar_sys_proc_write(p.id, bytes(text))
+}
+
+fn process::close_stdin(p: Proc) -> Unit {
+  instar_sys_proc_close_stdin(p.id)
+}
+
+fn process::signal(p: Proc, sig: Int) -> Result<Unit, String> {
+  instar_sys_proc_signal(p.id, sig)
+}
+
+fn process::terminate(p: Proc) -> Unit {
+  instar_sys_proc_kill(p.id)
+}
+
+fn process::alive(p: Proc) -> Bool {
+  instar_sys_proc_alive(p.id)
+}
+
+fn process::run(exe: String, args: List<String>, cwd: String) -> Result<CmdOut, String> {
+  instar_sys_proc_run(exe, args, cwd)
+}

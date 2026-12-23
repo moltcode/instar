@@ -1,0 +1,190 @@
+// What HTTP and WebSocket peers may put on the wire, sent as raw bytes.
+
+import std::crypto
+import std::http
+import std::list
+import std::net
+import std::ws
+
+fn wire_ok<T>(got: Result<T, String>) -> T match got
+  Ok(value) => value
+  Err(e) => panic(e)
+
+fn wire_failed<T>(got: Result<T, String>) -> Bool match got
+  Ok(_) => false
+  Err(_) => true
+
+fn wire_error<T>(got: Result<T, String>) -> String match got
+  Ok(_) => "no error"
+  Err(e) => e
+
+fn accept_one(srv: TcpListener) -> TcpConn match wire_ok(net::accept(srv, 5000))
+  Some(conn) => conn
+  None => panic("accept timed out")
+
+// Send raw request bytes, then report what the server parsed.
+fn parse_request(wire: String) -> Result<Option<HttpReq>, String>
+  let srv = wire_ok(net::listen("127.0.0.1", 0))
+  let client = wire_ok(net::connect("127.0.0.1", srv.port, 5000))
+  let _ = wire_ok(net::write_text(client, wire))
+  let conn = accept_one(srv)
+  let got = http::read_request(conn, 5000)
+  let _ = net::close(client)
+  let _ = net::close(conn)
+  let _ = net::close_listener(srv)
+  got
+
+fn parsed_body(wire: String) -> String match parse_request(wire)
+  Ok(Some(req)) => req.body
+  Ok(None) => panic("connection closed")
+  Err(e) => panic(e)
+
+// Answer one GET with raw response bytes, then report what the client parsed.
+fn parse_response(wire: String) -> Result<HttpResp, String>
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = net::write_text(conn, wire); }))
+  let got = http::get("http://127.0.0.1:{srv.port}/")
+  let _ = net::close_listener(srv)
+  got
+
+// The request target our client puts on the wire for this URL suffix.
+fn target_for(suffix: String) -> String
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = http::send_text(conn, 200, req.path + "|" + req.query); }))
+  let got = wire_ok(http::get("http://127.0.0.1:{srv.port}" + suffix))
+  let _ = net::close_listener(srv)
+  got.body
+
+test http_body_length_has_one_meaning
+  let post = "POST / HTTP/1.1\r\nHost: a\r\n"
+  assert(parsed_body(post + "Content-Length: 5\r\n\r\nhello") == "hello")
+  assert(parsed_body(post + "Content-Length: 5\r\nContent-Length: 5\r\n\r\nhello") == "hello")
+  assert(wire_failed(parse_request(post + "Content-Length: 5\r\nContent-Length: 2\r\n\r\nhello")))
+  assert(wire_failed(parse_request(post + "Content-Length: +5\r\n\r\nhello")))
+  assert(wire_failed(parse_request(post + "Content-Length: 5 5\r\n\r\nhello")))
+  assert(wire_failed(parse_request(post + "Content-Length : 5\r\n\r\nhello")))
+  assert(wire_failed(parse_request(post + "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")))
+  assert(wire_failed(parse_request(post + "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n")))
+
+test http_chunk_sizes_are_strict
+  let post = "POST / HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+  assert(parsed_body(post + "3;note=1\r\nabc\r\nA\r\n0123456789\r\n0\r\n\r\n") == "abc0123456789")
+  assert(parsed_body(post + "3\r\nabc\r\n0\r\nX-Sum: 1\r\n\r\n") == "abc")
+  assert(wire_failed(parse_request(post + "3 zz\r\nabc\r\n0\r\n\r\n")))
+  assert(wire_failed(parse_request(post + "0x3\r\nabc\r\n0\r\n\r\n")))
+  assert(wire_failed(parse_request(post + "-3\r\nabc\r\n0\r\n\r\n")))
+  assert(wire_failed(parse_request(post + "3\r\nabcd\r\n0\r\n\r\n")))
+  let reply = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
+  assert(wire_ok(parse_response(reply + "2\r\nhi\r\n0\r\n\r\n")).body == "hi")
+  assert(wire_failed(parse_response(reply + "2 zz\r\nhi\r\n0\r\n\r\n")))
+
+test http_header_count_and_request_line
+  let many = List::build(400, |i| "X-{i}: 1\r\n").join("")
+  assert(parsed_body("POST / HTTP/1.1\r\n" + many + "Content-Length: 2\r\n\r\nok") == "ok")
+  let too_many = List::build(1100, |i| "X-{i}: 1\r\n").join("")
+  assert(wire_failed(parse_request("GET / HTTP/1.1\r\n" + too_many + "\r\n")))
+  assert(wire_failed(parse_request("GET / HTTP/2.0\r\n\r\n")))
+  assert(wire_failed(parse_request("GET /a b HTTP/1.1\r\n\r\n")))
+  assert(wire_failed(parse_request("GET /\r\n\r\n")))
+
+test http_urls_cannot_inject_headers
+  assert(target_for("/a?x=/b") == "/a|x=/b")
+  assert(target_for("?x=/b") == "/|x=/b")
+  assert(target_for("/a#part") == "/a|")
+  assert(target_for("") == "/|")
+  let bad = ["/\r\nX-Evil: 1", "/a b", "/a\nb", "/a\u0000b", ":99999/", ":80x/"]
+  assert(bad.all { wire_failed(http::get("http://127.0.0.1" + it)) })
+  let none: Map<String, String> = {}
+  assert(wire_failed(http::request("GET / HTTP/1.1\r\nX:", "http://127.0.0.1:1/", none, "", 1000)))
+  assert(wire_failed(http::request("GET", "http://127.0.0.1:1/", { "X-A": "1\r\nX-B: 2" }, "", 1000)))
+  assert(wire_failed(http::request("GET", "http://127.0.0.1:1/", { "X A": "1" }, "", 1000)))
+
+test http_headers_end_with_crlf
+  let post = "POST / HTTP/1.1\r\nHost: a\r\n"
+  assert(wire_failed(parse_request(post + "X-A: b\nContent-Length: 5\r\n\r\nhello")))
+  assert(wire_failed(parse_request(post + "X-A: b\rContent-Length: 5\r\n\r\nhello")))
+  assert(wire_failed(parse_request(post + "X-A: b\u0000c\r\nContent-Length: 5\r\n\r\nhello")))
+  assert(wire_failed(parse_request("POST / HTTP/1.1\nContent-Length: 5\r\n\r\nhello")))
+
+test http_responses_are_strict
+  let head = "HTTP/1.1 200 OK\r\n"
+  assert(wire_ok(parse_response("HTTP/1.1 204\r\n\r\n")).status == 204)
+  assert(wire_ok(parse_response("HTTP/1.1 100 Continue\r\n\r\n" + head + "Content-Length: 2\r\n\r\nok")).body == "ok")
+  let bad = [
+    head + "Transfer-Encoding: chunked\r\nContent-Length: 5\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+    "GARBAGE 200xyz\r\nContent-Length: 2\r\n\r\nok",
+    "HTTP/1.1 2000 OK\r\nContent-Length: 2\r\n\r\nok",
+    "HTTP/1.1 200 OK\u0000\r\nContent-Length: 2\r\n\r\nok",
+    "HTTP/1.1 200 OK\nX-A: b\r\nContent-Length: 2\r\n\r\nok"
+  ]
+  assert(bad.all { wire_failed(parse_response(it)) })
+
+test http_client_sends_one_length_and_long_urls
+  let long = "/" + List::build(3000, |i| "a").join("")
+  assert(target_for(long) == long + "|")
+  let framing = [{ "Content-Length": "999" }, { "transfer-encoding": "chunked" }]
+  assert(framing.all { wire_error(http::request("POST", "http://127.0.0.1:1/", it, "hi", 1000)) == "Content-Length and Transfer-Encoding are set from the body" })
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = http::send_text(conn, 200, http::header(req, "host").unwrap_or("none") + "|" + req.body); }))
+  let got = wire_ok(http::request("POST", "http://127.0.0.1:{srv.port}/", { "Host": "instar.test" }, "hi", 5000))
+  let _ = net::close_listener(srv)
+  assert(got.body == "instar.test|hi")
+
+test extra_headers_never_end_the_head
+  // An empty line would push the rest of the head into the body.
+  let bad = ["X-A: 1\r\n\r\n", "X-A: 1\r\n\r\nX-B: 2", "\r\n", "\r\nX-A: 1", "X-A: 1\r\n\r\n\r\n"]
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| {
+    let sent = bad.map { wire_failed(http::send_with_headers(conn, 200, "text/plain", it, "x")) && wire_failed(http::sse_start(conn, it)) };
+    let _ = http::send_with_headers(conn, 200, "text/plain", "X-A: 1\r\nX-B: 2\r\n", if sent.all { it } { "refused" } else { "sent" });
+  }))
+  let got = wire_ok(http::get("http://127.0.0.1:{srv.port}/"))
+  let _ = net::close_listener(srv)
+  assert(got.body == "refused")
+
+test sse_fields_stay_on_their_line
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| {
+    let _ = http::sse_start(conn, "");
+    let bad = http::sse_send(conn, "a\nevent: b", "x");
+    let _ = http::sse_send(conn, "rejected", if wire_failed(bad) { "yes" } else { "no" });
+    let _ = http::sse_send(conn, "lines", "one\rtwo\nthree");
+  }))
+  let got = wire_ok(http::get("http://127.0.0.1:{srv.port}/"))
+  let _ = net::close_listener(srv)
+  assert(got.body.contains("event: rejected\ndata: yes\n\n"))
+  assert(got.body.contains("event: lines\ndata: one\ndata: two\ndata: three\n\n"))
+
+// Upgrade a new connection by hand and pass both ends to `use`.
+fn ws_pair<T>(use: fn(TcpConn, WsConn) -> T) -> T
+  let srv = wire_ok(net::listen("127.0.0.1", 0))
+  let client = wire_ok(net::connect("127.0.0.1", srv.port, 5000))
+  let _ = wire_ok(net::write_text(client, "GET / HTTP/1.1\r\nHost: a\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n"))
+  let conn = accept_one(srv)
+  let socket = match wire_ok(http::read_request(conn, 5000))
+    Some(req) => wire_ok(ws::accept(conn, req))
+    None => panic("connection closed")
+  let got = use(client, socket)
+  let _ = net::close(client)
+  let _ = net::close(conn)
+  let _ = net::close_listener(srv)
+  got
+
+// Send one client frame. Its mask is zero, so the payload goes out as written.
+fn ws_receive(head: String, payload: Bytes) -> Result<WsFrame, String>
+  ws_pair(|client, socket| {
+    let _ = wire_ok(net::write(client, wire_ok(crypto::from_hex(head + "00000000"))));
+    let _ = wire_ok(net::write(client, payload));
+    ws::recv(socket, 5000)
+  })
+
+test websocket_control_frames_stay_short
+  let most = List::build(125, |i| "p").join("")
+  ws_pair(|client, socket| {
+    assert(ws::send_pong(socket, (most + "p").bytes()) == Err("WebSocket control frame exceeds 125 bytes"));
+    assert(ws::send_pong(socket, most.bytes()) == Ok(()));
+    assert(ws::send_binary(socket, (most + "p").bytes()) == Ok(()));
+  })
+
+test websocket_text_is_utf8
+  assert(ws_receive("8182", "λ".bytes()) == Ok(WsText("λ")))
+  let half = match "λ".bytes().slice(0, 1)
+    Some(b) => b
+    None => panic("slice")
+  assert(wire_failed(ws_receive("8181", half)))
+  assert(ws_receive("8281", half) == Ok(WsBinary(half)))

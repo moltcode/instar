@@ -1,0 +1,118 @@
+# Sightline Grammar executable suite:
+# 1. One-slot mailbox worker
+# 2. Atomic transactional state commit (no half-mutated actor on failure)
+# 3. 7-level UI diff pyramid flattened to max indent 2
+# 4. Self-labeling UI widgets with named defaults (zero None padding)
+
+type Node:
+  Empty
+  Fact(label: String, value: String)
+  Row(key: String, title: String)
+  VirtualList(id: String, total: Int, rows: [Node])
+  FormSheet(
+    title: String,
+    err: String? = None,
+    submit: String = "Save",
+    busy: Bool = false,
+  )
+  SplitPage(header: String, list: Node, detail: Node, sheet: Node)
+
+type Patch:
+  SetNode(path: String, node: Node)
+  UpdateRow(path: String, key: String, node: Node)
+  UpdateHeader(title: String)
+  UpdateDetail(node: Node)
+  UpdateSheet(node: Node)
+
+service Slot(held: String? = None):
+  fn put(s: String) -> Bool:
+    check held == None else return false
+    held = s
+    true
+
+  fn peek() -> String?:
+    held
+
+  fn take() -> String?:
+    let out = held
+    held = None
+    out
+
+service Ledger(total: Int = 0):
+  fn transfer(delta: Int, downstream_ok: Bool) -> Int!:
+    check delta > 0 else fail "invalid_delta"
+    total = total + delta
+    let fee = verify_downstream(ok: downstream_ok)?
+    total - fee
+
+fn verify_downstream(ok: Bool = true) -> Int!:
+  check ok else fail "downstream_failed"
+  0
+
+fn row_key(n: Node) -> String:
+  when n:
+    Row(k, _) -> k
+    _ -> ""
+
+fn diff_rows(path: String, prev: [Node], next: [Node]) -> [Patch]:
+  check prev != next else return []
+  let full = VirtualList("rows", total: next.len(), rows: next)
+  check prev.len() == next.len() else return [SetNode(path, full)]
+  [UpdateRow(path, key: row_key(b), node: b) for a, b in zip(prev, next) if a != b]
+
+fn diff_list(l1: Node, l2: Node) -> [Patch]:
+  check l1 != l2 else return []
+  when (l1, l2):
+    (VirtualList(i1, t1, r1), VirtualList(i2, t2, r2)) if i1 == i2 && t1 == t2 ->
+      diff_rows("root.list", r1, next: r2)
+    _ -> [SetNode("root.list", l2)]
+
+fn merge_page_parts(
+  h1: String, h2: String, l1: Node, l2: Node,
+  d1: Node, d2: Node, s1: Node, s2: Node,
+) -> [Patch]:
+  let hdr = [UpdateHeader(h2) if h1 != h2]
+  let dtl = [UpdateDetail(d2) if d1 != d2]
+  let sht = [UpdateSheet(s2) if s1 != s2]
+  hdr + diff_list(l1, l2) + dtl + sht
+
+fn diff_page(prev: Node, next: Node) -> [Patch]:
+  check prev != next else return []
+  when (prev, next):
+    (SplitPage(h1, l1, d1, s1), SplitPage(h2, l2, d2, s2)) ->
+      merge_page_parts(h1, h2, l1: l1, l2: l2, d1: d1, d2: d2, s1: s1, s2: s2)
+    _ -> [SetNode("root", next)]
+
+test mailbox_sightline:
+  let s = spawn Slot()
+  assert(s.peek()? == None)
+  assert(s.put("first")?)
+  assert(s.put("second")? == false)
+  assert(s.peek()? == Some("first"))
+  assert(s.take()? == Some("first"))
+  assert(s.peek()? == None)
+
+test atomic_state_rollback_on_error:
+  let bank = spawn Ledger(total: 100)
+  assert(bank.transfer(50, downstream_ok: true)? == Ok(150))
+  assert(bank.transfer(999, downstream_ok: false)? == Err("downstream_failed"))
+  assert(bank.transfer(10, downstream_ok: true)? == Ok(160))
+
+test flat_diff_and_named_defaults:
+  let sheet_saving = FormSheet("Rename Project", submit: "Saving...", busy: true)
+  let r1 = [Row("p1", "Alpha"), Row("p2", "Beta")]
+  let r2 = [Row("p1", "Alpha"), Row("p2", "Beta Renamed")]
+  let p1 = SplitPage(
+    "Projects",
+    list: VirtualList("projects", total: 2, rows: r1),
+    detail: Fact("Name", "Beta"),
+    sheet: Empty,
+  )
+  let p2 = SplitPage(
+    "Projects",
+    list: VirtualList("projects", total: 2, rows: r2),
+    detail: Fact("Name", "Beta Renamed"),
+    sheet: sheet_saving,
+  )
+  let patches = diff_page(p1, p2)
+  assert(patches.len() == 3)

@@ -1,0 +1,27 @@
+type Msg
+  Add(Int, Reply<Int>)
+  Read(Reply<Int>)
+  Stop
+
+actor counter(n: Int) receives Msg
+  receive
+    Add(d, r) =>
+      let next = n + d
+      reply(r, next)
+      counter(next)
+    Read(r) =>
+      reply(r, n)
+      counter(n)
+    Stop => stop
+    after 30s => stop
+
+fn read(p: Pid<Msg>) -> Result<Int, CallError>
+  call(p, Read, 1s)
+
+fn main() -> Unit
+  let p = spawn counter(4)
+  assert(call(p, |r| Add(3, r), 1s) == Ok(7))
+  let total = read(p)
+  assert(total == Ok(7))
+  print(total)
+  let _ = send(p, Stop)

@@ -1,0 +1,94 @@
+// The host resolves the dependency graph before snapshotting the sources.
+fn imports(s: Buffer) -> Unit {
+  while eat(s,"import") {
+    ident(s,false);
+    if eat(s,"::") {ident(s,false);};
+    need(s,";");
+  };
+}
+// Tell a writer which import a type or a function such as text::split lacks, if that is all.
+fn import_hint(n: String) -> String {
+  let home=library_home(n);
+  if home=="" {return "";};
+  return ", add import std::"+home;
+}
+// The module whose functions are the methods of a type.
+fn method_module(k: String) -> String {
+  if k=="List" {return "list";};
+  if k=="Map" {return "map";};
+  if k=="Set" {return "set";};
+  if k=="Option" {return "option";};
+  if k=="Result" {return "result";};
+  if k=="String" {return "text";};
+  if k=="Bytes" {return "bytes";};
+  if k=="Json" {return "json";};
+  return "";
+}
+// The length keeps a_b::c apart from a::b_c. A plain name never starts with a digit, so it
+// can't match a qualified one either.
+fn symbol(n: String) -> String {
+  let i=index_of(n,"::");
+  if i<0 {return n;};
+  return text(i)+part(n,0,i)+"_"+bare(n);
+}
+
+// The native adapter sees one vector of immutable, caller-rooted Instar values.
+fn native_name(n: String) -> String {
+  let i=index_of(n,"::");
+  if i<0 {return n;};
+  return part(n,0,i)+"_"+bare(n);
+}
+fn external(s: Buffer, n: String) -> Unit {
+  let args=split(lookup(s,"params:"+n));
+  let vars=lookup(s,"vars:"+n);
+  var i=0;
+  while i<len(args) {validate(s,item(args,i),vars);i=i+1;};
+  validate(s,lookup(s,"ret:"+n),vars);
+  let sym=native_name(n);
+  if lookup(s,"native:"+sym)!="" {bad(s,"duplicate native symbol "+sym);};
+  put(s,"native:"+sym,n);
+  emit("extern V "+sym+"(int,V*);\n");
+  emit("static V L_"+symbol(n)+"(V *env,V *a){(void)env;return "+sym+"("+text(len(args))+",a);}\n");
+}
+
+// Emit one compact declaration per line. Bodies and private test data
+// never enter the public signature view.
+fn signatures(s: Buffer) -> Unit {
+  imports(s);
+  while peek(s)!="" {
+    let k=take(s);
+    if k=="service" {expand_service(s);} else {
+      if k=="type" && peek(s)=="Json" {
+        emit("fn json::parse<T>(input: String) -> Result<T, String>\n");
+        emit("fn json::into<T>(input: Json) -> Result<T, String>\n");
+      };
+      let data=has("type struct",k);
+      let visible=query()=="" || data || k=="fn" && peek(s)==query() && item(s,pos(s)+1)=="::";
+      let a=buffer();
+      push(a,k);
+      var depth=0;
+      var done=false;
+      while !done {
+        let t=peek(s);
+        if t=="" {bad(s,"incomplete declaration");};
+        if !data && (t=="with" || t=="match") {
+          while peek(s)!="" && peek(s)!="{" {take(s);};
+          skip_block(s);
+          done=true;
+        } else {
+          if !data && t=="{" {skip_block(s);done=true;} else {
+            if t==";" {take(s);done=true;} else {
+              let prev=item(s,pos(s)-1);
+              if !has("( ) , . : :: < > }",t) && !has("( . :: <",prev) {push(a," ");};
+              push(a,take(s));
+              if t=="{" {depth=depth+1;};
+              if t=="}" {depth=depth-1;if depth==0 {done=true;};};
+            };
+          };
+        };
+      };
+      if visible && k!="test" {emit(join(a,"")+"\n");};
+    };
+    imports(s);
+  };
+}

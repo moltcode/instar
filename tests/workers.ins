@@ -1,0 +1,276 @@
+import std::task;
+
+type BoxProbeMsg {
+  Where(Reply<Int>),
+  Hop(Int, String, List<List<Int>>),
+  ReadHop(Reply<Int>),
+  StopProbe,
+}
+
+actor box_probe(count: Int, blob: String) receives BoxProbeMsg {
+  receive {
+    Where(r) => {
+      let wid = match sys::info(self()) {
+        Some(info) => info.worker,
+        None => 0 - 1,
+      };
+      reply(r, wid);
+      box_probe(count, blob)
+    },
+    Hop(rem, s, rows) => {
+      assert(s.len() == 256);
+      assert(rows.len() == 24);
+      box_probe(count + rem, s)
+    },
+    ReadHop(r) => {
+      reply(r, count + blob.len());
+      box_probe(count, blob)
+    },
+    StopProbe => stop,
+  }
+}
+
+actor ring_node(next: Pid<BoxProbeMsg>, acc: Int) receives BoxProbeMsg {
+  receive {
+    Hop(rem, s, rows) => {
+      assert(s.len() == 256);
+      assert(rows.len() == 24);
+      if rem > 0 {
+        let _ = send(next, Hop(rem - 1, s, rows));
+      };
+      ring_node(next, acc + 1)
+    },
+    ReadHop(r) => { reply(r, acc); ring_node(next, acc) },
+    Where(r) => { reply(r, acc); ring_node(next, acc) },
+    StopProbe => stop,
+  }
+}
+
+type DropMsg { PushVal(Int), FlushSum(Pid<BoxProbeMsg>), QuitDrop }
+
+actor drop_oldest_box(open: Bool, sum: Int) receives DropMsg {
+  if !open {
+    receive {
+      FlushSum(dst) => {
+        let _ = send(dst, Hop(sum, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", List::build(24, |i| [i, i])));
+        drop_oldest_box(true, 0)
+      },
+      QuitDrop => stop,
+      _ => defer,
+    }
+  } else {
+    receive {
+      PushVal(v) => drop_oldest_box(true, sum + v),
+      FlushSum(dst) => {
+        let _ = send(dst, Hop(sum, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", List::build(24, |i| [i, i])));
+        drop_oldest_box(true, sum)
+      },
+      QuitDrop => stop,
+    }
+  }
+}
+
+type CausalKillMsg {
+  TargetEnded(ExitReason),
+  ReadOutcome(Reply<ExitReason>),
+}
+
+actor causal_killer(target: Pid<BoxProbeMsg>) receives CausalKillMsg {
+  let _ = monitor(target, |why| TargetEnded(why));
+  kill(target);
+  receive {
+    TargetEnded(why) => causal_report(why),
+    _ => defer,
+  }
+}
+
+actor causal_report(why: ExitReason) receives CausalKillMsg {
+  receive {
+    ReadOutcome(r) => { reply(r, why); stop },
+    TargetEnded(_) => stop,
+  }
+}
+
+type SupWorkMsg { AddToTable(Int, Reply<Int>), CrashNow, StopSupWork }
+
+actor sup_table_worker(id: String, reg: Registry<String, SupWorkMsg>, tab: Table<String, Int>) receives SupWorkMsg {
+  let _ = reg.register(id, self());
+  let _ = tab.update_counter("boots:" + id, 1);
+  sup_table_loop(id, reg, tab)
+}
+
+actor sup_table_loop(id: String, reg: Registry<String, SupWorkMsg>, tab: Table<String, Int>) receives SupWorkMsg {
+  receive {
+    AddToTable(delta, r) => {
+      let cur = tab.update_counter("sum:" + id, delta);
+      reply(r, cur);
+      sup_table_loop(id, reg, tab)
+    },
+    CrashNow => panic("planned_cross_worker_crash"),
+    StopSupWork => stop,
+  }
+}
+
+test round_robin_worker_boxes_and_explicit_pinning {
+  let w = sys::workers();
+  assert(w >= 1);
+
+  // Spawn 2 * w actors without worker hint: must cycle round-robin across all w worker boxes
+  let total = 2 * w;
+  var counts = List::build(w, |idx| { let _ = idx; 0 });
+  var pids: List<Pid<BoxProbeMsg>> = [];
+  total.times |i| {
+    let p = spawn box_probe(0, "");
+    pids = pids.push(p);
+    let actual_w = match call(p, |r| Where(r), 5s) {
+      Ok(wid) => wid,
+      Err(_) => 0 - 1,
+    };
+    let expected_w = (i + 1) % w;
+    assert(actual_w == expected_w);
+    let prev = match counts.get(actual_w) { Some(c) => c, None => 0 };
+    counts = List::build(w, |k| if k == actual_w { prev + 1 } else { match counts.get(k) { Some(c) => c, None => 0 } });
+  };
+  w.times { assert(counts.get(it) == Some(2)); };
+  pids.each { let _ = send(it, StopProbe); };
+
+  // Explicit SpawnOpts.worker pinning (including wrap-around modulo sys::workers())
+  (w + 2).times |pin_idx| {
+    let opts = SpawnOpts {
+      mailbox_limit: None,
+      overflow: Reject,
+      max_heap_bytes: None,
+      worker: Some(pin_idx),
+    };
+    let p = spawn_with(opts, box_probe(0, ""));
+    let got_w = match call(p, |r| Where(r), 5s) { Ok(v) => v, Err(_) => 0 - 1 };
+    assert(got_w == (pin_idx % w));
+    let _ = send(p, StopProbe);
+  };
+}
+
+// Reads the probe until it has counted at least `want`; the 100_000th read fails the test.
+fn read_hops_until(p: Pid<BoxProbeMsg>, want: Int, spins: Int) -> Int {
+  let got = match call(p, |r| ReadHop(r), 5s) { Ok(v) => v, Err(_) => 0 };
+  assert(spins < 100000);
+  if got >= want { return got; };
+  read_hops_until(p, want, spins + 1)
+}
+
+fn wait_mailbox_len(p: Pid<DropMsg>, want: Int, spins: Int) -> Int {
+  let len = match sys::info(p) { Some(i) => i.mailbox_len, None => 0 };
+  assert(spins < 100000);
+  if len >= want { return len; };
+  wait_mailbox_len(p, want, spins + 1)
+}
+
+test cross_worker_mesh_pipeline_blobs_and_backpressure {
+  // 256-byte string (>= 64 B zero-copy ArcBlob) + 24 nested pairs across an 8-actor cross-worker chain
+  let blob = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" +
+             "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+  assert(blob.len() == 256);
+  let rows = List::build(24, |i| [i, i * 10]);
+
+  let sink = spawn box_probe(0, "");
+  var cur = sink;
+  8.times { cur = spawn ring_node(cur, 0); };
+
+  120.times { assert(send(cur, Hop(8, blob, rows)) == Ok(())); };
+
+  let got = read_hops_until(sink, 256, 1);
+  assert(got == 256);
+  assert(call(cur, |r| ReadHop(r), 5s) == Ok(120));
+  let _ = send(sink, StopProbe);
+
+  // Cross-worker DropOldest bounded mailbox (limit 4: 1..10 -> [7,8,9,10], +FlushSum -> [8,9,10,FlushSum], sum = 27)
+  let dsink = spawn box_probe(0, "");
+  let dbox = spawn_with(SpawnOpts {
+    mailbox_limit: Some(4),
+    overflow: DropOldest,
+    max_heap_bytes: None,
+  }, drop_oldest_box(false, 0));
+  10.times { assert(send(dbox, PushVal(it + 1)) == Ok(())); };
+  // Wait until dbox's mailbox holds the capped 4 items on its worker box before opening
+  let _ = wait_mailbox_len(dbox, 4, 1);
+  let _ = send(dbox, FlushSum(dsink));
+  let _ = read_hops_until(dsink, 256, 1);
+  let _ = send(dbox, FlushSum(dsink));
+  let got_sum = read_hops_until(dsink, 256 + 27, 1);
+  assert(got_sum == 256 + 27);
+  let _ = send(dbox, QuitDrop);
+  let _ = send(dsink, StopProbe);
+}
+
+fn wait_registered(reg: Registry<String, SupWorkMsg>, tries: Int) -> Unit {
+  let ready = reg.lookup("w0") != None && reg.lookup("w1") != None &&
+              reg.lookup("w2") != None && reg.lookup("w3") != None;
+  assert(tries < 100000);
+  if ready { return (); };
+  wait_registered(reg, tries + 1)
+}
+
+fn wait_restarted(reg: Registry<String, SupWorkMsg>, tab: Table<String, Int>, p1_old: Pid<SupWorkMsg>, p3_old: Pid<SupWorkMsg>, tries: Int) -> Unit {
+  let restarted = tab.get("boots:w1") == Some(2) && tab.get("boots:w3") == Some(2) &&
+                  reg.lookup("w1") != None && reg.lookup("w1") != Some(p1_old) &&
+                  reg.lookup("w3") != None && reg.lookup("w3") != Some(p3_old);
+  assert(tries < 200000);
+  if restarted { return (); };
+  wait_restarted(reg, tab, p1_old, p3_old, tries + 1)
+}
+
+test cross_worker_causal_signals_supervision_and_tables {
+  // 1. Causal per-pair FIFO ordering: monitor(target) followed immediately by kill(target) across worker boxes
+  24.times {
+    let t = spawn box_probe(0, "");
+    let k = spawn causal_killer(t);
+    assert(call(k, |r| ReadOutcome(r), 5s) == Ok(Killed));
+    assert(!is_alive(t));
+  };
+
+  // 2. Parallel task::parallel_map across worker boxes
+  let squares = task::parallel_map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], |x| x * x);
+  assert(squares.len() == 12);
+  assert(squares.get(0) == Some(Ok(1)));
+  assert(squares.get(11) == Some(Ok(144)));
+
+  // 3. Cross-worker Supervisor restarts + shared Registry & Table consistency
+  let reg: Registry<String, SupWorkMsg> = Registry::new("mw_sup_reg");
+  let tab: Table<String, Int> = Table::new(TableOpts {
+    kind: Hash,
+    heir: None,
+    max_entries: Some(64),
+  });
+  let specs = [
+    ChildSpec::permanent("w0", || (spawn_link sup_table_worker("w0", reg, tab)).any()),
+    ChildSpec::permanent("w1", || (spawn_link sup_table_worker("w1", reg, tab)).any()),
+    ChildSpec::permanent("w2", || (spawn_link sup_table_worker("w2", reg, tab)).any()),
+    ChildSpec::permanent("w3", || (spawn_link sup_table_worker("w3", reg, tab)).any()),
+  ];
+  let sup = match Supervisor::start(
+    SupervisorOpts { strategy: OneForOne, max_restarts: 10, within: 10s },
+    specs,
+  ) {
+    Ok(s) => s,
+    Err(_) => panic("multi-worker supervisor failed to start"),
+  };
+
+  // Wait until all 4 workers registered across their home worker boxes
+  wait_registered(reg, 1);
+
+  let p1_old = match reg.lookup("w1") { Some(p) => p, None => panic("missing w1") };
+  let p3_old = match reg.lookup("w3") { Some(p) => p, None => panic("missing w3") };
+  assert(call(p1_old, |r| AddToTable(15, r), 5s) == Ok(15));
+  assert(call(p3_old, |r| AddToTable(25, r), 5s) == Ok(25));
+
+  // Crash w1 and w3 on remote worker boxes and wait for supervisor to restart & re-register them
+  let _ = send(p1_old, CrashNow);
+  let _ = send(p3_old, CrashNow);
+
+  wait_restarted(reg, tab, p1_old, p3_old, 1);
+
+  let p1_new = match reg.lookup("w1") { Some(p) => p, None => panic("missing restarted w1") };
+  assert(call(p1_new, |r| AddToTable(5, r), 5s) == Ok(20));
+  Supervisor::stop(sup);
+}

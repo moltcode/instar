@@ -1,0 +1,37 @@
+// Erlang External Term Format (ETF v131, :safe subset) and Phoenix v2 5-tuple framing.
+// Matches Erlang :erlang.term_to_binary and Phoenix v2 binary serializers.
+
+import std::json;
+
+extern fn instar_etf_encode(value: Json) -> Result<Bytes, String>;
+extern fn instar_etf_decode(data: Bytes) -> Result<Json, String>;
+extern fn instar_etf_encode_phoenix(
+  join_ref: Option<String>,
+  msg_ref: Option<String>,
+  topic: String,
+  event: String,
+  payload: Json,
+) -> Result<Bytes, String>;
+extern fn instar_etf_decode_phoenix(data: Bytes) -> Result<Json, String>;
+
+fn etf::encode(value: Json) -> Result<Bytes, String> {
+  instar_etf_encode(value)
+}
+
+fn etf::decode(data: Bytes) -> Result<Json, String> {
+  instar_etf_decode(data)
+}
+
+fn etf::encode_phoenix(
+  join_ref: Option<String>,
+  msg_ref: Option<String>,
+  topic: String,
+  event: String,
+  payload: Json,
+) -> Result<Bytes, String> {
+  instar_etf_encode_phoenix(join_ref, msg_ref, topic, event, payload)
+}
+
+fn etf::decode_phoenix(data: Bytes) -> Result<Json, String> {
+  instar_etf_decode_phoenix(data)
+}

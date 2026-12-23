@@ -1,0 +1,68 @@
+import std::cli;
+import std::fs;
+import std::net;
+
+test cli_u32_framing_and_concat {
+  let be = cli::be_u32(305419896);
+  let le = cli::le_u32(305419896);
+  assert(cli::read_be_u32(be, 0) == Some(305419896));
+  assert(cli::read_le_u32(le, 0) == Some(305419896));
+  let joined = cli::concat_bytes(be, bytes("ok"));
+  assert(joined.len() == 6);
+  assert(cli::pid() > 0);
+}
+
+test cli_unix_listen_replaces_only_a_socket {
+  let dir = match fs::temp_dir("instar_unix_") { Ok(d) => d, Err(e) => panic(e) };
+  let file = dir + "/notes.txt";
+  assert(fs::write_file(file, "precious") == Ok(()));
+  match cli::unix_listen(file) { Ok(_) => panic("listened over a file"), Err(e) => assert(e == "path exists and is not a socket") };
+  assert(fs::read_file(file) == Ok("precious"));
+  let sock = dir + "/rpc.sock";
+  let first = match cli::unix_listen(sock) { Ok(l) => l, Err(e) => panic(e) };
+  let _ = net::close_listener(first);
+  let again = match cli::unix_listen(sock) { Ok(l) => l, Err(e) => panic(e) };
+  let _ = net::close_listener(again);
+  assert(fs::remove_all(dir) == Ok(()));
+}
+
+test cli_unix_domain_socket_roundtrip {
+  let dir = match fs::temp_dir("instar_unix_") {
+    Ok(d) => d,
+    Err(e) => panic(e),
+  };
+  let sock = dir + "/rpc.sock";
+  let ln = match cli::unix_listen(sock) {
+    Ok(l) => l,
+    Err(e) => panic(e),
+  };
+  let client = match cli::unix_connect(sock, 2000) {
+    Ok(c) => c,
+    Err(e) => panic(e),
+  };
+  let server = match net::accept(ln, 2000) {
+    Ok(opt) => match opt {
+      Some(s) => s,
+      None => panic("accept timeout"),
+    },
+    Err(e) => panic(e),
+  };
+  let frame = cli::concat_bytes(cli::le_u32(5), bytes("hello"));
+  assert(net::write(client, frame) == Ok(5 + 4));
+  let got = match net::read(server, 64, 2000) {
+    Ok(opt) => match opt {
+      Some(b) => b,
+      None => panic("eof"),
+    },
+    Err(e) => panic(e),
+  };
+  assert(cli::read_le_u32(got, 0) == Some(5));
+  match got.slice(4, 5) {
+    Some(payload) => assert(utf8(payload) == Some("hello")),
+    None => panic("slice"),
+  };
+  let _ = net::close(client);
+  let _ = net::close(server);
+  let _ = net::close_listener(ln);
+  let _ = fs::remove_all(dir);
+}

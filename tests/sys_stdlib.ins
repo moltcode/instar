@@ -1,0 +1,728 @@
+import std::encoding;
+import std::fs;
+import std::fs_watch;
+import std::json;
+import std::list;
+import std::map;
+import std::option;
+import std::path;
+import std::process;
+import std::pty;
+import std::result;
+import std::set;
+import std::text;
+import std::time;
+import std::url;
+import std::uuid;
+import std::yaml;
+
+struct YamlProcSpec {
+  label: Option<String>,
+  command: String,
+  args: Option<List<String>>,
+  auto_start: Option<Bool>,
+}
+
+struct YamlProjectCfg {
+  version: Int,
+  processes: Map<String, YamlProcSpec>,
+}
+
+test path_time_uuid_encoding_url_collections {
+  assert(path::is_abs("/usr/bin"));
+  assert(!path::is_abs("apps/posts"));
+  assert(path::normalize("/a/b/../c/./d") == "/a/c/d");
+  assert(path::join("/workspace/instar", "apps/instar/main.ins") == "/workspace/instar/apps/instar/main.ins");
+  assert(path::dirname("/workspace/instar/main.ins") == "/workspace/instar");
+  assert(path::basename("/workspace/instar/main.ins") == "main.ins");
+  assert(path::ext("/workspace/instar/main.ins") == ".ins");
+  assert(path::stem("/workspace/instar/main.ins") == "main");
+
+  let ms = 1797157845250;
+  let iso = time::format_iso(ms);
+  assert(iso == "2026-12-13T10:30:45.250Z");
+  assert(time::parse_iso(iso) == Some(ms));
+  assert(time::parse_iso("2026-12-13T16:00:45.250+05:30") == Some(ms));
+  assert(time::mono_ns() > 0);
+
+  let u4 = uuid::v4();
+  let u7 = uuid::v7();
+  assert(uuid::is_valid(u4) && uuid::is_valid(u7));
+  assert(!uuid::is_valid("not-a-uuid"));
+
+  let raw = bytes("Instar Runtime!");
+  let hx = encoding::hex_encode(raw);
+  assert(encoding::hex_decode(hx) == Ok(raw));
+  let b64 = encoding::base64_encode(raw);
+  assert(encoding::base64_decode(b64) == Ok(raw));
+  let b64u = encoding::base64url_encode(raw);
+  assert(!b64u.contains("="));
+  assert(encoding::base64url_decode(b64u) == Ok(raw));
+
+  let parsed = match url::parse("wss://127.0.0.1:19100/api/socket/naive/websocket?vsn=2.0.0&token=a%2Bb#top") {
+    Ok(u) => u,
+    Err(e) => panic(e),
+  };
+  assert(parsed.scheme == "wss" && parsed.host == "127.0.0.1" && parsed.port == 19100);
+  assert(parsed.path == "/api/socket/naive/websocket" && parsed.fragment == "top");
+  let qm = url::parse_query(parsed.query);
+  assert(qm.get("vsn") == Some("2.0.0") && qm.get("token") == Some("a+b"));
+
+  let m1 = {"a": 1, "b": 2};
+  let m2 = map::merge(m1, {"b": 20, "c": 30});
+  assert(m2.get("b") == Some(20) && map::keys(m2).len() == 3);
+
+  let s1 = set::from_list(["elixir", "instar", "beam"]);
+  let s2 = set::from_list(["instar", "c11"]);
+  assert(set::size(set::union(s1, s2)) == 4);
+  assert(set::to_list(set::intersect(s1, s2)) == ["instar"]);
+  assert(set::size(set::diff(s1, s2)) == 2);
+}
+
+test yaml_one_line_typed_config {
+  let doc = "version: 1 # project config\nprocesses:\n  dev-server:\n    label: Dev Server\n    command: pnpm\n    args: [dev, --host]\n    auto_start: true\n  worker:\n    command: ./bin/worker\n";
+  let cfg = match yaml::parse(doc) {
+    Ok(tree) => match json::into<YamlProjectCfg>(tree) {
+      Ok(c) => c,
+      Err(e) => panic(e),
+    },
+    Err(e) => panic(e),
+  };
+  assert(cfg.version == 1);
+  let dev = match cfg.processes.get("dev-server") { Some(p) => p, None => panic("missing dev-server") };
+  assert(dev.command == "pnpm" && dev.label == Some("Dev Server") && dev.auto_start == Some(true));
+  assert(dev.args == Some(["dev", "--host"]));
+}
+
+test yaml_block_and_flow_values {
+  let src = "---\nitems:\n  - name: 'one # literal' # comment\n    values: [true, null, -2, {{x: 3}}]\nmessage: >\n  two\n  words\n...\nignored: true";
+  let expected = json::decode("{\"items\":[{\"name\":\"one # literal\",\"values\":[true,null,-2,{\"x\":3}]}],\"message\":\"two words\\n\"}");
+  assert(yaml::parse(src) == expected);
+  let wire = match yaml::to_json(src) { Ok(s) => s, Err(e) => panic(e) };
+  assert(json::decode(wire) == expected);
+  assert(yaml::to_json("x:\n\ty: 1") == Err("YAML tabs not allowed for indentation"));
+}
+
+test atomic_fs_walk_and_glob {
+  let tmp = match fs::temp_dir("instar-fs-test-") { Ok(d) => d, Err(e) => panic(e) };
+  let sub = path::join(tmp, "nested");
+  assert(fs::mkdir_all(sub) == Ok(()));
+  let f1 = path::join(sub, "alpha.txt");
+  let f2 = path::join(sub, "beta.txt");
+  assert(fs::write_atomic(f1, "hello") == Ok(()));
+  assert(fs::append(f1, " world") == Ok(()));
+  assert(fs::copy(f1, f2) == Ok(()));
+  assert(fs::read_file(f2) == Ok("hello world"));
+  assert(fs::size(f2) == Ok(11));
+  assert(fs::copy(f2, path::join(tmp, "missing/file")) != Ok(()));
+  // A file copied onto itself, by any name, or from something unreadable, keeps what it holds.
+  assert(fs::copy(f2, f2) == Ok(()));
+  assert(fs::copy(f2, path::join(sub, "../nested/beta.txt")) == Ok(()));
+  assert(fs::copy(sub, f2) != Ok(()));
+  assert(fs::read_file(f2) == Ok("hello world"));
+  // A copy that is shorter than what was there leaves nothing of it behind.
+  assert(fs::write_file(f2, "much longer than the source") == Ok(()));
+  assert(fs::copy(f1, f2) == Ok(()));
+  assert(fs::read_file(f2) == Ok("hello world"));
+
+  let walked = match fs::walk(tmp) { Ok(xs) => xs, Err(e) => panic(e) };
+  assert(walked == ["nested/alpha.txt", "nested/beta.txt"]);
+  let globbed = match fs::glob(sub + "/*.txt") { Ok(xs) => xs, Err(e) => panic(e) };
+  assert(globbed == [f1, f2]);
+  assert(fs::glob(sub + "/*.log") == Ok([]));
+  assert(fs::remove_all(tmp) == Ok(()));
+  assert(!fs::exists(tmp));
+}
+
+test blocking_fs_builtins {
+  let tmp = match fs::temp_dir("instar-blocking-fs-") { Ok(d) => d, Err(e) => panic(e) };
+  let sub = path::join(tmp, "one/two");
+  assert(fs::mkdir_all(sub) == Ok(()));
+  assert(fs::is_dir(sub));
+  let file = path::join(sub, "bytes");
+  assert(fs::write_file(file, "λ\u0000text") == Ok(()));
+  assert(fs::read_file(file) == Ok("λ\u0000text"));
+  assert(fs::list_dir(sub) == Ok(["bytes"]));
+  assert(fs::write_bytes(file, "λ".bytes().slice(0, 1).unwrap_or("".bytes())) == Ok(()));
+  assert(fs::read_file(file) == Err("invalid UTF-8"));
+  assert(fs::remove_all(tmp) == Ok(()));
+  assert(!fs::exists(file));
+}
+
+type BoxMsg {
+  Deliver(String),
+  Fetch(Reply<String>),
+}
+
+actor result_box_ready(val: String) receives BoxMsg {
+  receive {
+    Fetch(r) => { reply(r, val); stop },
+    _ => defer,
+  }
+}
+
+actor result_box() receives BoxMsg {
+  receive {
+    Deliver(s) => result_box_ready(s),
+    _ => defer,
+  }
+}
+
+actor cat_driver(sink: Pid<BoxMsg>, acc: String) receives ProcEvent {
+  receive {
+    ProcStdout(_, chunk) => cat_driver(sink, acc + option::unwrap_or(utf8(chunk), "")),
+    ProcStderr(_, _) => cat_driver(sink, acc),
+    ProcExited(_, code) => {
+      let _ = send(sink, Deliver(acc + ":" + text(code)));
+      stop
+    },
+    after 5s => {
+      let _ = send(sink, Deliver("timeout"));
+      stop
+    },
+  }
+}
+
+type HoldMsg {
+  GetProc(Reply<Proc>),
+  HoldEv(ProcEvent),
+}
+
+actor sleeper_owner() receives HoldMsg {
+  receive {
+    GetProc(r) => {
+      let empty_env: Map<String, String> = Map::new();
+      let p = match process::start_into("/bin/sleep", ["30"], "/", empty_env, |ev| HoldEv(ev), self()) {
+        Ok(pr) => pr,
+        Err(e) => panic(e),
+      };
+      reply(r, p);
+      sleeper_owner()
+    },
+    HoldEv(_) => sleeper_owner(),
+  }
+}
+
+type ReapMsg {
+  WatchKill(Pid<HoldMsg>),
+  HolderDown(ExitReason),
+}
+
+actor reap_watcher(sink: Pid<BoxMsg>) receives ReapMsg {
+  receive {
+    WatchKill(target) => {
+      let _ = monitor(target, |reason| HolderDown(reason));
+      kill(target);
+      reap_watcher(sink)
+    },
+    HolderDown(_) => {
+      let _ = send(sink, Deliver("reaped"));
+      stop
+    },
+    after 3s => {
+      let _ = send(sink, Deliver("timeout"));
+      stop
+    },
+  }
+}
+
+test streaming_process_pty_fswatch_and_autoreap {
+  let out = match process::run("/bin/echo", ["sync-ok"], "/") {
+    Ok(c) => c,
+    Err(e) => panic(e),
+  };
+  assert(out.code == 0 && text::trim(out.stdout) == "sync-ok");
+
+  // 1. Streaming stdin -> stdout -> exit via actor mailbox
+  let box1 = spawn result_box();
+  let drv = spawn cat_driver(box1, "");
+  let empty_env: Map<String, String> = Map::new();
+  let p = match process::start("/bin/cat", [], "/", empty_env, drv) {
+    Ok(pr) => pr,
+    Err(e) => panic(e),
+  };
+  assert(process::write_text(p, "instar-port") == Ok(()));
+  process::close_stdin(p);
+  assert(call(box1, |r| Fetch(r), 5s) == Ok("instar-port:0"));
+
+  // 2. Owner-crash auto-reap guarantee (event-driven via monitor, zero wall-clock sleep)
+  let holder = spawn sleeper_owner();
+  let held = match call(holder, |r| GetProc(r), 3s) {
+    Ok(pr) => pr,
+    Err(_) => panic("holder call failed"),
+  };
+  assert(process::alive(held));
+  let box2 = spawn result_box();
+  let rw = spawn reap_watcher(box2);
+  let _ = send(rw, WatchKill(holder));
+  assert(call(box2, |r| Fetch(r), 3s) == Ok("reaped"));
+  assert(!process::alive(held));
+}
+
+actor pty_driver(sink: Pid<BoxMsg>, acc: String) receives PtyEvent {
+  receive {
+    PtyData(_, chunk) => pty_driver(sink, acc + option::unwrap_or(utf8(chunk), "")),
+    PtyExited(_, code) => {
+      assert(code == 0);
+      let _ = send(sink, Deliver(acc));
+      stop
+    },
+    after 5s => {
+      let _ = send(sink, Deliver("timeout"));
+      stop
+    },
+  }
+}
+
+test interactive_pty_and_fs_watch {
+  let box1 = spawn result_box();
+  let drv = spawn pty_driver(box1, "");
+  let empty_env: Map<String, String> = Map::new();
+  let term = match pty::open("/bin/sh", ["-c", "read line; printf 'ECHO:%s\\n' \"$line\""], "/", empty_env, 100, 30, drv) {
+    Ok(t) => t,
+    Err(e) => panic(e),
+  };
+  assert(pty::resize(term, 120, 40) == Ok(()));
+  assert(pty::write_text(term, "neo-trinity\n") == Ok(()));
+  let term_out = match call(box1, |r| Fetch(r), 5s) {
+    Ok(s) => s,
+    Err(_) => panic("pty fetch failed"),
+  };
+  assert(term_out.contains("ECHO:neo-trinity"));
+}
+
+actor watch_collector(sink: Pid<BoxMsg>, wanted: String) receives FsEvent {
+  receive {
+    FsChanged(_, changed_path, kind) => {
+      if changed_path == wanted {
+        let _ = send(sink, Deliver(changed_path + ":" + kind));
+        stop
+      } else {
+        watch_collector(sink, wanted)
+      }
+    },
+    after 4s => {
+      let _ = send(sink, Deliver("timeout"));
+      stop
+    },
+  }
+}
+
+test directory_fs_watch_events {
+  let tmp = match fs::temp_dir("instar-watch-") { Ok(d) => d, Err(e) => panic(e) };
+  let target = path::join(tmp, "note.txt");
+  let box1 = spawn result_box();
+  let wc = spawn watch_collector(box1, target);
+  let w = match fs_watch::start(tmp, wc) {
+    Ok(wh) => wh,
+    Err(e) => { let _ = fs::remove_all(tmp); panic(e) },
+  };
+  assert(fs::write_atomic(target, "watched") == Ok(()));
+  let ev_info = match call(box1, |r| Fetch(r), 3s) {
+    Ok(s) => s,
+    Err(_) => { fs_watch::close(w); let _ = fs::remove_all(tmp); panic("watch fetch failed") },
+  };
+  fs_watch::close(w);
+  assert(fs::remove_all(tmp) == Ok(()));
+  assert(ev_info == target + ":created" || ev_info == target + ":modified");
+}
+
+type TagAMsg { TagA(ProcEvent) }
+type TagBMsg { TagB(ProcEvent) }
+type DirtyVictimMsg { Ready }
+
+actor dirty_cmd_victim(dir: String) receives DirtyVictimMsg {
+  // The reader observes EOF only when the entire group releases fd 3.
+  // Both output pipes close before cancellation. The read timeout is a
+  // failsafe so a broken implementation cannot strand the test runner.
+  let script = "exec 3>events 4<>gate 1>&- 2>&-; (echo ready >&3; read -r -t 8 <&4) & wait";
+  let _ = process::run("/bin/bash", ["-c", script], dir);
+  stop
+}
+
+actor pipe_observer(ready: Pid<BoxMsg>, closed: Pid<BoxMsg>) receives ProcEvent {
+  receive {
+    ProcStdout(_, _) => {
+      let _ = send(ready, Deliver("started"));
+      pipe_observer(ready, closed)
+    },
+    ProcStderr(_, _) => pipe_observer(ready, closed),
+    ProcExited(_, code) => { let _ = send(closed, Deliver(text(code))); stop },
+  }
+}
+
+test cancel_active_command_group {
+  let dir = match fs::temp_dir("instar-cancel-") { Ok(d) => d, Err(e) => panic(e) };
+  let init = match process::run("/usr/bin/mkfifo", ["events", "gate"], dir) { Ok(c) => c, Err(e) => panic(e) };
+  assert(init.code == 0);
+  let ready = spawn result_box();
+  let closed = spawn result_box();
+  let observer = spawn pipe_observer(ready, closed);
+  let empty_env: Map<String, String> = Map::new();
+  let reader = match process::start("/bin/cat", ["events"], dir, empty_env, observer) {
+    Ok(p) => p, Err(e) => panic(e),
+  };
+  let victim = spawn dirty_cmd_victim(dir);
+  let started = call(ready, |r| Fetch(r), 3s);
+  assert(is_alive(victim));
+  kill(victim);
+  let ended = call(closed, |r| Fetch(r), 3s);
+  process::terminate(reader);
+  assert(fs::remove_all(dir) == Ok(()));
+  assert(started == Ok("started") && ended == Ok("0"));
+}
+
+actor tag_a_sink() receives TagAMsg {
+  receive {
+    TagA(_) => tag_a_sink(),
+  }
+}
+
+actor tag_b_collector(box_pid: Pid<BoxMsg>, acc: String) receives TagBMsg {
+  receive {
+    TagB(ProcStdout(_, b)) => {
+      let piece = match utf8(b) { Some(s) => s, None => "" };
+      tag_b_collector(box_pid, acc + piece)
+    },
+    TagB(ProcExited(_, _)) => {
+      let _ = send(box_pid, Deliver(acc));
+      stop
+    },
+    TagB(_) => tag_b_collector(box_pid, acc),
+  }
+}
+
+test process_slot_reuse_safety {
+  // Rapid spawn -> terminate -> slot reuse with distinct tagger types + closed-pipe write.
+  let empty_env: Map<String, String> = Map::new();
+  let sink_a = spawn tag_a_sink();
+  8.times {
+    let pa = match process::start_into("/bin/sh", ["-c", "echo noise; exec /bin/cat"], "/", empty_env, |ev| TagA(ev), sink_a) {
+      Ok(p) => p,
+      Err(e) => panic(e),
+    };
+    process::terminate(pa);
+    let _ = process::write_text(pa, "late-write\n");
+
+    let box_b = spawn result_box();
+    let sink_b = spawn tag_b_collector(box_b, "");
+    let pb = match process::start_into("/bin/echo", ["slot-clean"], "/", empty_env, |ev| TagB(ev), sink_b) {
+      Ok(p) => p,
+      Err(e) => panic(e),
+    };
+    let out_b = match call(box_b, |r| Fetch(r), 3s) {
+      Ok(s) => s,
+      Err(_) => panic("slot reuse tag_b failed"),
+    };
+    assert(text::trim(out_b) == "slot-clean");
+    process::terminate(pb);
+  };
+  kill(sink_a);
+}
+
+fn brackets(n: Int) -> String { List::build(n, |i| "[").join("") + List::build(n, |i| "]").join("") }
+fn spaces(n: Int) -> String { List::build(n, |i| " ").join("") }
+fn nested_block(n: Int) -> String { List::build(n, |i| { let pad = spaces(i); "{pad}k:\n" }).join("") + spaces(n) + "k: 1" }
+fn yaml_as(src: String, wire: String) -> Bool { yaml::parse(src) == json::decode(wire) && yaml::parse(src) != Err("") }
+
+type DeepYaml { ParseDeep(String, Reply<Bool>) }
+actor yaml_worker() receives DeepYaml {
+  receive {
+    ParseDeep(src, r) => {
+      let failed = match yaml::parse(src) { Ok(_) => false, Err(_) => true };
+      reply(r, failed);
+      stop
+    }
+  }
+}
+
+test yaml_depth_is_limited {
+  assert(yaml_as(brackets(40), brackets(40)));
+  assert(yaml::parse(nested_block(40)) != yaml::parse(nested_block(39)));
+  let flow = spawn yaml_worker();
+  let flow_text = brackets(20000);
+  assert(call(flow, |r| ParseDeep(flow_text, r), 10s) == Ok(true));
+  let block = spawn yaml_worker();
+  let block_text = nested_block(1000);
+  assert(call(block, |r| ParseDeep(block_text, r), 10s) == Ok(true));
+}
+
+test yaml_keys {
+  assert(yaml_as("\"a\\\"b\": 1", "{\"a\\\"b\":1}"));
+  assert(yaml_as("k : v", "{\"k\":\"v\"}"));
+  assert(yaml_as("- key : val\n  'it''s': 2", "[{\"key\":\"val\",\"it's\":2}]"));
+  assert(yaml_as("a: [1, {{x: 3, 'k ey' : \"q\"}}]", "{\"a\":[1,{\"x\":3,\"k ey\":\"q\"}]}"));
+}
+
+test yaml_lists_nest_and_align {
+  assert(yaml_as("- - 1\n  - 2\n- - 3", "[[1,2],[3]]"));
+  assert(yaml_as("a:\n- 1\n- b: 2\n  c: 3\nd: 4", "{\"a\":[1,{\"b\":2,\"c\":3}],\"d\":4}"));
+  assert(yaml_as("[a: 1, b]", "[{\"a\":1},\"b\"]"));
+}
+
+test yaml_text_blocks_keep_their_lines {
+  assert(yaml_as("run: |\n  one # kept\n\n    two\n  ---\nx: 1", "{\"run\":\"one # kept\\n\\n  two\\n---\\n\",\"x\":1}"));
+  assert(yaml_as("a: |-\n  one\n\nb: |+\n  two\n\nc: 3", "{\"a\":\"one\",\"b\":\"two\\n\\n\",\"c\":3}"));
+  assert(yaml_as("- k: >\n    one\n    two\n\n    three\n  m: 2", "[{\"k\":\"one two\\nthree\\n\",\"m\":2}]"));
+}
+
+test yaml_quotes_open_only_where_a_value_starts {
+  assert(yaml_as("msg: it's fine # note", "{\"msg\":\"it's fine\"}"));
+  assert(yaml_as("don't: [it's, 'a, b' ]", "{\"don't\":[\"it's\",\"a, b\"]}"));
+  assert(yaml_as("a: 'x '' # y' # z", "{\"a\":\"x ' # y\"}"));
+  assert(yaml_as("a: \"\\u00e9\\x41\\ud83d\\ude00\"", "{\"a\":\"éA😀\"}"));
+}
+
+test yaml_reports_what_it_cannot_read {
+  let bad = ["a: \"\\q\"", "a: \"\\ud800\"", "a: 'x", "a: 'x' y", "a: *b", "a: &b 1", "a: !!str 1", "a: |x\n  b", "a: [1]]"];
+  assert(bad.all { match yaml::parse(it) { Ok(_) => false, Err(_) => true } });
+}
+
+test yaml_reads_json {
+  let wire = "{\"a\":1,\"b\":{\"c\":[true,\"x, # y\"]},\"d\" :\"e\",\"f\":null}";
+  assert(yaml_as(wire, wire));
+  assert(yaml_as("k: {\"a\":\"b # c\"} # note", "{\"k\":{\"a\":\"b # c\"}}"));
+  assert(yaml_as("[\"a\":1, 'b':'c, d', ]", "[{\"a\":1},{\"b\":\"c, d\"}]"));
+  assert(yaml_as("[a:{{b : 1}}, c:]", "[{\"a\":{\"b\":1}},{\"c\":null}]"));
+  let bad = ["\"a\":1", "[, 1]", "[1, , 2]", "[,]", "{,}", "{\"a\":1,,}", "[a[b]]", "a: b: c", "a: [b: c: d]", "a: - 1"];
+  assert(bad.all { yaml_fails(it) });
+}
+
+test yaml_top_level_text_and_line_ends {
+  assert(yaml_as("|2\n  hello\n", "\"hello\\n\""));
+  assert(yaml_as("|2\n    hello\n", "\"  hello\\n\""));
+  assert(yaml_as("a: |2\n   hello\n", "{\"a\":\" hello\\n\"}"));
+  assert(yaml_as("a: 1\rb: 2\r\nc: 3", "{\"a\":1,\"b\":2,\"c\":3}"));
+  assert(yaml_as("a: |\n  x\n    \n  y\n \nb: 1", "{\"a\":\"x\\n  \\ny\\n\",\"b\":1}"));
+  assert(yaml_fails("a: |\n    \n  x\n"));
+}
+
+test yaml_rejects_control_characters_and_odd_keys {
+  assert(yaml::to_json("a: \u0000x") == Err("YAML text holds a control character"));
+  let bad = ["a\u0000: 1", "a: \"\u0001\"", "a: \u007f", "&k a: 1", "*k : 1", "!!str a: 1", "[a]: 1", "{{b: 1}}: 1"];
+  assert(bad.all { yaml_fails(it) });
+}
+fn yaml_fails(s: String) -> Bool { match yaml::parse(s) { Ok(_) => false, Err(_) => true } }
+
+test yaml_holds_one_document {
+  let two: Result<String, String> = Err("YAML holds more than one document");
+  ["a: 1\n---\nb: 2", "a: 1\n--- # next\nb: 2", "a: 1\n--- b", "---\n---\na: 1", "a: 1\n---", "a: |\n  x\n---\nb: 1", "a: 1\n... b"].each { assert(yaml::to_json(it) == two); };
+  assert(yaml_as("# head\n--- # start\na: 1\n... # end\nb: 2\n---\nc: 3", "{\"a\":1}"));
+  assert(yaml_as("--- \"a # b\"", "\"a # b\"") && yaml_as("--- [1, 2] # two", "[1,2]"));
+  assert(yaml_as("--- |\n  a # b\n  ---\n...", "\"a # b\\n---\\n\"") && yaml_as("---\t>-\n  a\n  b", "\"a b\""));
+  assert(yaml_as("a: ---\nb: ...\n---c: 1", "{\"a\":\"---\",\"b\":\"...\",\"---c\":1}"));
+  assert(yaml_fails("--- a: 1") && yaml_fails("--- - 1"));
+  assert(yaml_as("", "{}") && yaml_as("---\n", "{}"));
+}
+
+test yaml_dashes_start_an_item_only_alone {
+  assert(yaml_as("-- \"a # b\"", "\"-- \\\"a\""));
+  assert(yaml_as("a: 1 # x\nk: -- \"a # b\"", "{\"a\":1,\"k\":\"-- \\\"a\"}"));
+  assert(yaml_as("- - \"a # b\" # c", "[[\"a # b\"]]") && yaml_as("- -- 'x # y'", "[\"-- 'x\"]"));
+}
+
+type OwnerMsg { OwnerProc(ProcEvent), OwnerPty(PtyEvent), OwnerFs(FsEvent), OwnerStop }
+actor short_lived_owner() receives OwnerMsg { receive { _ => stop } }
+type OwnerDownMsg { StopOwner(Pid<OwnerMsg>), OwnerDown(ExitReason) }
+actor owner_reaper(sink: Pid<BoxMsg>) receives OwnerDownMsg {
+  receive {
+    StopOwner(owner) => {
+      let _ = monitor(owner, |why| OwnerDown(why));
+      let _ = send(owner, OwnerStop);
+      owner_reaper(sink)
+    },
+    OwnerDown(_) => { let _ = send(sink, Deliver("gone")); stop },
+  }
+}
+fn start_error<T>(got: Result<T, String>) -> String { match got { Ok(_) => "started", Err(e) => e } }
+
+test events_need_a_live_owner {
+  // These used to go to the caller, whose mailbox holds another type.
+  let owner = spawn short_lived_owner();
+  let down = spawn result_box();
+  let _ = send(spawn owner_reaper(down), StopOwner(owner));
+  assert(call(down, |r| Fetch(r), 5s) == Ok("gone"));
+  let env: Map<String, String> = Map::new();
+  let gone = "owner actor is not running";
+  assert(start_error(process::start_into("/bin/echo", ["x"], "/", env, |ev| OwnerProc(ev), owner)) == gone);
+  assert(start_error(pty::open_into("/bin/echo", ["x"], "/", env, 80, 24, |ev| OwnerPty(ev), owner)) == gone);
+  assert(start_error(fs_watch::start_into("/", |ev| OwnerFs(ev), owner)) == gone);
+}
+
+test pty_sizes_do_not_wrap {
+  let env: Map<String, String> = Map::new();
+  let big = "PTY columns and rows go up to 65535";
+  let out = spawn result_box();
+  let driver = spawn pty_driver(out, "");
+  assert(start_error(pty::open("/bin/echo", ["x"], "/", env, 65616, 24, driver)) == big);
+  let term = match pty::open("/bin/sh", ["-c", "read line; stty size"], "/", env, 65535, 30, driver) { Ok(t) => t, Err(e) => panic(e) };
+  assert(pty::resize(term, 80, 65560) == Err(big));
+  assert(pty::write_text(term, "\n") == Ok(()));
+  let seen = match call(out, |r| Fetch(r), 5s) { Ok(s) => s, Err(_) => panic("no pty output") };
+  assert(seen.contains("30 65535"));
+}
+
+test url_hosts_in_brackets_end_at_the_bracket {
+  let ok = match url::parse("http://[::1]:80/a") { Ok(u) => u, Err(e) => panic(e) };
+  assert(ok.host == "::1" && ok.port == 80 && ok.path == "/a");
+  let bad = ["http://[::1]junk/a", "http://[]/a", "http://[::1/a"];
+  assert(bad.all { url_fails(it) });
+}
+
+test url_ports_are_bounded {
+  let ok = match url::parse("http://example.com:65535/a") { Ok(u) => u, Err(e) => panic(e) };
+  assert(ok.port == 65535);
+  let bad = ["65536", "18446744073709551696", "-1", "8x"];
+  assert(bad.all { url_fails("http://example.com:" + it + "/a") });
+}
+fn url_fails(s: String) -> Bool { match url::parse(s) { Ok(_) => false, Err(_) => true } }
+
+test url_hosts_are_only_hosts {
+  let bad = ["http://host\r\n/a", "http://host/a\nb", "http://ho st/", "http://user:pass@host:80/a", "http://good.com@bad.com/"];
+  assert(bad.all { url_fails(it) });
+  let ok = match url::parse("http://host/a@b c?to=x@y.z") { Ok(u) => u, Err(e) => panic(e) };
+  assert(ok.host == "host" && ok.path == "/a@b c" && ok.query == "to=x@y.z");
+}
+
+test base64_padding_is_exact {
+  assert(encoding::base64_decode("YQ==") == Ok("a".bytes()));
+  let bad = ["YQ==========", "YR==", "YWJ=", "YQ=", "Y===", "====", "YQ==YQ=="];
+  assert(bad.all { match encoding::base64_decode(it) { Ok(_) => false, Err(_) => true } });
+}
+
+test encodings_have_the_exact_length {
+  // The output is sized before it is written, so check every remainder and a large input.
+  [0, 1, 2, 3, 4, 5, 63, 64, 65, 100001].each |n| {
+    let raw = List::build(n, |i| text(i % 10)).join("").bytes();
+    assert(encoding::hex_encode(raw).len() == n * 2);
+    assert(encoding::hex_decode(encoding::hex_encode(raw)) == Ok(raw));
+    assert(encoding::base64_encode(raw).len() == (n + 2) / 3 * 4);
+    assert(encoding::base64_decode(encoding::base64_encode(raw)) == Ok(raw));
+    assert(encoding::base64url_encode(raw).len() == (n * 4 + 2) / 3);
+    assert(encoding::base64url_decode(encoding::base64url_encode(raw)) == Ok(raw));
+  };
+  assert(url::encode_component("a b/é~") == "a%20b%2F%C3%A9~");
+  assert(url::decode_component("a%20b+%C3%A9~") == Ok("a b é~"));
+  assert(["%", "%4", "%zz", "a%%41"].all { match url::decode_component(it) { Ok(_) => false, Err(_) => true } });
+}
+
+test iso_times_are_exact {
+  let bad = [
+    "2026-02-31T00:00:00Z", "2026-02-29T00:00:00Z", "2100-02-29T00:00:00Z", "2026-04-31T00:00:00Z",
+    "2026-00-10T00:00:00Z", "2026-13-10T00:00:00Z", "2026-01-00T00:00:00Z",
+    "2026-01-01T24:00:00Z", "2026-01-01T00:60:00Z", "2026-01-01T00:00:61Z",
+    "2026-01-01T00:00:00+99:99", "2026-01-01T00:00:00+24:00", "2026-01-01T00:00:00+05:60", "2026-01-01T00:00:00+05",
+    "  2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z ", "2026-1-1T0:0:0Z", "2026-01-01T00:00:00.Z",
+    "2026-01-01T00:00:00Z\u0000GARBAGE", "2026-01-01T-1:00:00Z", "+026-01-01T00:00:00Z", "2026-01-01", "",
+  ];
+  assert(bad.all { time::parse_iso(it) == None });
+  let start = 1767225600000;
+  let good = [
+    "2026-01-01T00:00:00Z", "2026-01-01t00:00:00z".replace("t", "T"), "2026-01-01 00:00:00", "2026-01-01T05:30:00+05:30",
+    "2025-12-31T18:30:00-0530", "2026-01-01T00:00:00.000000000Z", "2025-12-31T23:59:60Z",
+  ];
+  assert(good.all { time::parse_iso(it) == Some(start) });
+  assert(time::parse_iso("2028-02-29T00:00:00.5Z") == Some(1835395200500));
+}
+
+test iso_times_cover_every_year {
+  // macOS's own timegm() fails before 1900, and that failure used to come back as a date.
+  assert(time::parse_iso("0000-01-01T00:00:00Z") == Some(-62167219200000));
+  assert(time::parse_iso("1000-01-01T00:00:00Z") == Some(-30610224000000));
+  assert(time::parse_iso("9999-12-31T23:59:59.999Z") == Some(253402300799999));
+  let years = [1, 4, 99, 100, 400, 1582, 1600, 1899, 1900, 1969, 1970, 2000, 2026, 2100];
+  years.each |year| {
+    let head = "000" + text(year);
+    let yyyy = match utf8(slice(head.bytes(), head.len() - 4, 4).unwrap_or(head.bytes())) { Some(s) => s, None => "" };
+    ["-01-01T00:00:00.000Z", "-02-28T23:59:59.999Z", "-03-01T00:00:00.000Z", "-12-31T23:59:59.000Z"].each |rest| {
+      match time::parse_iso(yyyy + rest) {
+        Some(ms) => assert(time::format_iso(ms) == yyyy + rest),
+        None => panic("not a date: " + yyyy + rest),
+      };
+    };
+  };
+}
+
+test dots_alone_are_not_an_extension {
+  assert(path::ext("..") == "" && path::stem("..") == "..");
+  assert(path::ext(".profile") == "" && path::ext("a.tar.gz") == ".gz" && path::ext("..a") == ".a");
+  // The stem and the extension always add up to the name, as in Python, Go and Node.
+  assert(path::ext("file.") == "." && path::stem("file.") == "file");
+}
+
+test joining_paths_normalizes_them {
+  assert(path::join_all(["/a//b/.."]) == "/a" && path::join_all(["", "a", "", "b/"]) == "a/b");
+  assert(path::join_all(["a", "../b", "c"]) == "b/c" && path::join_all(["a", "/b"]) == "/b");
+  assert(path::join_all([]) == "" && path::join_all([""]) == "");
+}
+
+test a_directory_is_not_a_file {
+  let tmp = match fs::temp_dir("instar-dir-") { Ok(d) => d, Err(e) => panic(e) };
+  assert(fs::read_file(tmp) == Err("Is a directory"));
+  assert(fs::mkdir_all("") == Err("No such file or directory"));
+  let file = path::join(tmp, "file");
+  assert(fs::write_file(file, "kept") == Ok(()));
+  assert(fs::mkdir_all(file) == Err("File exists"));
+  assert(fs::mkdir_all(tmp + "/a/b/") == Ok(()) && fs::mkdir_all(tmp + "/a/b") == Ok(()));
+  assert(fs::remove_all(tmp) == Ok(()));
+}
+
+test nul_never_shortens_a_path_or_argument {
+  let tmp = match fs::temp_dir("instar-nul-") { Ok(d) => d, Err(e) => panic(e) };
+  let file = path::join(tmp, "real");
+  assert(fs::write_file(file, "kept") == Ok(()));
+  let tricky = file + "\u0000.txt";
+  let nul = "path or argument contains a NUL byte";
+  assert(fs::write_file(tricky, "lost") == Err(nul));
+  assert(fs::append(tricky, "lost") == Err(nul));
+  assert(fs::read_file(tricky) == Err(nul));
+  assert(fs::remove_all(tmp + "\u0000x") == Err(nul));
+  assert(fs::copy(file, tricky) == Err(nul));
+  assert(!fs::exists(tricky) && fs::read_file(file) == Ok("kept"));
+  match process::run("/bin/echo", ["a\u0000b"], "") { Ok(_) => panic("argument was cut"), Err(e) => assert(e == nul) };
+  assert(fs::remove_all(tmp) == Ok(()));
+}
+
+test temp_dir_prefix_stays_inside {
+  let bad = ["../instar-escaped-", "a/b", "/instar-escaped-"];
+  assert(bad.all { match fs::temp_dir(it) { Ok(_) => false, Err(_) => true } });
+}
+
+test process_output_is_valid_text {
+  let r = match process::run("/usr/bin/printf", ["a\\377\\303\\251b"], "") { Ok(x) => x, Err(e) => panic(e) };
+  assert(r.stdout == "a\ufffdéb" && utf8(r.stdout.bytes()) == Some(r.stdout));
+}
+
+type TagMsg { Tagged(ProcEvent), TagAsk(Reply<String>) }
+
+fn crowd(n: Int) -> List<String> { n.map { "kept on the stack while the tagger runs, item number " + text(it) } }
+
+actor tagging_owner() receives TagMsg {
+  let kept = crowd(1500);
+  let tagger: fn(ProcEvent) -> TagMsg = |e| { let _ = crowd(4000); Tagged(e) };
+  let _ = match process::start_into("/bin/echo", ["hi"], "/", {}, tagger, self()) { Ok(p) => p, Err(e) => panic(e) };
+  tagged_owner(kept, 0)
+}
+
+actor tagged_owner(kept: List<String>, seen: Int) receives TagMsg {
+  receive {
+    Tagged(_) => tagged_owner(kept, seen + 1),
+    TagAsk(r) if seen == 2 => { reply(r, kept.join(",")); stop },
+    _ => defer,
+  }
+}
+
+// A tagger used to run outside its actor: its garbage collection freed what the actor still used.
+test a_tagger_that_allocates_keeps_its_actor_intact {
+  assert(call(spawn tagging_owner(), TagAsk, 5s) == Ok(crowd(1500).join(",")));
+}
+
+actor panicking_owner() receives TagMsg {
+  let _ = process::start_into("/bin/echo", ["hi"], "/", {}, |e| { let _ = 1 / 0; Tagged(e) }, self());
+  receive { Tagged(_) => stop, _ => defer }
+}
+
+// ... and its panic ended the whole program.
+test a_tagger_that_panics_ends_only_its_actor {
+  assert(call(spawn panicking_owner(), TagAsk, 5s) == Err(Exited(Panic("division by zero"))));
+}

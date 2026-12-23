@@ -1,0 +1,11 @@
+import std::list
+
+fn next(cells: List<Int>, size: Int, x: Int, y: Int) -> Int
+  let near = 9.sum { cells.at((y + size + it / 3 - 1) % size * size + (x + size + it % 3 - 1) % size) }
+  if near == 3 or near == 4 and cells.at(y * size + x) == 1 { 1 } else { 0 }
+
+fn main() -> Unit
+  let size = 128
+  var cells = (size * size).map { if it * it % 7 < 3 { 1 } else { 0 } }
+  100.times { cells = cells.len().map { |i| next(cells, size, i % size, i / size) } }
+  print(cells.sum())

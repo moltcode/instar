@@ -1,0 +1,310 @@
+#define _DARWIN_C_SOURCE
+#define _GNU_SOURCE
+
+#include "rt_net_internal.h"
+#include "rt_net_ws_internal.h"
+#include "../utf8.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef struct WsRecvJob {
+    RtNetSlot *slot;
+    int64_t timeout_ms;
+    uint8_t opcode;
+    uint8_t *payload;
+    size_t len;
+    bool closed;
+    bool timed_out;
+    bool ok;
+    char err[256];
+} WsRecvJob;
+
+static void ws_recv_cleanup(void *ud) {
+    WsRecvJob *j = (WsRecvJob *)ud;
+    if (!j) return;
+    if (j->slot) net_release(j->slot);
+    free(j->payload);
+    free(j);
+}
+
+static void ws_recv_worker(void *ud) {
+    WsRecvJob *j = (WsRecvJob *)ud;
+    RtNetSlot *s = j->slot;
+    int64_t deadline = net_make_deadline(j->timeout_ms);
+    bool require_mask = !s->is_client_ws; // RFC 6455: client->server MUST be masked; server->client unmasked.
+
+    NetBuf msg;
+    nb_init(&msg, RT_NET_MAX_FRAME_BYTES);
+    uint8_t msg_opcode = 0;
+    bool in_frag = false;
+
+    pthread_mutex_lock(&s->read_mu);
+    for (;;) {
+        uint8_t hdr[2];
+        int r = net_read_exact(s, hdr, 2, deadline, !in_frag);
+        if (r == 0) {
+            j->closed = true;
+            j->ok = true;
+            break;
+        }
+        if (r == -2) {
+            if (!in_frag) { j->timed_out = true; j->ok = true; }
+            else snprintf(j->err, sizeof(j->err), "timeout mid-WebSocket frame");
+            break;
+        }
+        if (r < 0) {
+            j->closed = true;
+            j->ok = true;
+            break;
+        }
+
+        bool fin = (hdr[0] & 0x80) != 0;
+        uint8_t rsv = hdr[0] & 0x70;
+        uint8_t op = hdr[0] & 0x0F;
+        bool masked = (hdr[1] & 0x80) != 0;
+        uint64_t plen = hdr[1] & 0x7F;
+
+        if (rsv != 0) {
+            snprintf(j->err, sizeof(j->err), "WebSocket non-zero RSV bits");
+            break;
+        }
+        if (require_mask && !masked) {
+            snprintf(j->err, sizeof(j->err), "unmasked client WebSocket frame");
+            break;
+        }
+        if (!require_mask && masked) {
+            snprintf(j->err, sizeof(j->err), "masked server WebSocket frame");
+            break;
+        }
+
+        if (plen == 126) {
+            uint8_t ext[2];
+            if (net_read_exact(s, ext, 2, deadline, false) != 1) {
+                snprintf(j->err, sizeof(j->err), "truncated WebSocket length");
+                break;
+            }
+            plen = ((uint64_t)ext[0] << 8) | ext[1];
+        } else if (plen == 127) {
+            uint8_t ext[8];
+            if (net_read_exact(s, ext, 8, deadline, false) != 1) {
+                snprintf(j->err, sizeof(j->err), "truncated WebSocket length");
+                break;
+            }
+            plen = 0;
+            for (int i = 0; i < 8; i++) plen = (plen << 8) | ext[i];
+        }
+        if (plen > RT_NET_MAX_FRAME_BYTES) {
+            snprintf(j->err, sizeof(j->err), "WebSocket frame exceeds 4 MiB");
+            break;
+        }
+
+        uint8_t mask[4] = {0, 0, 0, 0};
+        if (masked && net_read_exact(s, mask, 4, deadline, false) != 1) {
+            snprintf(j->err, sizeof(j->err), "truncated WebSocket mask");
+            break;
+        }
+
+        bool is_control = (op >= 0x8);
+        if (is_control) {
+            if (!fin || plen > 125) {
+                snprintf(j->err, sizeof(j->err), "invalid WebSocket control frame");
+                break;
+            }
+            uint8_t cbuf[128];
+            if (plen > 0 && net_read_exact(s, cbuf, (size_t)plen, deadline, false) != 1) {
+                snprintf(j->err, sizeof(j->err), "truncated WebSocket control payload");
+                break;
+            }
+            if (masked) {
+                for (size_t i = 0; i < (size_t)plen; i++) cbuf[i] ^= mask[i & 3];
+            }
+            if (op == 0x8) {
+                j->closed = true;
+                j->ok = true;
+                break;
+            }
+            if (op == 0x9 || op == 0xA) {
+                if (!in_frag) {
+                    j->opcode = op;
+                    j->len = (size_t)plen;
+                    if (plen > 0) {
+                        j->payload = (uint8_t *)malloc((size_t)plen);
+                        if (!j->payload) { snprintf(j->err, sizeof(j->err), "out of memory"); break; }
+                        memcpy(j->payload, cbuf, (size_t)plen);
+                    }
+                    j->ok = true;
+                    break;
+                }
+                // Interleaved ping/pong mid-fragment: continue reassembling data message.
+                continue;
+            }
+            snprintf(j->err, sizeof(j->err), "unknown WebSocket control opcode");
+            break;
+        }
+
+        if (!in_frag) {
+            if (op != 0x1 && op != 0x2) {
+                snprintf(j->err, sizeof(j->err), "unexpected WebSocket opcode %u", (unsigned)op);
+                break;
+            }
+            msg_opcode = op;
+        } else if (op != 0x0) {
+            snprintf(j->err, sizeof(j->err), "expected continuation frame");
+            break;
+        }
+
+        if (msg.len + (size_t)plen > RT_NET_MAX_FRAME_BYTES) {
+            snprintf(j->err, sizeof(j->err), "reassembled WebSocket message exceeds 4 MiB");
+            break;
+        }
+        size_t old_len = msg.len;
+        if (!nb_reserve(&msg, (size_t)plen)) {
+            snprintf(j->err, sizeof(j->err), "out of memory");
+            break;
+        }
+        if (plen > 0 && net_read_exact(s, msg.data + old_len, (size_t)plen, deadline, false) != 1) {
+            snprintf(j->err, sizeof(j->err), "truncated WebSocket payload");
+            break;
+        }
+        if (masked) {
+            for (size_t i = 0; i < (size_t)plen; i++) msg.data[old_len + i] ^= mask[i & 3];
+        }
+        msg.len += (size_t)plen;
+        if (msg.data) msg.data[msg.len] = '\0';
+
+        if (fin) {
+            j->opcode = msg_opcode;
+            j->payload = msg.data;
+            j->len = msg.len;
+            msg.data = NULL;
+            j->ok = true;
+            break;
+        }
+        in_frag = true;
+    }
+    pthread_mutex_unlock(&s->read_mu);
+    nb_free(&msg);
+}
+
+static V ws_send_frame_impl(int64_t handle, uint8_t opcode, const uint8_t *payload, size_t len) {
+    if (len > RT_NET_MAX_FRAME_BYTES) return rt_err(vs("WebSocket frame exceeds 4 MiB"));
+    if (opcode >= 0x8 && len > 125) return rt_err(vs("WebSocket control frame exceeds 125 bytes"));
+    RtNetSlot *s = net_acquire(handle);
+    if (!s) return rt_err(vs("invalid or closed WebSocket handle"));
+    bool do_mask = s->is_client_ws;
+
+    uint8_t hdr[14];
+    size_t hlen = 0;
+    hdr[hlen++] = (uint8_t)(0x80 | (opcode & 0x0F));
+    uint8_t mask_bit = do_mask ? 0x80 : 0x00;
+    if (len < 126) {
+        hdr[hlen++] = (uint8_t)(mask_bit | len);
+    } else if (len <= 0xFFFF) {
+        hdr[hlen++] = (uint8_t)(mask_bit | 126);
+        hdr[hlen++] = (uint8_t)((len >> 8) & 0xFF);
+        hdr[hlen++] = (uint8_t)(len & 0xFF);
+    } else {
+        hdr[hlen++] = (uint8_t)(mask_bit | 127);
+        uint64_t l64 = (uint64_t)len;
+        for (int i = 7; i >= 0; i--) hdr[hlen++] = (uint8_t)((l64 >> (i * 8)) & 0xFF);
+    }
+    uint8_t mask[4] = {0, 0, 0, 0};
+    if (do_mask) {
+        net_random_bytes(mask, 4);
+        memcpy(hdr + hlen, mask, 4);
+        hlen += 4;
+    }
+
+    NetWriteJob *job = (NetWriteJob *)calloc(1, sizeof(NetWriteJob));
+    if (!job) { net_release(s); return rt_err(vs("out of memory")); }
+    job->slot = s;
+    job->len = hlen + len;
+    job->data = (uint8_t *)malloc(job->len);
+    if (!job->data) { net_write_cleanup(job); return rt_err(vs("out of memory")); }
+    memcpy(job->data, hdr, hlen);
+    if (len > 0) {
+        memcpy(job->data + hlen, payload, len);
+        if (do_mask) {
+            for (size_t i = 0; i < len; i++) job->data[hlen + i] ^= mask[i & 3];
+        }
+    }
+
+    if (!rt_dirty_submit_owned(net_write_worker, net_write_cleanup, job)) {
+        return rt_err(vs("dirty pool overloaded"));
+    }
+    V res = job->ok ? rt_ok(VUNIT) : rt_err(vs(job->err));
+    rt_release();
+    return res;
+}
+
+V instar_ws_recv(int n, V *args) {
+    if (n < 2 || args[0].kind != V_INT || args[1].kind != V_INT) {
+        return rt_err(vs("ws::recv expects (handle, timeout_ms)"));
+    }
+    RtNetSlot *s = net_acquire(args[0].i);
+    if (!s) return rt_err(vs("invalid or closed WebSocket handle"));
+
+    WsRecvJob *job = (WsRecvJob *)calloc(1, sizeof(WsRecvJob));
+    if (!job) { net_release(s); return rt_err(vs("out of memory")); }
+    job->slot = s;
+    job->timeout_ms = args[1].i;
+
+    if (!rt_dirty_submit_owned(ws_recv_worker, ws_recv_cleanup, job)) {
+        return rt_err(vs("dirty pool overloaded"));
+    }
+    V res;
+    if (!job->ok) {
+        res = rt_err(vs(job->err));
+    } else if (job->closed) {
+        res = rt_ok(tag("WsClosed", 0, NULL));
+    } else if (job->timed_out) {
+        res = rt_ok(tag("WsTimeout", 0, NULL));
+    } else if (job->opcode == 0x1 && !instar_valid_utf8(job->payload, job->len)) {
+        res = rt_err(vs("invalid UTF-8 in WebSocket text"));
+    } else if (job->opcode == 0x1) {
+        V txt = literal(job->payload ? (const char *)job->payload : "", job->len);
+        res = rt_ok(tag("WsText", 1, &txt));
+    } else if (job->opcode == 0x2) {
+        V b = v_bytes(job->payload, job->len);
+        res = rt_ok(tag("WsBinary", 1, &b));
+    } else if (job->opcode == 0x9) {
+        V b = v_bytes(job->payload, job->len);
+        res = rt_ok(tag("WsPing", 1, &b));
+    } else {
+        V b = v_bytes(job->payload, job->len);
+        res = rt_ok(tag("WsPong", 1, &b));
+    }
+    rt_release();
+    return res;
+}
+
+V instar_ws_send_text(int n, V *args) {
+    if (n < 2 || args[0].kind != V_INT || args[1].kind != V_STRING) {
+        return rt_err(vs("ws::send_text expects (handle, text)"));
+    }
+    return ws_send_frame_impl(args[0].i, 0x1, (const uint8_t *)str(args[1]), (size_t)size(args[1]));
+}
+
+V instar_ws_send_binary(int n, V *args) {
+    if (n < 2 || args[0].kind != V_INT || args[1].kind != V_BYTES) {
+        return rt_err(vs("ws::send_binary expects (handle, bytes)"));
+    }
+    return ws_send_frame_impl(args[0].i, 0x2, v_bytes_ptr(args[1]), v_bytes_len(args[1]));
+}
+
+V instar_ws_send_pong(int n, V *args) {
+    if (n < 2 || args[0].kind != V_INT || args[1].kind != V_BYTES) {
+        return rt_err(vs("ws::send_pong expects (handle, bytes)"));
+    }
+    return ws_send_frame_impl(args[0].i, 0xA, v_bytes_ptr(args[1]), v_bytes_len(args[1]));
+}
+
+V instar_ws_send_close(int n, V *args) {
+    if (n < 2 || args[0].kind != V_INT || args[1].kind != V_INT) {
+        return rt_err(vs("ws::send_close expects (handle, code)"));
+    }
+    uint16_t code = (uint16_t)args[1].i;
+    uint8_t buf[2] = {(uint8_t)(code >> 8), (uint8_t)(code & 0xFF)};
+    return ws_send_frame_impl(args[0].i, 0x8, buf, 2);
+}

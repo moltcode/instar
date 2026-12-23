@@ -1,0 +1,223 @@
+# Instar
+
+Instar compiles typed actors and services to native executables. Its parser, type checker, service expansion and C generator are written in Instar. A C11 driver handles files, packages and linking. The runtime uses C11 and assembly.
+
+Start with [a named service](examples/service.ins), [typed RPC dispatch](tests/router.ins) or [an app with three packages](examples/workspace_gateway/).
+
+```text
+compiler/*.ins + stdlib/prelude.ins
+     │
+     ├── small C seed ──► stage 1 ──► stage 2 ──► compile itself again
+     │                                  │            │
+     │                                  └── compare generated C
+     │
+app.ins ──► scan + check ──► C ──► native app
+                ▲                    ▲
+           stdlib/*.ins        C runtime + assembly
+```
+
+The bootstrap runs only on the compiler sources. The native app runs independently of the compiler, C toolchain and BEAM.
+
+## How Instar reads
+
+An Instar function is a short list of rules: when the input looks like this, the answer is that. There are no loops. A rule that needs the rest of a list calls itself on the rest, and work on every item names what happens to each one. Indentation stands in for braces and semicolons.
+
+```instar
+fn read_words(words: List<String>, got: ParsedArgs) -> Result<ParsedArgs, String> match words
+  [] => Ok(got)
+  ["--", ..rest] => Ok(got.with_words(rest))
+  ["--" + name, ..rest] if is_switch(name) => read_words(rest, got.with_switch(name))
+  ["--" + name, value, ..rest] => read_words(rest, got.with_value(name, value))
+  ["--" + name] => Err("missing value for --" + name)
+  [word, ..rest] => read_words(rest, got.with_words([word]))
+
+fn search(projects: List<Project>, query: String, limit: Int) -> ProjectPage
+  let needle = query.trim().lower_ascii()
+  let hits = projects.keep { not it.hidden and it.name.lower_ascii().contains(needle) }
+  ProjectPage { total: hits.len(), projects: hits.take(limit) }
+```
+
+The [examples](examples/) and the [language tests](tests/natural.ins) are written this way.
+
+| Write | Meaning |
+|---|---|
+| A line followed by deeper lines | Opens a block. Lines at the same depth are statements, or rules, fields and variants. A shallower line closes the block. A line that ends or starts with an operator, comma or open bracket continues. Code inside brackets, and braced code, keeps its own punctuation. |
+| `fn f(x: T) -> R match x` | The whole body is one set of rules. |
+| `[]`, `[a, b]`, `[first, ..rest]` | List patterns. `..rest` binds a copy of the remaining items, so recursion over `[first, ..rest]` copies O(n²) items in total. Use it on short lists such as arguments, and verbs on long ones. Rules on a list are complete once every length is covered. |
+| `"--" + name` | Matches text that starts with `--` and binds the rest. |
+| `pattern if test` | A `match` guard may call functions but can't reply. A `receive` guard stays a scalar test, because it runs while the mailbox is scanned. |
+| `xs.each { }`, `xs.map { }`, `xs.keep { }`, `xs.find { }`, `xs.any { }`, `xs.all { }`, `xs.count { }`, `xs.sum { }` | `it` is the item; `\|item\| { }` or `{ \|item\| }` names it. Each block compiles inline into one native loop with no closure, and `return` and `?` inside it leave the function. A block may assign the function's `var`s. |
+| `xs.sort { it.name }` | The items in order of what the block gives, smallest first. Items that give the same keep their order, so `xs.sort { it.name }.sort { -it.age }` puts the oldest first and equal ages by name. Text sorts by its bytes and NaN goes last. A map or a function has no order. |
+| `n.times { }`, `n.map { }`, `n.sum { }` | An `Int` counts `it` from 0 up to `n - 1`. Counted verbs and list `each`, `sum`, `count`, `any` and `all` work inside `nonpreemptive`. |
+| `f(rest)` as the last expression of `f` | A direct self-call in tail position is a jump, so it never grows the stack. Use it to retry, wait, page or read until done. |
+| `and`, `or`, `not`, `else if` | Same as `&&`, `\|\|`, `!` and an `if` inside `else`. |
+| `a + b` on lists | Concatenation. |
+| `map.insert(k, v)`, `map.remove(k)` | A new map that shares most of the old one, so growing a map one key at a time is cheap. Keys are read in the order they were first added. |
+| `while` | Rejected with L110. Only the compiler's own source, built by the C seed, still loops. |
+
+## 1. Run a program
+
+Use Make and a C11 compiler with POSIX threads and the system SQLite headers and library. The tested host is Apple Silicon macOS. The runtime also has an x86-64 context switcher.
+
+```sh
+make -j3
+./instar run examples/counter.ins
+./instar run examples/service.ins
+./instar run examples/mailbox.ins
+./instar run examples/search.ins
+./instar build examples/counter.ins --release -o bin/counter
+bin/counter
+```
+
+The counter prints `Ok(7)`. The mailbox exits silently after 12 assertions. Search filters visible projects before computing the total and returning one page. Run `make` again after editing the compiler or runtime.
+
+### Services and typed requests
+
+```instar
+import std::router
+
+struct Adjustment
+  delta: Int
+
+struct Balance
+  total: Int
+
+service ledger(total: Int)
+  call apply(req: Adjustment) -> Result<Balance, String>
+    if req.delta < 0 { return Err("invalid_delta") }
+    total = total + req.delta
+    Ok(Balance { total: total })
+
+fn dispatch(p: Pid<LedgerMsg>, payload: Json) -> RpcReply
+  router::call(payload, p, ledger::apply)
+```
+
+`ledger::start(0)` returns a PID. A `call` generates a typed request, one reply and a client function with a five-second timeout. Override it with `within 500ms` after the return type. A `cast` returns the send result. State persists across messages. Early `return` and `?` inside a call finish that reply and keep preceding state changes. A domain error and a failed actor call remain distinct. The router converts both into RPC responses. Use public error strings at this boundary.
+
+Use `ledger::child(0)` for a permanent supervisor child. For a discoverable child, pass its start closure to `supervisor::named` and resolve the registry key on each request. The replacement PID can change after a crash. `./instar api examples/service.ins` prints the generated protocol and clients.
+
+| Write | Meaning |
+|---|---|
+| `let newer = { ..old, name: "Ada" }` | Immutable record update. An explicit record name before the brace is optional. |
+| `let settings = {"max": 8, "min": 1}` | Homogeneous map. |
+| `var seen = {}`, `var found = []`, `var best = None` | The first use settles the type, such as `seen = seen.insert("a", 1)`. A binding that nothing settles is an error. |
+| `"hi {user.name}, {tasks.len() + 1} left"` | Any expression that gives text or a scalar works in braces. Quotes inside it need a backslash. Double braces print braces: `{{id}}` prints `{id}`. A brace written as `\u007b` is always text. A brace without a partner is text, and so is one before a quote or punctuation, as in `{}` and `{"a": 1}`. Strings may span lines. |
+| `text |> json::parse<Person>()?` | Evaluate once, pass as the first argument, then propagate an error. Arithmetic binds before pipes and comparisons bind after them. |
+| `let name = user?.name` | Return `None` from an Option function when the user is absent. |
+| `sql::query_as<Row>(db, "SELECT id FROM jobs WHERE id = ?", [Integer(id)])` | Bind data separately from SQL and decode rows into the declared shape. |
+| `with Arena { json::parse<Person>(raw)? }` | Run any block, function, actor or service with an ambient allocator (`Heap`, `Arena`, `Pool`, `Fixed(n)`, `Ring(n)`, `TurnArena`) without passing allocator arguments; escaping results promote automatically. A `Fixed` or `Ring` block counts in full against `max_heap_bytes`, and so do queued messages, replies, registered `Registry` keys and any `Table` the actor owns (moving with the table if an heir takes over). A single allocation larger than the limit ends the actor at once; otherwise the limit is judged at polls after collecting dead data. |
+
+The [language tests](tests/language.ins) cover nested data, optional fields and generic functions. A generic function that compares, hashes or sorts a `T` accepts only types that allow it, so passing a function, a Float map key or a map to sort by is a compile error at the call. `json::parse<T>` reads text and `json::into<T>` reads a Json value. They return `Result<T, String>`. Extra keys are ignored. Missing and null optional fields yield `None`. Record literals can omit optional fields too. A required field with the wrong shape yields an error. `json::from` encodes a record by field name, a union as `{"tag":"Login","fields":[...]}`, and `None` as null. Use `json::params(request)` to omit `None` fields when a receiver supplies defaults. Present values such as `Some(false)` and `Some(Null)` are retained. Maps require string keys. Generic codec functions need a concrete shape at the call site. Pass type arguments explicitly when they cannot be inferred from inputs. Generic codecs inside closures and mutually recursive generic codec helpers have restrictions.
+
+## 2. Find, check and test
+
+| Command | What it does |
+|---|---|
+| `./instar api` | List the importable standard modules. |
+| `./instar api std::sql` | Show public signatures. A package name, directory or file also works. |
+| `./instar deps examples/workspace_gateway` | Follow imports and show each dependency edge once. |
+| `./instar find --kind fn sql::query_as stdlib` | Locate a qualified declaration. |
+| `./instar find Put examples` | Find the variant, receive pattern and call sites, skipping comments and strings. |
+| `./instar find --json --kind receive Put examples` | Limit the lexical search to receive arms and return one JSON object per hit. |
+| `./instar check --json examples/mailbox.ins` | Type check without invoking the C compiler. Diagnostics go to stderr with a code, 1-based line and byte column, and a zero-based half-open byte range. |
+| `./instar emit examples/counter.ins` | Print the native compiler input. |
+| `./instar test` | Compile the current project and its tests once, then run each test in a fresh runtime. An empty selection fails without starting `main`. |
+| `./instar test tests/actors.ins --filter preemption` | Run only tests whose names contain the filter. Changing the filter reuses the compiled suite. |
+| `make selfhost` | Check that successive compiler generations emit identical C. |
+| `make test` | Check self-hosting, the runtime, compiled examples, debug and release tests, diagnostics, search, world suite and cache invalidation. |
+| `make bench` | Report first calls and nine timed samples for the developer loop, then run the gateway benchmark. Each build sample invokes the native compiler. |
+| `make versus` | Compare Instar with Python, Go and Rust on the same [small programs](tests/versus/): tokens, compile time, run time and peak memory. Takes about a minute. Needs `uv`, Go and Rust, and downloads the pinned tokenizer once. |
+| `make bench-gateway` | Measure 1,000 sequential `projects:list` calls after 50 warmups in the release build. Report median, p95 and p99. |
+
+The [gateway test](examples/workspace_gateway/apps/gateway/tests/e2e.ins) runs two Instar clients and the server in one process. One client writes a project and renames it. The other receives both invalidations. Each timed call encodes the request, crosses a loopback ETF WebSocket, reads one row from SQLite, decodes the typed reply and checks its contents. This measures a warm local read with one request in flight.
+
+### Split a service across files
+
+Pass a directory to `check`, `emit`, `build`, `run` or `test`. Instar looks for `src/*.ins` and falls back to top-level `*.ins` files if it finds none. Both `check` and `test` include `tests/*.ins`. Use `check service/src` to check only the service code. Files share one namespace and can reference declarations in any order. Standard library imports are explicit, and an error names the one that a call or a type lacks. Diagnostics point to the original file. A single file argument still compiles just that file.
+
+```sh
+mkdir -p service/src service/tests
+printf '%s\n' 'fn answer() -> Int { 42 }' > service/src/value.ins
+printf '%s\n' 'fn main() -> Unit { print(answer()); }' > service/src/main.ins
+printf '%s\n' 'test value { assert(answer() == 42); }' > service/tests/value.ins
+./instar check --json service
+./instar run service
+./instar test service
+./instar find answer service
+```
+
+### Workspaces without manifests
+
+```text
+apps/gateway/src/main.ins   import store;          → packages/store/*.ins
+packages/store/store.ins    import models;         → packages/models/*.ins
+                            import shared::time;   → packages/shared/time.ins
+                            import std::sql;       → stdlib/sql.ins
+```
+
+A package name selects one folder in the workspace root, `apps/` or `packages/`. A module selects one file or subdirectory inside that package. Flat sibling packages work too. Imports are local and transitive. The resolver rejects ambiguous directories and cycles. There are no versions, downloads or lockfiles. Imported declarations share a namespace within a target. Write `fn store::get(...)` to export that qualified name and give data types distinct names.
+
+At a workspace root, `check` and `test` visit packages separately. Build or run a specific app when there are multiple entry points. Test filters select across packages. Each target compiles its reachable source as a unit. Editing an imported file invalidates that target. The driver compares exact source bytes, build flags and toolchain file metadata before reuse. A flat project has one cache each for run and test. Workspace checks, tests and runs each use eight on-disk slots. Builds can reuse a run binary. Cache collisions can cause recompilation.
+
+```sh
+./instar check examples/workspace_gateway
+./instar test examples/workspace_gateway
+./instar find --kind service project_store examples/workspace_gateway
+```
+
+**Native adapters.** Declare `extern fn external::add(a: Int, b: Int) -> Int;` and provide `V external_add(int argc, V *args)` using [value.h](value.h). Run `./instar run app.ins --link adapter.c`. Repeated `--link` options accept up to 16 explicit C, object or archive files and disable binary reuse. The compiler checks callers. Native code is trusted to implement its signature, respect value lifetimes and avoid blocking the scheduler. See the [linkage test](tests/workspace.sh).
+
+**Bounds.** Each target admits up to 4,096 source files, 32 MiB combined, 64 KiB per line, one million tokens, 512 modules and 64 import levels. The file table holds 4,096 entries of 32 bytes plus path strings, up to about 4 MiB of paths on macOS. The graph uses a 32 KiB edge bitmap and 512 names of up to 132 bytes. Token positions use three 32-bit integers each, up to 12 MiB at the allocation ceiling. The compiler limits managed heap objects to 256 MiB. Auxiliary buffers and the native stack are separate. Generated functions have at most 2,048 value slots of 16 bytes each and a stack frame of 48 KiB, which the C compiler checks during a build. Split a function that goes over. A list literal has at most 2,048 items.
+
+## 3. The standard library
+
+```instar
+import std::list
+import std::text
+
+fn main() -> Unit
+  let names = "Instar,Actor,Mailbox".split(",")
+  let matches = names.keep { it.lower_ascii().contains("a") }
+  print(matches.take(2).join(" / "))
+```
+
+| Source | Available operations |
+|---|---|
+| [Prelude](stdlib/prelude.ins) | Checked Int arithmetic, Option, Result, immutable List and Map, text and bytes, process calls, supervision, Registry, Table, files, environment and diagnostics. An `Ordered` Table and `range` sort lists item by item, records by their fields in declared order, and variants by name and then payload. A key that holds a map has no order and panics there. |
+| [list](stdlib/list.ins) | Range, map, fold, sum, reverse, take, drop, first and last. `xs.tally()` is a map from each item to how often it occurs, in the order they first appear. The prelude supplies find, filter, contains, any and all. |
+| [text](stdlib/text.ins) | Trim ASCII whitespace, split, replace, join, lines, words, ASCII lowercase, integer parsing. `split`, `lines` and `words` keep equal parts shorter than 64 bytes once, so a list of repeated words costs little more than 16 bytes each. `lines` drops a single trailing `\n` or `\r\n`, and `words` splits on runs of ASCII whitespace. Strings support `find` and `contains`. The first match in `"λa".find("a")` is `Some(2)` because offsets count UTF-8 bytes. |
+| [bytes](stdlib/bytes.ins) | Safe slices and big-endian 16-bit reads. |
+| [math](stdlib/math.ins) | Integer min, max, absolute value, clamp and GCD. |
+| [option](stdlib/option.ins) and [result](stdlib/result.ins) | Map, chain with `and_then`, or supply an explicit fallback with `unwrap_or`. |
+| [json](stdlib/json.ins) | Decode into a closed union, distinguish missing from null, read fields and encode explicit wire records with `json::from`. The codec rejects duplicate keys and bounds messages to 4 MiB, 65,536 nodes and depth 128. |
+| [map](stdlib/map.ins) and [set](stdlib/set.ins) | Keys, values, entries, merges and set operations, as in `m.entries()` and `a.union(b)`. |
+| [supervisor](stdlib/supervisor.ins) and [task](stdlib/task.ins) | Named children, monitored tasks, bounded streams and timeouts. `max_restarts` goes up to 65,536. A supervisor outlives any child's exit within that limit and stops its children when it stops for any reason. One process can await a task. A second one that tries gets an error or its timeout, and the task goes on. A result that nobody awaited goes when the task's creator ends. |
+| [sql](stdlib/sql.ins) | SQLite connections, parameterized statements, typed rows, pagination and transactions. A TEXT value that is not valid UTF-8 is an error. `sql::exec` and the queries take one statement and exactly the parameters it names. Use `sql::exec_batch` for a script. |
+| [net](stdlib/net.ins), [http](stdlib/http.ins) and [ws](stdlib/ws.ins) | TCP, HTTP, server-sent events and WebSocket client and server primitives. HTTP refuses a message whose body length is ambiguous, a header line that does not end in CRLF, and any URL, header or event name that could start another line. The client sets `Content-Length` and `Transfer-Encoding` from the body and rejects them as custom headers. WebSocket text must be valid UTF-8. |
+| [rpc](stdlib/rpc.ins), [router](stdlib/router.ins), [etf](stdlib/etf.ins) and [pubsub](stdlib/pubsub.ins) | Phoenix v2 JSON and binary frames, typed handlers and topic broadcasts. A client joins up to 64 topics. Its timeouts include any pings and pongs that arrive meanwhile. |
+| [process](stdlib/process.ins) and [pty](stdlib/pty.ins) | Owned subprocesses, output events and interactive terminals. The owner must be running, or the start is an error. Invalid UTF-8 in captured output becomes U+FFFD. |
+| [fs](stdlib/fs.ins), [fs_watch](stdlib/fs_watch.ins) and [path](stdlib/path.ins) | Atomic writes, tree walking, globs, change events and paths. A path with a NUL byte is an error, and so is watching for an owner that is not running. |
+| [encoding](stdlib/encoding.ins), [url](stdlib/url.ins) and [yaml](stdlib/yaml.ins) | Hex, Base64, URLs, query parameters and configuration parsing. `url::parse` refuses control characters, a space in the host, and a user name or password. YAML reads JSON too and nests up to 48 levels. It reports anchors, aliases, tags, control characters and values that span lines as errors, except `|` and `>` text. Text that holds `: ` needs quotes. A second document after `---` is an error, and nothing after `...` is read. |
+| [time](stdlib/time.ins), [uuid](stdlib/uuid.ins) and [crypto](stdlib/crypto.ins) | Clocks, identifiers and cryptographic primitives. |
+
+The [network and storage tests](tests/stdlib_net_sql_crypto.ins) run a Phoenix-compatible server from Instar and exercise both wire formats. The [system tests](tests/sys_stdlib.ins) exercise child ownership, PTYs and watch events.
+
+See [library tests](tests/library.ins) and [actor tests](tests/actors.ins) for executable examples. A request variant ends in one `Reply<T>`. Every normal handler path must reply exactly once before moving to the next state. A tail transition keeps the PID and mailbox. The compiler also accepts local `var`, assignment and early `return` in addition to immutable `let`.
+
+### Non-preemptive computation
+
+```instar
+fn sum_to(count: Int) -> Int
+  nonpreemptive
+    count.sum { it }
+```
+
+`nonpreemptive { ... }` holds the actor's scheduler worker until the block exits. The compiler emits native scalar operations without scheduling or GC polls inside the block, keeps checked integer arithmetic, and polls at the outer boundary, including on `return` and `?`. Other workers continue independently. Keep the work bounded by choosing a small input or processing large inputs in batches outside the block.
+
+The block supports local bindings, counted verbs, branches, scalar operators, reads of existing record fields, `len` on existing strings, bytes, lists and maps, and `assert`. Heap allocations, user and foreign function calls, and actor operations are compile errors inside the block. Use `--release` to let the native compiler optimize the loop.
+
+## 4. Runtime and boundaries
+
+The [runtime](runtime/README.md) runs a lock-free round-robin pool of `ncpu` sharded scheduler worker boxes (one OS thread per active box, lazy-started, overridable via `INSTAR_WORKERS`, `RtConfig.workers` or `SpawnOpts.worker`), a separate blocking work pool and isolated per-actor generational + bounded-slice incremental heaps with O(1) transit-heap page splicing on cross-worker messages, zero-copy reference-counted binaries (`>= 64 B`) and ambient lexical/turn allocators. A variant without fields is a constant and takes no memory. While one waits in a mailbox, its place in the queue counts against `max_heap_bytes`. A function that allocates nothing, loops or not, and calls only such functions is compiled without a scheduler poll on entry. Its loops still count towards the turn, and a call tree of more than about 32 steps polls again. The default actor stack reserves 256 KiB of virtual address space. The compiler checks actor transitions and direct self-tail recursion. Mutually recursive ordinary functions still consume stack. Generic code uses a common tagged representation. Pattern coverage is conservative for nested patterns, so a complete set of narrow cases may need a final catch-all. Search is token-based and cannot disambiguate every shadowed reference.
+
+Network distribution and two-version replacement are C-level experiments. Treat the native networking and crypto code as experimental pending independent review.

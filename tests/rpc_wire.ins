@@ -1,0 +1,128 @@
+// How the RPC client, server and PubSub behave when a peer is slow, strict or wrong.
+
+import std::http
+import std::json
+import std::list
+import std::net
+import std::pubsub
+import std::rpc
+import std::rpc_frame
+import std::ws
+
+fn rpc_ok<T>(got: Result<T, String>) -> T match got
+  Ok(value) => value
+  Err(e) => panic(e)
+
+fn rpc_error<T>(got: Result<T, String>) -> String match got
+  Ok(_) => "no error"
+  Err(e) => e
+
+// Serve one WebSocket peer per connection.
+fn ws_peer(talk: fn(WsConn) -> Unit) -> TcpListener
+  rpc_ok(http::serve("127.0.0.1", 0, |conn, req| talk(rpc_ok(ws::accept(conn, req)))))
+
+fn client_of(srv: TcpListener) -> RpcClient
+  rpc_ok(rpc::connect_json("ws://127.0.0.1:{srv.port}/socket/websocket", ""))
+
+// Say ok to every request until the client leaves.
+fn agree(peer: WsConn) -> Unit match ws::recv(peer, 5000)
+  Ok(WsText(raw)) =>
+    let frame = rpc_ok(rpc_decode_json_frame(raw))
+    let body = json::object() |> json::put("status", Text("ok"))
+    let _ = rpc_send_frame(peer, false, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply", body)
+    agree(peer)
+  _ => ()
+
+fn room_server(bus: PubSub) -> RpcServer
+  let opts = RpcServerOpts { auth_token: "secret123", allowed_topics: ["room:ok"], ..rpc::default_opts(0, bus) }
+  rpc_ok(rpc::serve(opts, |ctx, event, payload| rpc::ok(json::object() |> json::put("join_ref", Text(ctx.join_ref.unwrap_or("none"))))))
+
+test rpc_timeouts_count_pongs
+  // The peer sends a pong every 20 ms for two seconds, then hangs up.
+  let srv = ws_peer(|peer| {
+    100.times { let _ = ws::send_pong(peer, "".bytes()); let _ = ws::recv(peer, 20); };
+    let _ = ws::close(peer);
+  })
+  let client = client_of(srv)
+  match rpc::recv(client, 100)
+    Ok(None) => ()
+    Ok(Some(_)) => panic("no frame was sent")
+    Err(e) => panic("waited until the peer left: " + e)
+  rpc::close(client)
+  let _ = net::close_listener(srv)
+
+test rpc_empty_query_token_leaves_the_header
+  let bus = pubsub::start()
+  let server = room_server(bus)
+  let url = "ws://127.0.0.1:{server.port}/socket/websocket"
+  let client = rpc_ok(rpc::connect_json(url + "?token=", "secret123"))
+  assert(rpc::heartbeat(client) == Ok(json::object()))
+  rpc::close(client)
+  assert(rpc_error(rpc::connect_json(url + "?token=wrong", "secret123")) != "no error")
+  assert(rpc_error(rpc::connect_json(url + "?token=", "")) != "no error")
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+test rpc_failed_joins_free_their_slot
+  let bus = pubsub::start()
+  let server = room_server(bus)
+  let client = rpc_ok(rpc::connect_json("ws://127.0.0.1:{server.port}/socket/websocket", "secret123"))
+  70.times { |i| assert(rpc_error(rpc::join(client, "room:no{i}", json::object())).contains("unsupported_topic")) }
+  assert(rpc::join(client, "room:ok", json::object()) == Ok(json::object()))
+  let got = rpc_ok(rpc::call(client, "room:ok", "ping", json::object()))
+  assert(json::string(got, "join_ref") == Some("71"))
+  rpc::close(client)
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+test rpc_join_fails_without_its_subscription
+  let bus = pubsub::start()
+  let server = room_server(bus)
+  let client = rpc_ok(rpc::connect_json("ws://127.0.0.1:{server.port}/socket/websocket", "secret123"))
+  pubsub::shutdown(bus)
+  assert(rpc_error(rpc::join(client, "room:ok", json::object())).contains("subscribe_failed"))
+  rpc::close(client)
+  rpc::shutdown(server)
+
+test rpc_client_says_when_it_is_out_of_topics
+  let srv = ws_peer(|peer| agree(peer))
+  let client = client_of(srv)
+  64.times { |i| assert(rpc::join(client, "room:{i}", json::object()) == Ok(json::object())) }
+  assert(rpc::join(client, "room:64", json::object()) == Err("rpc client can join up to 64 topics"))
+  assert(rpc::join(client, "room:3", json::object()) == Ok(json::object()))
+  assert(rpc::leave(client, "room:3") == Ok(json::object()))
+  assert(rpc::join(client, "room:64", json::object()) == Ok(json::object()))
+  rpc::close(client)
+  let _ = net::close_listener(srv)
+
+test rpc_frame_refs_are_text_or_null
+  let ok = rpc_ok(rpc_decode_json_frame("[null, \"2\", \"room:1\", \"ping\", {}]"))
+  assert(ok.join_ref == None and ok.msg_ref == Some("2"))
+  let bad = ["[123, \"2\", \"room:1\", \"ping\", {}]", "[\"1\", {\"x\":1}, \"room:1\", \"ping\", {}]"]
+  assert(bad.all { rpc_error(rpc_decode_json_frame(it)) == "Phoenix frame ref must be a string or null" })
+
+type ProbeMsg { ProbeDown(ExitReason), ProbeAwait(Reply<Bool>) }
+actor dead_probe(target: Pid<PubSubEvent>) receives ProbeMsg
+  let _ = monitor(target, |why| ProbeDown(why))
+  kill(target)
+  receive
+    ProbeDown(_) => probe_done()
+    _ => defer
+actor probe_done() receives ProbeMsg
+  receive
+    ProbeAwait(r) =>
+      reply(r, true)
+      stop
+    ProbeDown(_) => stop
+actor listener_actor() receives PubSubEvent
+  receive
+    PubSubBroadcast(_, _, _) => listener_actor()
+
+test pubsub_refuses_a_dead_subscriber
+  let bus = pubsub::start()
+  let target = spawn listener_actor()
+  assert(pubsub::subscribe(bus, "news", target) == Ok(()))
+  assert(call(spawn dead_probe(target), |r| ProbeAwait(r), 5s) == Ok(true))
+  assert(pubsub::subscribe(bus, "news", target) == Err("subscriber is not running"))
+  assert(pubsub::subscriber_count(bus, "news") == 0)
+  pubsub::shutdown(bus)

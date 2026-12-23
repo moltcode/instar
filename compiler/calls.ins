@@ -1,0 +1,366 @@
+fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit {
+  while !eat(s,")") {
+    if len(a)>=len(ps) {bad(s,"too many arguments");};
+    let t=subst(s,item(ps,len(a)),vars);
+    push(a,expression(s,o,t,false));
+    if peek(s)!=")" {need(s,",");};
+  };
+  if len(a)!=len(ps) {bad(s,"expected "+text(len(ps))+" arguments, got "+text(len(a)));};
+}
+fn request(s: Buffer, o: Buffer) -> String {
+  let target=expression(s,o,"",false);
+  let pid=ty(s,target);
+  if outer(pid)!="Pid" {bad(s,"call needs Pid<M>");};
+  let msg=arg(pid,0);
+  need(s,",");
+  var token="";
+  if eat(s,"|") {token=ident(s,false);need(s,"|");};
+  let n=constructor(s,path(s),msg);
+  let vars=instantiate(s,lookup(s,"vars:"+n));
+  fit(s,msg,subst(s,lookup(s,"ret:"+n),vars));
+  if lookup(s,"reply:"+n)=="" {bad(s,n+" is an event, use send");};
+  let result=subst(s,lookup(s,"reply:"+n),vars);
+  let ps=split(lookup(s,"params:"+n));
+  let a=buffer();
+  if token!="" {
+    need(s,"(");
+    open_scope(s);
+    bind(s,token,"reserved");
+    while len(a)<len(ps)-1 {
+      push(a,expression(s,o,subst(s,item(ps,len(a)),vars),false));
+      need(s,",");
+    };
+    need(s,token);
+    eat(s,",");need(s,")");
+    close_scope(s);
+  } else {
+    if len(ps)!=1 {bad(s,"use |r| "+bare(n)+"(..., r)");};
+  };
+  push(a,"VUNIT");
+  let m=temp(s,o,msg,"tag("+quote(bare(n))+","+text(len(a))+","+values(a)+")");
+  need(s,",");
+  let d=expression(s,o,"Duration",false);
+  eat(s,",");need(s,")");
+  return temp(s,o,"Result<"+result+",CallError>","rt_call("+target+","+m+","+scalar_expr(s,d,"Duration")+")");
+}
+fn answer(s: Buffer, o: Buffer) -> String {
+  let r=local(s,ident(s,false));
+  if r=="" || lookup(s,"live")!=r || lookup(s,"lambda")!="" {
+    problem(s,pos(s)-1,"L102","expected a live reply token, reply exactly once");
+  };
+  need(s,",");
+  let payload=expression(s,o,arg(ty(s,r),0),false);
+  if lookup(s,"live")!=r {bad(s,"duplicate reply");};
+  put(s,"live","");
+  eat(s,",");need(s,")");
+  return temp(s,o,"Unit","rt_reply("+r+","+payload+")");
+}
+fn method(s: Buffer, n: String, t: String) -> String {
+  let k=outer(t);
+  let key="@"+n+":"+t;
+  let x=arg(t,0);
+  let y=arg(t,1);
+  if n=="len" && has("List Map Table Bytes String Buffer",k) {api(s,key,"",t,"Int");};
+  if n=="get" {
+    if k=="List" {api(s,key,"",t+",Int","Option<"+x+">");};
+    if k=="Bytes" {api(s,key,"",t+",Int","Option<Int>");};
+    if has("Map Table",k) {api(s,key,"",t+","+x,"Option<"+y+">");};
+  };
+  if n=="lookup" && k=="Registry" {api(s,key,"",t+","+x,"Option<Pid<"+y+">>");};
+  if n=="put" && k=="Table" {api(s,key,"",t+","+x+","+y,"Option<"+y+">");};
+  if n=="push" && k=="List" {api(s,key,"",t+","+x,t);};
+  if n=="contains" {
+    if k=="String" {api(s,key,"","String,String","Bool");};
+    if has("List Map",k) {api(s,key,"",t+","+x,"Bool");};
+  };
+  if n=="find" && k=="String" {api(s,key,"","String,String","Option<Int>");};
+  if has("find filter any all",n) && k=="List" {
+    var ret="Bool";
+    if n=="find" {ret="Option<"+x+">";};
+    if n=="filter" {ret=t;};
+    api(s,key,"",t+",fn<"+x+",Bool>",ret);
+  };
+  if lookup(s,"ret:"+key)!="" {return key;};
+  let ns=method_module(k);
+  if ns!="" && has("fn extern",lookup(s,"kind:"+ns+"::"+n)) {return ns+"::"+n;};
+  // A builtin of that name may be for another type: keys() of a Table, not of a Map.
+  if ns!="" && lookup(s,"ret:"+n)!="" && lookup(s,"kind:"+n)=="" {
+    let own=outer(item(split(lookup(s,"params:"+n)),0));
+    if own!=k && !named(lookup(s,"vars:"+n),own) && library_home(ns+"::"+n)!="" {unknown_call(s,n,t);};
+  };
+  return n;
+}
+fn unknown_call(s: Buffer, n: String, receiver: String) -> Unit {
+  var full=n;
+  let ns=method_module(outer(receiver));
+  if ns!="" {full=ns+"::"+n;};
+  var msg="unknown function or method "+n;
+  if receiver!="" {msg="unknown method "+n+" on "+receiver;};
+  if receiver=="Int" {msg=msg+"; Int supports times, map, keep, find, any, all, count and sum";};
+  bad(s,msg+import_hint(full));
+}
+fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool) -> String {
+  return invoke_call(s,o,n,receiver,spawning,tail,"");
+}
+fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool) -> String {
+  let ts=buffer();
+  need(s,"<");
+  while peek(s)!=">" {
+    let t=read_type(s);
+    validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));
+    push(ts,t);
+    if peek(s)!=">" {need(s,",");};
+  };
+  need(s,">");
+  need(s,"(");
+  if len(ts)==0 || len(ts)!=len(split(lookup(s,"vars:"+n))) {bad(s,"wrong number of type arguments for "+n);};
+  return invoke_call(s,o,n,receiver,"",tail,join(ts,","));
+}
+fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool, types: String) -> String {
+  let restricted=lookup(s,"nonpreemptive")!="";
+  if restricted && (spawning!="" || n!="assert" && n!="len") {
+    require_preemptible(s,"calls to "+n);
+  };
+  if lookup(s,"guard")!="" {
+    if n!="len" || receiver=="" || !has("String Bytes List Map",outer(ty(s,receiver))) {bad(s,"calls in guards are forbidden");};
+  };
+  if receiver!="" && has("call reply self monitor trap_exit",n) {bad(s,"use "+n+" as a function");};
+  if spawning!="" && lookup(s,"kind:"+n)!="actor" {bad(s,"spawn requires an actor");};
+  if n=="call" {return request(s,o);};
+  if n=="reply" {return answer(s,o);};
+  let a=buffer();
+  var key=n;
+  if receiver!="" {
+    push(a,receiver);
+    key=method(s,n,ty(s,receiver));
+  };
+  let is_actor=lookup(s,"actor");
+  if n=="self" || n=="monitor" || n=="trap_exit" {
+    if is_actor=="" {bad(s,n+" requires an actor");};
+    if n=="self" {api(s,n,"","","Pid<"+is_actor+">");};
+    if n=="monitor" {api(s,n,"P'","P',fn<ExitReason,"+is_actor+">","Monitor");};
+    if n=="trap_exit" {api(s,n,"","fn<ExitReason,"+is_actor+">","Unit");};
+  };
+  if n=="len" && receiver=="" {
+    let x=expression(s,o,"",false);
+    key=method(s,n,ty(s,x));
+    push(a,x);
+  };
+  let ret=lookup(s,"ret:"+key);
+  if ret=="" {
+    var on="";
+    if receiver!="" {on=resolve(s,ty(s,receiver));};
+    unknown_call(s,n,on);
+  };
+  let k=lookup(s,"kind:"+key);
+  let vars=instantiate(s,lookup(s,"vars:"+key));
+  if types!="" {
+    let names=split(lookup(s,"vars:"+key));
+    let args=split(types);
+    var i=0;
+    while i<len(names) {put(vars,item(names,i),item(args,i));i=i+1;};
+  };
+  let ps=split(lookup(s,"params:"+key));
+  if receiver!="" {fit(s,subst(s,item(ps,0),vars),ty(s,receiver));};
+  parse_args(s,o,ps,a,vars);
+  if n=="len" {
+    let v=item(a,0);
+    let data=outer(ty(s,v));
+    if data=="Map" {return scalar_temp(s,o,"Int","lm_map_len("+v+")");};
+    if is_rest(s,v) {return scalar_temp(s,o,"Int","lm_rest_len("+rest_view(s,v)+")");};
+    if has("List Bytes String Buffer",data) {return scalar_temp(s,o,"Int","size("+v+")");};
+    require_preemptible(s,"calls to "+n);
+  };
+  if restricted && k!="" {require_preemptible(s,"calls to "+n);};
+  let t=subst(s,ret,vars);
+  if k=="fn" && key!=lookup(s,"fn") {generic_use(s,key,vars);};
+  // Every map, table and registry starts at a builtin, so its key type is checked there.
+  if k=="" && has("Map Table Registry",outer(t)) {comparable(s,arg(t,0),"hash",buffer());};
+  if n=="contains" && char_at(key,0)=="@" && outer(item(ps,0))=="List" {comparable(s,item(ps,1),"eq",buffer());};
+  let args=text(len(a))+","+values(a);
+  if key=="List::at" {return load(s,o,t,"lm_list_at("+item(a,0)+","+scalar_expr(s,item(a,1),"Int")+")");};
+  if has("kill link unlink is_alive exit monitor sys::info",n) && !has("Pid AnyPid",outer(ty(s,item(a,0)))) {bad(s,"expected a process ID");};
+  if spawning!="" {
+    if k!="actor" {bad(s,"spawn needs an actor");};
+    var link="false";
+    if char_at(spawning,0)=="v" {
+      if lookup(s,"requests:"+outer(t))!="" {
+        if lookup(s,"overflow:"+spawning)=="DropOldest" {
+          problem(s,pos(s)-1,"L107","DropOldest would discard requests, choose Reject or KillActor");
+        };
+        line(o,"if(is_tag(field("+spawning+",\"overflow\"),\"DropOldest\"))lm_fail(\"cannot drop requests\");");
+      };
+      return temp(s,o,"Pid<"+t+">","rt_spawn_with(false,"+spawning+",L_"+n+","+args+")");
+    };
+    if spawning=="spawn_link" {link="true";};
+    return temp(s,o,"Pid<"+t+">","rt_spawn("+link+",L_"+n+","+args+")");
+  };
+  if k=="actor" {
+    if !tail || !has("} ,",peek(s)) || is_actor=="" || t!=is_actor {problem(s,pos(s)-1,"L103","actor transition must end a handler with the same protocol");};
+    spend(s);
+    line(o,"transition(st,S_"+n+","+args+");(void)"+leave("VUNIT")+"return;");
+    return slot(s,"Never");
+  };
+  if has("Json::from json::from Json::params json::params",key) {
+    let ref=schema_ref(s,known(s,ty(s,item(a,0))));
+    var omit="false";
+    if bare(key)=="params" {omit="true";};
+    return temp(s,o,"Json","lm_json_write_as("+item(a,0)+","+ref+","+omit+")");
+  };
+  if k=="extern" {return temp(s,o,t,"L_"+symbol(key)+"(NULL,"+values(a)+")");};
+  if k=="fn" {
+    if key==lookup(s,"fn") {
+      let generic=lookup(s,"vars:"+key);
+      if generic!="" && resolve(s,subst(s,combine("Self",generic),vars))!=combine("Self",generic) {
+        bad(s,"recursive calls must preserve type parameters");
+      };
+    };
+    if tail && key==lookup(s,"fn") && has("} ,",peek(s)) && lookup(s,"lambda")=="" {
+      if len(a)>0 {
+        line(o,"{V *next_args="+values(a)+";");
+        var i=0;
+        while i<len(a) {
+          let index=text(i);
+          line(o,assign(s,lookup(s,"param:"+index),"next_args["+index+"]"));
+          i=i+1;
+        };
+        line(o,"}");
+      };
+      put(s,"repeats","yes");
+      line(o,"if(how&LM_SCOPED)lm_unwind_tail(&fr,"+lookup(s,"param_roots")+");goto restart;");
+      return slot(s,"Never");
+    };
+    let env=codec_env(s,key,vars);
+    let code="L_"+symbol(key)+"("+env+","+values(a)+")";
+    if !quiet(s,key) {return temp(s,o,t,code);};
+    if lookup(s,"polls:"+key)!="" {put(s,"polls","yes");};
+    put(s,"cost",text(num(lookup(s,"cost"))+num(lookup(s,"quiet:"+key))));
+    return load(s,o,t,code);
+  };
+  if k=="test" {bad(s,"tests are run by instar test");};
+  if n=="assert" {
+    let msg="assertion failed at line "+text(token_at(s,pos(s)-1,0));
+    line(o,"if(!"+scalar_expr(s,item(a,0),"Bool")+")lm_fail("+quote(msg)+");");
+    return "VUNIT";
+  };
+  // A method that several types share has the type in its C name: Map::get, List::get.
+  var target=native_name(n);
+  if char_at(key,0)=="@" {target=outer(item(ps,0))+"_"+n;};
+  return temp(s,o,t,"B_"+target+"("+join(a,",")+")");
+}
+fn make_variant(s: Buffer, o: Buffer, n: String, want: String) -> String {
+  return variant_expr(s,o,n,want,"");
+}
+fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String) -> String {
+  require_preemptible(s,"variant constructors");
+  let key=constructor(s,n,want);
+  if lookup(s,"reply:"+key)!="" {
+    problem(s,pos(s)-1,"L101",bare(n)+" requires a reply, use call(p, "+bare(n)+", 1s)");
+  };
+  let vars=instantiate(s,lookup(s,"vars:"+key));
+  let expected=resolve(s,want);
+  let shape=subst(s,lookup(s,"ret:"+key),vars);
+  if outer(expected)==outer(shape) {fit(s,expected,shape);};
+  let ps=split(lookup(s,"params:"+key));
+  let a=buffer();
+  if piped!="" {
+    if len(ps)==0 {bad(s,"variant takes no payload");};
+    fit(s,subst(s,item(ps,0),vars),ty(s,piped));
+    push(a,piped);
+  };
+  if eat(s,"(") {parse_args(s,o,ps,a,vars);} else {
+    if len(ps)!=len(a) {bad(s,"missing payload for "+n);};
+  };
+  let t=subst(s,lookup(s,"ret:"+key),vars);
+  var output="";
+  if len(a)==0 {output=load(s,o,t,bare_variant(s,bare(n)));} else {
+    output=temp(s,o,t,"tag("+quote(bare(n))+","+text(len(a))+","+values(a)+")");
+  };
+  if t=="Overflow" {put(s,"overflow:"+output,bare(n));};
+  return output;
+}
+fn record_expr(s: Buffer, o: Buffer, name: String) -> String {
+  require_preemptible(s,"record constructors");
+  var n=name;
+  var vars=instantiate(s,lookup(s,"vars:"+n));
+  var t=subst(s,combine(n,lookup(s,"vars:"+n)),vars);
+  let names=buffer();
+  let a=buffer();
+  var base="VUNIT";
+  if eat(s,"..") {
+    base=expression(s,o,t,false);
+    if n=="" {
+      n=outer(ty(s,base));
+      if lookup(s,"kind:"+n)!="struct" {bad(s,"record update needs a struct");};
+      vars=instantiate(s,lookup(s,"vars:"+n));
+      t=subst(s,combine(n,lookup(s,"vars:"+n)),vars);
+      fit(s,t,ty(s,base));
+    };
+    if peek(s)!="}" {need(s,",");};
+  };
+  while !eat(s,"}") {
+    if eat(s,"..") {
+      if base!="VUNIT" {bad(s,"duplicate record base");};
+      base=expression(s,o,t,false);
+      eat(s,",");need(s,"}");
+      return build_record(s,o,t,n,names,a,base);
+    };
+    let k=read_name(s,false,true);
+    let field=lookup(s,"field:"+n+"."+k);
+    if field=="" || lookup(names,k)!="" {bad(s,"unknown or duplicate field "+k);};
+    put(names,k,text(len(a)));push(names,k);
+    need(s,":");
+    let member=expression(s,o,subst(s,field,vars),false);
+    if n=="SpawnOpts" && k=="overflow" {put(names,"policy",lookup(s,"overflow:"+member));};
+    push(a,member);
+    if peek(s)!="}" {need(s,",");};
+  };
+  if base=="VUNIT" {
+    let fields=split(lookup(s,"names:"+n));
+    if len(a)<len(fields) {
+      var i=0;
+      while i<len(fields) {
+        let field=item(fields,i);
+        if lookup(names,field)=="" {
+          let typ=lookup(s,"field:"+n+"."+field);
+          if outer(typ)!="Option" {bad(s,"missing field "+n+"."+field);};
+          let none=load(s,o,typ,bare_variant(s,"None"));
+          put(names,field,text(len(a)));push(names,field);
+          push(a,none);
+        };
+        i=i+1;
+      };
+    };
+  };
+  return build_record(s,o,t,n,names,a,base);
+}
+fn build_record(s: Buffer, o: Buffer, t: String, n: String, names: Buffer, a: Buffer, base: String) -> String {
+  let layout=record_layout(s,n);
+  var code="";
+  var i=0;
+  if base=="VUNIT" {
+    let fields=split(lookup(s,"names:"+n));
+    let ordered=buffer();
+    while i<len(fields) {
+      push(ordered,item(a,num(lookup(names,item(fields,i)))));
+      i=i+1;
+    };
+    code="lm_record_new(&"+record_order(s,n,layout,names)+","+values(ordered)+")";
+  } else {
+    let offsets=buffer();
+    while i<len(names) {
+      push(offsets,lookup(s,"offset:"+n+"."+item(names,i)));
+      i=i+1;
+    };
+    var indices="NULL";
+    if len(offsets)>0 {indices="(const int[]){"+join(offsets,",")+"}";};
+    code="lm_record_update("+base+",&"+layout+","+text(len(a))+","+indices+","+values(a)+")";
+  };
+  let out=temp(s,o,t,code);
+  if t=="SpawnOpts" {
+    if lookup(names,"overflow")!="" {put(s,"overflow:"+out,lookup(names,"policy"));} else {
+      put(s,"overflow:"+out,lookup(s,"overflow:"+base));
+    };
+  };
+  return out;
+}

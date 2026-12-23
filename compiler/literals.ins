@@ -1,0 +1,263 @@
+// A pipe is a call with an already-evaluated first argument. It has the
+// precedence between arithmetic and comparisons, and can be followed by normal field access and '?'.
+fn pipe_expr(s: Buffer, o: Buffer, v: String, tail: Bool) -> String {
+  require_preemptible(s,"pipes");
+  if !identifier(peek(s)) {bad(s,"expected a pipe target");};
+  let n=path(s);
+  var x="";
+  if has("json::parse json::into",n) && eat(s,"<") {
+    x=decode_as(s,o,n,v);
+  } else {
+    if upper(bare(n)) {
+      x=variant_expr(s,o,n,"",v);
+    } else {
+      if peek(s)=="<" {x=typed_call(s,o,n,v,tail);} else {
+        need(s,"(");
+        x=call_expr(s,o,n,v,"",tail);
+      };
+    };
+  };
+  while has(". ? (",peek(s)) {x=postfix(s,o,x);};
+  return x;
+}
+fn map_expr(s: Buffer, o: Buffer) -> String {
+  require_preemptible(s,"map literals");
+  need(s,"{");
+  let key=hole(s);
+  let val=hole(s);
+  let typ="Map<"+key+","+val+">";
+  let v=temp(s,o,typ,"B_Map_new()");
+  while !eat(s,"}") {
+    let k=expression(s,o,key,false);
+    need(s,":");
+    let x=expression(s,o,val,false);
+    line(o,v+"=B_insert("+v+","+k+","+x+");");
+    if peek(s)!="}" {need(s,",");};
+  };
+  comparable(s,resolve(s,key),"hash",buffer());
+  return v;
+}
+fn capture_local(s: Buffer, v: String) -> Unit {
+  if v=="reserved" || outer(ty(s,v))=="Reply" {problem(s,pos(s)-1,"L102","reply token may only appear in reply(r, value)");};
+  var scope=lookup(s,"lambda");
+  while scope!="" {
+    put(s,scope+v,"used");
+    scope=lookup(s,"enclosing:"+scope);
+  };
+}
+fn record_layout(s: Buffer, n: String) -> String {
+  let key="layout:"+n;
+  let previous=lookup(s,key);
+  if previous!="" {return previous;};
+  let id="layout_"+n;
+  let fields=split(lookup(s,"names:"+n));
+  let labels=buffer();
+  var i=0;
+  while i<len(fields) {
+    let name=item(fields,i);
+    put(s,"offset:"+n+"."+name,text(i));
+    push(labels,quote(name));
+    i=i+1;
+  };
+  var keys="NULL";
+  if len(fields)>0 {
+    keys="keys_"+id;
+    emit("static const char *const "+keys+"[]={"+join(labels,",")+"};\n");
+  };
+  emit("static const LmRecordLayout "+id+"={"+quote(n)+","+text(len(fields))+","+keys+",NULL};\n");
+  put(s,key,id);
+  return id;
+}
+fn record_order(s: Buffer, n: String, layout: String, names: Buffer) -> String {
+  let offsets=buffer();
+  var i=0;
+  var reordered=false;
+  while i<len(names) {
+    let offset=lookup(s,"offset:"+n+"."+item(names,i));
+    if offset!=text(i) {reordered=true;};
+    push(offsets,offset);
+    i=i+1;
+  };
+  if !reordered {return layout;};
+  let order=join(offsets,",");
+  let key="record_order:"+n+":"+order;
+  let previous=lookup(s,key);
+  if previous!="" {return previous;};
+  let id="layout_"+fresh(s);
+  emit("static const LmRecordLayout "+id+"={"+quote(n)+","+text(len(names))+",keys_"+layout+",(const int[]){"+order+"}};\n");
+  put(s,key,id);
+  return id;
+}
+fn field_value(s: Buffer, o: Buffer, v: String, n: String) -> String {
+  let t=ty(s,v);
+  let owner=outer(t);
+  let field=lookup(s,"field:"+owner+"."+n);
+  if field=="" {
+    if t=="Int" && (peek(s)=="{" || peek(s)=="|") {
+      bad(s,"unknown method "+n+" on Int; Int supports times, map, keep, find, any, all, count and sum");
+    };
+    bad(s,"unknown field "+n+" on "+t);
+  };
+  let vars=instantiate(s,lookup(s,"vars:"+outer(t)));
+  fit(s,subst(s,combine(outer(t),lookup(s,"vars:"+outer(t))),vars),t);
+  let layout=record_layout(s,owner);
+  return load(s,o,subst(s,field,vars),"lm_record_field("+v+",&"+layout+","+lookup(s,"offset:"+owner+"."+n)+")");
+}
+fn literal_code(s: Buffer, x: String) -> String {
+  let key="literal:"+x;
+  var id=lookup(s,key);
+  if id=="" {
+    id="literal_"+fresh(s);
+    emit("static const LmStaticString "+id+"={"+quote(x)+","+text(len(x))+"};\n");
+    put(s,key,id);
+  };
+  return "lm_static_string(&"+id+")";
+}
+// Making a variant without fields allocates nothing, so it goes through load.
+fn bare_variant(s: Buffer, n: String) -> String {
+  let key="variant:"+n;
+  var id=lookup(s,key);
+  if id=="" {
+    id="variant_"+fresh(s);
+    emit("static const LmStaticTag "+id+"={"+quote(n)+"};\n");
+    put(s,key,id);
+  };
+  return "lm_static_tag(&"+id+")";
+}
+// The place of the } that closes a { before i, or -1. Quoted text inside may hold braces.
+fn closing(x: String, i: Int) -> Int {
+  var at=i;
+  var depth=1;
+  while at<len(x) {
+    let c=char_at(x,at);
+    if c=="\"" {
+      at=at+1;
+      while at<len(x) && char_at(x,at)!="\"" {
+        if char_at(x,at)=="\\" {at=at+1;};
+        at=at+1;
+      };
+    };
+    if c=="{" {depth=depth+1;};
+    if c=="}" {depth=depth-1;if depth==0 {return at;};};
+    at=at+1;
+  };
+  return -1;
+}
+// A brace opens an expression unless what follows cannot start one, as in {} or {"a": 1}.
+fn opens_expression(x: String, i: Int) -> Bool {
+  var at=i;
+  while char_at(x,at)==" " {at=at+1;};
+  let c=char_at(x,at);
+  return identifier(c) || digit(c) || has("( [ - !",c);
+}
+// How many braces stand on both sides of the code between `from` and `end`. Each doubled pair is
+// one literal brace, and an odd pair left over holds code.
+fn brace_pairs(x: String, start: Int, from: Int, end: Int) -> Int {
+  var pairs=1;
+  while from-pairs>=start && char_at(x,from-pairs)=="{" && char_at(x,end+pairs)=="}" {pairs=pairs+1;};
+  return pairs;
+}
+// The text of a string token to look for code in. A brace written as \u007b or \u007d is never code, so
+// it is a dot here. Every place in this text is the same place in the real one.
+fn typed_braces(token: String) -> String {
+  let found=buffer();
+  var start=0;
+  var i=0;
+  while i<len(token) {
+    if char_at(token,i)=="\\" {
+      if i+6<=len(token) && has("u007b u007B u007d u007D",part(token,i+1,i+6)) {
+        push(found,part(token,start,i));
+        start=i+6;
+      };
+      i=i+1;
+    };
+    i=i+1;
+  };
+  if start==0 {return unquote(token);};
+  push(found,part(token,start,len(token)));
+  return unquote(join(found,"."));
+}
+fn code_in_text(token: String) -> String {
+  let x=unquote(token);
+  let typed=typed_braces(token);
+  let found=buffer();
+  var start=0;
+  var i=0;
+  while i<len(x) {
+    if char_at(typed,i)=="{" && opens_expression(typed,i+1) {
+      let end=closing(typed,i+1);
+      if end>=0 {
+        let pairs=brace_pairs(typed,start,i,end);
+        if pairs%2==1 {push(found,part(x,i+1,end));};
+        i=end+pairs-1;
+        start=i+1;
+      };
+    };
+    i=i+1;
+  };
+  return join(found," ");
+}
+// The code between two braces is compiled like any other expression.
+fn interpolated(s: Buffer, o: Buffer, code: String) -> String {
+  let back=pos(s);
+  if lookup(s,"guard")=="pattern" {
+    problem(s,back-1,"L003","a pattern cannot build text, write {{ and }} for braces, or name the value and compare it after if");
+  };
+  if lookup(s,"guard")!="" {problem(s,back-1,"L003","a receive guard cannot build text");};
+  let start=len(s);
+  splice(s,code+"}",back-1);
+  let last=len(s)-1;
+  seek(s,start);
+  let outside=lookup(s,"in_text");
+  put(s,"in_text","yes");
+  let value=expression(s,o,"",false);
+  put(s,"in_text",outside);
+  if pos(s)!=last {
+    problem(s,back-1,"L003","{"+code+"} is not one expression, write {{ and }} for braces in text");
+  };
+  if !has("String Bool Int Float Duration",resolve(s,ty(s,value))) {
+    problem(s,back-1,"L003","interpolation needs text or a scalar, {"+code+"} is "+resolve(s,ty(s,value)));
+  };
+  seek(s,back);
+  return value;
+}
+fn string_expr(s: Buffer, o: Buffer, token: String) -> String {
+  require_preemptible(s,"string literals");
+  let x=unquote(token);
+  if mode()=="tool" || index_of(token,"{")<0 {return load(s,o,"String",literal_code(s,x));};
+  let typed=typed_braces(token);
+  let pieces=buffer();
+  let plain=buffer();
+  var start=0;
+  var i=0;
+  while i<len(x) {
+    if char_at(typed,i)=="{" && opens_expression(typed,i+1) {
+      let from=i;
+      let end=closing(typed,i+1);
+      if end>=0 {
+        let pairs=brace_pairs(typed,start,from,end);
+        let extra=pairs/2;
+        if pairs%2==0 {
+          push(plain,part(x,start,from-extra)+part(x,from,end+extra));
+        } else {
+          if start<from-extra {push(plain,part(x,start,from-extra));};
+          if len(plain)>0 {
+            push(pieces,literal_code(s,join(plain,"")));
+            truncate(plain,0);
+          };
+          push(pieces,interpolated(s,o,part(x,from+1,end)));
+          if extra>0 {push(plain,part(x,end,end+extra));};
+        };
+        i=end+pairs-1;
+        start=i+1;
+      };
+    };
+    i=i+1;
+  };
+  if start==0 {return load(s,o,"String",literal_code(s,x));};
+  if start<len(x) {push(plain,part(x,start,len(x)));};
+  if len(pieces)==0 {return load(s,o,"String",literal_code(s,join(plain,"")));};
+  if len(plain)>0 {push(pieces,literal_code(s,join(plain,"")));};
+  if len(pieces)>2048 {bad(s,"split this interpolation, more than 2048 pieces");};
+  return temp(s,o,"String","lm_interpolate("+text(len(pieces))+","+values(pieces)+")");
+}

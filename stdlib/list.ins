@@ -1,0 +1,35 @@
+fn list::first<T>(xs: List<T>) -> Option<T> { xs.get(0) }
+fn list::last<T>(xs: List<T>) -> Option<T> { xs.get(xs.len() - 1) }
+fn list::at<T>(xs: List<T>, index: Int) -> T {
+  List::at(xs, index)
+}
+fn list::range(start: Int, end: Int) -> List<Int> {
+  if end <= start { [] } else { List::build(end - start, |i| start + i) }
+}
+fn list::map<T, U>(xs: List<T>, f: fn(T) -> U) -> List<U> {
+  List::build(xs.len(), |i| f(list::at(xs, i)))
+}
+fn list::fold<T, U>(xs: List<T>, initial: U, f: fn(U, T) -> U) -> U {
+  var acc = initial;
+  xs.each { acc = f(acc, it) }
+  acc
+}
+fn list::sum(xs: List<Int>) -> Int {
+  list::fold(xs, 0, |total, x| total + x)
+}
+fn list::reverse<T>(xs: List<T>) -> List<T> {
+  List::build(xs.len(), |i| list::at(xs, xs.len() - i - 1))
+}
+fn list::take<T>(xs: List<T>, n: Int) -> List<T> {
+  if n <= 0 { [] } else {
+    if n >= xs.len() { xs } else { List::build(n, |i| list::at(xs, i)) }
+  }
+}
+fn list::drop<T>(xs: List<T>, n: Int) -> List<T> {
+  if n <= 0 { xs } else {
+    if n >= xs.len() { [] } else { List::build(xs.len() - n, |i| list::at(xs, n + i)) }
+  }
+}
+extern fn instar_list_tally<T>(xs: List<T>) -> Map<T, Int>;
+// How often each item occurs, in the order the items first appear.
+fn list::tally<T>(xs: List<T>) -> Map<T, Int> { instar_list_tally(xs) }

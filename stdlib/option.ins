@@ -1,0 +1,9 @@
+fn option::unwrap_or<T>(value: Option<T>, fallback: T) -> T {
+  match value { Some(x) => x, None => fallback }
+}
+fn option::map<T, U>(value: Option<T>, f: fn(T) -> U) -> Option<U> {
+  match value { Some(x) => Some(f(x)), None => None }
+}
+fn option::and_then<T, U>(value: Option<T>, f: fn(T) -> Option<U>) -> Option<U> {
+  match value { Some(x) => f(x), None => None }
+}

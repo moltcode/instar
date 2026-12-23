@@ -1,0 +1,42 @@
+// Values stay typed at the RPC boundary. Distinguish Null from a missing key.
+type Json {
+  Null,
+  Boolean(Bool),
+  Integer(Int),
+  Decimal(Float),
+  Text(String),
+  Array(List<Json>),
+  Object(Map<String, Json>),
+}
+
+fn json::decode(input: String) -> Result<Json, String> { Json::decode(input) }
+fn json::encode(value: Json) -> String { Json::encode(value) }
+fn json::object() -> Json {
+  let empty: Map<String, Json> = Map::new();
+  Object(empty)
+}
+fn json::array(xs: List<Json>) -> Json { Array(xs) }
+fn json::get(value: Json, key: String) -> Option<Json> {
+  match value { Object(fields) => fields.get(key), _ => None }
+}
+fn json::put(value: Json, key: String, data: Json) -> Json {
+  match value {
+    Object(fields) => Object(fields.insert(key, data)),
+    _ => panic("expected JSON object"),
+  }
+}
+fn json::string(value: Json, key: String) -> Option<String> {
+  match json::get(value, key) { Some(Text(s)) => Some(s), _ => None }
+}
+fn json::integer(value: Json, key: String) -> Option<Int> {
+  match json::get(value, key) { Some(Integer(i)) => Some(i), _ => None }
+}
+fn json::bool(value: Json, key: String) -> Option<Bool> {
+  match json::get(value, key) { Some(Boolean(b)) => Some(b), _ => None }
+}
+
+// Use a wire record containing only fields the client is allowed to see.
+fn json::from<T>(value: T) -> Json { Json::from(value) }
+
+// Use omission when a request field should inherit the server default.
+fn json::params<T>(request: T) -> Json { Json::params(request) }

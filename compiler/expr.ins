@@ -1,0 +1,565 @@
+fn precedence(t: String) -> Int {
+  if t=="||" || t=="or" {return 1;};
+  if t=="&&" || t=="and" {return 2;};
+  if t=="==" || t=="!=" {return 3;};
+  if has("< <= > >=",t) {return 4;};
+  if t=="|>" {return 5;};
+  if t=="+" || t=="-" {return 6;};
+  if has("* / %",t) {return 7;};
+  return 0;
+}
+fn plain_number(t: String) -> String {
+  let digits=buffer();
+  var i=0;
+  while i<len(t) {
+    if char_at(t,i)!="_" {push(digits,char_at(t,i));};
+    i=i+1;
+  };
+  return join(digits,"");
+}
+fn numeric(s: Buffer, o: Buffer, t: String) -> String {
+  var i=0;
+  while i<len(t) && char_at(t,i)!="m" && char_at(t,i)!="s" {i=i+1;};
+  let x=plain_number(part(t,0,i));
+  if index_of(x,".")>=0 {return scalar_temp(s,o,"Float",x);};
+  if i<len(t) {
+    var ms=num(x);
+    if char_at(t,i)=="s" {ms=ms*1000;};
+    return scalar_temp(s,o,"Duration",text(ms));
+  };
+  return scalar_temp(s,o,"Int",text(num(x)));
+}
+fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  let c=expression(s,o,"Bool",false);
+  let yes=buffer();
+  let no=buffer();
+  let live=lookup(s,"live");
+  let a=block(s,yes,want,tail);
+  let spent=lookup(s,"live");
+  put(s,"live",live);
+  var b="VUNIT";
+  if eat(s,"else"){
+    if eat(s,"if") {b=if_expr(s,no,want,tail);} else {b=block(s,no,want,tail);};
+  };
+  let x=ty(s,a);
+  let y=ty(s,b);
+  fit(s,x,y);
+  var typ=ty(s,a);
+  if x=="Never" {typ=ty(s,b);} else {
+    if y!="Never" && spent!=lookup(s,"live") {problem(s,pos(s)-1,"L102","reply must be consumed consistently on both branches");};
+    put(s,"live",spent);
+  };
+  let v=value_slot(s,typ);
+  line(o,"if("+scalar_expr(s,c,"Bool")+"){"+join(yes,""));
+  if x!="Never" {line(o,assign(s,v,a));};
+  line(o,"}else{"+join(no,""));
+  if y!="Never" {line(o,assign(s,v,b));};
+  line(o,"}");
+  return v;
+}
+fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  require_preemptible(s,"allocator scopes");
+  if lookup(s,"guard")!="" {bad(s,"with is not allowed in a guard");};
+  let a=expression(s,o,"Allocator",false);
+  let cut=num(lookup(s,"slots"));
+  let id=fresh(s);
+  put(s,"scoped","yes");
+  put(s,"busy","yes");
+  line(o,"int m_"+id+"=lm_alloc_enter(&fr,"+a+","+text(cut)+");");
+  let res=block(s,o,want,tail);
+  if ty(s,res)=="Never" {
+    line(o,"(void)m_"+id+";");
+    return res;
+  };
+  let end=num(lookup(s,"slots"));
+  return temp(s,o,ty(s,res),"lm_alloc_leave(&fr,m_"+id+","+text(cut)+","+text(end)+","+res+")");
+}
+fn require_preemptible(s: Buffer, operation: String) -> Unit {
+  if lookup(s,"nonpreemptive")!="" {bad(s,operation+" are not allowed in a nonpreemptive block");};
+}
+fn nonpreemptive_expr(s: Buffer, o: Buffer, want: String) -> String {
+  if lookup(s,"guard")!="" {bad(s,"nonpreemptive blocks are not allowed in a guard");};
+  let parent=lookup(s,"nonpreemptive");
+  put(s,"nonpreemptive","yes");
+  let v=block(s,o,want,false);
+  put(s,"nonpreemptive",parent);
+  put(s,"busy","yes");
+  if parent=="" && ty(s,v)!="Never" {line(o,"lm_poll();");};
+  return v;
+}
+fn scalar_op(s: Buffer, o: Buffer, op: String, x: String, y: String) -> String {
+  let t=ty(s,x);
+  if !has("Int Float Bool Duration Unit",t) {
+    bad(s,"nonpreemptive operators require Int, Float, Bool, Duration or Unit operands");
+  };
+  let a=scalar_expr(s,x,t);
+  if has("== != < <= > >=",op) {return scalar_temp(s,o,"Bool",a+op+scalar_expr(s,y,t));};
+  if t=="Float" {
+    if y=="VUNIT" {return scalar_temp(s,o,t,"-"+a);};
+    return scalar_temp(s,o,t,a+op+scalar_expr(s,y,t));
+  };
+  if y=="VUNIT" {return scalar_temp(s,o,t,"lm_int_sub(0,"+a+")");};
+  let b=scalar_expr(s,y,t);
+  if op=="/" || op=="%" {
+    var remainder="false";
+    if op=="%" {remainder="true";};
+    return scalar_temp(s,o,t,"lm_int_divmod("+a+","+b+","+remainder+")");
+  };
+  var name="mul";
+  if op=="+" {name="add";};
+  if op=="-" {name="sub";};
+  return scalar_temp(s,o,t,"lm_int_"+name+"("+a+","+b+")");
+}
+// { key: value } is a map when a ':' follows the first expression. In a block that expression
+// ends at ';', '}', '=' or '=>' instead, and only let and var put a ':' before those.
+fn map_ahead(s: Buffer) -> Bool {
+  var i=pos(s)+1;
+  if has("let var",item(s,i)) {return false;};
+  var depth=0;
+  while i<len(s) {
+    let t=item(s,i);
+    if depth==0 && has(": ; } = =>",t) {return t==":";};
+    if has("( [ {",t) {depth=depth+1;};
+    if has(") ] }",t) {depth=depth-1;};
+    i=i+1;
+  };
+  return false;
+}
+fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  let t=peek(s);
+  if t=="" {bad(s,"expected expression");};
+  if eat(s,"(") {
+    if eat(s,")"){return "VUNIT";};
+    let v=parse_expr(s,o,1,want,tail);need(s,")");return v;
+  };
+  if eat(s,"!") || eat(s,"not") {
+    let x=parse_expr(s,o,8,"Bool",false);
+    fit(s,"Bool",ty(s,x));
+    return scalar_temp(s,o,"Bool","!"+scalar_expr(s,x,"Bool"));
+  };
+  if eat(s,"-") {
+    if digit(peek(s)) && plain_number(peek(s))=="9223372036854775808" {
+      take(s);
+      return scalar_temp(s,o,"Int","INT64_MIN");
+    };
+    let literal=digit(peek(s));
+    let x=parse_expr(s,o,8,"",false);
+    if !has("Int Float",ty(s,x)){bad(s,"expected number");};
+    // Negating the smallest Int panics, and a receive guard must not.
+    if ty(s,x)=="Int" && !literal && lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
+    return scalar_op(s,o,"-",x,"VUNIT");
+  };
+  if digit(t) || char_at(t,0)=="\"" {
+    let key=pos(s);
+    let start=token_at(s,key,2);
+    source_position(token_at(s,key,0),token_at(s,key,1),start,start+len(t));
+  };
+  if digit(t) {return numeric(s,o,take(s));};
+  if char_at(t,0)=="\"" {
+    return string_expr(s,o,take(s));
+  };
+  if eat(s,"true") || eat(s,"false") {return scalar_temp(s,o,"Bool",t);};
+  if lookup(s,"guard")!="" && (!identifier(t) || local(s,t)=="") {bad(s,"guards allow only total scalar tests");};
+  if item(s,pos(s)-1)=="=>" && eat(s,"return") {
+    let value=expression(s,o,lookup(s,"result"),false);
+    line(o,return_code(s,value));
+    return slot(s,"Never");
+  };
+  if t=="{" {
+    if item(s,pos(s)+1)==".." {take(s);return record_expr(s,o,"");};
+    // A block that does nothing has no methods and equals only (), so {}.len() and {} == seen are about a map.
+    let empty=item(s,pos(s)+1)=="}";
+    let next=item(s,pos(s)+2);
+    let compared=has("== !=",next) && !(item(s,pos(s)+3)=="(" && item(s,pos(s)+4)==")");
+    if map_ahead(s) || empty && (outer(want)=="Map" || next=="." || compared) {return map_expr(s,o);};
+    return block(s,o,want,tail);
+  };
+  if eat(s,"if") {return if_expr(s,o,want,tail);};
+  if t=="nonpreemptive" && item(s,pos(s)+1)=="{" {take(s);return nonpreemptive_expr(s,o,want);};
+  if eat(s,"with") {return with_expr(s,o,want,tail);};
+  if eat(s,"match") || eat(s,"receive") {return cases(s,o,want,tail,t=="receive");};
+  if t=="|" || t=="||" {return closure_expr(s,o,want);};
+  if eat(s,"[") {
+    require_preemptible(s,"list literals");
+    let a=buffer();
+    let elem=hole(s);
+    while !eat(s,"]") {
+      push(a,expression(s,o,elem,false));
+      if peek(s)!="]" {need(s,",");};
+    };
+    // An array of the items would live in the function's stack frame, so a long list is written
+    // in place instead.
+    if len(a)>2048 {bad(s,"split this list, more than 2048 items");};
+    if len(a)<=16{return temp(s,o,"List<"+elem+">","sequence("+text(len(a))+","+values(a)+")");};
+    let list=temp(s,o,"List<"+elem+">","lm_list_sized("+text(len(a))+")");
+    line(o,"{V *to=lm_list_items("+list+");");
+    var i=0;
+    while i<len(a) {
+      let x=item(a,i);
+      let raw=lookup(s,"raw:"+x);
+      if raw=="" {line(o,"to["+text(i)+"]="+x+";");} else {line(o,"lm_put_"+scalar_box(ty(s,x))+"(&to["+text(i)+"],"+raw+");");};
+      i=i+1;
+    };
+    line(o,"lm_list_filled("+list+");}");
+    return list;
+  };
+  if eat(s,"spawn") || eat(s,"spawn_link") {
+    if peek(s)=="(" {problem(s,pos(s),"L001","expected actor name, write spawn counter(0)");};
+    let n=ident(s,false);
+    need(s,"(");
+    return call_expr(s,o,n,"",t,false);
+  };
+  if eat(s,"spawn_with") {
+    need(s,"(");
+    let opts=expression(s,o,"SpawnOpts",false);
+    need(s,",");
+    let target=ident(s,false);
+    need(s,"(");
+    let result=call_expr(s,o,target,"",opts,false);
+    need(s,")");
+    return result;
+  };
+  if eat(s,"stop") {
+    require_preemptible(s,"actor exits");
+    if !tail || lookup(s,"actor")=="" {bad(s,"stop is only valid at an actor tail");};
+    spend(s);
+    if eat(s,"(") {
+      let reason=expression(s,o,"ExitReason",false);
+      need(s,")");line(o,"rt_stop_reason("+reason+");");
+    } else {line(o,"rt_stop();");};
+    return slot(s,"Never");
+  };
+  if !identifier(t) {bad(s,"expected expression, found "+shown(s,pos(s)));};
+  let n=path(s);
+  if has("json::parse json::into",n) && eat(s,"<") {return decode_as(s,o,n,"");};
+  let v=local(s,n);
+  if v!="" {
+    capture_local(s,v);
+    if lookup(s,"selector")!="" {return selector_operand(s,v);};
+    if lookup(s,"var:"+v)!="" {return load(s,o,ty(s,v),v);};
+    return v;
+  };
+  if has("fn extern",lookup(s,"kind:"+n)) && peek(s)=="<" {
+    return typed_call(s,o,n,"",tail);
+  };
+  if upper(bare(n)) {
+    if lookup(s,"kind:"+n)=="struct" && eat(s,"{"){return record_expr(s,o,n);};
+    return make_variant(s,o,n,want);
+  };
+  if eat(s,"("){return call_expr(s,o,n,"","",tail);};
+  if has("fn extern",lookup(s,"kind:"+n)) {
+    require_preemptible(s,"function values");
+    if lookup(s,"end:"+n)!="" && lookup(s,"built:"+n)!="done" {put(s,"pending:"+n,"yes");};
+    if lookup(s,"evidence:"+n)!="" {bad(s,"call the typed codec directly");};
+    let params=split(lookup(s,"params:"+n));
+    let arity=len(params);
+    push(params,lookup(s,"ret:"+n));
+    let vars=instantiate(s,lookup(s,"vars:"+n));
+    generic_use(s,n,vars);
+    let t=subst(s,combine("fn",join(params,",")),vars);
+    return temp(s,o,t,"closure("+function_value(s,n,arity)+",0,NULL,"+text(arity)+")");
+  };
+  var hint=import_hint(n);
+  if hint=="" && lookup(s,"in_text")!="" {hint=", write {{ and }} for braces in text";};
+  bad(s,"unknown name "+n+hint);
+  return "";
+}
+fn postfix(s: Buffer, o: Buffer, x: String) -> String {
+  let t=ty(s,x);
+  if eat(s,"?") {
+    if lookup(s,"guard")!="" {bad(s,"? is not a guard");};
+    let ret=resolve(s,lookup(s,"result"));
+    if outer(ret)!=outer(t) || !has("Option Result",outer(t)) {
+      bad(s,"? requires a matching Option or Result function");
+    };
+    if outer(t)=="Result" {
+      fit(s,arg(ret,1),arg(t,1));
+      line(o,"if(is_tag("+x+",\"Err\"))"+return_code(s,x));
+    } else {
+      line(o,"if(is_tag("+x+",\"None\"))"+return_code(s,x));
+    };
+    return load(s,o,arg(t,0),"lm_part("+x+",0)");
+  };
+  if eat(s,".") {
+    let n=read_name(s,false,true);
+    if eat(s,"(") {return call_expr(s,o,n,x,"",false);};
+    if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
+    return field_value(s,o,x,n);
+  };
+  if outer(t)!="fn" || lookup(s,"guard")!="" {bad(s,"expected a callable value");};
+  require_preemptible(s,"indirect calls");
+  need(s,"(");
+  let params=split(inner(t));
+  let ret=item(params,len(params)-1);
+  truncate(params,len(params)-1);
+  let a=buffer();
+  parse_args(s,o,params,a,buffer());
+  return temp(s,o,ret,"invoke("+x+","+text(len(a))+","+values(a)+")");
+}
+fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> String {
+  var x=atom(s,o,want,tail);
+  while has(". ? (",peek(s)) {x=postfix(s,o,x);};
+  var compared=false;
+  while precedence(peek(s))>=min {
+    let p=precedence(peek(s));
+    if p>=3 && p<=4 && compared {bad(s,"use && between comparisons");};
+    let op=take(s);
+    if op=="|>" {
+      if lookup(s,"guard")!="" {bad(s,"pipe in guard");};
+      x=pipe_expr(s,o,x,tail);
+    } else {
+      let left=ty(s,x);
+      let live=lookup(s,"live");
+      if p<=2 {
+        fit(s,"Bool",left);
+        x=load(s,o,"Bool",x);
+        let condition=scalar_expr(s,x,"Bool");
+        if p==1 {line(o,"if(!"+condition+"){");} else {line(o,"if("+condition+"){");};
+      };
+      let y=parse_expr(s,o,p+1,left,false);
+      fit(s,left,ty(s,y));
+      if p<=2 {
+        if lookup(s,"live")!=live {problem(s,pos(s)-1,"L102","reply cannot be conditional on short circuit evaluation");};
+        line(o,assign(s,x,y)+"}");
+      } else {
+        var typ=resolve(s,left);
+        if p<=4 {
+          compared=true;
+          if p==4 && !has("Int Float Duration String",typ) {bad(s,"cannot order "+typ);};
+          comparable(s,typ,"eq",buffer());
+          typ="Bool";
+        } else {
+          if lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
+          if !has("Int Float",typ) && !(op=="+" && (typ=="String" || outer(typ)=="List")) {bad(s,"expected numeric operands");};
+          if op=="%" {fit(s,"Int",typ);};
+        };
+        let operand=ty(s,x);
+        if has("Int Float Bool Duration Unit",operand) && (ty(s,y)==operand || ty(s,y)=="Never") {
+          x=scalar_op(s,o,op,x,y);
+        } else {
+          if lookup(s,"nonpreemptive")!="" {bad(s,"nonpreemptive operators require scalar operands");};
+          var code="op("+quote(op)+","+x+","+y+")";
+          if is_rest(s,x) || is_rest(s,y) {code=rest_compare(s,op,x,y);};
+          if p==3 && lookup(s,"guard")=="" {
+            code="vb(lm_same("+x+","+y+"))";
+            if op=="!=" {code="vb(!lm_same("+x+","+y+"))";};
+          };
+          x=temp(s,o,typ,code);
+        };
+      };
+    };
+  };
+  return x;
+}
+fn expression(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  let v=parse_expr(s,o,1,want,tail);
+  fit(s,want,ty(s,v));
+  return v;
+}
+fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
+  let n=peek(s);
+  let service=n=="instar__result" && lookup(s,"service_result:"+text(pos(s)))!="";
+  if !eat(s,"_") {ident(s,false);};
+  var t="";
+  if eat(s,":") {t=read_type(s);validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));};
+  need(s,"=");
+  if service {service_result(s,o,t);return ();};
+  // Nothing else can be bound by {}, so it is a map, whose type follows from its use. More can
+  // come after it, as in {} == seen, so that is only the type of the first part.
+  var first=t;
+  if t=="" && peek(s)=="{" && item(s,pos(s)+1)=="}" {first=combine("Map",hole(s)+","+hole(s));};
+  let x=parse_expr(s,o,1,first,false);
+  fit(s,t,ty(s,x));
+  var typ=resolve(s,ty(s,x));
+  if index_of(typ,"?")>0 {still_open(s,typ);} else {typ=known(s,typ);};
+  if n!="_" {
+    let v=load(s,o,typ,x);
+    bind(s,n,v);
+    put(s,"var:"+v,"");
+    if mutable {put(s,"var:"+v,"yes");} else {
+      if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,lookup(s,"overflow:"+x));};
+    };
+  };
+  end_statement(s);
+}
+// A statement that ends with a closing brace needs no semicolon.
+fn end_statement(s: Buffer) -> Unit {
+  if item(s,pos(s)-1)=="}" || peek(s)=="}" {eat(s,";");} else {need(s,";");};
+}
+fn block(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  need(s,"{");
+  return block_rest(s,o,want,tail);
+}
+fn block_rest(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  open_scope(s);
+  var result="VUNIT";
+  while !eat(s,"}") {
+    let t=peek(s);
+    if eat(s,"let") || eat(s,"var") {binding(s,o,t=="var");} else {
+      if eat(s,"return") {
+        let x=expression(s,o,lookup(s,"result"),false);
+        end_statement(s);
+        line(o,return_code(s,x));
+        result=slot(s,"Never");
+        if peek(s)!="}" {bad(s,"unreachable statement after return");};
+      } else {
+        if eat(s,"while") {
+          // Only the compiler's own source, built by the C seed, still loops.
+          if mode()!="tool" {
+            problem(s,pos(s)-1,"L110","Instar has no loops: say what happens to each item with xs.each { }, xs.map { }, xs.keep { }, xs.find { } or n.times { }, or write a rule that calls itself on the rest");
+          };
+          let live=lookup(s,"live");
+          let parent_busy=lookup(s,"busy");
+          let parent_loop=lookup(s,"in_loop");
+          put(s,"busy","");
+          put(s,"in_loop","yes");
+          let code=buffer();
+          let c=expression(s,code,"Bool",false);
+          line(code,"if(!"+scalar_expr(s,c,"Bool")+")break;");
+          let step=block(s,code,"Unit",false);
+          put(s,"in_loop",parent_loop);
+          fit(s,"Unit",ty(s,step));
+          if lookup(s,"live")!=live {bad(s,"reply may not be spent in a loop");};
+          let busy=lookup(s,"busy")!="";
+          if !busy {put(s,"busy",parent_busy);};
+          var poll="";
+          var finish="";
+          if lookup(s,"nonpreemptive")=="" {
+            // A busy loop can produce garbage or run long on every iteration, so each one polls.
+            if busy {
+              poll="lm_poll();";
+            } else {
+              put(s,"polls","yes");
+              poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
+              finish="lm_loop_flush(&loop_budget);";
+            };
+          };
+          line(o,"for(;;){"+poll);
+          line(o,join(code,"")+"}"+finish);
+          end_statement(s);
+        } else {
+          if identifier(t) && item(s,pos(s)+1)=="=" {
+            let v=local(s,take(s));
+            if lookup(s,"var:"+v)=="" || lookup(s,"lambda")!="" {bad(s,"assignment requires a local var");};
+            need(s,"=");
+            let x=expression(s,o,ty(s,v),false);
+            line(o,assign(s,v,x));
+            end_statement(s);
+          } else {
+            let x=parse_expr(s,o,1,want,tail);
+            if peek(s)=="}" {
+              result=x;
+            } else {
+              if ty(s,x)=="Never" && lookup(s,"actor")!="" {problem(s,pos(s)-1,"L103","transition must be last, remove the semicolon");};
+              if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
+              end_statement(s);
+            };
+          };
+        };
+      };
+    };
+  };
+  close_scope(s);
+  return result;
+}
+
+// Instar has no loop statements. A verb block says what to do with every item:
+// xs.each { print(it) }, xs.map { it.name }, xs.keep { it.ok }, xs.find { it.id == id },
+// xs.any { ... }, xs.all { ... }, xs.count { ... } and xs.sum { ... }. xs.sort { it.age }
+// orders the items by what the block gives, smallest first. An Int counts from 0 up to
+// itself: n.times { ... }. A block names its item with { |item| ... }.
+fn verb_receiver(s: Buffer, x: String, n: String) -> Bool {
+  let t=ty(s,x);
+  if outer(t)=="List" {return has("each map keep find any all count sum sort",n);};
+  if t=="Int" {return has("times map keep find any all count sum",n);};
+  return false;
+}
+// The block compiles inline into one native loop, so it allocates no closure, and
+// return and ? inside it leave the enclosing function like any other block.
+fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
+  if lookup(s,"guard")!="" {bad(s,n+" blocks are not allowed in a receive guard");};
+  let np=lookup(s,"nonpreemptive")!="";
+  if np && has("map keep find sort",n) {require_preemptible(s,n+" blocks");};
+  let t=ty(s,xs);
+  let counted=t=="Int";
+  var elem="Int";
+  var size_code="";
+  if counted {size_code=scalar_expr(s,xs,"Int");} else {
+    elem=arg(t,0);
+    size_code="size("+xs+")";
+  };
+  let live=lookup(s,"live");
+  let parent_loop=lookup(s,"in_loop");
+  put(s,"in_loop","yes");
+  let rc=lookup(s,"raw:"+scalar_temp(s,o,"Int",size_code));
+  let index=scalar_temp(s,o,"Int","0");
+  let ri=lookup(s,"raw:"+index);
+  let u=hole(s);
+  var out="VUNIT";
+  var kept="";
+  if has("map sort",n) {out=temp(s,o,"List<"+u+">","lm_list_sized("+rc+")");};
+  if n=="keep" {
+    out=temp(s,o,combine("List",elem),"lm_list_sized("+rc+")");
+    kept=lookup(s,"raw:"+scalar_temp(s,o,"Int","0"));
+  };
+  // The item that is found goes into a new Some, so this one is busy.
+  if n=="find" {out=temp(s,o,"Option<"+elem+">",bare_variant(s,"None"));};
+  if n=="any" {out=scalar_temp(s,o,"Bool","false");};
+  if n=="all" {out=scalar_temp(s,o,"Bool","true");};
+  if n=="count" || n=="sum" {out=scalar_temp(s,o,"Int","0");};
+  let parent_busy=lookup(s,"busy");
+  put(s,"busy","");
+  let code=buffer();
+  line(code,"if(!("+ri+"<"+rc+"))break;");
+  open_scope(s);
+  var name="it";
+  if eat(s,"|") {name=ident(s,false);need(s,"|");need(s,"{");} else {
+    need(s,"{");
+    if eat(s,"|") {name=ident(s,false);need(s,"|");};
+  };
+  var item=index;
+  if !counted {item=load(s,code,elem,"lm_list_at("+xs+","+ri+")");};
+  bind(s,name,item);
+  var want="";
+  if has("keep find any all count",n) {want="Bool";};
+  if n=="sum" {want="Int";};
+  if has("map sort",n) {want=u;};
+  let body=block_rest(s,code,want,false);
+  close_scope(s);
+  let bt=ty(s,body);
+  if want!="" && bt!="Never" {fit(s,want,bt);};
+  if bt!="Never" {
+    let rout=lookup(s,"raw:"+out);
+    var cond="";
+    if want=="Bool" {cond=scalar_expr(s,body,"Bool");};
+    if has("map sort",n) {line(code,"lm_list_put("+out+","+ri+","+body+");");};
+    if n=="keep" {line(code,"if("+cond+"){lm_list_put("+out+","+kept+","+item+");"+kept+"="+kept+"+1;}");};
+    if n=="find" {line(code,"if("+cond+"){"+assign(s,out,"tag(\"Some\",1,(V[]){"+item+"})")+"break;}");};
+    if n=="any" {line(code,"if("+cond+"){"+rout+"=true;break;}");};
+    if n=="all" {line(code,"if(!"+cond+"){"+rout+"=false;break;}");};
+    if n=="count" {line(code,"if("+cond+")"+rout+"="+rout+"+1;");};
+    if n=="sum" {line(code,rout+"=lm_int_add("+rout+","+scalar_expr(s,body,"Int")+");");};
+  };
+  line(code,ri+"="+ri+"+1;");
+  put(s,"in_loop",parent_loop);
+  if lookup(s,"live")!=live {bad(s,"reply may not be spent in a "+n+" block");};
+  let busy=lookup(s,"busy")!="";
+  if !busy {put(s,"busy",parent_busy);};
+  var poll="";
+  var finish="";
+  if !np {
+    if busy {poll="lm_poll();";} else {
+      put(s,"polls","yes");
+      poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
+      finish="lm_loop_flush(&loop_budget);";
+    };
+  };
+  line(o,"for(;;){"+poll);
+  line(o,join(code,"")+"}"+finish);
+  if n=="keep" {line(o,"lm_list_trim("+out+","+kept+");");};
+  if n=="sort" {
+    comparable(s,arg(ty(s,out),0),"order",buffer());
+    return temp(s,o,t,"lm_list_sort("+xs+","+out+")");
+  };
+  return out;
+}

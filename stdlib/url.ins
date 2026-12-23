@@ -1,0 +1,50 @@
+// URI parsing, percent-encoding, and query-string map helpers (Elixir URI parity).
+
+import std::list;
+import std::map;
+
+struct Url {
+  scheme: String,
+  host: String,
+  port: Int,
+  path: String,
+  query: String,
+  fragment: String,
+}
+
+extern fn instar_sys_url_parse(raw: String) -> Result<Url, String>;
+extern fn instar_sys_url_encode_comp(s: String) -> String;
+extern fn instar_sys_url_decode_comp(s: String) -> Result<String, String>;
+
+fn url::parse(raw: String) -> Result<Url, String> { instar_sys_url_parse(raw) }
+fn url::encode_component(s: String) -> String { instar_sys_url_encode_comp(s) }
+fn url::decode_component(s: String) -> Result<String, String> { instar_sys_url_decode_comp(s) }
+
+fn url::parse_query(query: String) -> Map<String, String> {
+  let q = if starts_with(query, "?") {
+    match slice(bytes(query), 1, bytes(query).len() - 1) {
+      Some(b) => match utf8(b) { Some(s) => s, None => query },
+      None => query,
+    }
+  } else {
+    query
+  };
+  let out: Map<String, String> = Map::new();
+  if q == "" { return out; };
+  var acc = out;
+  split_on(q, "&").keep { it != "" }.each |seg| {
+    let kv = split_on(seg, "=");
+    let k_raw = list::at(kv, 0);
+    let v_raw = if kv.len() > 1 { join(list::drop(kv, 1), "=") } else { "" };
+    let k = match url::decode_component(k_raw) { Ok(s) => s, Err(_) => k_raw };
+    let v = match url::decode_component(v_raw) { Ok(s) => s, Err(_) => v_raw };
+    acc = acc.insert(k, v);
+  }
+  acc
+}
+
+fn url::encode_query(params: Map<String, String>) -> String {
+  let entries = map::entries(params);
+  let parts = list::map(entries, |e| url::encode_component(e.key) + "=" + url::encode_component(e.value));
+  join(parts, "&")
+}

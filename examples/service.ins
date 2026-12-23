@@ -1,0 +1,20 @@
+import std::supervisor
+
+service tally(total: Int)
+  cast add(n: Int)
+    total = total + n
+  call read() -> Int
+    total
+
+fn main() -> Unit
+  let names: Registry<String, TallyMsg> = Registry::new("counters")
+  let child = supervisor::named(names, "jobs", || tally::start(4))
+  let tree = match supervisor::start([child])
+    Ok(t) => t
+    Err(_) => panic("startup")
+  let jobs = match names.lookup("jobs")
+    Some(p) => p
+    None => panic("unavailable")
+  assert(tally::add(jobs, 3) == Ok(()))
+  print(tally::read(jobs))
+  Supervisor::stop(tree)

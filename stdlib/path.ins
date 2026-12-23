@@ -1,80 +1,67 @@
 // POSIX path joining, normalization, extension, and relative-path helpers.
 
-import std::list;
+import std::list
 
-fn path::is_abs(p: String) -> Bool {
+fn path::is_abs(p: String) -> Bool
   starts_with(p, "/")
-}
 
-fn path::normalize(p: String) -> String {
-  if p.len() == 0 { return "."; };
-  let abs = starts_with(p, "/");
-  var stack: List<String> = [];
+fn path::normalize(p: String) -> String
+  if p.len() == 0 { return "." }
+  let abs = starts_with(p, "/")
+  var stack: List<String> = []
   split_on(p, "/").each { stack = path::step(stack, it, abs) }
-  let body = join(stack, "/");
+  let body = join(stack, "/")
   if abs { "/" + body } else if body == "" { "." } else { body }
-}
 
 // One segment of a path applied to the folders walked so far.
-fn path::step(stack: List<String>, seg: String, abs: Bool) -> List<String> {
-  let climbs = stack.len() > 0 && list::last(stack) != Some("..");
-  if seg == "" || seg == "." { stack }
+fn path::step(stack: List<String>, seg: String, abs: Bool) -> List<String>
+  let climbs = stack.len() > 0 and list::last(stack) != Some("..")
+  if seg == "" or seg == "." { stack }
   else if seg != ".." { stack + [seg] }
   else if climbs { list::take(stack, stack.len() - 1) }
   else if abs { stack }
   else { stack + [".."] }
-}
 
-fn path::join(a: String, b: String) -> String {
-  if b == "" { return path::normalize(a); };
-  if a == "" || starts_with(b, "/") { return path::normalize(b); };
+fn path::join(a: String, b: String) -> String
+  if b == "" { return path::normalize(a) }
+  if a == "" or starts_with(b, "/") { return path::normalize(b) }
   if ends_with(a, "/") { path::normalize(a + b) } else { path::normalize(a + "/" + b) }
-}
 
-fn path::join_all(parts: List<String>) -> String {
-  let named = parts.keep { it != "" };
+fn path::join_all(parts: List<String>) -> String
+  let named = parts.keep { it != "" }
   if named.len() == 0 { "" } else { list::fold(named, "", path::join) }
-}
 
-fn path::basename(p: String) -> String {
-  let clean = path::normalize(p);
-  if clean == "/" { return "/"; };
-  let segs = split_on(clean, "/");
+fn path::basename(p: String) -> String
+  let clean = path::normalize(p)
+  if clean == "/" { return "/" }
+  let segs = split_on(clean, "/")
   match list::last(segs) { Some(s) => s, None => clean }
-}
 
-fn path::dirname(p: String) -> String {
-  let clean = path::normalize(p);
-  if clean == "/" { return "/"; };
-  let segs = split_on(clean, "/");
-  if segs.len() <= 1 {
+fn path::dirname(p: String) -> String
+  let clean = path::normalize(p)
+  if clean == "/" { return "/" }
+  let segs = split_on(clean, "/")
+  if segs.len() <= 1
     if starts_with(clean, "/") { "/" } else { "." }
-  } else {
-    let body = join(list::take(segs, segs.len() - 1), "/");
-    if body == "" && starts_with(clean, "/") { "/" } else { body }
-  }
-}
+  else
+    let body = join(list::take(segs, segs.len() - 1), "/")
+    if body == "" and starts_with(clean, "/") { "/" } else { body }
 
-fn path::ext(p: String) -> String {
-  let base = path::basename(p);
-  let dots = split_on(base, ".");
-  if dots.len() <= 1 || base == ".." || (dots.len() == 2 && list::at(dots, 0) == "") {
+fn path::ext(p: String) -> String
+  let base = path::basename(p)
+  let dots = split_on(base, ".")
+  if dots.len() <= 1 or base == ".." or (dots.len() == 2 and list::at(dots, 0) == "")
     ""
-  } else {
+  else
     "." + list::at(dots, dots.len() - 1)
-  }
-}
 
-fn path::stem(p: String) -> String {
-  let base = path::basename(p);
-  let ext_s = path::ext(base);
-  if ext_s == "" {
+fn path::stem(p: String) -> String
+  let base = path::basename(p)
+  let ext_s = path::ext(base)
+  if ext_s == ""
     base
-  } else {
-    let raw = bytes(base);
-    match slice(raw, 0, raw.len() - bytes(ext_s).len()) {
-      Some(sub) => match utf8(sub) { Some(s) => s, None => base },
-      None => base,
-    }
-  }
-}
+  else
+    let raw = bytes(base)
+    match slice(raw, 0, raw.len() - bytes(ext_s).len())
+      Some(sub) => match utf8(sub) { Some(s) => s, None => base }
+      None => base

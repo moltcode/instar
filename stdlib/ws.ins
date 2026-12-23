@@ -1,61 +1,50 @@
 // RFC 6455 WebSocket server & client (full-duplex text, binary, ping/pong, close, fragmented frames).
 
-import std::http;
-import std::net;
+import std::http
+import std::net
 
-type WsFrame {
-  WsText(String),
-  WsBinary(Bytes),
-  WsPing(Bytes),
-  WsPong(Bytes),
-  WsClosed,
-  WsTimeout,
-}
+type WsFrame
+  WsText(String)
+  WsBinary(Bytes)
+  WsPing(Bytes)
+  WsPong(Bytes)
+  WsClosed
+  WsTimeout
 
-struct WsConn {
-  handle: Int,
-}
+struct WsConn
+  handle: Int
 
-extern fn instar_ws_accept(handle: Int, ws_key: String) -> Result<Unit, String>;
-extern fn instar_ws_connect(url: String, headers: Map<String, String>, timeout_ms: Int) -> Result<Int, String>;
-extern fn instar_ws_recv(handle: Int, timeout_ms: Int) -> Result<WsFrame, String>;
-extern fn instar_ws_send_text(handle: Int, text: String) -> Result<Unit, String>;
-extern fn instar_ws_send_binary(handle: Int, data: Bytes) -> Result<Unit, String>;
-extern fn instar_ws_send_pong(handle: Int, data: Bytes) -> Result<Unit, String>;
-extern fn instar_ws_send_close(handle: Int, code: Int) -> Result<Unit, String>;
+extern fn instar_ws_accept(handle: Int, ws_key: String) -> Result<Unit, String>
+extern fn instar_ws_connect(url: String, headers: Map<String, String>, timeout_ms: Int) -> Result<Int, String>
+extern fn instar_ws_recv(handle: Int, timeout_ms: Int) -> Result<WsFrame, String>
+extern fn instar_ws_send_text(handle: Int, text: String) -> Result<Unit, String>
+extern fn instar_ws_send_binary(handle: Int, data: Bytes) -> Result<Unit, String>
+extern fn instar_ws_send_pong(handle: Int, data: Bytes) -> Result<Unit, String>
+extern fn instar_ws_send_close(handle: Int, code: Int) -> Result<Unit, String>
 
-fn ws::accept(conn: TcpConn, req: HttpReq) -> Result<WsConn, String> {
-  match http::header(req, "sec-websocket-key") {
-    Some(key) => {
-      let _ = instar_ws_accept(conn.handle, key)?;
+fn ws::accept(conn: TcpConn, req: HttpReq) -> Result<WsConn, String>
+  match http::header(req, "sec-websocket-key")
+    Some(key) =>
+      let _ = instar_ws_accept(conn.handle, key)?
       Ok(WsConn { handle: conn.handle })
-    },
-    None => Err("missing Sec-WebSocket-Key header"),
-  }
-}
+    None => Err("missing Sec-WebSocket-Key header")
 
-fn ws::connect(url: String, headers: Map<String, String>, timeout_ms: Int) -> Result<WsConn, String> {
-  let h = instar_ws_connect(url, headers, timeout_ms)?;
+fn ws::connect(url: String, headers: Map<String, String>, timeout_ms: Int) -> Result<WsConn, String>
+  let h = instar_ws_connect(url, headers, timeout_ms)?
   Ok(WsConn { handle: h })
-}
 
-fn ws::recv(conn: WsConn, timeout_ms: Int) -> Result<WsFrame, String> {
+fn ws::recv(conn: WsConn, timeout_ms: Int) -> Result<WsFrame, String>
   instar_ws_recv(conn.handle, timeout_ms)
-}
 
-fn ws::send_text(conn: WsConn, text: String) -> Result<Unit, String> {
+fn ws::send_text(conn: WsConn, text: String) -> Result<Unit, String>
   instar_ws_send_text(conn.handle, text)
-}
 
-fn ws::send_binary(conn: WsConn, data: Bytes) -> Result<Unit, String> {
+fn ws::send_binary(conn: WsConn, data: Bytes) -> Result<Unit, String>
   instar_ws_send_binary(conn.handle, data)
-}
 
-fn ws::send_pong(conn: WsConn, data: Bytes) -> Result<Unit, String> {
+fn ws::send_pong(conn: WsConn, data: Bytes) -> Result<Unit, String>
   instar_ws_send_pong(conn.handle, data)
-}
 
-fn ws::close(conn: WsConn) -> Result<Unit, String> {
-  let _ = instar_ws_send_close(conn.handle, 1000);
+fn ws::close(conn: WsConn) -> Result<Unit, String>
+  let _ = instar_ws_send_close(conn.handle, 1000)
   instar_net_close(conn.handle)
-}

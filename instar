@@ -5,10 +5,4 @@ if [ ! -x "$root/bin/instarc" ] || [ ! -f "$root/runtime/libinstarrt.a" ] || [ !
     make -s -C "$root" all >&2
 fi
 if [ "${1:-}" = selfhost ]; then exec make -s -C "$root" selfhost; fi
-for arg in "$@"; do
-    case "$arg" in
-        --) break ;;
-        *.sins) exec python3 "$root/tools/sightline.py" "$@" ;;
-    esac
-done
 exec "$root/bin/instarc" "$@"

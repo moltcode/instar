@@ -4,426 +4,380 @@
 // - Killed waiters and dead targets leaving all copy slots usable
 // - Medium calls (>16 steps and >16 containers) and inline-context large copies
 //   completing while the gate queue is saturated, before the queue drains
-type RMsg { Load(List<List<Int>>), MixedLoad(List<Int>, List<List<Int>>), Total(Reply<Int>) }
-type HMsg { Go(List<Pid<HMsg>>), Ping(Reply<Int>) }
-type MMsg { GoMixed(Pid<RMsg>), PingMixed(Reply<Int>) }
-type GMsg { Get(Reply<List<List<Int>>>), Count(Reply<Int>) }
-type MixedReply { MixedEchoOut(List<Int>, List<List<Int>>) }
-type GateEchoMsg {
-  SyncBudget(Reply<Int>),
-  EchoInts(List<Int>, Reply<List<Int>>),
-  EchoRows(List<List<Int>>, Reply<List<List<Int>>>),
-  EchoRowsBurn(List<List<Int>>, Int, Reply<List<List<Int>>>),
-  EchoMixedBurn(List<Int>, List<List<Int>>, Int, Reply<MixedReply>),
-  StopEcho(Reply<Int>),
-}
+type RMsg
+  Load(List<List<Int>>)
+  MixedLoad(List<Int>, List<List<Int>>)
+  Total(Reply<Int>)
+type HMsg
+  Go(List<Pid<HMsg>>)
+  Ping(Reply<Int>)
+type MMsg
+  GoMixed(Pid<RMsg>)
+  PingMixed(Reply<Int>)
+type GMsg
+  Get(Reply<List<List<Int>>>)
+  Count(Reply<Int>)
+type MixedReply
+  MixedEchoOut(List<Int>, List<List<Int>>)
+type GateEchoMsg
+  SyncBudget(Reply<Int>)
+  EchoInts(List<Int>, Reply<List<Int>>)
+  EchoRows(List<List<Int>>, Reply<List<List<Int>>>)
+  EchoRowsBurn(List<List<Int>>, Int, Reply<List<List<Int>>>)
+  EchoMixedBurn(List<Int>, List<List<Int>>, Int, Reply<MixedReply>)
+  StopEcho(Reply<Int>)
 
-fn burn_reds(k: Int) -> Int {
+fn burn_reds(k: Int) -> Int
   k.sum { it }
-}
 
-actor gsink(total: Int) receives RMsg {
-  receive {
-    Load(xs) => gsink(total + xs.len()),
-    MixedLoad(flat, rows) => gsink(total + flat.len() + rows.len()),
-    Total(r) => { reply(r, total); gsink(total) },
-  }
-}
+actor gsink(total: Int) receives RMsg
+  receive
+    Load(xs) => gsink(total + xs.len())
+    MixedLoad(flat, rows) => gsink(total + flat.len() + rows.len())
+    Total(r) => { reply(r, total); gsink(total) }
 
-actor mixed_holder(flat: List<Int>, rows: List<List<Int>>) receives MMsg {
-  receive {
-    PingMixed(r) => { reply(r, flat.len() + rows.len()); mixed_holder(flat, rows) },
-    GoMixed(dst) => { let _ = send(dst, MixedLoad(flat, rows)); stop },
-  }
-}
+actor mixed_holder(flat: List<Int>, rows: List<List<Int>>) receives MMsg
+  receive
+    PingMixed(r) => { reply(r, flat.len() + rows.len()); mixed_holder(flat, rows) }
+    GoMixed(dst) => { let _ = send(dst, MixedLoad(flat, rows)); stop }
 
 // Holds a prebuilt payload; on Go sends it, then kills the given victims.
-actor holder(s: Pid<RMsg>, xs: List<List<Int>>) receives HMsg {
-  receive {
-    Ping(r) => { reply(r, xs.len()); holder(s, xs) },
-    Go(victims) => {
-      let _ = send(s, Load(xs));
-      victims.each |v| { kill(v) };
+actor holder(s: Pid<RMsg>, xs: List<List<Int>>) receives HMsg
+  receive
+    Ping(r) => { reply(r, xs.len()); holder(s, xs) }
+    Go(victims) =>
+      let _ = send(s, Load(xs))
+      victims.each |v| { kill(v) }
       stop
-    },
-  }
-}
 
 // Replies a multi-slice nested value; counts how many Get requests it handled.
-actor bigserver(xs: List<List<Int>>, served: Int) receives GMsg {
-  receive {
-    Get(r) => { reply(r, xs); bigserver(xs, served + 1) },
-    Count(r) => { reply(r, served); bigserver(xs, served) },
-  }
-}
+actor bigserver(xs: List<List<Int>>, served: Int) receives GMsg
+  receive
+    Get(r) => { reply(r, xs); bigserver(xs, served + 1) }
+    Count(r) => { reply(r, served); bigserver(xs, served) }
 
-actor gate_echo(handled: Int) receives GateEchoMsg {
-  receive {
-    SyncBudget(r) => { reply(r, handled); gate_echo(handled) },
-    EchoInts(xs, r) => { reply(r, xs); gate_echo(handled + 1) },
-    EchoRows(rows, r) => { reply(r, rows); gate_echo(handled + 1) },
-    EchoRowsBurn(rows, k, r) => {
-      let _ = burn_reds(k);
-      reply(r, rows);
+actor gate_echo(handled: Int) receives GateEchoMsg
+  receive
+    SyncBudget(r) => { reply(r, handled); gate_echo(handled) }
+    EchoInts(xs, r) => { reply(r, xs); gate_echo(handled + 1) }
+    EchoRows(rows, r) => { reply(r, rows); gate_echo(handled + 1) }
+    EchoRowsBurn(rows, k, r) =>
+      let _ = burn_reds(k)
+      reply(r, rows)
       gate_echo(handled + 1)
-    },
-    EchoMixedBurn(flat, rows, k, r) => {
-      let _ = burn_reds(k);
-      reply(r, MixedEchoOut(flat, rows));
+    EchoMixedBurn(flat, rows, k, r) =>
+      let _ = burn_reds(k)
+      reply(r, MixedEchoOut(flat, rows))
       gate_echo(handled + 1)
-    },
-    StopEcho(r) => { reply(r, handled); stop },
-  }
-}
+    StopEcho(r) => { reply(r, handled); stop }
 
-fn payload(n: Int) -> List<List<Int>> { List::build(n, |i| [i, i + 1]) }
+fn payload(n: Int) -> List<List<Int>>
+  List::build(n, |i| [i, i + 1])
 
-fn ping_all_n(ps: List<Pid<HMsg>>, want_n: Int) -> Unit {
-  ps.each |p| { assert(call(p, |r| Ping(r), 30s) == Ok(want_n)) };
-}
+fn ping_all_n(ps: List<Pid<HMsg>>, want_n: Int) -> Unit
+  ps.each |p| { assert(call(p, |r| Ping(r), 30s) == Ok(want_n)) }
 
-fn ping_all(ps: List<Pid<HMsg>>) -> Unit {
-  ping_all_n(ps, 120000);
-}
+fn ping_all(ps: List<Pid<HMsg>>) -> Unit
+  ping_all_n(ps, 120000)
 
-fn wait_total(s: Pid<RMsg>, want: Int) -> Unit {
+fn wait_total(s: Pid<RMsg>, want: Int) -> Unit
   wait_total_tries(s, want, 0)
-}
 
 // tries counts the polls made before this one.
-fn wait_total_tries(s: Pid<RMsg>, want: Int, tries: Int) -> Unit {
-  let got = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 0 };
-  assert(tries + 1 < 1000000);
+fn wait_total_tries(s: Pid<RMsg>, want: Int, tries: Int) -> Unit
+  let got = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 0 }
+  assert(tries + 1 < 1000000)
   if got < want { wait_total_tries(s, want, tries + 1) } else { assert(got == want) }
-}
 
-fn count_copy_waiting(ps: List<Pid<HMsg>>) -> Int {
-  ps.count |p| {
-    is_alive(p) && match sys::info(p) {
-      Some(info) => info.status == "copy_waiting",
-      None => false,
-    }
-  }
-}
+fn count_copy_waiting(ps: List<Pid<HMsg>>) -> Int
+  ps.count |p|
+    is_alive(p) and match sys::info(p)
+      Some(info) => info.status == "copy_waiting"
+      None => false
 
 // Checks until at least want hogs are parked in copy_waiting, running a step-iteration
 // cooperative spin after each check. spins counts the checks made before this one.
-fn wait_copy_waiting(hogs: List<Pid<HMsg>>, want: Int, step: Int, spins: Int) -> Unit {
-  let waiting = count_copy_waiting(hogs);
-  step.times {};
-  assert(spins + 1 < 1000000);
+fn wait_copy_waiting(hogs: List<Pid<HMsg>>, want: Int, step: Int, spins: Int) -> Unit
+  let waiting = count_copy_waiting(hogs)
+  step.times {}
+  assert(spins + 1 < 1000000)
   if waiting < want { wait_copy_waiting(hogs, want, step, spins + 1) }
-}
 
-test granted_waiter_killed_before_it_runs {
-  let n = 120000;
-  let xs = payload(n);
-  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) };
-  let s = spawn_with(pin0, gsink(0));
-  let k1 = spawn_with(pin0, holder(s, xs));
-  let k2 = spawn_with(pin0, holder(s, xs));
-  let w1 = spawn_with(pin0, holder(s, xs));
-  let w2 = spawn_with(pin0, holder(s, xs));
-  let w3 = spawn_with(pin0, holder(s, xs));
-  ping_all([k1, k2, w1, w2, w3]);
+test granted_waiter_killed_before_it_runs
+  let n = 120000
+  let xs = payload(n)
+  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) }
+  let s = spawn_with(pin0, gsink(0))
+  let k1 = spawn_with(pin0, holder(s, xs))
+  let k2 = spawn_with(pin0, holder(s, xs))
+  let w1 = spawn_with(pin0, holder(s, xs))
+  let w2 = spawn_with(pin0, holder(s, xs))
+  let w3 = spawn_with(pin0, holder(s, xs))
+  ping_all([k1, k2, w1, w2, w3])
   // Pinning k1..w3 onto one worker box ensures k1 and k2 take both slots first,
   // w1..w3 park in FIFO order, and k1 kills w1 while w1 is granted-but-not-yet-run.
-  assert(send(k1, Go([w1, w2])) == Ok(()));
-  assert(send(k2, Go([])) == Ok(()));
-  assert(send(w1, Go([])) == Ok(()));
-  assert(send(w2, Go([])) == Ok(()));
-  assert(send(w3, Go([])) == Ok(()));
-  wait_total(s, 3 * n);
-  assert(!is_alive(w1));
-  assert(!is_alive(w2));
+  assert(send(k1, Go([w1, w2])) == Ok(()))
+  assert(send(k2, Go([])) == Ok(()))
+  assert(send(w1, Go([])) == Ok(()))
+  assert(send(w2, Go([])) == Ok(()))
+  assert(send(w3, Go([])) == Ok(()))
+  wait_total(s, 3 * n)
+  assert(not is_alive(w1))
+  assert(not is_alive(w2))
   // A leaked slot would park this send forever.
-  let f = spawn holder(s, xs);
-  assert(call(f, |r| Ping(r), 30s) == Ok(n));
-  assert(send(f, Go([])) == Ok(()));
-  wait_total(s, 4 * n);
-}
+  let f = spawn holder(s, xs)
+  assert(call(f, |r| Ping(r), 30s) == Ok(n))
+  assert(send(f, Go([])) == Ok(()))
+  wait_total(s, 4 * n)
 
-test reply_waiter_whose_callers_time_out {
-  let n = 120000;
-  let xs = payload(n);
-  let s = spawn gsink(0);
+test reply_waiter_whose_callers_time_out
+  let n = 120000
+  let xs = payload(n)
+  let s = spawn gsink(0)
   // n = 120,000 nested pairs (~360k copy steps > 256k steps/slice) ensures the
   // reply hits a real switch with a heap-spilled CopyCtx and contends on the gate.
-  let srv = spawn bigserver(xs, 0);
-  assert(call(srv, |r| Count(r), 30s) == Ok(0));
-  let hogs = [spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs)];
-  ping_all(hogs);
-  hogs.each |p| { assert(send(p, Go([])) == Ok(())) };
+  let srv = spawn bigserver(xs, 0)
+  assert(call(srv, |r| Count(r), 30s) == Ok(0))
+  let hogs = [spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs), spawn holder(s, xs)]
+  ping_all(hogs)
+  hogs.each |p| { assert(send(p, Go([])) == Ok(())) }
   // The server must wait for a slot to reply; these callers give up first.
-  var timeouts = 0;
-  6.times {
-    match call(srv, |r| Get(r), 25ms) {
-      Ok(v) => assert(v.len() == n),
-      Err(Timeout) => { timeouts = timeouts + 1; },
-      Err(_) => assert(false),
-    };
-  };
-  wait_total(s, 8 * n);
+  var timeouts = 0
+  6.times
+    match call(srv, |r| Get(r), 25ms)
+      Ok(v) => assert(v.len() == n)
+      Err(Timeout) => { timeouts = timeouts + 1 }
+      Err(_) => assert(false)
+  wait_total(s, 8 * n)
   // Server is alive, handled every request, and can still reply in full.
-  let served = match call(srv, |r| Count(r), 30s) { Ok(c) => c, Err(_) => 0 - 1 };
-  assert(served >= 0);
-  assert(timeouts >= 0);
-  match call(srv, |r| Get(r), 30s) {
-    Ok(v) => { assert(v.len() == n); assert(v.get(n - 1) == Some([n - 1, n])); },
-    Err(_) => assert(false),
-  };
+  let served = match call(srv, |r| Count(r), 30s) { Ok(c) => c, Err(_) => 0 - 1 }
+  assert(served >= 0)
+  assert(timeouts >= 0)
+  match call(srv, |r| Get(r), 30s)
+    Ok(v) => { assert(v.len() == n); assert(v.get(n - 1) == Some([n - 1, n])) }
+    Err(_) => assert(false)
   // Fresh big send after all aborted reply waits.
-  let f = spawn holder(s, xs);
-  assert(call(f, |r| Ping(r), 30s) == Ok(n));
-  assert(send(f, Go([])) == Ok(()));
-  wait_total(s, 9 * n);
-}
+  let f = spawn holder(s, xs)
+  assert(call(f, |r| Ping(r), 30s) == Ok(n))
+  assert(send(f, Go([])) == Ok(()))
+  wait_total(s, 9 * n)
 
 // Polls live once per check until every sender in ps has exited. spins counts the checks
 // made before this one.
-fn wait_senders_exit(ps: List<Pid<HMsg>>, live: Pid<RMsg>, spins: Int) -> Unit {
-  let alive = ps.any |p| { is_alive(p) };
-  let _ = call(live, |r| Total(r), 30s);
-  assert(spins + 1 < 1000000);
+fn wait_senders_exit(ps: List<Pid<HMsg>>, live: Pid<RMsg>, spins: Int) -> Unit
+  let alive = ps.any |p| { is_alive(p) }
+  let _ = call(live, |r| Total(r), 30s)
+  assert(spins + 1 < 1000000)
   if alive { wait_senders_exit(ps, live, spins + 1) }
-}
 
-test killed_waiters_and_dead_targets_leave_slots_free {
-  let n = 120000;
-  let xs = payload(n);
-  let live = spawn gsink(0);
-  let doomed = spawn gsink(0);
-  let ps = 12.map |i| {
-    let dst = if i % 3 == 0 { doomed } else { live };
+test killed_waiters_and_dead_targets_leave_slots_free
+  let n = 120000
+  let xs = payload(n)
+  let live = spawn gsink(0)
+  let doomed = spawn gsink(0)
+  let ps = 12.map |i|
+    let dst = if i % 3 == 0 { doomed } else { live }
     spawn holder(dst, xs)
-  };
-  ping_all(ps);
-  ps.each |p| { assert(send(p, Go([])) == Ok(())) };
+  ping_all(ps)
+  ps.each |p| { assert(send(p, Go([])) == Ok(())) }
   // Let the first copies start, then kill the doomed target and every 4th sender.
-  let _ = call(live, |r| Total(r), 30s);
-  kill(doomed);
-  3.times { match ps.get(4 * it + 1) { Some(p) => kill(p), None => () } };
-  wait_senders_exit(ps, live, 0);
-  let before = match call(live, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 0 - 1 };
-  assert(before >= 0);
-  let f = spawn holder(live, xs);
-  assert(call(f, |r| Ping(r), 30s) == Ok(n));
-  assert(send(f, Go([])) == Ok(()));
-  wait_total(live, before + n);
-}
+  let _ = call(live, |r| Total(r), 30s)
+  kill(doomed)
+  3.times { match ps.get(4 * it + 1) { Some(p) => kill(p), None => () } }
+  wait_senders_exit(ps, live, 0)
+  let before = match call(live, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 0 - 1 }
+  assert(before >= 0)
+  let f = spawn holder(live, xs)
+  assert(call(f, |r| Ping(r), 30s) == Ok(n))
+  assert(send(f, Go([])) == Ok(()))
+  wait_total(live, before + n)
 
-test medium_calls_do_not_wait_for_gate_queue_to_drain {
-  let n = 240000;
-  let xs = payload(n);
-  let ints_100 = List::build(100, |i| i * 7);
-  let rows_32 = payload(32);
-  let flat_320k = List::build(320000, |i| i + 11);
+test medium_calls_do_not_wait_for_gate_queue_to_drain
+  let n = 240000
+  let xs = payload(n)
+  let ints_100 = List::build(100, |i| i * 7)
+  let rows_32 = payload(32)
+  let flat_320k = List::build(320000, |i| i + 11)
   // Keep copy progress and both status snapshots on the same scheduler.
-  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) };
-  let s = spawn_with(pin0, gsink(0));
-  let e = spawn_with(pin0, gate_echo(0));
-  let hogs = List::build(8, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) });
-  ping_all_n(hogs, n);
+  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) }
+  let s = spawn_with(pin0, gsink(0))
+  let e = spawn_with(pin0, gate_echo(0))
+  let hogs = List::build(8, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) })
+  ping_all_n(hogs, n)
 
-  hogs.each |p| { assert(send(p, Go([])) == Ok(())) };
+  hogs.each |p| { assert(send(p, Go([])) == Ok(())) }
 
   // Wait until all 8 hogs have run their first slice so 2 hold slots and >=4 are parked in copy_waiting
-  wait_copy_waiting(hogs, 4, 64, 0);
+  wait_copy_waiting(hogs, 4, 64, 0)
 
   // 1. 100-Int call+reply (>16 steps) and 32-row nested call+reply (>16 containers, spills htab, <1 slice)
   //    must both finish without queuing behind the parked 120k-container copies!
-  match call(e, |r| EchoInts(ints_100, r), 30s) {
-    Ok(got) => { assert(got.len() == 100); assert(got.get(99) == Some(693)); },
-    Err(_) => assert(false),
-  };
-  match call(e, |r| EchoRows(rows_32, r), 30s) {
-    Ok(got) => { assert(got.len() == 32); assert(got.get(31) == Some([31, 32])); },
-    Err(_) => assert(false),
-  };
-  let landed_after_medium = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 8 * n };
-  let waiting_after_medium = count_copy_waiting(hogs);
-  assert(landed_after_medium < 8 * n);
-  assert(waiting_after_medium >= 2);
+  match call(e, |r| EchoInts(ints_100, r), 30s)
+    Ok(got) => { assert(got.len() == 100); assert(got.get(99) == Some(693)) }
+    Err(_) => assert(false)
+  match call(e, |r| EchoRows(rows_32, r), 30s)
+    Ok(got) => { assert(got.len() == 32); assert(got.get(31) == Some([31, 32])) }
+    Err(_) => assert(false)
+  let landed_after_medium = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 8 * n }
+  let waiting_after_medium = count_copy_waiting(hogs)
+  assert(landed_after_medium < 8 * n)
+  assert(waiting_after_medium >= 2)
 
   // 2. 320,000-Int flat List switches mid-copy (>256k steps/slice), yet its CopyCtx stays inline (0 B heap)
   //    so neither the call nor the reply waits for the queued nested copies to drain!
-  match call(e, |r| EchoInts(flat_320k, r), 30s) {
-    Ok(got) => { assert(got.len() == 320000); assert(got.get(319999) == Some(320010)); },
-    Err(_) => assert(false),
-  };
-  let landed_after_flat = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 8 * n };
-  assert(landed_after_flat < 8 * n);
+  match call(e, |r| EchoInts(flat_320k, r), 30s)
+    Ok(got) => { assert(got.len() == 320000); assert(got.get(319999) == Some(320010)) }
+    Err(_) => assert(false)
+  let landed_after_flat = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 8 * n }
+  assert(landed_after_flat < 8 * n)
 
-  wait_total(s, 8 * n);
-  assert(call(e, |r| StopEcho(r), 30s) == Ok(3));
-}
+  wait_total(s, 8 * n)
+  assert(call(e, |r| StopEcho(r), 30s) == Ok(3))
 
-fn straddle_echo_call(e: Pid<GateEchoMsg>, rows: List<List<Int>>, k_send: Int, k_reply: Int) -> List<List<Int>> {
-  let _ = call(e, |r| SyncBudget(r), 30s);
-  let _ = burn_reds(k_send);
-  match call(e, |r| EchoRowsBurn(rows, k_reply, r), 30s) {
-    Ok(got) => got,
-    Err(_) => { assert(false); [] },
-  }
-}
+fn straddle_echo_call(e: Pid<GateEchoMsg>, rows: List<List<Int>>, k_send: Int, k_reply: Int) -> List<List<Int>>
+  let _ = call(e, |r| SyncBudget(r), 30s)
+  let _ = burn_reds(k_send)
+  match call(e, |r| EchoRowsBurn(rows, k_reply, r), 30s)
+    Ok(got) => got
+    Err(_) => { assert(false); [] }
 
-test budget_straddling_32_row_call_does_not_join_gate_queue {
-  let n = 360000;
-  let xs = payload(n);
-  let rows_32 = payload(32);
-  let rows_2000 = payload(2000);
-  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) };
-  let s = spawn_with(pin0, gsink(0));
-  let e = spawn_with(pin0, gate_echo(0));
-  let hogs = List::build(10, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) });
-  ping_all_n(hogs, n);
+test budget_straddling_32_row_call_does_not_join_gate_queue
+  let n = 360000
+  let xs = payload(n)
+  let rows_32 = payload(32)
+  let rows_2000 = payload(2000)
+  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) }
+  let s = spawn_with(pin0, gsink(0))
+  let e = spawn_with(pin0, gate_echo(0))
+  let hogs = List::build(10, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) })
+  ping_all_n(hogs, n)
 
-  hogs.each |p| { assert(send(p, Go([])) == Ok(())) };
+  hogs.each |p| { assert(send(p, Go([])) == Ok(())) }
 
-  wait_copy_waiting(hogs, 7, 64, 0);
+  wait_copy_waiting(hogs, 7, 64, 0)
 
   // 1. Exact 32-row (~98 copy steps = 1 reduction) budget straddle:
   //    SyncBudget resets caller instar_red to 4,000; burn_reds(3997) spends 3,999 reductions (entry +
   //    3,998 loop polls, and |r| EchoRowsBurn(...) compiles inline to tag() with 0 polls) so BOTH
   //    send and reply enter with instar_red == 1 and hit instar_red == 0 at step 64!
-  let got_32 = straddle_echo_call(e, rows_32, 3997, 3997);
-  assert(got_32.len() == 32);
-  assert(got_32.get(31) == Some([31, 32]));
+  let got_32 = straddle_echo_call(e, rows_32, 3997, 3997)
+  assert(got_32.len() == 32)
+  assert(got_32.get(31) == Some([31, 32]))
 
   // 2. Burn caller & replier to ~50 reductions short of their 4,000-reduction budget before a
   //    2,000-row (~6,000 steps = 94 reductions) call so both straddle 0 mid-copy as well.
-  let got_2000 = straddle_echo_call(e, rows_2000, 3950, 3950);
-  assert(got_2000.len() == 2000);
-  assert(got_2000.get(1999) == Some([1999, 2000]));
+  let got_2000 = straddle_echo_call(e, rows_2000, 3950, 3950)
+  assert(got_2000.len() == 2000)
+  assert(got_2000.get(1999) == Some([1999, 2000]))
 
   // Neither straddling call waited for the queued 360k-row hogs to drain!
-  let waiting_after = count_copy_waiting(hogs);
-  let landed_after = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 10 * n };
-  assert(waiting_after >= 3);
-  assert(landed_after < 10 * n);
+  let waiting_after = count_copy_waiting(hogs)
+  let landed_after = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 10 * n }
+  assert(waiting_after >= 3)
+  assert(landed_after < 10 * n)
 
-  wait_total(s, 10 * n);
-  assert(call(e, |r| StopEcho(r), 30s) == Ok(2));
-}
+  wait_total(s, 10 * n)
+  assert(call(e, |r| StopEcho(r), 30s) == Ok(2))
 
-fn straddle_mixed_echo_call(e: Pid<GateEchoMsg>, flat: List<Int>, rows: List<List<Int>>, k_send: Int, k_reply: Int) -> MixedReply {
-  let _ = call(e, |r| SyncBudget(r), 30s);
-  let _ = burn_reds(k_send);
-  match call(e, |r| EchoMixedBurn(flat, rows, k_reply, r), 30s) {
-    Ok(got) => got,
-    Err(_) => { assert(false); MixedEchoOut([], []) },
-  }
-}
+fn straddle_mixed_echo_call(e: Pid<GateEchoMsg>, flat: List<Int>, rows: List<List<Int>>, k_send: Int, k_reply: Int) -> MixedReply
+  let _ = call(e, |r| SyncBudget(r), 30s)
+  let _ = burn_reds(k_send)
+  match call(e, |r| EchoMixedBurn(flat, rows, k_reply, r), 30s)
+    Ok(got) => got
+    Err(_) => { assert(false); MixedEchoOut([], []) }
 
-test flat_prefix_straddling_call_does_not_join_gate_queue {
-  let n = 360000;
-  let xs = payload(n);
-  let flat_10k = List::build(10000, |i| i + 3);
-  let rows_40 = payload(40);
-  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) };
-  let s = spawn_with(pin0, gsink(0));
-  let e = spawn_with(pin0, gate_echo(0));
-  let hogs = List::build(10, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) });
-  ping_all_n(hogs, n);
+test flat_prefix_straddling_call_does_not_join_gate_queue
+  let n = 360000
+  let xs = payload(n)
+  let flat_10k = List::build(10000, |i| i + 3)
+  let rows_40 = payload(40)
+  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) }
+  let s = spawn_with(pin0, gsink(0))
+  let e = spawn_with(pin0, gate_echo(0))
+  let hogs = List::build(10, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) })
+  ping_all_n(hogs, n)
 
-  hogs.each |p| { assert(send(p, Go([])) == Ok(())) };
+  hogs.each |p| { assert(send(p, Go([])) == Ok(())) }
 
-  wait_copy_waiting(hogs, 7, 64, 0);
+  wait_copy_waiting(hogs, 7, 64, 0)
 
   // List<Int> 10k (~156 reductions, inline CopyCtx) + 40 nested rows (~2 reductions, spills htab)
   // totals ~158 reductions (< 4% of one 4,000-reduction slice). Burning ~3,950 reductions leaves
   // ~50 reductions so instar_red hits 0 inside the flat 10k prefix before the 17th container spills.
   // Test send-only straddle, reply-only straddle, and combined send+reply straddle:
-  match straddle_mixed_echo_call(e, flat_10k, rows_40, 3950, 0) {
-    MixedEchoOut(gf, gr) => {
-      assert(gf.len() == 10000 && gf.get(9999) == Some(10002));
-      assert(gr.len() == 40 && gr.get(39) == Some([39, 40]));
-    },
-  };
-  assert(count_copy_waiting(hogs) >= 3);
+  match straddle_mixed_echo_call(e, flat_10k, rows_40, 3950, 0)
+    MixedEchoOut(gf, gr) =>
+      assert(gf.len() == 10000 and gf.get(9999) == Some(10002))
+      assert(gr.len() == 40 and gr.get(39) == Some([39, 40]))
+  assert(count_copy_waiting(hogs) >= 3)
 
-  match straddle_mixed_echo_call(e, flat_10k, rows_40, 0, 3950) {
-    MixedEchoOut(gf, gr) => {
-      assert(gf.len() == 10000 && gf.get(9999) == Some(10002));
-      assert(gr.len() == 40 && gr.get(39) == Some([39, 40]));
-    },
-  };
-  assert(count_copy_waiting(hogs) >= 3);
+  match straddle_mixed_echo_call(e, flat_10k, rows_40, 0, 3950)
+    MixedEchoOut(gf, gr) =>
+      assert(gf.len() == 10000 and gf.get(9999) == Some(10002))
+      assert(gr.len() == 40 and gr.get(39) == Some([39, 40]))
+  assert(count_copy_waiting(hogs) >= 3)
 
-  match straddle_mixed_echo_call(e, flat_10k, rows_40, 3950, 3950) {
-    MixedEchoOut(gf, gr) => {
-      assert(gf.len() == 10000 && gf.get(9999) == Some(10002));
-      assert(gr.len() == 40 && gr.get(39) == Some([39, 40]));
-    },
-  };
-  let waiting_after = count_copy_waiting(hogs);
-  let landed_after = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 10 * n };
-  assert(waiting_after >= 3);
-  assert(landed_after < 10 * n);
+  match straddle_mixed_echo_call(e, flat_10k, rows_40, 3950, 3950)
+    MixedEchoOut(gf, gr) =>
+      assert(gf.len() == 10000 and gf.get(9999) == Some(10002))
+      assert(gr.len() == 40 and gr.get(39) == Some([39, 40]))
+  let waiting_after = count_copy_waiting(hogs)
+  let landed_after = match call(s, |r| Total(r), 30s) { Ok(t) => t, Err(_) => 10 * n }
+  assert(waiting_after >= 3)
+  assert(landed_after < 10 * n)
 
-  wait_total(s, 10 * n);
-  assert(call(e, |r| StopEcho(r), 30s) == Ok(3));
-}
+  wait_total(s, 10 * n)
+  assert(call(e, |r| StopEcho(r), 30s) == Ok(3))
 
-test mixed_inline_switch_then_spill_parks_at_spill_batch {
-  let n = 300000;
-  let xs = payload(n);
+test mixed_inline_switch_then_spill_parks_at_spill_batch
+  let n = 300000
+  let xs = payload(n)
   // Observe allocations in the receiver's heap during a same-worker copy.
-  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) };
-  let s = spawn_with(pin0, gsink(0));
-  let ta = spawn_with(pin0, gsink(0));
-  let tb = spawn_with(pin0, gsink(0));
-  let hogs = List::build(8, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) });
-  ping_all_n(hogs, n);
-  let wn = spawn_with(pin0, holder(ta, xs));
-  let wm = spawn_with(pin0, mixed_holder(List::build(300000, |i| i), payload(100000)));
-  assert(call(wn, |r| Ping(r), 30s) == Ok(n));
-  assert(call(wm, |r| PingMixed(r), 30s) == Ok(400000));
+  let pin0 = SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) }
+  let s = spawn_with(pin0, gsink(0))
+  let ta = spawn_with(pin0, gsink(0))
+  let tb = spawn_with(pin0, gsink(0))
+  let hogs = List::build(8, |idx| { let _ = idx; spawn_with(pin0, holder(s, xs)) })
+  ping_all_n(hogs, n)
+  let wn = spawn_with(pin0, holder(ta, xs))
+  let wm = spawn_with(pin0, mixed_holder(List::build(300000, |i| i), payload(100000)))
+  assert(call(wn, |r| Ping(r), 30s) == Ok(n))
+  assert(call(wm, |r| PingMixed(r), 30s) == Ok(400000))
 
-  hogs.each |p| { assert(send(p, Go([])) == Ok(())) };
-  wait_copy_waiting(hogs, 4, 0, 0);
-  assert(send(wn, Go([])) == Ok(()));
-  assert(send(wm, GoMixed(tb)) == Ok(()));
+  hogs.each |p| { assert(send(p, Go([])) == Ok(())) }
+  wait_copy_waiting(hogs, 4, 0, 0)
+  assert(send(wn, Go([])) == Ok(()))
+  assert(send(wm, GoMixed(tb)) == Ok(()))
 
-  var seen_a = false;
-  var seen_b = false;
-  var heap_a = 0 - 1;
-  var heap_b = 0 - 1;
+  var seen_a = false
+  var seen_b = false
+  var heap_a = 0 - 1
+  var heap_b = 0 - 1
   // At most 300,000 spins, stopping at the first one after which both have been seen parked.
-  300000.any {
-    if !seen_a {
-      match sys::info(wn) {
-        Some(info) => {
-          if info.status == "copy_waiting" {
-            seen_a = true;
-            heap_a = match sys::info(ta) { Some(ti) => ti.heap_bytes, None => 0 - 1 };
-          };
-        },
-        None => (),
-      };
-    };
-    if !seen_b {
-      match sys::info(wm) {
-        Some(info) => {
-          if info.status == "copy_waiting" {
-            seen_b = true;
-            heap_b = match sys::info(tb) { Some(ti) => ti.heap_bytes, None => 0 - 1 };
-          };
-        },
-        None => (),
-      };
-    };
-    seen_a && seen_b
-  };
+  300000.any
+    if not seen_a
+      match sys::info(wn)
+        Some(info) =>
+          if info.status == "copy_waiting"
+            seen_a = true
+            heap_a = match sys::info(ta) { Some(ti) => ti.heap_bytes, None => 0 - 1 }
+        None => ()
+    if not seen_b
+      match sys::info(wm)
+        Some(info) =>
+          if info.status == "copy_waiting"
+            seen_b = true
+            heap_b = match sys::info(tb) { Some(ti) => ti.heap_bytes, None => 0 - 1 }
+        None => ()
+    seen_a and seen_b
 
-  assert(seen_a);
-  assert(seen_b);
+  assert(seen_a)
+  assert(seen_b)
   // Nested first-switch waiter rolls back to 0 B; post-inline-switch mixed waiter parks right at
   // the spill batch (~6.40 MB: 300k flat + 100k outer header + 14 pairs, never 10.92 MB)!
-  assert(heap_a == 0);
-  assert(heap_b >= 6000000 && heap_b <= 6500000);
+  assert(heap_a == 0)
+  assert(heap_b >= 6000000 and heap_b <= 6500000)
 
-  wait_total(s, 8 * n);
-  wait_total(ta, 300000);
-  wait_total(tb, 400000);
-}
+  wait_total(s, 8 * n)
+  wait_total(ta, 300000)
+  wait_total(tb, 400000)

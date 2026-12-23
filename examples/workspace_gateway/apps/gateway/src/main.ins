@@ -1,90 +1,78 @@
 // Pure-Instar supervised Phoenix v2 ETF & JSON WebSocket RPC Gateway combining
 // packages/models, packages/store (SQLite + PubSub), and packages/procs (YAML + OS).
 
-import models;
-import procs;
-import std::json;
-import std::pubsub;
-import std::router;
-import std::rpc;
-import std::sql;
-import std::supervisor;
-import store;
+import models
+import procs
+import std::json
+import std::pubsub
+import std::router
+import std::rpc
+import std::sql
+import std::supervisor
+import store
 
-struct GatewayNode {
-  server: RpcServer,
-  tree: Pid<SupervisorMsg>,
-  bus: PubSub,
-  db: SqlDb,
-  reg: Registry<String, Project_storeMsg>,
-}
+struct GatewayNode
+  server: RpcServer
+  tree: Pid<SupervisorMsg>
+  bus: PubSub
+  db: SqlDb
+  reg: Registry<String, Project_storeMsg>
 
 fn gateway::dispatch(
   reg: Registry<String, Project_storeMsg>,
   allowed_root: String,
   event: String,
   payload: Json,
-) -> RpcReply {
-  match json::string(payload, "workspace_id") {
-    Some(ws) if ws != "local" => { return rpc::err("unauthorized_workspace", "unauthorized_workspace"); },
-    _ => (),
-  };
-  let store_pid = match reg.lookup("projects") {
-    Some(p) => p,
-    None => { return rpc::err("service_unavailable", "project_store down"); },
-  };
-  match event {
-    "projects:ensure" => router::call(payload, store_pid, project_store::ensure),
-    "projects:rename" => router::call(payload, store_pid, project_store::rename),
-    "projects:list" => router::call(payload, store_pid, project_store::list_projects),
-    "scripts:run" => router::run<ScriptReq, ScriptRunResult>(payload, |req| procs::run_script(allowed_root, req)),
-    _ => rpc::err("unsupported_event", event),
-  }
-}
+) -> RpcReply
+  match json::string(payload, "workspace_id")
+    Some(ws) if ws != "local" => return rpc::err("unauthorized_workspace", "unauthorized_workspace")
+    _ => ()
+  let store_pid = match reg.lookup("projects")
+    Some(p) => p
+    None => return rpc::err("service_unavailable", "project_store down")
+  match event
+    "projects:ensure" => router::call(payload, store_pid, project_store::ensure)
+    "projects:rename" => router::call(payload, store_pid, project_store::rename)
+    "projects:list" => router::call(payload, store_pid, project_store::list_projects)
+    "scripts:run" => router::run<ScriptReq, ScriptRunResult>(payload, |req| procs::run_script(allowed_root, req))
+    _ => rpc::err("unsupported_event", event)
 
 fn gateway::boot(
   db_path: String,
   allowed_root: String,
   token: String,
   machine_id: String,
-) -> Result<GatewayNode, String> {
-  let db = store::init_db(db_path)?;
-  let bus = pubsub::start();
-  let reg: Registry<String, Project_storeMsg> = Registry::new("gateway:" + machine_id);
-  let child = supervisor::named(reg, "projects", || project_store::start(db, bus, allowed_root));
-  let tree = match supervisor::start([child]) {
-    Ok(t) => t,
-    Err(_) => {
-      pubsub::shutdown(bus);
-      let _ = sql::close(db);
-      return Err("supervisor_boot_failed");
-    },
-  };
+) -> Result<GatewayNode, String>
+  let db = store::init_db(db_path)?
+  let bus = pubsub::start()
+  let reg: Registry<String, Project_storeMsg> = Registry::new("gateway:" + machine_id)
+  let child = supervisor::named(reg, "projects", || project_store::start(db, bus, allowed_root))
+  let tree = match supervisor::start([child])
+    Ok(t) => t
+    Err(_) =>
+      pubsub::shutdown(bus)
+      let _ = sql::close(db)
+      return Err("supervisor_boot_failed")
   let opts = {
     ..rpc::default_opts(0, bus),
     auth_token: token,
     machine_id: machine_id,
     machine_name: "Instar Gateway Node",
     allowed_topics: ["rpc:dashboard"],
-  };
-  match rpc::serve(opts, |_ctx, event, payload| gateway::dispatch(reg, allowed_root, event, payload)) {
-    Ok(server) => Ok(GatewayNode { server: server, tree: tree, bus: bus, db: db, reg: reg }),
-    Err(e) => {
-      Supervisor::stop(tree);
-      pubsub::shutdown(bus);
-      let _ = sql::close(db);
-      Err(e)
-    },
   }
-}
+  match rpc::serve(opts, |_ctx, event, payload| gateway::dispatch(reg, allowed_root, event, payload))
+    Ok(server) => Ok(GatewayNode { server: server, tree: tree, bus: bus, db: db, reg: reg })
+    Err(e) =>
+      Supervisor::stop(tree)
+      pubsub::shutdown(bus)
+      let _ = sql::close(db)
+      Err(e)
 
-fn gateway::stop_node(node: GatewayNode) -> Unit {
-  rpc::shutdown(node.server);
-  Supervisor::stop(node.tree);
-  pubsub::shutdown(node.bus);
-  let _ = sql::close(node.db);
-}
+fn gateway::stop_node(node: GatewayNode) -> Unit
+  rpc::shutdown(node.server)
+  Supervisor::stop(node.tree)
+  pubsub::shutdown(node.bus)
+  let _ = sql::close(node.db)
 
-fn main() -> Unit {
-  print("workspace_gateway ready");
-}
+fn main() -> Unit
+  print("workspace_gateway ready")

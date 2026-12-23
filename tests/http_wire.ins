@@ -41,14 +41,14 @@ fn parsed_body(wire: String) -> String match parse_request(wire)
 
 // Answer one GET with raw response bytes, then report what the client parsed.
 fn parse_response(wire: String) -> Result<HttpResp, String>
-  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = net::write_text(conn, wire); }))
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = net::write_text(conn, wire) }))
   let got = http::get("http://127.0.0.1:{srv.port}/")
   let _ = net::close_listener(srv)
   got
 
 // The request target our client puts on the wire for this URL suffix.
 fn target_for(suffix: String) -> String
-  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = http::send_text(conn, 200, req.path + "|" + req.query); }))
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = http::send_text(conn, 200, req.path + "|" + req.query) }))
   let got = wire_ok(http::get("http://127.0.0.1:{srv.port}" + suffix))
   let _ = net::close_listener(srv)
   got.body
@@ -122,7 +122,7 @@ test http_client_sends_one_length_and_long_urls
   assert(target_for(long) == long + "|")
   let framing = [{ "Content-Length": "999" }, { "transfer-encoding": "chunked" }]
   assert(framing.all { wire_error(http::request("POST", "http://127.0.0.1:1/", it, "hi", 1000)) == "Content-Length and Transfer-Encoding are set from the body" })
-  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = http::send_text(conn, 200, http::header(req, "host").unwrap_or("none") + "|" + req.body); }))
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = http::send_text(conn, 200, http::header(req, "host").unwrap_or("none") + "|" + req.body) }))
   let got = wire_ok(http::request("POST", "http://127.0.0.1:{srv.port}/", { "Host": "instar.test" }, "hi", 5000))
   let _ = net::close_listener(srv)
   assert(got.body == "instar.test|hi")
@@ -131,7 +131,7 @@ test extra_headers_never_end_the_head
   // An empty line would push the rest of the head into the body.
   let bad = ["X-A: 1\r\n\r\n", "X-A: 1\r\n\r\nX-B: 2", "\r\n", "\r\nX-A: 1", "X-A: 1\r\n\r\n\r\n"]
   let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| {
-    let sent = bad.map { wire_failed(http::send_with_headers(conn, 200, "text/plain", it, "x")) && wire_failed(http::sse_start(conn, it)) };
+    let sent = bad.map { wire_failed(http::send_with_headers(conn, 200, "text/plain", it, "x")) and wire_failed(http::sse_start(conn, it)) };
     let _ = http::send_with_headers(conn, 200, "text/plain", "X-A: 1\r\nX-B: 2\r\n", if sent.all { it } { "refused" } else { "sent" });
   }))
   let got = wire_ok(http::get("http://127.0.0.1:{srv.port}/"))

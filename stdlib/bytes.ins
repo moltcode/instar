@@ -1,13 +1,10 @@
-fn bytes::take(data: Bytes, n: Int) -> Option<Bytes> { data.slice(0, n) }
-fn bytes::drop(data: Bytes, n: Int) -> Option<Bytes> {
+fn bytes::take(data: Bytes, n: Int) -> Option<Bytes>
+  data.slice(0, n)
+fn bytes::drop(data: Bytes, n: Int) -> Option<Bytes>
   if n < 0 { None } else { data.slice(n, data.len() - n) }
-}
-fn bytes::read_u16_be(data: Bytes, offset: Int) -> Option<Int> {
-  match data.get(offset) {
-    Some(hi) => match data.get(offset + 1) {
-      Some(lo) => Some(hi * 256 + lo),
-      None => None,
-    },
-    None => None,
-  }
-}
+fn bytes::read_u16_be(data: Bytes, offset: Int) -> Option<Int>
+  match data.get(offset)
+    Some(hi) => match data.get(offset + 1)
+      Some(lo) => Some(hi * 256 + lo)
+      None => None
+    None => None

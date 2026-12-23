@@ -1,93 +1,84 @@
 // Supervised SQLite WAL project store with transactional writes, 1-line typed
 // SQL decoding, record-update mutations, and live PubSub invalidations_v1 push.
 
-import models;
-import std::json;
-import std::option;
-import std::path;
-import std::pubsub;
-import std::sql;
-import std::time;
-import std::uuid;
+import models
+import std::json
+import std::option
+import std::path
+import std::pubsub
+import std::sql
+import std::time
+import std::uuid
 
-fn store::init_db(db_path: String) -> Result<SqlDb, String> {
-  let db = sql::open(db_path)?;
+fn store::init_db(db_path: String) -> Result<SqlDb, String>
+  let db = sql::open(db_path)?
   let _ = sql::exec_batch(
     db,
     "CREATE TABLE IF NOT EXISTS projects (id TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, kind TEXT NOT NULL, profile_id TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL UNIQUE, last_accessed_at TEXT NOT NULL, inserted_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
-  )?;
+  )?
   Ok(db)
-}
 
-fn store::scope_workspace(workspace_id: Option<String>) -> Result<String, String> {
-  let ws = option::unwrap_or(workspace_id, "local");
-  if ws != "local" { return Err("unauthorized_workspace"); };
+fn store::scope_workspace(workspace_id: Option<String>) -> Result<String, String>
+  let ws = option::unwrap_or(workspace_id, "local")
+  if ws != "local" { return Err("unauthorized_workspace") }
   Ok(ws)
-}
 
-fn store::notify(bus: PubSub, action: String, project_id: String) -> Unit {
-  let msg = Object({ "action": Text(action), "project_id": Text(project_id) });
-  let _ = pubsub::broadcast(bus, "rpc:dashboard", "invalidations_v1", msg);
-}
+fn store::notify(bus: PubSub, action: String, project_id: String) -> Unit
+  let msg = Object({ "action": Text(action), "project_id": Text(project_id) })
+  let _ = pubsub::broadcast(bus, "rpc:dashboard", "invalidations_v1", msg)
 
-service project_store(db: SqlDb, bus: PubSub, allowed_root: String) {
-  call ensure(req: ProjectEnsureRequest) -> Result<ProjectResponse, String> {
-    let ws = store::scope_workspace(req.workspace_id)?;
-    let clean_path = path::normalize(req.path);
-    if clean_path != path::normalize(allowed_root) { return Err("unauthorized_checkout"); };
-    let prof = option::unwrap_or(req.profile_id, "prof_default");
+service project_store(db: SqlDb, bus: PubSub, allowed_root: String)
+  call ensure(req: ProjectEnsureRequest) -> Result<ProjectResponse, String>
+    let ws = store::scope_workspace(req.workspace_id)?
+    let clean_path = path::normalize(req.path)
+    if clean_path != path::normalize(allowed_root) { return Err("unauthorized_checkout") }
+    let prof = option::unwrap_or(req.profile_id, "prof_default")
     match sql::one_as<ProjectSummary>(
       db,
       "SELECT * FROM projects WHERE workspace_id = ?1 AND path = ?2 LIMIT 1",
       [sql::s(ws), sql::s(clean_path)],
-    )? {
-      Some(p) => Ok(ProjectResponse { project: p }),
-      None => {
-        let id = "proj_" + uuid::v7();
-        let now = time::now_iso();
+    )?
+      Some(p) => Ok(ProjectResponse { project: p })
+      None =>
+        let id = "proj_" + uuid::v7()
+        let now = time::now_iso()
         let _ = sql::transaction(db, |tx| {
           sql::exec(
             tx,
             "INSERT INTO projects (id, workspace_id, kind, profile_id, name, path, last_accessed_at, inserted_at, updated_at) VALUES (?1, ?2, 'local', ?3, ?4, ?5, ?6, ?6, ?6)",
             [sql::s(id), sql::s(ws), sql::s(prof), sql::s(path::basename(clean_path)), sql::s(clean_path), sql::s(now)],
           )
-        })?;
-        store::notify(bus, "projects:ensure", id);
-        match sql::one_as<ProjectSummary>(db, "SELECT * FROM projects WHERE id = ?1 AND workspace_id = ?2", [sql::s(id), sql::s(ws)])? {
-          Some(row) => Ok(ProjectResponse { project: row }),
-          None => Err("inserted project missing"),
-        }
-      },
-    }
-  }
+        })?
+        store::notify(bus, "projects:ensure", id)
+        match sql::one_as<ProjectSummary>(db, "SELECT * FROM projects WHERE id = ?1 AND workspace_id = ?2", [sql::s(id), sql::s(ws)])?
+          Some(row) => Ok(ProjectResponse { project: row })
+          None => Err("inserted project missing")
 
-  call rename(req: ProjectRenameRequest) -> Result<ProjectResponse, String> {
-    let ws = store::scope_workspace(req.workspace_id)?;
+  call rename(req: ProjectRenameRequest) -> Result<ProjectResponse, String>
+    let ws = store::scope_workspace(req.workspace_id)?
     let current = match sql::one_as<ProjectSummary>(
       db,
       "SELECT * FROM projects WHERE id = ?1 AND workspace_id = ?2",
       [sql::s(req.project_id), sql::s(ws)],
-    )? {
-      Some(p) => p,
-      None => { return Err("project_not_found"); },
-    };
-    let updated = { ..current, name: req.name, updated_at: time::now_iso() };
+    )?
+      Some(p) => p
+      None => return Err("project_not_found")
+    let updated = { ..current, name: req.name, updated_at: time::now_iso() }
     let _ = sql::exec(
       db,
       "UPDATE projects SET name = ?1, updated_at = ?2 WHERE id = ?3 AND workspace_id = ?4",
       [sql::s(updated.name), sql::s(updated.updated_at), sql::s(updated.id), sql::s(ws)],
-    )?;
-    store::notify(bus, "projects:rename", updated.id);
+    )?
+    store::notify(bus, "projects:rename", updated.id)
     Ok(ProjectResponse { project: updated })
-  }
 
-  call list_projects(req: ProjectListRequest) -> Result<ProjectList, String> {
-    let ws = store::scope_workspace(req.workspace_id)?;
-    let page = option::unwrap_or(req.page, 1);
-    let raw_per = option::unwrap_or(req.per_page, 20);
-    if page < 1 || raw_per < 1 { return Err("invalid_pagination"); };
-    let per_page = if raw_per > 1000 { 1000 } else { raw_per };
-    if page - 1 > 9223372036854775807 / per_page { return Err("invalid_pagination"); };
+  call list_projects(req: ProjectListRequest) -> Result<ProjectList, String>
+    let ws = store::scope_workspace(req.workspace_id)?
+    let page = option::unwrap_or(req.page, 1)
+    let raw_per = option::unwrap_or(req.per_page, 20)
+    if page < 1 or raw_per < 1 { return Err("invalid_pagination") }
+    let per_page = if raw_per > 1000 { 1000 } else { raw_per }
+    if page - 1 > 9223372036854775807 / per_page { return Err("invalid_pagination") }
     let pg = sql::paginate(
       db,
       "SELECT COUNT(*) AS total FROM projects WHERE workspace_id = ?1",
@@ -95,12 +86,10 @@ service project_store(db: SqlDb, bus: PubSub, allowed_root: String) {
       [sql::s(ws)],
       per_page,
       (page - 1) * per_page,
-    )?;
-    let items = json::into<List<ProjectSummary>>(Array(pg.items))?;
-    let total_pages = if pg.total == 0 { 0 } else { 1 + (pg.total - 1) / per_page };
+    )?
+    let items = json::into<List<ProjectSummary>>(Array(pg.items))?
+    let total_pages = if pg.total == 0 { 0 } else { 1 + (pg.total - 1) / per_page }
     Ok(ProjectList {
       projects: items,
       pagination: Pagination { page: Some(page), per_page: Some(per_page), total: Some(pg.total), total_pages: Some(total_pages) },
     })
-  }
-}

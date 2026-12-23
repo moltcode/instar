@@ -1,87 +1,74 @@
 // Bounded CLI, standard-stream framing, and Unix domain socket primitives.
 
-import std::net;
+import std::net
 
-extern fn instar_cli_exit(code: Int) -> Unit;
-extern fn instar_cli_pid() -> Int;
-extern fn instar_cli_chmod(path: String, mode: Int) -> Result<Unit, String>;
-extern fn instar_cli_read_stdin(max_bytes: Int) -> Result<Bytes, String>;
-extern fn instar_cli_read_exact_stdin(n: Int) -> Result<Option<Bytes>, String>;
-extern fn instar_cli_write_stdout(data: Bytes) -> Result<Unit, String>;
-extern fn instar_cli_bytes_concat(a: Bytes, b: Bytes) -> Bytes;
-extern fn instar_cli_u32_bytes(v: Int, big_endian: Bool) -> Bytes;
-extern fn instar_unix_listen(path: String) -> Result<Int, String>;
-extern fn instar_unix_connect(path: String, timeout_ms: Int) -> Result<Int, String>;
+extern fn instar_cli_exit(code: Int) -> Unit
+extern fn instar_cli_pid() -> Int
+extern fn instar_cli_chmod(path: String, mode: Int) -> Result<Unit, String>
+extern fn instar_cli_read_stdin(max_bytes: Int) -> Result<Bytes, String>
+extern fn instar_cli_read_exact_stdin(n: Int) -> Result<Option<Bytes>, String>
+extern fn instar_cli_write_stdout(data: Bytes) -> Result<Unit, String>
+extern fn instar_cli_bytes_concat(a: Bytes, b: Bytes) -> Bytes
+extern fn instar_cli_u32_bytes(v: Int, big_endian: Bool) -> Bytes
+extern fn instar_unix_listen(path: String) -> Result<Int, String>
+extern fn instar_unix_connect(path: String, timeout_ms: Int) -> Result<Int, String>
 
-fn cli::exit(code: Int) -> Unit { instar_cli_exit(code) }
-fn cli::pid() -> Int { instar_cli_pid() }
-fn cli::chmod(path: String, mode: Int) -> Result<Unit, String> { instar_cli_chmod(path, mode) }
+fn cli::exit(code: Int) -> Unit
+  instar_cli_exit(code)
+fn cli::pid() -> Int
+  instar_cli_pid()
+fn cli::chmod(path: String, mode: Int) -> Result<Unit, String>
+  instar_cli_chmod(path, mode)
 
-fn cli::read_stdin(max_bytes: Int) -> Result<Bytes, String> {
+fn cli::read_stdin(max_bytes: Int) -> Result<Bytes, String>
   instar_cli_read_stdin(max_bytes)
-}
 
-fn cli::read_stdin_text(max_bytes: Int) -> Result<String, String> {
-  let raw = instar_cli_read_stdin(max_bytes)?;
-  match utf8(raw) {
-    Some(s) => Ok(s),
-    None => Err("stdin is not valid UTF-8"),
-  }
-}
+fn cli::read_stdin_text(max_bytes: Int) -> Result<String, String>
+  let raw = instar_cli_read_stdin(max_bytes)?
+  match utf8(raw)
+    Some(s) => Ok(s)
+    None => Err("stdin is not valid UTF-8")
 
-fn cli::read_exact_stdin(n: Int) -> Result<Option<Bytes>, String> {
+fn cli::read_exact_stdin(n: Int) -> Result<Option<Bytes>, String>
   instar_cli_read_exact_stdin(n)
-}
 
-fn cli::write_stdout_bytes(data: Bytes) -> Result<Unit, String> {
+fn cli::write_stdout_bytes(data: Bytes) -> Result<Unit, String>
   instar_cli_write_stdout(data)
-}
 
-fn cli::concat_bytes(a: Bytes, b: Bytes) -> Bytes {
+fn cli::concat_bytes(a: Bytes, b: Bytes) -> Bytes
   instar_cli_bytes_concat(a, b)
-}
 
-fn cli::be_u32(v: Int) -> Bytes { instar_cli_u32_bytes(v, true) }
-fn cli::le_u32(v: Int) -> Bytes { instar_cli_u32_bytes(v, false) }
+fn cli::be_u32(v: Int) -> Bytes
+  instar_cli_u32_bytes(v, true)
+fn cli::le_u32(v: Int) -> Bytes
+  instar_cli_u32_bytes(v, false)
 
-fn cli::read_be_u32(data: Bytes, offset: Int) -> Option<Int> {
-  match data.get(offset) {
-    Some(b0) => match data.get(offset + 1) {
-      Some(b1) => match data.get(offset + 2) {
-        Some(b2) => match data.get(offset + 3) {
-          Some(b3) => Some(((b0 * 256 + b1) * 256 + b2) * 256 + b3),
-          None => None,
-        },
-        None => None,
-      },
-      None => None,
-    },
-    None => None,
-  }
-}
+fn cli::read_be_u32(data: Bytes, offset: Int) -> Option<Int>
+  match data.get(offset)
+    Some(b0) => match data.get(offset + 1)
+      Some(b1) => match data.get(offset + 2)
+        Some(b2) => match data.get(offset + 3)
+          Some(b3) => Some(((b0 * 256 + b1) * 256 + b2) * 256 + b3)
+          None => None
+        None => None
+      None => None
+    None => None
 
-fn cli::read_le_u32(data: Bytes, offset: Int) -> Option<Int> {
-  match data.get(offset) {
-    Some(b0) => match data.get(offset + 1) {
-      Some(b1) => match data.get(offset + 2) {
-        Some(b2) => match data.get(offset + 3) {
-          Some(b3) => Some(((b3 * 256 + b2) * 256 + b1) * 256 + b0),
-          None => None,
-        },
-        None => None,
-      },
-      None => None,
-    },
-    None => None,
-  }
-}
+fn cli::read_le_u32(data: Bytes, offset: Int) -> Option<Int>
+  match data.get(offset)
+    Some(b0) => match data.get(offset + 1)
+      Some(b1) => match data.get(offset + 2)
+        Some(b2) => match data.get(offset + 3)
+          Some(b3) => Some(((b3 * 256 + b2) * 256 + b1) * 256 + b0)
+          None => None
+        None => None
+      None => None
+    None => None
 
-fn cli::unix_listen(path: String) -> Result<TcpListener, String> {
-  let h = instar_unix_listen(path)?;
+fn cli::unix_listen(path: String) -> Result<TcpListener, String>
+  let h = instar_unix_listen(path)?
   Ok(TcpListener { handle: h, port: 0 })
-}
 
-fn cli::unix_connect(path: String, timeout_ms: Int) -> Result<TcpConn, String> {
-  let h = instar_unix_connect(path, timeout_ms)?;
+fn cli::unix_connect(path: String, timeout_ms: Int) -> Result<TcpConn, String>
+  let h = instar_unix_connect(path, timeout_ms)?
   Ok(TcpConn { handle: h })
-}

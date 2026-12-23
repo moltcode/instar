@@ -1,53 +1,41 @@
 // Immutable Set<T> algebra (Elixir MapSet parity).
 
-import std::list;
-import std::map;
+import std::list
+import std::map
 
-struct Set<T> {
-  items: Map<T, Bool>,
-}
+struct Set<T>
+  items: Map<T, Bool>
 
-fn set::empty<T>() -> Set<T> {
-  let m: Map<T, Bool> = Map::new();
+fn set::empty<T>() -> Set<T>
+  let m: Map<T, Bool> = Map::new()
   Set { items: m }
-}
 
-fn set::add<T>(s: Set<T>, item: T) -> Set<T> {
+fn set::add<T>(s: Set<T>, item: T) -> Set<T>
   Set { items: s.items.insert(item, true) }
-}
 
-fn set::remove<T>(s: Set<T>, item: T) -> Set<T> {
+fn set::remove<T>(s: Set<T>, item: T) -> Set<T>
   Set { items: s.items.remove(item) }
-}
 
-fn set::has<T>(s: Set<T>, item: T) -> Bool {
+fn set::has<T>(s: Set<T>, item: T) -> Bool
   s.items.contains(item)
-}
 
-fn set::size<T>(s: Set<T>) -> Int {
+fn set::size<T>(s: Set<T>) -> Int
   s.items.len()
-}
 
-fn set::is_empty<T>(s: Set<T>) -> Bool {
+fn set::is_empty<T>(s: Set<T>) -> Bool
   s.items.len() == 0
-}
 
-fn set::to_list<T>(s: Set<T>) -> List<T> {
+fn set::to_list<T>(s: Set<T>) -> List<T>
   map::keys(s.items)
-}
 
-fn set::from_list<T>(xs: List<T>) -> Set<T> {
+fn set::from_list<T>(xs: List<T>) -> Set<T>
   list::fold(xs, set::empty(), |acc, x| set::add(acc, x))
-}
 
-fn set::union<T>(a: Set<T>, b: Set<T>) -> Set<T> {
+fn set::union<T>(a: Set<T>, b: Set<T>) -> Set<T>
   Set { items: map::merge(a.items, b.items) }
-}
 
-fn set::intersect<T>(a: Set<T>, b: Set<T>) -> Set<T> {
+fn set::intersect<T>(a: Set<T>, b: Set<T>) -> Set<T>
   list::fold(set::to_list(a), set::empty(), |acc, x| if set::has(b, x) { set::add(acc, x) } else { acc })
-}
 
-fn set::diff<T>(a: Set<T>, b: Set<T>) -> Set<T> {
+fn set::diff<T>(a: Set<T>, b: Set<T>) -> Set<T>
   list::fold(set::to_list(a), set::empty(), |acc, x| if set::has(b, x) { acc } else { set::add(acc, x) })
-}

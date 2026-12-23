@@ -1,133 +1,106 @@
 // Cryptography primitives (CSPRNG, SHA-256/512, HMAC, HKDF, ChaCha20-Poly1305 AEAD,
 // X25519, Ed25519, constant-time compare, hex/base64url). Pure C11 runtime, zero external deps.
 
-struct KeyPair {
-  public: Bytes,
-  secret: Bytes,
-}
+struct KeyPair
+  public: Bytes
+  secret: Bytes
 
-extern fn instar_crypto_random_bytes(len: Int) -> Result<Bytes, String>;
-extern fn instar_crypto_secure_eq(a: Bytes, b: Bytes) -> Bool;
-extern fn instar_crypto_hex_encode(data: Bytes) -> String;
-extern fn instar_crypto_hex_decode(hex: String) -> Result<Bytes, String>;
-extern fn instar_crypto_base64url_encode(data: Bytes) -> String;
-extern fn instar_crypto_base64url_decode(encoded: String) -> Result<Bytes, String>;
-extern fn instar_crypto_sha256(data: Bytes) -> Bytes;
-extern fn instar_crypto_sha512(data: Bytes) -> Bytes;
-extern fn instar_crypto_hmac_sha256(key: Bytes, data: Bytes) -> Bytes;
-extern fn instar_crypto_hkdf_sha256(ikm: Bytes, salt: Bytes, info: Bytes, len: Int) -> Result<Bytes, String>;
-extern fn instar_crypto_aead_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, String>;
-extern fn instar_crypto_aead_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String>;
-extern fn instar_crypto_x25519_keypair() -> Result<Bytes, String>;
-extern fn instar_crypto_x25519_public(secret: Bytes) -> Result<Bytes, String>;
-extern fn instar_crypto_x25519_shared(secret: Bytes, peer_public: Bytes) -> Result<Bytes, String>;
-extern fn instar_crypto_ed25519_from_seed(seed: Bytes) -> Result<Bytes, String>;
-extern fn instar_crypto_ed25519_keypair() -> Result<Bytes, String>;
-extern fn instar_crypto_ed25519_sign(secret: Bytes, msg: Bytes) -> Result<Bytes, String>;
-extern fn instar_crypto_ed25519_verify(public: Bytes, msg: Bytes, sig: Bytes) -> Bool;
+extern fn instar_crypto_random_bytes(len: Int) -> Result<Bytes, String>
+extern fn instar_crypto_secure_eq(a: Bytes, b: Bytes) -> Bool
+extern fn instar_crypto_hex_encode(data: Bytes) -> String
+extern fn instar_crypto_hex_decode(hex: String) -> Result<Bytes, String>
+extern fn instar_crypto_base64url_encode(data: Bytes) -> String
+extern fn instar_crypto_base64url_decode(encoded: String) -> Result<Bytes, String>
+extern fn instar_crypto_sha256(data: Bytes) -> Bytes
+extern fn instar_crypto_sha512(data: Bytes) -> Bytes
+extern fn instar_crypto_hmac_sha256(key: Bytes, data: Bytes) -> Bytes
+extern fn instar_crypto_hkdf_sha256(ikm: Bytes, salt: Bytes, info: Bytes, len: Int) -> Result<Bytes, String>
+extern fn instar_crypto_aead_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_aead_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_x25519_keypair() -> Result<Bytes, String>
+extern fn instar_crypto_x25519_public(secret: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_x25519_shared(secret: Bytes, peer_public: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_ed25519_from_seed(seed: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_ed25519_keypair() -> Result<Bytes, String>
+extern fn instar_crypto_ed25519_sign(secret: Bytes, msg: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_ed25519_verify(public: Bytes, msg: Bytes, sig: Bytes) -> Bool
 
-fn crypto::random_bytes(len: Int) -> Result<Bytes, String> {
+fn crypto::random_bytes(len: Int) -> Result<Bytes, String>
   instar_crypto_random_bytes(len)
-}
 
-fn crypto::token(n_bytes: Int) -> Result<String, String> {
-  let raw = instar_crypto_random_bytes(n_bytes)?;
+fn crypto::token(n_bytes: Int) -> Result<String, String>
+  let raw = instar_crypto_random_bytes(n_bytes)?
   Ok(instar_crypto_base64url_encode(raw))
-}
 
-fn crypto::secure_eq(a: Bytes, b: Bytes) -> Bool {
+fn crypto::secure_eq(a: Bytes, b: Bytes) -> Bool
   instar_crypto_secure_eq(a, b)
-}
 
-fn crypto::secure_eq_str(a: String, b: String) -> Bool {
+fn crypto::secure_eq_str(a: String, b: String) -> Bool
   instar_crypto_secure_eq(bytes(a), bytes(b))
-}
 
-fn crypto::hex(data: Bytes) -> String {
+fn crypto::hex(data: Bytes) -> String
   instar_crypto_hex_encode(data)
-}
 
-fn crypto::from_hex(s: String) -> Result<Bytes, String> {
+fn crypto::from_hex(s: String) -> Result<Bytes, String>
   instar_crypto_hex_decode(s)
-}
 
-fn crypto::base64url(data: Bytes) -> String {
+fn crypto::base64url(data: Bytes) -> String
   instar_crypto_base64url_encode(data)
-}
 
-fn crypto::from_base64url(s: String) -> Result<Bytes, String> {
+fn crypto::from_base64url(s: String) -> Result<Bytes, String>
   instar_crypto_base64url_decode(s)
-}
 
-fn crypto::sha256(data: Bytes) -> Bytes {
+fn crypto::sha256(data: Bytes) -> Bytes
   instar_crypto_sha256(data)
-}
 
-fn crypto::sha256_hex(text: String) -> String {
+fn crypto::sha256_hex(text: String) -> String
   instar_crypto_hex_encode(instar_crypto_sha256(bytes(text)))
-}
 
-fn crypto::sha512(data: Bytes) -> Bytes {
+fn crypto::sha512(data: Bytes) -> Bytes
   instar_crypto_sha512(data)
-}
 
-fn crypto::hmac_sha256(key: Bytes, data: Bytes) -> Bytes {
+fn crypto::hmac_sha256(key: Bytes, data: Bytes) -> Bytes
   instar_crypto_hmac_sha256(key, data)
-}
 
-fn crypto::hmac_sha256_hex(key: String, data: String) -> String {
+fn crypto::hmac_sha256_hex(key: String, data: String) -> String
   instar_crypto_hex_encode(instar_crypto_hmac_sha256(bytes(key), bytes(data)))
-}
 
-fn crypto::hkdf_sha256(ikm: Bytes, salt: Bytes, info: Bytes, len: Int) -> Result<Bytes, String> {
+fn crypto::hkdf_sha256(ikm: Bytes, salt: Bytes, info: Bytes, len: Int) -> Result<Bytes, String>
   instar_crypto_hkdf_sha256(ikm, salt, info, len)
-}
 
-fn crypto::aead_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, String> {
+fn crypto::aead_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, String>
   instar_crypto_aead_seal(key, nonce, aad, plaintext)
-}
 
-fn crypto::aead_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String> {
+fn crypto::aead_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String>
   instar_crypto_aead_open(key, nonce, aad, ciphertext)
-}
 
-fn crypto_split_pair(raw: Bytes, pub_len: Int, sec_len: Int) -> Result<KeyPair, String> {
-  match raw.slice(0, pub_len) {
-    Some(pub_k) => match raw.slice(pub_len, sec_len) {
-      Some(sec_k) => Ok(KeyPair { public: pub_k, secret: sec_k }),
-      None => Err("invalid keypair length"),
-    },
-    None => Err("invalid keypair length"),
-  }
-}
+fn crypto_split_pair(raw: Bytes, pub_len: Int, sec_len: Int) -> Result<KeyPair, String>
+  match raw.slice(0, pub_len)
+    Some(pub_k) => match raw.slice(pub_len, sec_len)
+      Some(sec_k) => Ok(KeyPair { public: pub_k, secret: sec_k })
+      None => Err("invalid keypair length")
+    None => Err("invalid keypair length")
 
-fn crypto::x25519_keypair() -> Result<KeyPair, String> {
-  let raw = instar_crypto_x25519_keypair()?;
+fn crypto::x25519_keypair() -> Result<KeyPair, String>
+  let raw = instar_crypto_x25519_keypair()?
   crypto_split_pair(raw, 32, 32)
-}
 
-fn crypto::x25519_public(secret: Bytes) -> Result<Bytes, String> {
+fn crypto::x25519_public(secret: Bytes) -> Result<Bytes, String>
   instar_crypto_x25519_public(secret)
-}
 
-fn crypto::x25519_shared(secret: Bytes, peer_public: Bytes) -> Result<Bytes, String> {
+fn crypto::x25519_shared(secret: Bytes, peer_public: Bytes) -> Result<Bytes, String>
   instar_crypto_x25519_shared(secret, peer_public)
-}
 
-fn crypto::ed25519_from_seed(seed: Bytes) -> Result<KeyPair, String> {
-  let raw = instar_crypto_ed25519_from_seed(seed)?;
+fn crypto::ed25519_from_seed(seed: Bytes) -> Result<KeyPair, String>
+  let raw = instar_crypto_ed25519_from_seed(seed)?
   crypto_split_pair(raw, 32, 64)
-}
 
-fn crypto::ed25519_keypair() -> Result<KeyPair, String> {
-  let raw = instar_crypto_ed25519_keypair()?;
+fn crypto::ed25519_keypair() -> Result<KeyPair, String>
+  let raw = instar_crypto_ed25519_keypair()?
   crypto_split_pair(raw, 32, 64)
-}
 
-fn crypto::ed25519_sign(secret: Bytes, msg: Bytes) -> Result<Bytes, String> {
+fn crypto::ed25519_sign(secret: Bytes, msg: Bytes) -> Result<Bytes, String>
   instar_crypto_ed25519_sign(secret, msg)
-}
 
-fn crypto::ed25519_verify(public: Bytes, msg: Bytes, sig: Bytes) -> Bool {
+fn crypto::ed25519_verify(public: Bytes, msg: Bytes, sig: Bytes) -> Bool
   instar_crypto_ed25519_verify(public, msg, sig)
-}

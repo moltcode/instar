@@ -40,7 +40,7 @@ fn room_server(bus: PubSub) -> RpcServer
 test rpc_timeouts_count_pongs
   // The peer sends a pong every 20 ms for two seconds, then hangs up.
   let srv = ws_peer(|peer| {
-    100.times { let _ = ws::send_pong(peer, "".bytes()); let _ = ws::recv(peer, 20); };
+    100.times { let _ = ws::send_pong(peer, "".bytes()); let _ = ws::recv(peer, 20) };
     let _ = ws::close(peer);
   })
   let client = client_of(srv)
@@ -101,7 +101,9 @@ test rpc_frame_refs_are_text_or_null
   let bad = ["[123, \"2\", \"room:1\", \"ping\", {}]", "[\"1\", {\"x\":1}, \"room:1\", \"ping\", {}]"]
   assert(bad.all { rpc_error(rpc_decode_json_frame(it)) == "Phoenix frame ref must be a string or null" })
 
-type ProbeMsg { ProbeDown(ExitReason), ProbeAwait(Reply<Bool>) }
+type ProbeMsg
+  ProbeDown(ExitReason)
+  ProbeAwait(Reply<Bool>)
 actor dead_probe(target: Pid<PubSubEvent>) receives ProbeMsg
   let _ = monitor(target, |why| ProbeDown(why))
   kill(target)

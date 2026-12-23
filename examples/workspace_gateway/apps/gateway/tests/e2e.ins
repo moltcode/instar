@@ -1,103 +1,91 @@
-import std::crypto;
-import std::encoding;
-import std::fs;
-import std::list;
-import std::path;
-import std::time;
-import std::uuid;
+import std::crypto
+import std::encoding
+import std::fs
+import std::list
+import std::path
+import std::time
+import std::uuid
 
-fn check_listing(client: RpcClient) -> Unit {
-  let req = json::params(ProjectListRequest {});
-  let data = match rpc::call(client, "rpc:dashboard", "projects:list", req) { Ok(j) => j, Err(e) => panic(e) };
-  let listed = match json::into<ProjectList>(data) { Ok(l) => l, Err(e) => panic(e) };
-  assert(listed.pagination.total == Some(1) && list::at(listed.projects, 0).name == "alpha-renamed");
-}
+fn check_listing(client: RpcClient) -> Unit
+  let req = json::params(ProjectListRequest {})
+  let data = match rpc::call(client, "rpc:dashboard", "projects:list", req) { Ok(j) => j, Err(e) => panic(e) }
+  let listed = match json::into<ProjectList>(data) { Ok(l) => l, Err(e) => panic(e) }
+  assert(listed.pagination.total == Some(1) and list::at(listed.projects, 0).name == "alpha-renamed")
 
-test workspace_gateway_etf_sql_pubsub_yaml_e2e {
-  let tmp = match fs::temp_dir("instar-gateway-e2e-") { Ok(d) => d, Err(e) => panic(e) };
-  let proj_dir = path::join(tmp, "alpha-app");
-  let rogue_dir = path::join(tmp, "rogue-app");
-  assert(fs::mkdir_all(path::join(proj_dir, ".instar")) == Ok(()));
-  assert(fs::mkdir_all(path::join(rogue_dir, ".instar")) == Ok(()));
+test workspace_gateway_etf_sql_pubsub_yaml_e2e
+  let tmp = match fs::temp_dir("instar-gateway-e2e-") { Ok(d) => d, Err(e) => panic(e) }
+  let proj_dir = path::join(tmp, "alpha-app")
+  let rogue_dir = path::join(tmp, "rogue-app")
+  assert(fs::mkdir_all(path::join(proj_dir, ".instar")) == Ok(()))
+  assert(fs::mkdir_all(path::join(rogue_dir, ".instar")) == Ok(()))
   assert(
     fs::write_atomic(
       path::join(proj_dir, ".instar/project.yaml"),
       "version: 1\nscripts:\n  verify:\n    label: Verify Build\n    command: /bin/echo\n    args: [gateway-ok]\n",
     ) == Ok(())
-  );
+  )
 
-  let token = match crypto::random_bytes(24) {
-    Ok(b) => encoding::base64url_encode(b),
-    Err(e) => { let _ = fs::remove_all(tmp); panic(e) },
-  };
-  let db_file = path::join(tmp, "gateway.sqlite");
-  let mach_id = "mach_" + uuid::v4();
-  let node = match gateway::boot(db_file, proj_dir, token, mach_id) {
-    Ok(n) => n,
-    Err(e) => { let _ = fs::remove_all(tmp); panic(e) },
-  };
+  let token = match crypto::random_bytes(24)
+    Ok(b) => encoding::base64url_encode(b)
+    Err(e) => { let _ = fs::remove_all(tmp); panic(e) }
+  let db_file = path::join(tmp, "gateway.sqlite")
+  let mach_id = "mach_" + uuid::v4()
+  let node = match gateway::boot(db_file, proj_dir, token, mach_id)
+    Ok(n) => n
+    Err(e) => { let _ = fs::remove_all(tmp); panic(e) }
 
   // Connect two Phoenix v2 binary ETF v131 WebSocket clients (writer + live PubSub watcher)
-  let ws_url = "ws://127.0.0.1:{node.server.port}/api/socket/websocket?vsn=2.0.0";
-  let client = match rpc::connect_etf(ws_url, token) {
-    Ok(c) => c,
-    Err(e) => { gateway::stop_node(node); let _ = fs::remove_all(tmp); panic(e) },
-  };
-  let watcher = match rpc::connect_etf(ws_url, token) {
-    Ok(c) => c,
-    Err(e) => { rpc::close(client); gateway::stop_node(node); let _ = fs::remove_all(tmp); panic(e) },
-  };
+  let ws_url = "ws://127.0.0.1:{node.server.port}/api/socket/websocket?vsn=2.0.0"
+  let client = match rpc::connect_etf(ws_url, token)
+    Ok(c) => c
+    Err(e) => { gateway::stop_node(node); let _ = fs::remove_all(tmp); panic(e) }
+  let watcher = match rpc::connect_etf(ws_url, token)
+    Ok(c) => c
+    Err(e) => { rpc::close(client); gateway::stop_node(node); let _ = fs::remove_all(tmp); panic(e) }
 
   // 1. Join rpc:dashboard on both clients + decode RpcJoinResponse model
-  let join_payload = Object({ "update_protocol": Text("invalidations_v1") });
-  let join_json = match rpc::join(client, "rpc:dashboard", join_payload) { Ok(j) => j, Err(e) => panic(e) };
-  let _ = match rpc::join(watcher, "rpc:dashboard", join_payload) { Ok(j) => j, Err(e) => panic(e) };
-  let _ = match json::into<RpcJoinResponse>(join_json) { Ok(d) => d, Err(e) => panic(e) };
+  let join_payload = Object({ "update_protocol": Text("invalidations_v1") })
+  let join_json = match rpc::join(client, "rpc:dashboard", join_payload) { Ok(j) => j, Err(e) => panic(e) }
+  let _ = match rpc::join(watcher, "rpc:dashboard", join_payload) { Ok(j) => j, Err(e) => panic(e) }
+  let _ = match json::into<RpcJoinResponse>(join_json) { Ok(d) => d, Err(e) => panic(e) }
 
   // 2. Join machine:* and consume live binary ETF hydrated push
-  let _ = match rpc::join(client, "machine:identity-probe-1", json::object()) { Ok(j) => j, Err(e) => panic(e) };
-  let hyd = match rpc::recv(client, 3000) {
-    Ok(Some(f)) => f,
-    _ => panic("missing hydrated ETF push"),
-  };
-  assert(hyd.event == "hydrated");
-  let mach_resp = match json::into<MachineResponse>(hyd.payload) { Ok(m) => m, Err(e) => panic(e) };
-  assert(mach_resp.machine.id == mach_id);
+  let _ = match rpc::join(client, "machine:identity-probe-1", json::object()) { Ok(j) => j, Err(e) => panic(e) }
+  let hyd = match rpc::recv(client, 3000)
+    Ok(Some(f)) => f
+    _ => panic("missing hydrated ETF push")
+  assert(hyd.event == "hydrated")
+  let mach_resp = match json::into<MachineResponse>(hyd.payload) { Ok(m) => m, Err(e) => panic(e) }
+  assert(mach_resp.machine.id == mach_id)
 
   // 3. Call projects:ensure using compact json::params -> persists in SQLite WAL & fans out invalidations_v1!
-  let ens_req = json::params(ProjectEnsureRequest { path: proj_dir });
-  let ens_json = match rpc::call(client, "rpc:dashboard", "projects:ensure", ens_req) { Ok(j) => j, Err(e) => panic(e) };
-  let created = match json::into<ProjectResponse>(ens_json) { Ok(r) => r.project, Err(e) => panic(e) };
-  assert(created.name == "alpha-app" && created.path == path::normalize(proj_dir));
+  let ens_req = json::params(ProjectEnsureRequest { path: proj_dir })
+  let ens_json = match rpc::call(client, "rpc:dashboard", "projects:ensure", ens_req) { Ok(j) => j, Err(e) => panic(e) }
+  let created = match json::into<ProjectResponse>(ens_json) { Ok(r) => r.project, Err(e) => panic(e) }
+  assert(created.name == "alpha-app" and created.path == path::normalize(proj_dir))
 
-  let inv = match rpc::recv(watcher, 3000) {
-    Ok(Some(f)) => f,
-    _ => panic("missing invalidations_v1 ETF broadcast on watcher"),
-  };
-  assert(inv.topic == "rpc:dashboard" && inv.event == "invalidations_v1");
-  assert(json::string(inv.payload, "action") == Some("projects:ensure"));
+  let inv = match rpc::recv(watcher, 3000)
+    Ok(Some(f)) => f
+    _ => panic("missing invalidations_v1 ETF broadcast on watcher")
+  assert(inv.topic == "rpc:dashboard" and inv.event == "invalidations_v1")
+  assert(json::string(inv.payload, "action") == Some("projects:ensure"))
 
   // 4. Reject unauthorized checkout AND unauthorized workspace across ensure/rename/list/scripts:run
-  match rpc::call(client, "rpc:dashboard", "projects:ensure", json::params(ProjectEnsureRequest { path: rogue_dir })) {
-    Err(err_json) => assert(err_json.contains("unauthorized_checkout")),
-    Ok(_) => panic("expected projects:ensure to reject unauthorized checkout"),
-  };
-  match rpc::call(client, "rpc:dashboard", "scripts:run", json::from(ScriptReq { checkout: rogue_dir, script_id: "verify" })) {
-    Err(err_json) => assert(err_json.contains("unauthorized_checkout")),
-    Ok(_) => panic("expected scripts:run to reject unauthorized checkout"),
-  };
-  match rpc::call(client, "rpc:dashboard", "projects:ensure", json::params(ProjectEnsureRequest { workspace_id: Some("other_ws"), path: proj_dir })) {
-    Err(err_json) => assert(err_json.contains("unauthorized_workspace")),
-    Ok(_) => panic("expected projects:ensure to reject foreign workspace_id"),
-  };
-  match rpc::call(client, "rpc:dashboard", "projects:rename", json::params(ProjectRenameRequest { workspace_id: Some("other_ws"), project_id: created.id, name: "hijack" })) {
-    Err(err_json) => assert(err_json.contains("unauthorized_workspace")),
-    Ok(_) => panic("expected projects:rename to reject foreign workspace_id"),
-  };
-  match rpc::call(client, "rpc:dashboard", "projects:list", json::params(ProjectListRequest { workspace_id: Some("other_ws") })) {
-    Err(err_json) => assert(err_json.contains("unauthorized_workspace")),
-    Ok(_) => panic("expected projects:list to reject foreign workspace_id"),
-  };
+  match rpc::call(client, "rpc:dashboard", "projects:ensure", json::params(ProjectEnsureRequest { path: rogue_dir }))
+    Err(err_json) => assert(err_json.contains("unauthorized_checkout"))
+    Ok(_) => panic("expected projects:ensure to reject unauthorized checkout")
+  match rpc::call(client, "rpc:dashboard", "scripts:run", json::from(ScriptReq { checkout: rogue_dir, script_id: "verify" }))
+    Err(err_json) => assert(err_json.contains("unauthorized_checkout"))
+    Ok(_) => panic("expected scripts:run to reject unauthorized checkout")
+  match rpc::call(client, "rpc:dashboard", "projects:ensure", json::params(ProjectEnsureRequest { workspace_id: Some("other_ws"), path: proj_dir }))
+    Err(err_json) => assert(err_json.contains("unauthorized_workspace"))
+    Ok(_) => panic("expected projects:ensure to reject foreign workspace_id")
+  match rpc::call(client, "rpc:dashboard", "projects:rename", json::params(ProjectRenameRequest { workspace_id: Some("other_ws"), project_id: created.id, name: "hijack" }))
+    Err(err_json) => assert(err_json.contains("unauthorized_workspace"))
+    Ok(_) => panic("expected projects:rename to reject foreign workspace_id")
+  match rpc::call(client, "rpc:dashboard", "projects:list", json::params(ProjectListRequest { workspace_id: Some("other_ws") }))
+    Err(err_json) => assert(err_json.contains("unauthorized_workspace"))
+    Ok(_) => panic("expected projects:list to reject foreign workspace_id")
 
   // 5. Call projects:rename (uses { ..current, name: ... } record update + SQL UPDATE)
   let ren_json = match rpc::call(
@@ -105,36 +93,31 @@ test workspace_gateway_etf_sql_pubsub_yaml_e2e {
     "rpc:dashboard",
     "projects:rename",
     json::params(ProjectRenameRequest { project_id: created.id, name: "alpha-renamed" }),
-  ) {
-    Ok(j) => j,
-    Err(e) => panic(e),
-  };
-  let renamed = match json::into<ProjectResponse>(ren_json) { Ok(r) => r.project, Err(e) => panic(e) };
-  assert(renamed.name == "alpha-renamed");
-  let inv2 = match rpc::recv(watcher, 3000) {
-    Ok(Some(f)) => f,
-    _ => panic("missing rename invalidations_v1 ETF broadcast"),
-  };
-  assert(json::string(inv2.payload, "action") == Some("projects:rename"));
+  )
+    Ok(j) => j
+    Err(e) => panic(e)
+  let renamed = match json::into<ProjectResponse>(ren_json) { Ok(r) => r.project, Err(e) => panic(e) }
+  assert(renamed.name == "alpha-renamed")
+  let inv2 = match rpc::recv(watcher, 3000)
+    Ok(Some(f)) => f
+    _ => panic("missing rename invalidations_v1 ETF broadcast")
+  assert(json::string(inv2.payload, "action") == Some("projects:rename"))
 
   // 6. Reject offsets outside SQLite's signed integer range without restarting the store.
-  let original = node.reg.lookup("projects");
-  let huge = ProjectListRequest { page: Some(9223372036854775807) };
-  match rpc::call(client, "rpc:dashboard", "projects:list", json::params(huge)) {
-    Err(e) => assert(e.contains("invalid_pagination")),
-    Ok(_) => panic("expected projects:list to reject offset overflow"),
-  };
-  check_listing(client);
-  assert(node.reg.lookup("projects") == original);
+  let original = node.reg.lookup("projects")
+  let huge = ProjectListRequest { page: Some(9223372036854775807) }
+  match rpc::call(client, "rpc:dashboard", "projects:list", json::params(huge))
+    Err(e) => assert(e.contains("invalid_pagination"))
+    Ok(_) => panic("expected projects:list to reject offset overflow")
+  check_listing(client)
+  assert(node.reg.lookup("projects") == original)
 
-  if env::get("INSTAR_BENCH_GATEWAY") == Some("1") {
-    1050.times {
-      let start = time::mono_ns();
-      check_listing(client);
-      let ns = time::mono_ns() - start;
-      if it >= 50 { print(ns); };
-    };
-  };
+  if env::get("INSTAR_BENCH_GATEWAY") == Some("1")
+    1050.times
+      let start = time::mono_ns()
+      check_listing(client)
+      let ns = time::mono_ns() - start
+      if it >= 50 { print(ns) }
 
   // 7. Call scripts:run -> parses .instar/project.yaml via std::yaml + runs OS command via std::process
   let run_json = match rpc::call(
@@ -142,15 +125,13 @@ test workspace_gateway_etf_sql_pubsub_yaml_e2e {
     "rpc:dashboard",
     "scripts:run",
     json::from(ScriptReq { checkout: proj_dir, script_id: "verify" }),
-  ) {
-    Ok(j) => j,
-    Err(e) => panic(e),
-  };
-  let run_res = match json::into<ScriptRunResult>(run_json) { Ok(r) => r, Err(e) => panic(e) };
-  assert(run_res.code == 0 && run_res.output == "gateway-ok");
+  )
+    Ok(j) => j
+    Err(e) => panic(e)
+  let run_res = match json::into<ScriptRunResult>(run_json) { Ok(r) => r, Err(e) => panic(e) }
+  assert(run_res.code == 0 and run_res.output == "gateway-ok")
 
-  rpc::close(watcher);
-  rpc::close(client);
-  gateway::stop_node(node);
-  assert(fs::remove_all(tmp) == Ok(()));
-}
+  rpc::close(watcher)
+  rpc::close(client)
+  gateway::stop_node(node)
+  assert(fs::remove_all(tmp) == Ok(()))

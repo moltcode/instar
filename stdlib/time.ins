@@ -1,12 +1,18 @@
 // Epoch millisecond, monotonic nanosecond, and UTC ISO-8601 timestamp helpers.
 
-extern fn instar_sys_time_mono_ns() -> Int;
-extern fn instar_sys_time_format_iso(epoch_ms: Int) -> String;
-extern fn instar_sys_time_parse_iso(iso: String) -> Option<Int>;
+extern fn instar_sys_time_mono_ns() -> Int
+extern fn instar_sys_time_format_iso(epoch_ms: Int) -> String
+extern fn instar_sys_time_parse_iso(iso: String) -> Option<Int>
 
-fn time::now_ms() -> Int { time_now_ms() }
-fn time::mono_ns() -> Int { instar_sys_time_mono_ns() }
-fn time::mono_ms() -> Int { instar_sys_time_mono_ns() / 1000000 }
-fn time::format_iso(epoch_ms: Int) -> String { instar_sys_time_format_iso(epoch_ms) }
-fn time::now_iso() -> String { instar_sys_time_format_iso(time_now_ms()) }
-fn time::parse_iso(iso: String) -> Option<Int> { instar_sys_time_parse_iso(iso) }
+fn time::now_ms() -> Int
+  time_now_ms()
+fn time::mono_ns() -> Int
+  instar_sys_time_mono_ns()
+fn time::mono_ms() -> Int
+  instar_sys_time_mono_ns() / 1000000
+fn time::format_iso(epoch_ms: Int) -> String
+  instar_sys_time_format_iso(epoch_ms)
+fn time::now_iso() -> String
+  instar_sys_time_format_iso(time_now_ms())
+fn time::parse_iso(iso: String) -> Option<Int>
+  instar_sys_time_parse_iso(iso)

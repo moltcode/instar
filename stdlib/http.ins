@@ -1,47 +1,45 @@
 // HTTP/1.1 + Server-Sent Events (SSE) server and client (1-to-1 with Bandit/Plug + Req).
 
-import std::json;
-import std::list;
-import std::net;
-import std::option;
-import std::text;
+import std::json
+import std::list
+import std::net
+import std::option
+import std::text
 
-struct HttpReq {
-  method: String,
-  path: String,
-  query: String,
-  headers: Json,
-  body: String,
-  is_ws_upgrade: Bool,
-}
+struct HttpReq
+  method: String
+  path: String
+  query: String
+  headers: Json
+  body: String
+  is_ws_upgrade: Bool
 
-struct HttpResp {
-  status: Int,
-  headers: Json,
-  body: String,
-}
+struct HttpResp
+  status: Int
+  headers: Json
+  body: String
 
-extern fn instar_http_read_request(handle: Int, timeout_ms: Int) -> Result<Option<Json>, String>;
+extern fn instar_http_read_request(handle: Int, timeout_ms: Int) -> Result<Option<Json>, String>
 extern fn instar_http_send_response(
   handle: Int,
   status: Int,
   content_type: String,
   extra_headers: String,
   body: String,
-) -> Result<Unit, String>;
-extern fn instar_http_sse_start(handle: Int, extra_headers: String) -> Result<Unit, String>;
-extern fn instar_http_sse_send(handle: Int, event: String, data: String) -> Result<Unit, String>;
+) -> Result<Unit, String>
+extern fn instar_http_sse_start(handle: Int, extra_headers: String) -> Result<Unit, String>
+extern fn instar_http_sse_send(handle: Int, event: String, data: String) -> Result<Unit, String>
 extern fn instar_http_client_request(
   method: String,
   url: String,
   headers: Map<String, String>,
   body: String,
   timeout_ms: Int,
-) -> Result<Json, String>;
+) -> Result<Json, String>
 
-fn http::read_request(conn: TcpConn, timeout_ms: Int) -> Result<Option<HttpReq>, String> {
-  match instar_http_read_request(conn.handle, timeout_ms)? {
-    None => Ok(None),
+fn http::read_request(conn: TcpConn, timeout_ms: Int) -> Result<Option<HttpReq>, String>
+  match instar_http_read_request(conn.handle, timeout_ms)?
+    None => Ok(None)
     Some(raw) => Ok(Some(HttpReq {
       method: option::unwrap_or(json::string(raw, "method"), ""),
       path: option::unwrap_or(json::string(raw, "path"), "/"),
@@ -49,33 +47,25 @@ fn http::read_request(conn: TcpConn, timeout_ms: Int) -> Result<Option<HttpReq>,
       headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
       body: option::unwrap_or(json::string(raw, "body"), ""),
       is_ws_upgrade: option::unwrap_or(json::bool(raw, "is_ws_upgrade"), false),
-    })),
-  }
-}
+    }))
 
-fn http::header(req: HttpReq, name: String) -> Option<String> {
+fn http::header(req: HttpReq, name: String) -> Option<String>
   json::string(req.headers, text::lower_ascii(name))
-}
 
-fn http::resp_header(resp: HttpResp, name: String) -> Option<String> {
+fn http::resp_header(resp: HttpResp, name: String) -> Option<String>
   json::string(resp.headers, text::lower_ascii(name))
-}
 
-fn http::query_param(query: String, key: String) -> Option<String> {
-  if query.len() == 0 {
+fn http::query_param(query: String, key: String) -> Option<String>
+  if query.len() == 0
     None
-  } else {
-    let pairs = text::split(query, "&").map { text::split(it, "=") };
-    match pairs.find { list::first(it) == Some(key) } {
-      Some(parts) => Some(text::join(list::drop(parts, 1), "=")),
-      None => None,
-    }
-  }
-}
+  else
+    let pairs = text::split(query, "&").map { text::split(it, "=") }
+    match pairs.find { list::first(it) == Some(key) }
+      Some(parts) => Some(text::join(list::drop(parts, 1), "="))
+      None => None
 
-fn http::send(conn: TcpConn, status: Int, content_type: String, body: String) -> Result<Unit, String> {
+fn http::send(conn: TcpConn, status: Int, content_type: String, body: String) -> Result<Unit, String>
   instar_http_send_response(conn.handle, status, content_type, "", body)
-}
 
 fn http::send_with_headers(
   conn: TcpConn,
@@ -83,25 +73,20 @@ fn http::send_with_headers(
   content_type: String,
   extra_headers: String,
   body: String,
-) -> Result<Unit, String> {
+) -> Result<Unit, String>
   instar_http_send_response(conn.handle, status, content_type, extra_headers, body)
-}
 
-fn http::send_json(conn: TcpConn, status: Int, value: Json) -> Result<Unit, String> {
+fn http::send_json(conn: TcpConn, status: Int, value: Json) -> Result<Unit, String>
   instar_http_send_response(conn.handle, status, "application/json", "", json::encode(value))
-}
 
-fn http::send_text(conn: TcpConn, status: Int, body: String) -> Result<Unit, String> {
+fn http::send_text(conn: TcpConn, status: Int, body: String) -> Result<Unit, String>
   instar_http_send_response(conn.handle, status, "text/plain; charset=utf-8", "", body)
-}
 
-fn http::sse_start(conn: TcpConn, extra_headers: String) -> Result<Unit, String> {
+fn http::sse_start(conn: TcpConn, extra_headers: String) -> Result<Unit, String>
   instar_http_sse_start(conn.handle, extra_headers)
-}
 
-fn http::sse_send(conn: TcpConn, event: String, data: String) -> Result<Unit, String> {
+fn http::sse_send(conn: TcpConn, event: String, data: String) -> Result<Unit, String>
   instar_http_sse_send(conn.handle, event, data)
-}
 
 fn http::request(
   method: String,
@@ -109,62 +94,49 @@ fn http::request(
   headers: Map<String, String>,
   body: String,
   timeout_ms: Int,
-) -> Result<HttpResp, String> {
-  let raw = instar_http_client_request(method, url, headers, body, timeout_ms)?;
+) -> Result<HttpResp, String>
+  let raw = instar_http_client_request(method, url, headers, body, timeout_ms)?
   Ok(HttpResp {
     status: option::unwrap_or(json::integer(raw, "status"), 0),
     headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
     body: option::unwrap_or(json::string(raw, "body"), ""),
   })
-}
 
-fn http::get(url: String) -> Result<HttpResp, String> {
-  let hdrs: Map<String, String> = Map::new();
+fn http::get(url: String) -> Result<HttpResp, String>
+  let hdrs: Map<String, String> = Map::new()
   http::request("GET", url, hdrs, "", 10000)
-}
 
-fn http::post_json(url: String, payload: Json) -> Result<HttpResp, String> {
-  let hdrs = {"Content-Type": "application/json"};
+fn http::post_json(url: String, payload: Json) -> Result<HttpResp, String>
+  let hdrs = {"Content-Type": "application/json"}
   http::request("POST", url, hdrs, json::encode(payload), 10000)
-}
 
-type HttpConnMsg { HttpConnStop }
+type HttpConnMsg
+  HttpConnStop
 
-actor http_conn_actor(conn: TcpConn, handler: fn(TcpConn, HttpReq) -> Unit) receives HttpConnMsg {
-  match http::read_request(conn, 15000) {
-    Ok(opt) => match opt {
-      Some(req) => {
-        handler(conn, req);
-        let _ = net::close(conn);
+actor http_conn_actor(conn: TcpConn, handler: fn(TcpConn, HttpReq) -> Unit) receives HttpConnMsg
+  match http::read_request(conn, 15000)
+    Ok(opt) => match opt
+      Some(req) =>
+        handler(conn, req)
+        let _ = net::close(conn)
         stop
-      },
-      None => {
-        let _ = net::close(conn);
+      None =>
+        let _ = net::close(conn)
         stop
-      },
-    },
-    Err(_) => {
-      let _ = net::close(conn);
+    Err(_) =>
+      let _ = net::close(conn)
       stop
-    },
-  }
-}
 
-actor http_accept_loop(listener: TcpListener, handler: fn(TcpConn, HttpReq) -> Unit) receives HttpConnMsg {
-  match net::accept(listener, -1) {
-    Ok(opt) => match opt {
-      Some(conn) => {
-        let _ = spawn http_conn_actor(conn, handler);
+actor http_accept_loop(listener: TcpListener, handler: fn(TcpConn, HttpReq) -> Unit) receives HttpConnMsg
+  match net::accept(listener, -1)
+    Ok(opt) => match opt
+      Some(conn) =>
+        let _ = spawn http_conn_actor(conn, handler)
         http_accept_loop(listener, handler)
-      },
-      None => http_accept_loop(listener, handler),
-    },
-    Err(_) => stop,
-  }
-}
+      None => http_accept_loop(listener, handler)
+    Err(_) => stop
 
-fn http::serve(host: String, port: Int, handler: fn(TcpConn, HttpReq) -> Unit) -> Result<TcpListener, String> {
-  let listener = net::listen(host, port)?;
-  let _ = spawn http_accept_loop(listener, handler);
+fn http::serve(host: String, port: Int, handler: fn(TcpConn, HttpReq) -> Unit) -> Result<TcpListener, String>
+  let listener = net::listen(host, port)?
+  let _ = spawn http_accept_loop(listener, handler)
   Ok(listener)
-}

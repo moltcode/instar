@@ -14,7 +14,8 @@ import std::sql
 import std::supervisor
 import std::text
 
-type StarvedMsg { Starve(fn() -> Unit, Reply<Unit>) }
+type StarvedMsg
+  Starve(fn() -> Unit, Reply<Unit>)
 
 actor starved(room: Int) receives StarvedMsg
   receive
@@ -40,7 +41,7 @@ test a_starved_read_gives_its_socket_back
       Some(found) => found
       None => panic("accept timed out")
     let _ = opened(net::write_text(client, "more than one byte"))
-    starve(|| { let _ = net::read(conn, 1024, 5000); })
+    starve(|| { let _ = net::read(conn, 1024, 5000) })
     let _ = net::close(client)
     let _ = net::close(conn)
   let _ = net::close_listener(srv)
@@ -48,17 +49,20 @@ test a_starved_read_gives_its_socket_back
 test a_socket_that_never_arrives_is_closed
   let srv = opened(net::listen("127.0.0.1", 0))
   260.times
-    starve(|| { let _ = net::connect("127.0.0.1", srv.port, 5000); })
-    starve(|| { let _ = net::accept(srv, 5000); })
+    starve(|| { let _ = net::connect("127.0.0.1", srv.port, 5000) })
+    starve(|| { let _ = net::accept(srv, 5000) })
   let _ = net::close(opened(net::connect("127.0.0.1", srv.port, 5000)))
   let _ = net::close_listener(srv)
 
 test a_database_that_never_arrives_is_closed
   70.times
-    starve(|| { let _ = sql::open_memory(); })
+    starve(|| { let _ = sql::open_memory() })
   let _ = sql::close(opened(sql::open_memory()))
 
-type ParkedMsg { ParkedEvent(ProcEvent), ParkedGo, ParkedAsk(Reply<Int>) }
+type ParkedMsg
+  ParkedEvent(ProcEvent)
+  ParkedGo
+  ParkedAsk(Reply<Int>)
 
 actor parked() receives ParkedMsg
   let _ = opened(process::start_into("/bin/echo", ["hello"], "/", {}, |e| ParkedEvent(e), self()))
@@ -85,16 +89,19 @@ test a_unix_socket_that_never_arrives_is_closed
   let dir = opened(fs::temp_dir("instar-starved-"))
   let path = dir + "/s"
   520.times
-    starve(|| { let _ = cli::unix_listen(path); })
+    starve(|| { let _ = cli::unix_listen(path) })
   let srv = opened(cli::unix_listen(path))
   520.times
-    starve(|| { let _ = cli::unix_connect(path, 1000); })
+    starve(|| { let _ = cli::unix_connect(path, 1000) })
     let _ = net::close(opened(net::accept(srv, 5000)).unwrap_or(TcpConn { handle: 0 }))
   let _ = net::close(opened(cli::unix_connect(path, 1000)))
   let _ = net::close_listener(srv)
   opened(fs::remove_all(dir))
 
-type OutliveMsg { KeptProc(ProcEvent), KeptPty(PtyEvent), KeptFile(FsEvent) }
+type OutliveMsg
+  KeptProc(ProcEvent)
+  KeptPty(PtyEvent)
+  KeptFile(FsEvent)
 
 actor kept_owner() receives OutliveMsg
   receive
@@ -109,10 +116,10 @@ test a_child_or_watcher_that_never_arrives_is_stopped
   let on_pty: fn(PtyEvent) -> OutliveMsg = |e| KeptPty(e)
   let on_file: fn(FsEvent) -> OutliveMsg = |e| KeptFile(e)
   70.times
-    starve(|| { let _ = fs_watch::start_into("/", on_file, owner); })
+    starve(|| { let _ = fs_watch::start_into("/", on_file, owner) })
   70.times
-    starve(|| { let _ = process::start_into("/bin/sleep", nap, "/", env, on_proc, owner); })
-    starve(|| { let _ = pty::open_into("/bin/sleep", nap, "/", env, 80, 24, on_pty, owner); })
+    starve(|| { let _ = process::start_into("/bin/sleep", nap, "/", env, on_proc, owner) })
+    starve(|| { let _ = pty::open_into("/bin/sleep", nap, "/", env, 80, 24, on_pty, owner) })
   fs_watch::close(opened(fs_watch::start_into("/", on_file, owner)))
   process::terminate(opened(process::start_into("/bin/sleep", nap, "/", env, on_proc, owner)))
   kill(owner)
@@ -134,8 +141,8 @@ fn starts_or_leaves_nothing(start: fn() -> Unit) -> Unit
 test a_supervisor_that_never_arrives_is_stopped
   let opts = SupervisorOpts { strategy: OneForOne, max_restarts: 5, within: 10s }
   let children: List<ChildSpec> = []
-  starts_or_leaves_nothing(|| { let _ = Supervisor::start(opts, children); })
-  starts_or_leaves_nothing(|| { let _ = DynamicSupervisor::start(5, 10s); })
+  starts_or_leaves_nothing(|| { let _ = Supervisor::start(opts, children) })
+  starts_or_leaves_nothing(|| { let _ = DynamicSupervisor::start(5, 10s) })
 
 fn resident_kib() -> Int
   opened(os::capture("/bin/ps", ["-o", "rss=", "-p", text(cli::pid())])).trim().parse_int().unwrap_or(0)
@@ -147,6 +154,6 @@ test a_starved_call_gives_its_buffer_back
   let closed = TcpConn { handle: 0 }
   let before = resident_kib()
   50.times
-    starve(|| { let _ = etf::decode(packed); })
-    starve(|| { let _ = http::send_text(closed, 200, big); })
+    starve(|| { let _ = etf::decode(packed) })
+    starve(|| { let _ = http::send_text(closed, 200, big) })
   assert(resident_kib() - before < 40000)

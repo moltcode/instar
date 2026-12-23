@@ -1,29 +1,28 @@
-import std::router;
+import std::router
 
-struct Adjustment { delta: Int }
-struct Balance { total: Int }
+struct Adjustment
+  delta: Int
+struct Balance
+  total: Int
 
-service ledger(total: Int) {
-  call apply(req: Adjustment) -> Result<Balance, String> {
-    if req.delta < 0 { return Err("invalid_delta"); };
-    total = total + req.delta;
+service ledger(total: Int)
+  call apply(req: Adjustment) -> Result<Balance, String>
+    if req.delta < 0 { return Err("invalid_delta") }
+    total = total + req.delta
     Ok(Balance { total: total })
-  }
-}
 
-fn preview(req: Adjustment) -> Result<Balance, String> { Ok(Balance { total: req.delta }) }
+fn preview(req: Adjustment) -> Result<Balance, String>
+  Ok(Balance { total: req.delta })
 
-test typed_dispatch {
-  let p = ledger::start(4);
-  let add = json::from(Adjustment { delta: 2 });
-  let invalid = json::from(Adjustment { delta: -2 });
-  match router::call(Null, p, ledger::apply) {
-    RpcErr("invalid_params", _) => (),
-    _ => panic("malformed request succeeded"),
-  };
-  assert(router::call(invalid, p, ledger::apply) == rpc::err("invalid_delta", "invalid_delta"));
-  assert(router::call(add, p, ledger::apply) == rpc::ok(json::from(Balance { total: 6 })));
-  assert(router::run(add, preview) == rpc::ok(json::from(Balance { total: 2 })));
-  kill(p);
-  assert(router::call(add, p, ledger::apply) == rpc::err("service_unavailable", "service unavailable"));
-}
+test typed_dispatch
+  let p = ledger::start(4)
+  let add = json::from(Adjustment { delta: 2 })
+  let invalid = json::from(Adjustment { delta: -2 })
+  match router::call(Null, p, ledger::apply)
+    RpcErr("invalid_params", _) => ()
+    _ => panic("malformed request succeeded")
+  assert(router::call(invalid, p, ledger::apply) == rpc::err("invalid_delta", "invalid_delta"))
+  assert(router::call(add, p, ledger::apply) == rpc::ok(json::from(Balance { total: 6 })))
+  assert(router::run(add, preview) == rpc::ok(json::from(Balance { total: 2 })))
+  kill(p)
+  assert(router::call(add, p, ledger::apply) == rpc::err("service_unavailable", "service unavailable"))

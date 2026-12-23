@@ -1,223 +1,190 @@
-import std::json;
-import std::list;
-import std::map;
-import std::result;
-import std::text;
-import std::time;
+import std::json
+import std::list
+import std::map
+import std::result
+import std::text
+import std::time
 
-struct Packet {
-  title: String,
-  tags: List<String>,
-  count: Int,
-}
+struct Packet
+  title: String
+  tags: List<String>
+  count: Int
 
 // Ordinary helper: takes zero allocator parameters, yet automatically uses
 // whatever ambient allocator its caller chose!
-fn decode_and_summarize(raw: String) -> Result<Packet, String> {
-  assert(Alloc::current() == Arena);
-  let pkt = json::parse<Packet>(raw)?;
-  let cleaned = pkt.tags.filter(|t| t.trim().len() > 0);
+fn decode_and_summarize(raw: String) -> Result<Packet, String>
+  assert(Alloc::current() == Arena)
+  let pkt = json::parse<Packet>(raw)?
+  let cleaned = pkt.tags.filter(|t| t.trim().len() > 0)
   Ok({ ..pkt, tags: cleaned, count: cleaned.len() })
-}
 
-fn active_name_three_deep() -> Allocator {
+fn active_name_three_deep() -> Allocator
   Alloc::current()
-}
 
-test ambient_arena_and_nesting {
-  assert(Alloc::current() == Heap);
-  var escaped_note = "before";
+test ambient_arena_and_nesting
+  assert(Alloc::current() == Heap)
+  var escaped_note = "before"
 
-  let res = with Arena {
-    assert(active_name_three_deep() == Arena);
+  let res = with Arena
+    assert(active_name_three_deep() == Arena)
     // Churn thousands of temporary strings inside the bump arena
-    var scratch_len = 0;
-    2000.times |i| {
-      let s = "temp-item-{i}-payload";
-      scratch_len = scratch_len + s.len();
-      if i == 1500 {
-        escaped_note = "promoted-{i}";
-      };
-    };
-    assert(scratch_len > 30000);
+    var scratch_len = 0
+    2000.times |i|
+      let s = "temp-item-{i}-payload"
+      scratch_len = scratch_len + s.len()
+      if i == 1500
+        escaped_note = "promoted-{i}"
+    assert(scratch_len > 30000)
 
     // Nested Pool and persistent Heap escape hatch without passing allocators
-    let pooled = with Pool {
-      assert(active_name_three_deep() == Pool);
-      let nums = list::range(0, 64);
+    let pooled = with Pool
+      assert(active_name_three_deep() == Pool)
+      let nums = list::range(0, 64)
       nums.fold(0, |acc, x| acc + x)
-    };
-    assert(pooled == 2016);
+    assert(pooled == 2016)
 
-    let pinned = with Heap {
-      assert(active_name_three_deep() == Heap);
+    let pinned = with Heap
+      assert(active_name_three_deep() == Heap)
       "direct-to-heap"
-    };
-    assert(pinned == "direct-to-heap");
+    assert(pinned == "direct-to-heap")
 
     decode_and_summarize("{\"title\":\"Zion\",\"tags\":[\"fast\",\"\",\"safe\",\"native\"],\"count\":0}")
-  };
 
-  assert(Alloc::current() == Heap);
-  assert(Alloc::stats().region_bytes == 0);
-  assert(escaped_note == "promoted-1500");
+  assert(Alloc::current() == Heap)
+  assert(Alloc::stats().region_bytes == 0)
+  assert(escaped_note == "promoted-1500")
   assert(res == Ok(Packet {
     title: "Zion",
     tags: ["fast", "safe", "native"],
     count: 3,
-  }));
-}
+  }))
 
-fn fallible_in_arena(raw: String) -> Result<String, String> with Arena {
-  assert(Alloc::current() == Arena);
-  let pkt = json::parse<Packet>(raw)?;
-  if pkt.count < 0 {
-    return Err("negative_count");
-  };
+fn fallible_in_arena(raw: String) -> Result<String, String> with Arena
+  assert(Alloc::current() == Arena)
+  let pkt = json::parse<Packet>(raw)?
+  if pkt.count < 0
+    return Err("negative_count")
   Ok("{pkt.title}:{pkt.count}")
-}
 
-fn tail_walk(n: Int, acc: Int) -> String with Arena {
-  assert(Alloc::current() == Arena);
-  let scratch = "step-{n}-{acc}";
-  if n == 0 {
+fn tail_walk(n: Int, acc: Int) -> String with Arena
+  assert(Alloc::current() == Arena)
+  let scratch = "step-{n}-{acc}"
+  if n == 0
     "done:{acc}:{scratch.len()}"
-  } else {
+  else
     tail_walk(n - 1, acc + scratch.len())
-  }
-}
 
-test unwind_on_error_and_tail_recursion {
-  assert(fallible_in_arena("not-json") != Ok(""));
-  assert(Alloc::current() == Heap);
-  assert(Alloc::stats().region_bytes == 0);
+test unwind_on_error_and_tail_recursion
+  assert(fallible_in_arena("not-json") != Ok(""))
+  assert(Alloc::current() == Heap)
+  assert(Alloc::stats().region_bytes == 0)
 
-  assert(fallible_in_arena("{\"title\":\"bad\",\"tags\":[],\"count\":-4}") == Err("negative_count"));
-  assert(Alloc::current() == Heap);
-  assert(Alloc::stats().region_bytes == 0);
+  assert(fallible_in_arena("{\"title\":\"bad\",\"tags\":[],\"count\":-4}") == Err("negative_count"))
+  assert(Alloc::current() == Heap)
+  assert(Alloc::stats().region_bytes == 0)
 
-  assert(fallible_in_arena("{\"title\":\"ok\",\"tags\":[],\"count\":9}") == Ok("ok:9"));
-  let walked = tail_walk(1500, 0);
-  assert(walked.starts_with("done:"));
-  assert(Alloc::current() == Heap);
-  assert(Alloc::stats().region_bytes == 0);
-}
+  assert(fallible_in_arena("{\"title\":\"ok\",\"tags\":[],\"count\":9}") == Ok("ok:9"))
+  let walked = tail_walk(1500, 0)
+  assert(walked.starts_with("done:"))
+  assert(Alloc::current() == Heap)
+  assert(Alloc::stats().region_bytes == 0)
 
-type CapMsg { Fit(Reply<String>), Overflow(Reply<Int>) }
+type CapMsg
+  Fit(Reply<String>)
+  Overflow(Reply<Int>)
 
-actor fixed_worker() receives CapMsg {
-  receive {
-    Fit(r) => {
-      let s = with Fixed(16384) {
-        assert(Alloc::current() == Fixed(16384));
-        let a = "fits-cleanly";
+actor fixed_worker() receives CapMsg
+  receive
+    Fit(r) =>
+      let s = with Fixed(16384)
+        assert(Alloc::current() == Fixed(16384))
+        let a = "fits-cleanly"
         "{a}-42"
-      };
-      reply(r, s);
+      reply(r, s)
       fixed_worker()
-    },
-    Overflow(r) => {
-      let n = with Fixed(4096) {
-        let kept = List::build(500, |i| "exceeds-4k-budget-{i}");
+    Overflow(r) =>
+      let n = with Fixed(4096)
+        let kept = List::build(500, |i| "exceeds-4k-budget-{i}")
         kept.len()
-      };
-      reply(r, n);
+      reply(r, n)
       stop
-    },
-  }
-}
 
-test fixed_budget_and_constant_ram_ring {
-  let w = spawn fixed_worker();
-  assert(call(w, Fit, 2s) == Ok("fits-cleanly-42"));
-  assert(call(w, Overflow, 2s) == Err(Exited(OutOfMemory)));
+test fixed_budget_and_constant_ram_ring
+  let w = spawn fixed_worker()
+  assert(call(w, Fit, 2s) == Ok("fits-cleanly-42"))
+  assert(call(w, Overflow, 2s) == Err(Exited(OutOfMemory)))
 
   // Sibling actor works normally after fixed_worker's isolated OutOfMemory
-  let w2 = spawn fixed_worker();
-  assert(call(w2, Fit, 2s) == Ok("fits-cleanly-42"));
-  kill(w2);
+  let w2 = spawn fixed_worker()
+  assert(call(w2, Fit, 2s) == Ok("fits-cleanly-42"))
+  kill(w2)
 
   // Stream > 1 MiB of churned strings inside a fixed 32 KiB Ring while keeping
   // a live local header across every single wrap-around!
-  let summary = with Ring(32768) {
-    assert(Alloc::current() == Ring(32768));
-    let header = "pinned-ring-header";
-    var total = 0;
-    20000.times |i| {
-      let row = "{header}-row-{i}-payload-data";
-      total = total + row.len();
-    };
-    assert(Alloc::stats().region_bytes <= 32768);
+  let summary = with Ring(32768)
+    assert(Alloc::current() == Ring(32768))
+    let header = "pinned-ring-header"
+    var total = 0
+    20000.times |i|
+      let row = "{header}-row-{i}-payload-data"
+      total = total + row.len()
+    assert(Alloc::stats().region_bytes <= 32768)
     "{header}:{total}"
-  };
-  assert(summary.starts_with("pinned-ring-header:"));
-  assert(Alloc::stats().region_bytes == 0);
-}
+  assert(summary.starts_with("pinned-ring-header:"))
+  assert(Alloc::stats().region_bytes == 0)
 
-service batch_gate(calls: Int, last_title: String) with TurnArena {
-  call ingest(raw: String) -> Result<String, String> with Arena {
-    let pkt = json::parse<Packet>(raw)?;
-    if pkt.title == "" {
-      return Err("empty_title");
-    };
-    calls = calls + 1;
-    last_title = pkt.title;
-    let tag_n = pkt.tags.len();
+service batch_gate(calls: Int, last_title: String) with TurnArena
+  call ingest(raw: String) -> Result<String, String> with Arena
+    let pkt = json::parse<Packet>(raw)?
+    if pkt.title == ""
+      return Err("empty_title")
+    calls = calls + 1
+    last_title = pkt.title
+    let tag_n = pkt.tags.len()
     Ok("{calls}:{last_title}:{tag_n}")
-  }
 
-  call status() -> String {
+  call status() -> String
     "{calls}:{last_title}"
-  }
-}
 
-type CapChurn { ChurnDiscard(Int, Reply<Int>), ChurnRetain(Int, Reply<Int>) }
+type CapChurn
+  ChurnDiscard(Int, Reply<Int>)
+  ChurnRetain(Int, Reply<Int>)
 
-actor capped_actor() receives CapChurn {
-  receive {
-    ChurnDiscard(n, r) => {
-      let acc = n.sum { text(it).len() };
-      reply(r, acc);
+actor capped_actor() receives CapChurn
+  receive
+    ChurnDiscard(n, r) =>
+      let acc = n.sum { text(it).len() }
+      reply(r, acc)
       stop
-    },
-    ChurnRetain(n, r) => {
-      let held = List::build(n, |i| "retained-payload-string-{i}");
-      reply(r, held.len());
+    ChurnRetain(n, r) =>
+      let held = List::build(n, |i| "retained-payload-string-{i}")
+      reply(r, held.len())
       stop
-    },
-  }
-}
 
-type Relay { Forward(String, Reply<Int>) }
+type Relay
+  Forward(String, Reply<Int>)
 
-actor relay_hop(next: Option<Pid<Relay>>) receives Relay {
-  receive {
-    Forward(blob, r) => {
-      match next {
-        None => {
-          reply(r, blob.len());
+actor relay_hop(next: Option<Pid<Relay>>) receives Relay
+  receive
+    Forward(blob, r) =>
+      match next
+        None =>
+          reply(r, blob.len())
           stop
-        },
-        Some(target) => {
-          let res = call(target, |tok| Forward(blob, tok), 5s);
-          match res {
-            Ok(len) => reply(r, len),
-            Err(_) => reply(r, -1),
-          };
+        Some(target) =>
+          let res = call(target, |tok| Forward(blob, tok), 5s)
+          match res
+            Ok(len) => reply(r, len)
+            Err(_) => reply(r, -1)
           stop
-        },
-      }
-    },
-  }
-}
 
-test turn_arena_service_actor_caps_and_zero_copy_blobs {
-  let svc = batch_gate::start(0, "none");
-  assert(batch_gate::ingest(svc, "{\"title\":\"\",\"tags\":[],\"count\":0}") == Ok(Err("empty_title")));
-  assert(batch_gate::ingest(svc, "{\"title\":\"alpha\",\"tags\":[\"a\",\"b\"],\"count\":2}") == Ok(Ok("1:alpha:2")));
-  assert(batch_gate::ingest(svc, "{\"title\":\"beta\",\"tags\":[\"x\"],\"count\":1}") == Ok(Ok("2:beta:1")));
-  assert(batch_gate::status(svc) == Ok("2:beta"));
-  kill(svc);
+test turn_arena_service_actor_caps_and_zero_copy_blobs
+  let svc = batch_gate::start(0, "none")
+  assert(batch_gate::ingest(svc, "{\"title\":\"\",\"tags\":[],\"count\":0}") == Ok(Err("empty_title")))
+  assert(batch_gate::ingest(svc, "{\"title\":\"alpha\",\"tags\":[\"a\",\"b\"],\"count\":2}") == Ok(Ok("1:alpha:2")))
+  assert(batch_gate::ingest(svc, "{\"title\":\"beta\",\"tags\":[\"x\"],\"count\":1}") == Ok(Ok("2:beta:1")))
+  assert(batch_gate::status(svc) == Ok("2:beta"))
+  kill(svc)
 
   // 64 KiB actor cap: discarding 15,000 temp strings (~720 KiB churned) succeeds
   // because per-actor nursery GC reclaims dead young strings before the cap trips!
@@ -226,94 +193,78 @@ test turn_arena_service_actor_caps_and_zero_copy_blobs {
     overflow: Reject,
     max_heap_bytes: Some(65536),
     allocator: None,
-  };
-  let churner = spawn_with(ok_opts, capped_actor());
-  assert(call(churner, |r| ChurnDiscard(15000, r), 5s) == Ok(63890));
+  }
+  let churner = spawn_with(ok_opts, capped_actor())
+  assert(call(churner, |r| ChurnDiscard(15000, r), 5s) == Ok(63890))
 
   // Retaining > 64 KiB of live strings in the same 64 KiB cap triggers isolated OutOfMemory!
-  let hoarder = spawn_with(ok_opts, capped_actor());
-  assert(call(hoarder, |r| ChurnRetain(3000, r), 5s) == Err(Exited(OutOfMemory)));
+  let hoarder = spawn_with(ok_opts, capped_actor())
+  assert(call(hoarder, |r| ChurnRetain(3000, r), 5s) == Err(Exited(OutOfMemory)))
 
   // Build a > 64 KiB immutable string (zero-copy atomic-refcounted ArcBlob) inside an Arena,
   // pass it across 6 chained actors that each exit after forwarding, and verify integrity!
-  let big = with Arena {
+  let big = with Arena
     List::build(2048, |i| "chunk-{i}-0123456789abcdef0123456789abcdef").join("|")
-  };
-  assert(big.len() > 80000);
-  var tail: Option<Pid<Relay>> = None;
-  6.times {
-    let p = spawn relay_hop(tail);
-    tail = Some(p);
-  };
-  match tail {
-    Some(head) => assert(call(head, |r| Forward(big, r), 5s) == Ok(big.len())),
-    None => panic("missing head"),
-  }
-}
+  assert(big.len() > 80000)
+  var tail: Option<Pid<Relay>> = None
+  6.times
+    let p = spawn relay_hop(tail)
+    tail = Some(p)
+  match tail
+    Some(head) => assert(call(head, |r| Forward(big, r), 5s) == Ok(big.len()))
+    None => panic("missing head")
 
-type ReviewProbeMsg {
-  QueryAlloc(Reply<Allocator>),
-  InnerFixedEscape(Reply<String>),
-  EchoDistinct(List<String>, Reply<Int>),
-}
+type ReviewProbeMsg
+  QueryAlloc(Reply<Allocator>)
+  InnerFixedEscape(Reply<String>)
+  EchoDistinct(List<String>, Reply<Int>)
 
-actor review_probe_worker() receives ReviewProbeMsg {
-  receive {
-    QueryAlloc(r) => {
-      reply(r, Alloc::current());
+actor review_probe_worker() receives ReviewProbeMsg
+  receive
+    QueryAlloc(r) =>
+      reply(r, Alloc::current())
       stop
-    },
-    InnerFixedEscape(r) => {
-      let pad64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-      let s256 = pad64 + pad64 + pad64 + pad64;
-      let escaped = with Fixed(128) {
+    InnerFixedEscape(r) =>
+      let pad64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      let s256 = pad64 + pad64 + pad64 + pad64
+      let escaped = with Fixed(128)
         with Arena { "" + s256 }
-      };
-      reply(r, escaped);
+      reply(r, escaped)
       stop
-    },
-    EchoDistinct(xs, r) => {
-      reply(r, xs.len());
+    EchoDistinct(xs, r) =>
+      reply(r, xs.len())
       stop
-    },
-  }
-}
 
-test nested_heap_escape_ring_coalesce_fixed_promotion_and_distinct_call {
+test nested_heap_escape_ring_coalesce_fixed_promotion_and_distinct_call
   // 1. Containers allocated inside `with Heap` holding inner `Arena` values must
   //    promote those values when `Arena` exits rather than dangling into reused slabs.
-  let saved = with Arena {
-    let s = "apple";
+  let saved = with Arena
+    let s = "apple"
     with Heap { [s] }
-  };
-  let next = with Arena { "grape" };
-  assert(saved == ["apple"]);
-  assert(next == "grape");
+  let next = with Arena { "grape" }
+  assert(saved == ["apple"])
+  assert(next == "grape")
 
-  let saved_pkt = with Arena {
-    let tag_val = "escaped-tag";
-    with Heap {
+  let saved_pkt = with Arena
+    let tag_val = "escaped-tag"
+    with Heap
       Packet { title: tag_val, tags: [].push(tag_val), count: 1 }
-    }
-  };
-  let _reuse = with Arena { "overwrite-arena-offset-zero" };
-  assert(saved_pkt.title == "escaped-tag");
-  assert(saved_pkt.tags == ["escaped-tag"]);
+  let _reuse = with Arena { "overwrite-arena-offset-zero" }
+  assert(saved_pkt.title == "escaped-tag")
+  assert(saved_pkt.tags == ["escaped-tag"])
 
   // 2a. Ring(32768) over 64k discarded 64-Int lists (> 512 B size class) with one live string
-  with Ring(32768) {
-    let keep = "pinned-across-large-lists";
-    64000.times |i| {
-      let _tmp = List::build(64, |k| i + k);
-    };
-    assert(keep == "pinned-across-large-lists");
-    assert(Alloc::stats().region_bytes <= 32768);
-  };
-  assert(Alloc::stats().region_bytes == 0);
+  with Ring(32768)
+    let keep = "pinned-across-large-lists"
+    64000.times |i|
+      let _tmp = List::build(64, |k| i + k)
+    assert(keep == "pinned-across-large-lists")
+    assert(Alloc::stats().region_bytes <= 32768)
+  assert(Alloc::stats().region_bytes == 0)
 
   // 2b. Fixed(128) must reject a 256-byte string even when promoted from an inner Arena
-  let w_fixed = spawn review_probe_worker();
-  assert(call(w_fixed, InnerFixedEscape, 2s) == Err(Exited(OutOfMemory)));
+  let w_fixed = spawn review_probe_worker()
+  assert(call(w_fixed, InnerFixedEscape, 2s) == Err(Exited(OutOfMemory)))
 
   // 2c. SpawnOpts Fixed(N) / Ring(N) must preserve and report Fixed(N) / Ring(N)
   let opts_f = SpawnOpts {
@@ -321,245 +272,201 @@ test nested_heap_escape_ring_coalesce_fixed_promotion_and_distinct_call {
     overflow: Unbounded,
     max_heap_bytes: None,
     allocator: Some(Fixed(8192)),
-  };
+  }
   let opts_r = SpawnOpts {
     mailbox_limit: None,
     overflow: Unbounded,
     max_heap_bytes: None,
     allocator: Some(Ring(16384)),
-  };
-  let wf = spawn_with(opts_f, review_probe_worker());
-  let wr = spawn_with(opts_r, review_probe_worker());
-  assert(call(wf, QueryAlloc, 2s) == Ok(Fixed(8192)));
-  assert(call(wr, QueryAlloc, 2s) == Ok(Ring(16384)));
+  }
+  let wf = spawn_with(opts_f, review_probe_worker())
+  let wr = spawn_with(opts_r, review_probe_worker())
+  assert(call(wf, QueryAlloc, 2s) == Ok(Fixed(8192)))
+  assert(call(wr, QueryAlloc, 2s) == Ok(Ring(16384)))
 
   // 3. One-entry Table over 64k x 1 KiB replacements
-  let pad64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-  let s256 = pad64 + pad64 + pad64 + pad64;
-  let s1k = s256 + s256 + s256 + s256;
+  let pad64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+  let s256 = pad64 + pad64 + pad64 + pad64
+  let s1k = s256 + s256 + s256 + s256
   let tbl: Table<String, String> = Table::new(TableOpts {
     kind: Hash,
     heir: None,
     max_entries: None,
-  });
-  64000.times |ti| {
-    let _ = tbl.put("slot", s1k + text(ti));
-  };
-  assert(tbl.get("slot") == Some(s1k + "63999"));
+  })
+  64000.times |ti|
+    let _ = tbl.put("slot", s1k + text(ti))
+  assert(tbl.get("slot") == Some(s1k + "63999"))
 
   // 4. 96k distinct strings across actor call boundary (O(1) hash copy_lookup)
-  let wecho = spawn review_probe_worker();
-  let distinct = List::build(96000, |i| "distinct_key_" + text(i));
-  assert(call(wecho, |r| EchoDistinct(distinct, r), 5s) == Ok(96000));
-}
+  let wecho = spawn review_probe_worker()
+  let distinct = List::build(96000, |i| "distinct_key_" + text(i))
+  assert(call(wecho, |r| EchoDistinct(distinct, r), 5s) == Ok(96000))
 
-fn pick_pool_ints(cur: List<Int>, i: Int, drop: Bool) -> List<Int> {
-  if drop {
+fn pick_pool_ints(cur: List<Int>, i: Int, drop: Bool) -> List<Int>
+  if drop
     [1]
-  } else {
-    if i == 0 {
+  else
+    if i == 0
       List::build(60000, |k| k)
-    } else {
+    else
       cur
-    }
-  }
-}
 
-fn pick_pool_strings(cur: List<String>, i: Int, drop: Bool) -> List<String> {
-  if drop {
+fn pick_pool_strings(cur: List<String>, i: Int, drop: Bool) -> List<String>
+  if drop
     ["kept"]
-  } else {
-    if i == 0 {
+  else
+    if i == 0
       List::build(60000, |k| "pool-child-string-{k}")
-    } else {
+    else
       cur
-    }
-  }
-}
 
-fn run_pool_gray_ints(parts: List<String>, lag: Int) -> Int {
-  with Pool {
-    var big = [0];
-    var junk = "";
-    var hk = "";
-    var dropped = false;
-    var post = 0;
-    var prev = Alloc::stats().major_slices;
-    var moves = 0;
+fn run_pool_gray_ints(parts: List<String>, lag: Int) -> Int
+  with Pool
+    var big = [0]
+    var junk = ""
+    var hk = ""
+    var dropped = false
+    var post = 0
+    var prev = Alloc::stats().major_slices
+    var moves = 0
     // At most 4000 rounds, stopping once 200 have run since the drop.
-    4000.any |i| {
-      let st = Alloc::stats();
-      if i > 1 && st.major_slices != prev {
-        moves = moves + 1;
-      };
-      prev = st.major_slices;
-      let dropnow = !dropped && moves > lag;
-      big = pick_pool_ints(big, i, dropnow);
-      if dropnow {
-        dropped = true;
-      };
-      junk = parts.join("");
-      hk = with Heap {
+    4000.any |i|
+      let st = Alloc::stats()
+      if i > 1 and st.major_slices != prev
+        moves = moves + 1
+      prev = st.major_slices
+      let dropnow = not dropped and moves > lag
+      big = pick_pool_ints(big, i, dropnow)
+      if dropnow
+        dropped = true
+      junk = parts.join("")
+      hk = with Heap
         parts.join("")
-      };
-      if dropped {
-        post = post + 1;
-      };
+      if dropped
+        post = post + 1
       post >= 200
-    };
-    assert(dropped);
+    assert(dropped)
     big.len() + junk.len() / 1000 + hk.len() / 1000 + post
-  }
-}
 
-fn run_pool_gray_strings(parts: List<String>, lag: Int) -> Int {
-  with Pool {
-    var big = ["init"];
-    var junk1 = "";
-    var junk2 = "";
-    var junk3 = "";
-    var hk = "";
-    var dropped = false;
-    var post = 0;
-    var prev = Alloc::stats().major_slices;
-    var moves = 0;
+fn run_pool_gray_strings(parts: List<String>, lag: Int) -> Int
+  with Pool
+    var big = ["init"]
+    var junk1 = ""
+    var junk2 = ""
+    var junk3 = ""
+    var hk = ""
+    var dropped = false
+    var post = 0
+    var prev = Alloc::stats().major_slices
+    var moves = 0
     // At most 4000 rounds, stopping once 120 have run since the drop.
-    4000.any |i| {
-      let st = Alloc::stats();
-      if i > 1 && st.major_slices != prev {
-        moves = moves + 1;
-      };
-      prev = st.major_slices;
-      let dropnow = !dropped && moves > lag;
-      big = pick_pool_strings(big, i, dropnow);
-      if dropnow {
-        dropped = true;
-      };
-      junk1 = parts.join("");
-      junk2 = parts.join("");
-      junk3 = parts.join("");
-      hk = with Heap {
+    4000.any |i|
+      let st = Alloc::stats()
+      if i > 1 and st.major_slices != prev
+        moves = moves + 1
+      prev = st.major_slices
+      let dropnow = not dropped and moves > lag
+      big = pick_pool_strings(big, i, dropnow)
+      if dropnow
+        dropped = true
+      junk1 = parts.join("")
+      junk2 = parts.join("")
+      junk3 = parts.join("")
+      hk = with Heap
         parts.join("")
-      };
-      if dropped {
-        post = post + 1;
-      };
+      if dropped
+        post = post + 1
       post >= 120
-    };
-    assert(dropped);
-    assert(big == ["kept"]);
+    assert(dropped)
+    assert(big == ["kept"])
     big.len() + (junk1.len() + junk2.len() + junk3.len()) / 1000 + hk.len() / 1000 + post
-  }
-}
 
-fn run_ring_gray_ints(parts: List<String>, lag: Int) -> Int {
-  with Ring(4194304) {
-    var big = [0];
-    var junk = "";
-    var hk = "";
-    var dropped = false;
-    var post = 0;
-    var prev = Alloc::stats().major_slices;
-    var moves = 0;
+fn run_ring_gray_ints(parts: List<String>, lag: Int) -> Int
+  with Ring(4194304)
+    var big = [0]
+    var junk = ""
+    var hk = ""
+    var dropped = false
+    var post = 0
+    var prev = Alloc::stats().major_slices
+    var moves = 0
     // At most 4000 rounds, stopping once 120 have run since the drop.
-    4000.any |i| {
-      let st = Alloc::stats();
-      if i > 1 && st.major_slices != prev {
-        moves = moves + 1;
-      };
-      prev = st.major_slices;
-      let dropnow = !dropped && moves > lag;
-      big = pick_pool_ints(big, i, dropnow);
-      if dropnow {
-        dropped = true;
-      };
-      junk = parts.join("");
-      hk = with Heap {
+    4000.any |i|
+      let st = Alloc::stats()
+      if i > 1 and st.major_slices != prev
+        moves = moves + 1
+      prev = st.major_slices
+      let dropnow = not dropped and moves > lag
+      big = pick_pool_ints(big, i, dropnow)
+      if dropnow
+        dropped = true
+      junk = parts.join("")
+      hk = with Heap
         parts.join("")
-      };
-      if dropped {
-        post = post + 1;
-      };
+      if dropped
+        post = post + 1
       post >= 120
-    };
-    assert(dropped);
+    assert(dropped)
     big.len() + junk.len() / 1000 + hk.len() / 1000 + post
-  }
-}
 
-fn trivial_step(x: Int) -> Int {
+fn trivial_step(x: Int) -> Int
   x + 1
-}
 
-fn make_arena_with_hidden_old_tail(big_n: Int) -> List<String> {
+fn make_arena_with_hidden_old_tail(big_n: Int) -> List<String>
   // Only big[big_n - 1] holds this persistent-Heap string once this frame returns!
-  let only_ref = with Heap {
+  let only_ref = with Heap
     "old-survivor-" + text(big_n) + "-across-major-cycles"
-  };
   List::build(big_n, |i| if i == big_n - 1 { only_ref } else { "a" })
-}
 
-type DeepChain {
-  ChainEnd,
-  ChainLink(Int, DeepChain),
-}
+type DeepChain
+  ChainEnd
+  ChainLink(Int, DeepChain)
 
-type SlicedGcMsg {
-  ArenaCappedChurn(Reply<Int>),
-  DeepCopyDepth(DeepChain, Reply<Int>),
-}
+type SlicedGcMsg
+  ArenaCappedChurn(Reply<Int>)
+  DeepCopyDepth(DeepChain, Reply<Int>)
 
-fn chain_depth(c: DeepChain, d: Int) -> Int match c {
-  ChainEnd => d,
-  ChainLink(_, rest) => chain_depth(rest, d + 1),
-}
+fn chain_depth(c: DeepChain, d: Int) -> Int match c
+  ChainEnd => d
+  ChainLink(_, rest) => chain_depth(rest, d + 1)
 
-actor sliced_gc_worker() receives SlicedGcMsg {
-  receive {
-    ArenaCappedChurn(r) => {
-      let ans = with Arena {
-        let big = make_arena_with_hidden_old_tail(20000);
-        var keep = [0];
-        300.times {
-          let s = with Heap { List::build(5000, |j| j) };
-          keep = s;
-        };
-        assert(big.get(19999) == Some("old-survivor-20000-across-major-cycles"));
+actor sliced_gc_worker() receives SlicedGcMsg
+  receive
+    ArenaCappedChurn(r) =>
+      let ans = with Arena
+        let big = make_arena_with_hidden_old_tail(20000)
+        var keep = [0]
+        300.times
+          let s = with Heap { List::build(5000, |j| j) }
+          keep = s
+        assert(big.get(19999) == Some("old-survivor-20000-across-major-cycles"))
         big.len() + keep.len()
-      };
-      reply(r, ans);
+      reply(r, ans)
       stop
-    },
-    DeepCopyDepth(chain, r) => {
-      reply(r, chain_depth(chain, 0));
+    DeepCopyDepth(chain, r) =>
+      reply(r, chain_depth(chain, 0))
       stop
-    },
-  }
-}
 
-test sliced_major_mark_large_arena_pool_recycle_and_deep_copy {
+test sliced_major_mark_large_arena_pool_recycle_and_deep_copy
   // 1. Arena list > 4,096 slots (20,000 elements) must not livelock major GC finish,
   //    AND must still re-mark persistent Old objects held only inside the Arena across cycles!
-  let start_slices = Alloc::stats().major_slices;
-  let arena_res = with Arena {
-    let big = make_arena_with_hidden_old_tail(20000);
-    var keep = [0];
-    var peak_old = 0;
-    600.times {
-      let s = with Heap { List::build(5000, |j| j) };
-      keep = s;
-      let st = Alloc::stats();
-      if st.old_bytes > peak_old {
-        peak_old = st.old_bytes;
-      };
-    };
-    let end_slices = Alloc::stats().major_slices;
-    assert(peak_old < 3000000);
-    assert(end_slices - start_slices < 1500);
-    assert(big.get(19999) == Some("old-survivor-20000-across-major-cycles"));
+  let start_slices = Alloc::stats().major_slices
+  let arena_res = with Arena
+    let big = make_arena_with_hidden_old_tail(20000)
+    var keep = [0]
+    var peak_old = 0
+    600.times
+      let s = with Heap { List::build(5000, |j| j) }
+      keep = s
+      let st = Alloc::stats()
+      if st.old_bytes > peak_old
+        peak_old = st.old_bytes
+    let end_slices = Alloc::stats().major_slices
+    assert(peak_old < 3000000)
+    assert(end_slices - start_slices < 1500)
+    assert(big.get(19999) == Some("old-survivor-20000-across-major-cycles"))
     big.len() + keep.len()
-  };
-  assert(arena_res == 25000);
+  assert(arena_res == 25000)
 
   // Same 20k Arena + Heap churn inside a 4 MiB max_heap_bytes actor must not false-OOM
   let capped_opts = SpawnOpts {
@@ -567,550 +474,467 @@ test sliced_major_mark_large_arena_pool_recycle_and_deep_copy {
     overflow: Unbounded,
     max_heap_bytes: Some(4194304),
     allocator: None,
-  };
-  let cw = spawn_with(capped_opts, sliced_gc_worker());
-  assert(call(cw, ArenaCappedChurn, 5s) == Ok(25000));
+  }
+  let cw = spawn_with(capped_opts, sliced_gc_worker())
+  assert(call(cw, ArenaCappedChurn, 5s) == Ok(25000))
 
   // 2a. Pool recycling while a 60,000-element List<Int> sits half-scanned on the major gray stack.
   //     Allocates 512 KiB in Pool + 512 KiB in Heap per iteration after the drop so Pool crosses
   //     recycle_limit mid-mark (crashes under Guard Malloc / GC invariant if gray-rooting is removed).
-  let parts512k = List::build(16384, |k| "0123456789abcdef0123456789abcdef");
-  assert(run_pool_gray_ints(parts512k, 0) == 1249);
-  assert(run_pool_gray_ints(parts512k, 1) == 1249);
-  assert(run_pool_gray_ints(parts512k, 2) == 1249);
+  let parts512k = List::build(16384, |k| "0123456789abcdef0123456789abcdef")
+  assert(run_pool_gray_ints(parts512k, 0) == 1249)
+  assert(run_pool_gray_ints(parts512k, 1) == 1249)
+  assert(run_pool_gray_ints(parts512k, 2) == 1249)
 
   // 3. Pool > 256 KiB live hysteresis (20k zero-alloc calls) & 15,000-deep iterative message copy
-  let hyst_res = with Pool {
-    let held = List::build(20000, |i| i);
-    var acc = 0;
-    20000.times {
-      acc = trivial_step(acc);
-    };
+  let hyst_res = with Pool
+    let held = List::build(20000, |i| i)
+    var acc = 0
+    20000.times
+      acc = trivial_step(acc)
     held.len() + acc
-  };
-  assert(hyst_res == 40000);
+  assert(hyst_res == 40000)
 
-  var chain = ChainEnd;
-  15000.times |d| {
-    chain = ChainLink(d, chain);
-  };
-  let dw = spawn sliced_gc_worker();
-  assert(call(dw, |r| DeepCopyDepth(chain, r), 5s) == Ok(15000));
-}
+  var chain = ChainEnd
+  15000.times |d|
+    chain = ChainLink(d, chain)
+  let dw = spawn sliced_gc_worker()
+  assert(call(dw, |r| DeepCopyDepth(chain, r), 5s) == Ok(15000))
 
-test sliced_major_mark_pool_string_children_gray_recycle {
+test sliced_major_mark_pool_string_children_gray_recycle
   // 2b. Pool recycling while a 60,000-element List<String> (with Pool child string slabs)
   //     sits half-scanned on the major gray stack.
-  let parts512k = List::build(16384, |k| "0123456789abcdef0123456789abcdef");
-  assert(run_pool_gray_strings(parts512k, 0) == 2217);
-  assert(run_pool_gray_strings(parts512k, 1) == 2217);
-}
+  let parts512k = List::build(16384, |k| "0123456789abcdef0123456789abcdef")
+  assert(run_pool_gray_strings(parts512k, 0) == 2217)
+  assert(run_pool_gray_strings(parts512k, 1) == 2217)
 
-test sliced_major_mark_ring_gray_recycle {
+test sliced_major_mark_ring_gray_recycle
   // 2c. Ring recycling while a 60,000-element List<Int> sits half-scanned on the major gray stack.
-  let parts512k = List::build(16384, |k| "0123456789abcdef0123456789abcdef");
-  assert(run_ring_gray_ints(parts512k, 0) == 1169);
-  assert(run_ring_gray_ints(parts512k, 1) == 1169);
-}
+  let parts512k = List::build(16384, |k| "0123456789abcdef0123456789abcdef")
+  assert(run_ring_gray_ints(parts512k, 0) == 1169)
+  assert(run_ring_gray_ints(parts512k, 1) == 1169)
 
 // main runs on worker 0. Actors that share its worker take turns in a fixed order, so these
 // tests see the same interleaving on every machine. Copies between workers are in workers.ins.
-fn beside_main() -> SpawnOpts {
+fn beside_main() -> SpawnOpts
   SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, worker: Some(0) }
-}
 
-type CopyFairSinkMsg {
-  CopyPayload(List<Int>),
-  CopyEchoCall(List<Int>, Reply<List<Int>>),
-  CopyTotal(Reply<Int>),
-}
+type CopyFairSinkMsg
+  CopyPayload(List<Int>)
+  CopyEchoCall(List<Int>, Reply<List<Int>>)
+  CopyTotal(Reply<Int>)
 
-type CopyFairTickMsg {
-  CopyTickStop,
-}
+type CopyFairTickMsg
+  CopyTickStop
 
-type CopyFairDriverMsg {
-  RunCopyFairness(Reply<Bool>),
-}
+type CopyFairDriverMsg
+  RunCopyFairness(Reply<Bool>)
 
-actor copy_fair_sink(total: Int) receives CopyFairSinkMsg {
-  Alloc::collect();
-  receive {
-    CopyPayload(xs) => copy_fair_sink(total + xs.len()),
-    CopyEchoCall(xs, r) => {
-      reply(r, xs);
+actor copy_fair_sink(total: Int) receives CopyFairSinkMsg
+  Alloc::collect()
+  receive
+    CopyPayload(xs) => copy_fair_sink(total + xs.len())
+    CopyEchoCall(xs, r) =>
+      reply(r, xs)
       copy_fair_sink(total + xs.len())
-    },
-    CopyTotal(r) => {
-      reply(r, total);
+    CopyTotal(r) =>
+      reply(r, total)
       stop
-    },
-  }
-}
 
-actor copy_fair_ticker(tbl: Table<String, Int>, n: Int) receives CopyFairTickMsg {
-  let next = n + 1;
-  let _ = tbl.put("ticks", next);
-  128.times {};
+actor copy_fair_ticker(tbl: Table<String, Int>, n: Int) receives CopyFairTickMsg
+  let next = n + 1
+  let _ = tbl.put("ticks", next)
+  128.times {}
   copy_fair_ticker(tbl, next)
-}
 
-fn proc_yields_or_zero(opt: Option<ProcInfo>) -> Int {
-  match opt {
-    Some(info) => info.yields,
-    None => 0,
-  }
-}
+fn proc_yields_or_zero(opt: Option<ProcInfo>) -> Int
+  match opt
+    Some(info) => info.yields
+    None => 0
 
-actor copy_fair_driver() receives CopyFairDriverMsg {
-  receive {
-    RunCopyFairness(r) => {
+actor copy_fair_driver() receives CopyFairDriverMsg
+  receive
+    RunCopyFairness(r) =>
       let tbl: Table<String, Int> = Table::new(TableOpts {
         kind: Ordered, heir: None, max_entries: None,
-      });
-      let _ = tbl.put("ticks", 0);
-      let big = List::build(320000, |i| i + 7);
-      let sink = spawn_with(beside_main(), copy_fair_sink(0));
-      let ticker = spawn_with(beside_main(), copy_fair_ticker(tbl, 0));
+      })
+      let _ = tbl.put("ticks", 0)
+      let big = List::build(320000, |i| i + 7)
+      let sink = spawn_with(beside_main(), copy_fair_sink(0))
+      let ticker = spawn_with(beside_main(), copy_fair_ticker(tbl, 0))
 
-      let y0 = proc_yields_or_zero(sys::info(self()));
-      let t0 = match tbl.get("ticks") { Some(v) => v, None => 0 };
-      assert(send(sink, CopyPayload(big)) == Ok(()));
-      let t1 = match tbl.get("ticks") { Some(v) => v, None => 0 };
-      let y1 = proc_yields_or_zero(sys::info(self()));
+      let y0 = proc_yields_or_zero(sys::info(self()))
+      let t0 = match tbl.get("ticks") { Some(v) => v, None => 0 }
+      assert(send(sink, CopyPayload(big)) == Ok(()))
+      let t1 = match tbl.get("ticks") { Some(v) => v, None => 0 }
+      let y1 = proc_yields_or_zero(sys::info(self()))
 
       // 320,000 steps / 64 = 5,000 reductions (> 4,000 default slice), so send() must yield mid-copy!
-      assert(y1 > y0);
-      assert(t1 > t0);
+      assert(y1 > y0)
+      assert(t1 > t0)
 
       // Call + reply of 320,000 elements must also slice and preserve values across mid-copy yields
-      let echoed = match call(sink, |tok| CopyEchoCall(big, tok), 10s) {
-        Ok(xs) => xs,
-        Err(_) => [],
-      };
-      let t2 = match tbl.get("ticks") { Some(v) => v, None => 0 };
-      assert(t2 > t1);
-      assert(echoed.len() == 320000);
-      assert(echoed.get(0) == Some(7));
-      assert(echoed.get(319999) == Some(320006));
+      let echoed = match call(sink, |tok| CopyEchoCall(big, tok), 10s)
+        Ok(xs) => xs
+        Err(_) => []
+      let t2 = match tbl.get("ticks") { Some(v) => v, None => 0 }
+      assert(t2 > t1)
+      assert(echoed.len() == 320000)
+      assert(echoed.get(0) == Some(7))
+      assert(echoed.get(319999) == Some(320006))
 
-      kill(ticker);
-      assert(call(sink, CopyTotal, 5s) == Ok(640000));
-      reply(r, true);
+      kill(ticker)
+      assert(call(sink, CopyTotal, 5s) == Ok(640000))
+      reply(r, true)
       stop
-    },
-  }
-}
 
-test sliced_message_copy_preemptive_fairness {
-  let d = spawn_with(beside_main(), copy_fair_driver());
-  assert(call(d, RunCopyFairness, 15s) == Ok(true));
-}
+test sliced_message_copy_preemptive_fairness
+  let d = spawn_with(beside_main(), copy_fair_driver())
+  assert(call(d, RunCopyFairness, 15s) == Ok(true))
 
 // ===========================================================================
 // 11. Global In-Flight Sliced-Copy Cap & Fast-Path Bypass
 // ===========================================================================
-type CopyCapSinkMsg {
-  CapLoad(List<List<Int>>),
-  CapPeek(Reply<Int>),
-  CapFinish(Int, Reply<Int>),
-}
+type CopyCapSinkMsg
+  CapLoad(List<List<Int>>)
+  CapPeek(Reply<Int>)
+  CapFinish(Int, Reply<Int>)
 
-type CopyCapSenderMsg {
-  CapSendGo,
-}
+type CopyCapSenderMsg
+  CapSendGo
 
-actor copy_cap_sink(total: Int) receives CopyCapSinkMsg {
-  receive {
-    CapLoad(xs) => copy_cap_sink(total + xs.len()),
-    CapPeek(r) => {
-      reply(r, total);
+actor copy_cap_sink(total: Int) receives CopyCapSinkMsg
+  receive
+    CapLoad(xs) => copy_cap_sink(total + xs.len())
+    CapPeek(r) =>
+      reply(r, total)
       copy_cap_sink(total)
-    },
-    CapFinish(expected, r) if total >= expected => {
-      reply(r, total);
+    CapFinish(expected, r) if total >= expected =>
+      reply(r, total)
       stop
-    },
-    _ => defer,
-  }
-}
+    _ => defer
 
-actor copy_cap_sender(ready: Pid<CopyCapSinkMsg>, sink: Pid<CopyCapSinkMsg>, pairs: List<List<Int>>) receives CopyCapSenderMsg {
-  let _ = send(ready, CapLoad([[1]]));
-  receive {
-    CapSendGo => {
-      assert(send(sink, CapLoad(pairs)) == Ok(()));
+actor copy_cap_sender(ready: Pid<CopyCapSinkMsg>, sink: Pid<CopyCapSinkMsg>, pairs: List<List<Int>>) receives CopyCapSenderMsg
+  let _ = send(ready, CapLoad([[1]]))
+  receive
+    CapSendGo =>
+      assert(send(sink, CapLoad(pairs)) == Ok(()))
       stop
-    },
-  }
-}
 
-fn wait_cap_ready(ready: Pid<CopyCapSinkMsg>, want: Int) -> Unit {
-  let ready_count = match call(ready, CapPeek, 5s) { Ok(n) => n, Err(_) => 0 };
+fn wait_cap_ready(ready: Pid<CopyCapSinkMsg>, want: Int) -> Unit
+  let ready_count = match call(ready, CapPeek, 5s) { Ok(n) => n, Err(_) => 0 }
   if ready_count < want { wait_cap_ready(ready, want) }
-}
 
-struct CapWatch {
-  max_waiting: Int,
-  fast_peeks: Int,
-}
+struct CapWatch
+  max_waiting: Int
+  fast_peeks: Int
 
 // Checks the senders once per round until none is alive. Returns the most senders seen parked
 // in copy_waiting in one round and how many fast peeks of sink_a ran.
-fn watch_cap_senders(senders: List<Pid<CopyCapSenderMsg>>, sink_a: Pid<CopyCapSinkMsg>, seen: CapWatch) -> CapWatch {
-  var any_alive = false;
-  var waiting_now = 0;
-  senders.each |p| {
-    if is_alive(p) {
-      any_alive = true;
-      match sys::info(p) {
-        Some(info) => {
-          if info.status == "copy_waiting" {
-            waiting_now = waiting_now + 1;
-          };
-        },
-        None => (),
-      };
-    };
-  };
-  var max_waiting = seen.max_waiting;
-  var fast_peeks = seen.fast_peeks;
-  if waiting_now > max_waiting {
-    max_waiting = waiting_now;
-  };
-  if waiting_now >= 3 && fast_peeks < 2 {
+fn watch_cap_senders(senders: List<Pid<CopyCapSenderMsg>>, sink_a: Pid<CopyCapSinkMsg>, seen: CapWatch) -> CapWatch
+  var any_alive = false
+  var waiting_now = 0
+  senders.each |p|
+    if is_alive(p)
+      any_alive = true
+      match sys::info(p)
+        Some(info) =>
+          if info.status == "copy_waiting"
+            waiting_now = waiting_now + 1
+        None => ()
+  var max_waiting = seen.max_waiting
+  var fast_peeks = seen.fast_peeks
+  if waiting_now > max_waiting
+    max_waiting = waiting_now
+  if waiting_now >= 3 and fast_peeks < 2
     // Single-slice control call finishes without switching and never waits on the copy gate
-    match call(sink_a, CapPeek, 5s) {
-      Ok(_) => { fast_peeks = fast_peeks + 1; },
-      Err(_) => assert(false),
-    };
-  };
+    match call(sink_a, CapPeek, 5s)
+      Ok(_) => { fast_peeks = fast_peeks + 1 }
+      Err(_) => assert(false)
   // Cooperative turn step so senders advance and park/resume
-  64.times {};
-  let now = CapWatch { max_waiting: max_waiting, fast_peeks: fast_peeks };
+  64.times {}
+  let now = CapWatch { max_waiting: max_waiting, fast_peeks: fast_peeks }
   if any_alive { watch_cap_senders(senders, sink_a, now) } else { now }
-}
 
-test concurrent_sliced_copies_cap_and_waiters {
-  let per_sender = 120000;
-  let shared_payload = List::build(per_sender, |i| [i, i + 1]);
-  let ready_sink = spawn_with(beside_main(), copy_cap_sink(0));
-  let sink_a = spawn_with(beside_main(), copy_cap_sink(0));
-  let sink_b = spawn_with(beside_main(), copy_cap_sink(0));
+test concurrent_sliced_copies_cap_and_waiters
+  let per_sender = 120000
+  let shared_payload = List::build(per_sender, |i| [i, i + 1])
+  let ready_sink = spawn_with(beside_main(), copy_cap_sink(0))
+  let sink_a = spawn_with(beside_main(), copy_cap_sink(0))
+  let sink_b = spawn_with(beside_main(), copy_cap_sink(0))
 
   let senders = List::build(6, |i| {
     let dst = if i % 2 == 0 { sink_a } else { sink_b };
     spawn_with(beside_main(), copy_cap_sender(ready_sink, dst, shared_payload))
-  });
+  })
 
   // Wait until all 6 senders have finished their spawn copies and parked in receive
-  wait_cap_ready(ready_sink, 6);
+  wait_cap_ready(ready_sink, 6)
 
   // Release all 6 senders in the same turn so they contend on the 2 global copy slots
-  senders.each |p| { assert(send(p, CapSendGo) == Ok(())) };
+  senders.each |p| { assert(send(p, CapSendGo) == Ok(())) }
 
-  let seen = watch_cap_senders(senders, sink_a, CapWatch { max_waiting: 0, fast_peeks: 0 });
+  let seen = watch_cap_senders(senders, sink_a, CapWatch { max_waiting: 0, fast_peeks: 0 })
 
-  assert(seen.max_waiting >= 3);
-  assert(seen.fast_peeks >= 1);
+  assert(seen.max_waiting >= 3)
+  assert(seen.fast_peeks >= 1)
   // Senders can exit while their envelopes are still in transit to a sink.
-  assert(call(ready_sink, |r| CapFinish(6, r), 5s) == Ok(6));
-  assert(call(sink_a, |r| CapFinish(3 * per_sender, r), 5s) == Ok(3 * per_sender));
-  assert(call(sink_b, |r| CapFinish(3 * per_sender, r), 5s) == Ok(3 * per_sender));
-}
+  assert(call(ready_sink, |r| CapFinish(6, r), 5s) == Ok(6))
+  assert(call(sink_a, |r| CapFinish(3 * per_sender, r), 5s) == Ok(3 * per_sender))
+  assert(call(sink_b, |r| CapFinish(3 * per_sender, r), 5s) == Ok(3 * per_sender))
 
 // ===========================================================================
 // 12. Receiver Old-Gen Debt Pacing Under Polled Concurrent Bulk Copies
 // ===========================================================================
-type PolledSinkMsg {
-  PolledLoadSync(List<List<Int>>, Reply<Int>),
-  PolledTotal(Reply<Int>),
-  PolledStop(Reply<Int>),
-}
+type PolledSinkMsg
+  PolledLoadSync(List<List<Int>>, Reply<Int>)
+  PolledTotal(Reply<Int>)
+  PolledStop(Reply<Int>)
 
-type PolledHogMsg {
-  PolledHogPing(Reply<Int>),
-  PolledHogGo(Int),
-}
+type PolledHogMsg
+  PolledHogPing(Reply<Int>)
+  PolledHogGo(Int)
 
-actor polled_bulk_sink(total: Int) receives PolledSinkMsg {
-  receive {
-    PolledLoadSync(xs, r) => {
-      reply(r, 0);
+actor polled_bulk_sink(total: Int) receives PolledSinkMsg
+  receive
+    PolledLoadSync(xs, r) =>
+      reply(r, 0)
       polled_bulk_sink(total + xs.len())
-    },
-    PolledTotal(r) => {
-      reply(r, total);
+    PolledTotal(r) =>
+      reply(r, total)
       polled_bulk_sink(total)
-    },
-    PolledStop(r) => {
-      reply(r, total);
+    PolledStop(r) =>
+      reply(r, total)
       stop
-    },
-  }
-}
 
-actor polled_bulk_hog(s: Pid<PolledSinkMsg>, xs: List<List<Int>>) receives PolledHogMsg {
-  receive {
-    PolledHogPing(r) => {
-      reply(r, xs.len());
+actor polled_bulk_hog(s: Pid<PolledSinkMsg>, xs: List<List<Int>>) receives PolledHogMsg
+  receive
+    PolledHogPing(r) =>
+      reply(r, xs.len())
       polled_bulk_hog(s, xs)
-    },
-    PolledHogGo(rounds) => {
-      rounds.times {
-        assert(call(s, |r| PolledLoadSync(xs, r), 30s) == Ok(0));
-      };
+    PolledHogGo(rounds) =>
+      rounds.times
+        assert(call(s, |r| PolledLoadSync(xs, r), 30s) == Ok(0))
       stop
-    },
-  }
-}
 
 // Polls s until it has landed want rows and returns the largest heap seen after any poll.
-fn poll_sink_peak_heap(s: Pid<PolledSinkMsg>, want: Int, peak_heap: Int) -> Int {
-  let got = match call(s, PolledTotal, 15s) { Ok(t) => t, Err(_) => 0 };
-  let h = match sys::info(s) { Some(info) => info.heap_bytes, None => 0 };
-  let peak = if h > peak_heap { h } else { peak_heap };
+fn poll_sink_peak_heap(s: Pid<PolledSinkMsg>, want: Int, peak_heap: Int) -> Int
+  let got = match call(s, PolledTotal, 15s) { Ok(t) => t, Err(_) => 0 }
+  let h = match sys::info(s) { Some(info) => info.heap_bytes, None => 0 }
+  let peak = if h > peak_heap { h } else { peak_heap }
   if got < want { poll_sink_peak_heap(s, want, peak) } else { peak }
-}
 
-test receiver_answering_status_calls_during_large_copies_stays_bounded {
-  let rows_per_msg = 60000;
-  let hogs_n = 4;
-  let calls_per_hog = 6;
-  let s = spawn_with(beside_main(), polled_bulk_sink(0));
-  let xs = List::build(rows_per_msg, |i| [i, i + 1]);
+test receiver_answering_status_calls_during_large_copies_stays_bounded
+  let rows_per_msg = 60000
+  let hogs_n = 4
+  let calls_per_hog = 6
+  let s = spawn_with(beside_main(), polled_bulk_sink(0))
+  let xs = List::build(rows_per_msg, |i| [i, i + 1])
   let hogs = List::build(hogs_n, |idx| {
     let _ = idx;
     spawn_with(beside_main(), polled_bulk_hog(s, xs))
-  });
+  })
 
-  hogs.each |p| { assert(call(p, PolledHogPing, 15s) == Ok(rows_per_msg)) };
+  hogs.each |p| { assert(call(p, PolledHogPing, 15s) == Ok(rows_per_msg)) }
 
-  hogs.each |p| { assert(send(p, PolledHogGo(calls_per_hog)) == Ok(())) };
+  hogs.each |p| { assert(send(p, PolledHogGo(calls_per_hog)) == Ok(())) }
 
   // 24 messages * ~4.58 MiB = ~110 MiB copied through s while main polls PolledTotal
-  let want = hogs_n * calls_per_hog * rows_per_msg;
-  let peak_heap = poll_sink_peak_heap(s, want, 0);
-  let end_heap = match sys::info(s) { Some(info) => info.heap_bytes, None => 0 };
+  let want = hogs_n * calls_per_hog * rows_per_msg
+  let peak_heap = poll_sink_peak_heap(s, want, 0)
+  let end_heap = match sys::info(s) { Some(info) => info.heap_bytes, None => 0 }
   // Without old-gen promotion debt pacing, s grows monotonically to ~110 MiB;
   // with debt pacing, old-gen cycles keep peak < 36 MiB and end < 24 MiB.
-  assert(peak_heap < 36 * 1048576);
-  assert(end_heap < 24 * 1048576);
-  assert(call(s, PolledStop, 15s) == Ok(want));
-}
+  assert(peak_heap < 36 * 1048576)
+  assert(end_heap < 24 * 1048576)
+  assert(call(s, PolledStop, 15s) == Ok(want))
 
-type BlockMsg { BlockJoin(Allocator, Reply<String>), BlockPanic(Reply<Int>) }
-actor block_user() receives BlockMsg {
-  receive {
-    BlockJoin(a, r) => { let s = with a { "hello" + "_world" }; reply(r, s); stop },
-    BlockPanic(r) => {
-      let n = with Fixed(256) { if 8.map { it }.len() == 8 { panic("a reason that needs more room than this block has left") } else { 1 } };
-      reply(r, n);
+type BlockMsg
+  BlockJoin(Allocator, Reply<String>)
+  BlockPanic(Reply<Int>)
+actor block_user() receives BlockMsg
+  receive
+    BlockJoin(a, r) => { let s = with a { "hello" + "_world" }; reply(r, s); stop }
+    BlockPanic(r) =>
+      let n = with Fixed(256) { if 8.map { it }.len() == 8 { panic("a reason that needs more room than this block has left") } else { 1 } }
+      reply(r, n)
       stop
-    },
-  }
-}
-fn capped_block_user(cap: Int) -> Pid<BlockMsg> {
+fn capped_block_user(cap: Int) -> Pid<BlockMsg>
   spawn_with(SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: Some(cap) }, block_user())
-}
-test a_block_that_does_not_fit_ends_only_its_actor {
-  let most = 9223372036854775807;
-  assert(call(spawn block_user(), |r| BlockJoin(Fixed(most), r), 5s) == Err(Exited(OutOfMemory)));
-  assert(call(spawn block_user(), |r| BlockJoin(Ring(most), r), 5s) == Err(Exited(OutOfMemory)));
+test a_block_that_does_not_fit_ends_only_its_actor
+  let most = 9223372036854775807
+  assert(call(spawn block_user(), |r| BlockJoin(Fixed(most), r), 5s) == Err(Exited(OutOfMemory)))
+  assert(call(spawn block_user(), |r| BlockJoin(Ring(most), r), 5s) == Err(Exited(OutOfMemory)))
   // A block counts in full against its actor's limit.
-  assert(call(capped_block_user(65536), |r| BlockJoin(Fixed(50000000), r), 5s) == Err(Exited(OutOfMemory)));
-  assert(call(capped_block_user(65536), |r| BlockJoin(Ring(50000000), r), 5s) == Err(Exited(OutOfMemory)));
-  assert(call(capped_block_user(65536), |r| BlockJoin(Fixed(1024), r), 5s) == Ok("hello_world"));
-}
-type LimitMsg {
-  LimitTake(List<Int>, Reply<Int>),
-  LimitGive(Reply<List<Int>>),
-  LimitFetch(Pid<LimitMsg>, Reply<Int>),
-  LimitWait(Pid<LimitMsg>),
-  LimitNap,
-  LimitDrop(List<Int>),
-}
-actor limited() receives LimitMsg {
-  receive {
-    LimitTake(xs, r) => { reply(r, xs.len()); limited() },
-    LimitGive(r) => { reply(r, 20000.map { it }); limited() },
-    LimitFetch(p, r) => {
-      let n = match call(p, LimitGive, 5s) { Ok(xs) => xs.len(), Err(_) => -1 };
-      reply(r, n);
+  assert(call(capped_block_user(65536), |r| BlockJoin(Fixed(50000000), r), 5s) == Err(Exited(OutOfMemory)))
+  assert(call(capped_block_user(65536), |r| BlockJoin(Ring(50000000), r), 5s) == Err(Exited(OutOfMemory)))
+  assert(call(capped_block_user(65536), |r| BlockJoin(Fixed(1024), r), 5s) == Ok("hello_world"))
+type LimitMsg
+  LimitTake(List<Int>, Reply<Int>)
+  LimitGive(Reply<List<Int>>)
+  LimitFetch(Pid<LimitMsg>, Reply<Int>)
+  LimitWait(Pid<LimitMsg>)
+  LimitNap
+  LimitDrop(List<Int>)
+actor limited() receives LimitMsg
+  receive
+    LimitTake(xs, r) => { reply(r, xs.len()); limited() }
+    LimitGive(r) => { reply(r, 20000.map { it }); limited() }
+    LimitFetch(p, r) =>
+      let n = match call(p, LimitGive, 5s) { Ok(xs) => xs.len(), Err(_) => -1 }
+      reply(r, n)
       limited()
-    },
-    LimitWait(p) => { let _ = call(p, LimitGive, 20s); limited() },
-    LimitNap => { sleep(20s); limited() },
-    LimitDrop(_) => limited(),
-  }
-}
-actor never_gives() receives LimitMsg {
+    LimitWait(p) => { let _ = call(p, LimitGive, 20s); limited() }
+    LimitNap => { sleep(20s); limited() }
+    LimitDrop(_) => limited()
+actor never_gives() receives LimitMsg
   receive { LimitGive(r) => { sleep(20s); reply(r, []); stop }, _ => defer }
-}
-fn held_to(cap: Int) -> Pid<LimitMsg> {
+fn held_to(cap: Int) -> Pid<LimitMsg>
   spawn_with(SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: Some(cap) }, limited())
-}
-fn ends_soon(p: Pid<LimitMsg>, tries: Int) -> Bool {
-  if !is_alive(p) { return true; };
-  if tries == 0 { return false; };
-  sleep(5ms);
+fn ends_soon(p: Pid<LimitMsg>, tries: Int) -> Bool
+  if not is_alive(p) { return true }
+  if tries == 0 { return false }
+  sleep(5ms)
   ends_soon(p, tries - 1)
-}
-test what_arrives_counts_against_the_receivers_limit {
-  let big = 20000.map { it }; // 320 KB
-  assert(call(held_to(65536), |r| LimitTake(big, r), 5s) == Err(Exited(OutOfMemory)));
-  assert(call(held_to(65536), |r| LimitFetch(spawn limited(), r), 5s) == Err(Exited(OutOfMemory)));
-  assert(call(held_to(1000000), |r| LimitTake(big, r), 5s) == Ok(20000));
-  assert(call(held_to(1000000), |r| LimitFetch(spawn limited(), r), 5s) == Ok(20000));
+test what_arrives_counts_against_the_receivers_limit
+  let big = 20000.map { it } // 320 KB
+  assert(call(held_to(65536), |r| LimitTake(big, r), 5s) == Err(Exited(OutOfMemory)))
+  assert(call(held_to(65536), |r| LimitFetch(spawn limited(), r), 5s) == Err(Exited(OutOfMemory)))
+  assert(call(held_to(1000000), |r| LimitTake(big, r), 5s) == Ok(20000))
+  assert(call(held_to(1000000), |r| LimitFetch(spawn limited(), r), 5s) == Ok(20000))
   // An actor that sleeps or waits for a reply is held to its limit as well.
-  let sleeper = held_to(65536);
-  let waiter = held_to(65536);
-  let _ = send(sleeper, LimitNap);
-  let _ = send(waiter, LimitWait(spawn never_gives()));
-  sleep(20ms);
-  let _ = send(sleeper, LimitDrop(big));
-  let _ = send(waiter, LimitDrop(big));
-  assert(ends_soon(sleeper, 1000) && ends_soon(waiter, 1000));
-}
-test messages_that_are_done_with_do_not_count {
-  let p = held_to(65536);
-  let small = 200.map { it }; // 3 KB, 1000 times
-  1000.times { assert(call(p, |r| LimitTake(small, r), 5s) == Ok(200)); };
-}
+  let sleeper = held_to(65536)
+  let waiter = held_to(65536)
+  let _ = send(sleeper, LimitNap)
+  let _ = send(waiter, LimitWait(spawn never_gives()))
+  sleep(20ms)
+  let _ = send(sleeper, LimitDrop(big))
+  let _ = send(waiter, LimitDrop(big))
+  assert(ends_soon(sleeper, 1000) and ends_soon(waiter, 1000))
+test messages_that_are_done_with_do_not_count
+  let p = held_to(65536)
+  let small = 200.map { it } // 3 KB, 1000 times
+  1000.times { assert(call(p, |r| LimitTake(small, r), 5s) == Ok(200)) }
 
 // Neither of these looks at its mailbox, so only its own turns can notice the limit. Counting in a
 // table takes no memory of the actor, which would end it on the spot. So `done` shows if it got
 // through its work first.
-actor handed(xs: List<Int>, done: Table<String, Int>) receives LimitMsg {
-  let _ = done.update_counter("handed", xs.len());
+actor handed(xs: List<Int>, done: Table<String, Int>) receives LimitMsg
+  let _ = done.update_counter("handed", xs.len())
   stop
-}
-actor computing(started: Pid<EndMsg>, done: Table<String, Int>) receives LimitMsg {
-  let _ = send(started, EndStarted);
-  let sum = 300000000.sum { it % 7 };
-  let _ = done.update_counter("computed", sum);
+actor computing(started: Pid<EndMsg>, done: Table<String, Int>) receives LimitMsg
+  let _ = send(started, EndStarted)
+  let sum = 300000000.sum { it % 7 }
+  let _ = done.update_counter("computed", sum)
   stop
-}
-type EndMsg { EndStarted, EndCame(ExitReason), EndWhy(Reply<ExitReason>) }
+type EndMsg
+  EndStarted
+  EndCame(ExitReason)
+  EndWhy(Reply<ExitReason>)
 // On one worker, nothing here runs before the actor that started it waits.
-fn on_worker_0(cap: Option<Int>) -> SpawnOpts {
+fn on_worker_0(cap: Option<Int>) -> SpawnOpts
   SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: cap, worker: Some(0) }
-}
-actor end_of_handed(xs: List<Int>, done: Table<String, Int>) receives EndMsg {
-  let _ = monitor(spawn_with(on_worker_0(Some(65536)), handed(xs, done)), |why| EndCame(why));
+actor end_of_handed(xs: List<Int>, done: Table<String, Int>) receives EndMsg
+  let _ = monitor(spawn_with(on_worker_0(Some(65536)), handed(xs, done)), |why| EndCame(why))
   end_wait()
-}
-actor end_of_computing(xs: List<Int>, done: Table<String, Int>) receives EndMsg {
-  let p = spawn_with(on_worker_0(Some(65536)), computing(self(), done));
-  let _ = monitor(p, |why| EndCame(why));
+actor end_of_computing(xs: List<Int>, done: Table<String, Int>) receives EndMsg
+  let p = spawn_with(on_worker_0(Some(65536)), computing(self(), done))
+  let _ = monitor(p, |why| EndCame(why))
   receive { EndStarted => { let _ = send(p, LimitDrop(xs)); end_wait() }, _ => defer }
-}
-actor end_wait() receives EndMsg {
+actor end_wait() receives EndMsg
   receive { EndCame(why) => end_report(why), _ => defer }
-}
-actor end_report(why: ExitReason) receives EndMsg {
+actor end_report(why: ExitReason) receives EndMsg
   receive { EndWhy(r) => { reply(r, why); stop }, EndStarted => end_report(why), EndCame(_) => end_report(why) }
-}
-test an_actor_that_never_waits_is_held_to_its_limit {
-  let big = 20000.map { it }; // 320 KB
-  let done: Table<String, Int> = Table::new(TableOpts { kind: Ordered, heir: None, max_entries: Some(8) });
-  assert(call(spawn_with(on_worker_0(None), end_of_handed([1, 2], done)), EndWhy, 20s) == Ok(Normal));
-  assert(done.get("handed") == Some(2));
-  assert(call(spawn_with(on_worker_0(None), end_of_handed(big, done)), EndWhy, 20s) == Ok(OutOfMemory));
-  assert(done.get("handed") == Some(2));
-  assert(call(spawn_with(on_worker_0(None), end_of_computing(big, done)), EndWhy, 20s) == Ok(OutOfMemory));
-  assert(done.get("computed") == None);
-}
+test an_actor_that_never_waits_is_held_to_its_limit
+  let big = 20000.map { it } // 320 KB
+  let done: Table<String, Int> = Table::new(TableOpts { kind: Ordered, heir: None, max_entries: Some(8) })
+  assert(call(spawn_with(on_worker_0(None), end_of_handed([1, 2], done)), EndWhy, 20s) == Ok(Normal))
+  assert(done.get("handed") == Some(2))
+  assert(call(spawn_with(on_worker_0(None), end_of_handed(big, done)), EndWhy, 20s) == Ok(OutOfMemory))
+  assert(done.get("handed") == Some(2))
+  assert(call(spawn_with(on_worker_0(None), end_of_computing(big, done)), EndWhy, 20s) == Ok(OutOfMemory))
+  assert(done.get("computed") == None)
 
-test a_panic_in_a_full_block_keeps_its_reason {
-  assert(call(spawn block_user(), BlockPanic, 5s) == Err(Exited(Panic("a reason that needs more room than this block has left"))));
-}
+test a_panic_in_a_full_block_keeps_its_reason
+  assert(call(spawn block_user(), BlockPanic, 5s) == Err(Exited(Panic("a reason that needs more room than this block has left"))))
 
-struct PoolItem { numbers: List<Int>, name: String }
-fn fill_pool(name: String) -> Int {
-  let items = 90.map { |i| PoolItem { numbers: List::build(3000, |j| j), name: name + text(i) } };
+struct PoolItem
+  numbers: List<Int>
+  name: String
+fn fill_pool(name: String) -> Int
+  let items = 90.map { |i| PoolItem { numbers: List::build(3000, |j| j), name: name + text(i) } }
   items.len()
-}
-test pool_reuses_slabs_that_held_large_lists {
+test pool_reuses_slabs_that_held_large_lists
   // The sweep used to read a large list's header after freeing the slab that holds it.
-  with Pool {
-    let keep = "kept-" + text(1);
-    assert(fill_pool(List::build(256, |i| "x").join("")) == 90);
-    200.times { assert(List::build(3000, |j| j).len() == 3000); };
-    assert(keep == "kept-1");
-  };
-}
+  with Pool
+    let keep = "kept-" + text(1)
+    assert(fill_pool(List::build(256, |i| "x").join("")) == 90)
+    200.times { assert(List::build(3000, |j| j).len() == 3000) }
+    assert(keep == "kept-1")
 
 // A message made while a block is open is read after the block has ended.
-type KeptMsg { KeptDown(String), KeptExit(String), KeptTick, KeptReport(Reply<String>) }
-actor kept_child() receives KeptMsg { receive { KeptTick => stop, _ => defer } }
-fn kept_text(what: String) -> String { List::build(20, |i| what + text(i)).join(",") }
-actor kept_watcher(a: Allocator) receives KeptMsg {
-  let child = spawn kept_child();
-  let _ = monitor(child, |why| KeptDown(kept_text("down")));
-  kill(child);
+type KeptMsg
+  KeptDown(String)
+  KeptExit(String)
+  KeptTick
+  KeptReport(Reply<String>)
+actor kept_child() receives KeptMsg
+  receive { KeptTick => stop, _ => defer }
+fn kept_text(what: String) -> String
+  List::build(20, |i| what + text(i)).join(",")
+actor kept_watcher(a: Allocator) receives KeptMsg
+  let child = spawn kept_child()
+  let _ = monitor(child, |why| KeptDown(kept_text("down")))
+  kill(child)
   kept_block(a)
-}
-actor kept_linker(a: Allocator) receives KeptMsg {
-  trap_exit(|why| KeptExit(kept_text("exit")));
-  kill(spawn_link kept_child());
+actor kept_linker(a: Allocator) receives KeptMsg
+  trap_exit(|why| KeptExit(kept_text("exit")))
+  kill(spawn_link kept_child())
   kept_block(a)
-}
-actor kept_block(a: Allocator) receives KeptMsg {
-  sleep(5ms);
-  with a {
+actor kept_block(a: Allocator) receives KeptMsg
+  sleep(5ms)
+  with a
     receive { KeptTick => kept_after(), _ => defer, after 5ms => kept_after() }
-  }
-}
-actor kept_after() receives KeptMsg {
-  let noise = List::build(50, |i| text(i) + "-noise-that-reuses-the-memory-of-the-block-above").len();
-  receive {
-    KeptDown(s) => kept_answer(s),
-    KeptExit(s) => kept_answer(s),
-    _ => defer,
-  }
-}
-actor kept_answer(s: String) receives KeptMsg {
-  receive {
-    KeptReport(r) => { reply(r, s); stop },
-    KeptDown(_) => kept_answer(s),
-    KeptExit(_) => kept_answer(s),
-    KeptTick => kept_answer(s),
-  }
-}
-test a_message_outlives_the_block_it_was_made_in {
-  [Arena, Pool, Fixed(80000), Ring(80000), Fixed(1)].each |a| {
-    assert(call(spawn kept_watcher(a), KeptReport, 5s) == Ok(kept_text("down")));
-    assert(call(spawn kept_linker(a), KeptReport, 5s) == Ok(kept_text("exit")));
-  };
-}
-fn each_turn_in(a: Allocator) -> SpawnOpts {
+actor kept_after() receives KeptMsg
+  let noise = List::build(50, |i| text(i) + "-noise-that-reuses-the-memory-of-the-block-above").len()
+  receive
+    KeptDown(s) => kept_answer(s)
+    KeptExit(s) => kept_answer(s)
+    _ => defer
+actor kept_answer(s: String) receives KeptMsg
+  receive
+    KeptReport(r) => { reply(r, s); stop }
+    KeptDown(_) => kept_answer(s)
+    KeptExit(_) => kept_answer(s)
+    KeptTick => kept_answer(s)
+test a_message_outlives_the_block_it_was_made_in
+  [Arena, Pool, Fixed(80000), Ring(80000), Fixed(1)].each |a|
+    assert(call(spawn kept_watcher(a), KeptReport, 5s) == Ok(kept_text("down")))
+    assert(call(spawn kept_linker(a), KeptReport, 5s) == Ok(kept_text("exit")))
+fn each_turn_in(a: Allocator) -> SpawnOpts
   SpawnOpts { mailbox_limit: None, overflow: Reject, max_heap_bytes: None, allocator: Some(a) }
-}
-test a_message_outlives_the_turn_it_was_made_in {
-  [TurnArena, Pool, Fixed(80000), Ring(80000)].each |a| {
-    assert(call(spawn_with(each_turn_in(a), kept_watcher(Heap)), KeptReport, 5s) == Ok(kept_text("down")));
-    assert(call(spawn_with(each_turn_in(a), kept_linker(Arena)), KeptReport, 5s) == Ok(kept_text("exit")));
-  };
-}
+test a_message_outlives_the_turn_it_was_made_in
+  [TurnArena, Pool, Fixed(80000), Ring(80000)].each |a|
+    assert(call(spawn_with(each_turn_in(a), kept_watcher(Heap)), KeptReport, 5s) == Ok(kept_text("down")))
+    assert(call(spawn_with(each_turn_in(a), kept_linker(Arena)), KeptReport, 5s) == Ok(kept_text("exit")))
 
-type GrowMsg { GrowBy(String), GrowReport(Reply<String>) }
-actor grow_none() receives GrowMsg { receive { GrowBy(s) => grow_one(s + "1"), _ => defer } }
-actor grow_one(a: String) receives GrowMsg { receive { GrowBy(s) => grow_three(a, s + "2", s + "3"), _ => defer } }
-actor grow_three(a: String, b: String, c: String) receives GrowMsg {
-  receive {
-    GrowBy(s) => grow_one(a + b + c + s),
-    GrowReport(r) => { reply(r, a + b + c); stop },
-  }
-}
-test a_state_with_more_parameters_keeps_them_after_the_turn {
+type GrowMsg
+  GrowBy(String)
+  GrowReport(Reply<String>)
+actor grow_none() receives GrowMsg
+  receive { GrowBy(s) => grow_one(s + "1"), _ => defer }
+actor grow_one(a: String) receives GrowMsg
+  receive { GrowBy(s) => grow_three(a, s + "2", s + "3"), _ => defer }
+actor grow_three(a: String, b: String, c: String) receives GrowMsg
+  receive
+    GrowBy(s) => grow_one(a + b + c + s)
+    GrowReport(r) => { reply(r, a + b + c); stop }
+test a_state_with_more_parameters_keeps_them_after_the_turn
   // The end of a turn used to clear every parameter that the previous state did not have.
-  [Heap, TurnArena, Pool, Fixed(80000), Ring(80000)].each |a| {
-    let p = spawn_with(each_turn_in(a), grow_none());
-    ["x", "y", "-", "z"].each |s| { let _ = send(p, GrowBy(s)); };
-    assert(call(p, GrowReport, 5s) == Ok("x1y2y3-z2z3"));
-  };
-}
+  [Heap, TurnArena, Pool, Fixed(80000), Ring(80000)].each |a|
+    let p = spawn_with(each_turn_in(a), grow_none())
+    ["x", "y", "-", "z"].each |s| { let _ = send(p, GrowBy(s)) }
+    assert(call(p, GrowReport, 5s) == Ok("x1y2y3-z2z3"))
 
 // A Fixed or Ring block counts as a whole when it is taken. The lists that split and decode build
 // inside it must not count a second time, or that part stays behind when the block is gone.
@@ -1155,7 +979,8 @@ test queued_messages_without_fields_count_against_the_limit
     500.times { assert(send(steady, IdleTick) == Ok(())) }
     assert(call(steady, IdleBytes, 5s).unwrap_or(65536) < 16384)
 
-fn many(n: Int) -> List<Allocator> { n.map { if it % 2 == 0 { Heap } else { Arena } } }
+fn many(n: Int) -> List<Allocator>
+  n.map { if it % 2 == 0 { Heap } else { Arena } }
 test a_variant_without_fields_takes_no_memory
   Alloc::collect()
   let before = Alloc::stats().live_bytes
@@ -1168,7 +993,8 @@ type Shared
   Leaf(Int)
   Twice(Shared, Shared)
 
-fn shared(depth: Int, s: Shared) -> Shared { if depth == 0 { s } else { shared(depth - 1, Twice(s, s)) } }
+fn shared(depth: Int, s: Shared) -> Shared
+  if depth == 0 { s } else { shared(depth - 1, Twice(s, s)) }
 
 fn compare_for_long(how: Int, a: Shared, b: Shared) -> Int match how
   0 => if a == b { 1 } else { 0 }
@@ -1217,7 +1043,8 @@ type KeepMsg
   KeepTurn(Reply<Int>)
   KeepNote
 
-fn repeated(s: String, times: Int) -> String { if times == 0 { s } else { repeated(s + s, times - 1) } }
+fn repeated(s: String, times: Int) -> String
+  if times == 0 { s } else { repeated(s + s, times - 1) }
 
 // Each turn drops the last 32 KB and makes 300 KB that nothing keeps.
 actor keeping(kilo: String, held: String, turn: Int) receives KeepMsg
@@ -1246,7 +1073,8 @@ actor noted(kilo: String) receives KeepMsg
     KeepTurn(r) => { reply(r, 300.map { repeated("{it % 10}bcdefgh", 6) }.len() + 300.sum { (kilo + "{it}").len() }); noted(kilo) }
     _ => defer
 
-fn answered(p: Pid<KeepMsg>, n: Int) -> Int { n.count { call(p, KeepTurn, 5s).unwrap_or(-1) >= 0 } }
+fn answered(p: Pid<KeepMsg>, n: Int) -> Int
+  n.count { call(p, KeepTurn, 5s).unwrap_or(-1) >= 0 }
 
 test garbage_does_not_end_an_actor_with_a_limit
   let kilo = repeated("abcdefgh", 7)
@@ -1305,8 +1133,10 @@ type RoomMsg
   RoomStore(String, Reply<Int>)
   RoomTwice(String, Reply<Int>)
 
-fn padded(kilo: String, n: Int) -> List<String> { n.map { kilo + "{it}" } }
-fn padded_count(kilo: String, n: Int) -> Int { padded(kilo, n).len() } // nothing holds the list after this
+fn padded(kilo: String, n: Int) -> List<String>
+  n.map { kilo + "{it}" }
+fn padded_count(kilo: String, n: Int) -> Int
+  padded(kilo, n).len() // nothing holds the list after this
 
 fn in_a_block(kilo: String, way: Int) -> Int match way
   0 => with Arena { padded(kilo, 260).len() }
@@ -1470,7 +1300,9 @@ type StartMsg
   StartDrop
   StartBytes(Reply<Int>)
 
-fn bytes_kept() -> Int { Alloc::collect(); Alloc::stats().live_bytes }
+fn bytes_kept() -> Int
+  Alloc::collect()
+  Alloc::stats().live_bytes
 
 actor started_with(big: String, n: Int) receives StartMsg
   receive

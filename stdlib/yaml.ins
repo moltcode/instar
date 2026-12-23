@@ -1,10 +1,12 @@
 // Zero-dependency bounded YAML 1.2 parser returning typed std::json::Json trees.
 // Pairs directly with json::into<T>(yaml::parse(src)?) for 1-line typed config loading.
 
-import std::json;
+import std::json
 
-extern fn instar_sys_yaml_parse(src: String) -> Result<Json, String>;
-extern fn instar_sys_yaml_to_json(src: String) -> Result<String, String>;
+extern fn instar_sys_yaml_parse(src: String) -> Result<Json, String>
+extern fn instar_sys_yaml_to_json(src: String) -> Result<String, String>
 
-fn yaml::parse(src: String) -> Result<Json, String> { instar_sys_yaml_parse(src) }
-fn yaml::to_json(src: String) -> Result<String, String> { instar_sys_yaml_to_json(src) }
+fn yaml::parse(src: String) -> Result<Json, String>
+  instar_sys_yaml_parse(src)
+fn yaml::to_json(src: String) -> Result<String, String>
+  instar_sys_yaml_to_json(src)

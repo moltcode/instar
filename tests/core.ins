@@ -1,63 +1,63 @@
-struct State { count: Int, open: Bool }
-type Problem { Closed }
-type Box<T> { Wrapped(T), Empty }
+struct State
+  count: Int
+  open: Bool
+type Problem
+  Closed
+type Box<T>
+  Wrapped(T)
+  Empty
 
-fn increment(s: State) -> Result<State, Problem> {
+fn increment(s: State) -> Result<State, Problem>
   if s.open { Ok(State { count: s.count + 1, ..s }) } else { Err(Closed) }
-}
-fn twice(s: State) -> Result<State, Problem> {
-  let next = increment(s)?;
+fn twice(s: State) -> Result<State, Problem>
+  let next = increment(s)?
   increment(next)
-}
-fn identity<T>(x: T) -> T { x }
-fn unwrap<T>(b: Box<T>, fallback: T) -> T {
+fn identity<T>(x: T) -> T
+  x
+fn unwrap<T>(b: Box<T>, fallback: T) -> T
   match b { Wrapped(x) => x, Empty => fallback }
-}
-fn sum(n: Int, total: Int) -> Int {
+fn sum(n: Int, total: Int) -> Int
   if n == 0 { total } else { sum(n - 1, total + n) }
-}
-fn run(f: fn(Int) -> Int, n: Int) -> Int { f(n) }
-test values {
-  assert(2 + 3 * 4 == 14);
-  assert(-9 / 2 == -4 && -9 % 2 == -1);
-  assert(-9223372036854775808 < 0);
-  assert(1_000ms == 1s);
-  assert(0.5 * 2.0 == 1.0);
-  assert(false && 1 / 0 == 0 || true);
-  assert("hello" + " world" == "hello world");
-  assert("λ".len() == 2);
-  assert("λ".bytes().get(0) == Some(206));
-  assert("hi".bytes().slice(1, 1) == Some("i".bytes()));
-  assert("a\u0000b" != "a\u0000c");
-  assert("\uD83D\uDC4B" == "👋");
-}
-test data {
-  let initial = State {count: 3, open: true};
-  assert(twice(initial) == Ok(State { open: true, count: 5 }));
-  assert(twice(State {open: false, ..initial}) == Err(Closed));
-  assert(initial.count == 3);
-  let x = Wrapped(5);
-  assert(unwrap(identity(x), 0) == 5);
-  let plus = 3;
-  assert(run(|i| i + plus, 4) == 7);
-}
-test collections {
-  let empty: Map<String, Int> = Map::new();
-  let scores = empty.insert("one", 1).insert("two", 2);
-  assert(scores.get("one") == Some(1));
-  assert(scores.remove("one").len() == 1);
-  assert(empty.get("one") == None);
-  let xs = [1, 2, 3].push(4);
-  assert(xs.find(|x| x > 2) == Some(3));
-  assert(xs.filter(|x| x % 2 == 0) == [2, 4]);
-  assert(xs.all(|x| x > 0));
-  assert(xs.any(|x| x == 3));
-  assert(xs.get(-1) == None);
-  assert("the quick fox".find("fox") == Some(10));
-  assert("the quick fox".contains("quick"));
-}
-test tails { assert(sum(100000, 0) == 5000050000); }
-test literals {
-  assert(match 2 { 1 => false, 2 => true, _ => false });
-  assert(match true { true => true, false => false });
-}
+fn run(f: fn(Int) -> Int, n: Int) -> Int
+  f(n)
+test values
+  assert(2 + 3 * 4 == 14)
+  assert(-9 / 2 == -4 and -9 % 2 == -1)
+  assert(-9223372036854775808 < 0)
+  assert(1_000ms == 1s)
+  assert(0.5 * 2.0 == 1.0)
+  assert(false and 1 / 0 == 0 or true)
+  assert("hello" + " world" == "hello world")
+  assert("λ".len() == 2)
+  assert("λ".bytes().get(0) == Some(206))
+  assert("hi".bytes().slice(1, 1) == Some("i".bytes()))
+  assert("a\u0000b" != "a\u0000c")
+  assert("\uD83D\uDC4B" == "👋")
+test data
+  let initial = State {count: 3, open: true}
+  assert(twice(initial) == Ok(State { open: true, count: 5 }))
+  assert(twice(State {open: false, ..initial}) == Err(Closed))
+  assert(initial.count == 3)
+  let x = Wrapped(5)
+  assert(unwrap(identity(x), 0) == 5)
+  let plus = 3
+  assert(run(|i| i + plus, 4) == 7)
+test collections
+  let empty: Map<String, Int> = Map::new()
+  let scores = empty.insert("one", 1).insert("two", 2)
+  assert(scores.get("one") == Some(1))
+  assert(scores.remove("one").len() == 1)
+  assert(empty.get("one") == None)
+  let xs = [1, 2, 3].push(4)
+  assert(xs.find(|x| x > 2) == Some(3))
+  assert(xs.filter(|x| x % 2 == 0) == [2, 4])
+  assert(xs.all(|x| x > 0))
+  assert(xs.any(|x| x == 3))
+  assert(xs.get(-1) == None)
+  assert("the quick fox".find("fox") == Some(10))
+  assert("the quick fox".contains("quick"))
+test tails
+  assert(sum(100000, 0) == 5000050000)
+test literals
+  assert(match 2 { 1 => false, 2 => true, _ => false })
+  assert(match true { true => true, false => false })

@@ -1,56 +1,45 @@
 // Bounded TCP networking (dirty-pool offloaded, full-duplex, zero fd-reuse races).
 
-struct TcpListener {
-  handle: Int,
-  port: Int,
-}
+struct TcpListener
+  handle: Int
+  port: Int
 
-struct TcpConn {
-  handle: Int,
-}
+struct TcpConn
+  handle: Int
 
-extern fn instar_net_listen(host: String, port: Int) -> Result<Int, String>;
-extern fn instar_net_local_port(handle: Int) -> Result<Int, String>;
-extern fn instar_net_accept(listener: Int, timeout_ms: Int) -> Result<Option<Int>, String>;
-extern fn instar_net_connect(host: String, port: Int, timeout_ms: Int) -> Result<Int, String>;
-extern fn instar_net_read(handle: Int, max_bytes: Int, timeout_ms: Int) -> Result<Option<Bytes>, String>;
-extern fn instar_net_write(handle: Int, data: Bytes) -> Result<Int, String>;
-extern fn instar_net_close(handle: Int) -> Result<Unit, String>;
+extern fn instar_net_listen(host: String, port: Int) -> Result<Int, String>
+extern fn instar_net_local_port(handle: Int) -> Result<Int, String>
+extern fn instar_net_accept(listener: Int, timeout_ms: Int) -> Result<Option<Int>, String>
+extern fn instar_net_connect(host: String, port: Int, timeout_ms: Int) -> Result<Int, String>
+extern fn instar_net_read(handle: Int, max_bytes: Int, timeout_ms: Int) -> Result<Option<Bytes>, String>
+extern fn instar_net_write(handle: Int, data: Bytes) -> Result<Int, String>
+extern fn instar_net_close(handle: Int) -> Result<Unit, String>
 
-fn net::listen(host: String, port: Int) -> Result<TcpListener, String> {
-  let h = instar_net_listen(host, port)?;
-  let p = instar_net_local_port(h)?;
+fn net::listen(host: String, port: Int) -> Result<TcpListener, String>
+  let h = instar_net_listen(host, port)?
+  let p = instar_net_local_port(h)?
   Ok(TcpListener { handle: h, port: p })
-}
 
-fn net::accept(listener: TcpListener, timeout_ms: Int) -> Result<Option<TcpConn>, String> {
-  match instar_net_accept(listener.handle, timeout_ms)? {
-    Some(h) => Ok(Some(TcpConn { handle: h })),
-    None => Ok(None),
-  }
-}
+fn net::accept(listener: TcpListener, timeout_ms: Int) -> Result<Option<TcpConn>, String>
+  match instar_net_accept(listener.handle, timeout_ms)?
+    Some(h) => Ok(Some(TcpConn { handle: h }))
+    None => Ok(None)
 
-fn net::connect(host: String, port: Int, timeout_ms: Int) -> Result<TcpConn, String> {
-  let h = instar_net_connect(host, port, timeout_ms)?;
+fn net::connect(host: String, port: Int, timeout_ms: Int) -> Result<TcpConn, String>
+  let h = instar_net_connect(host, port, timeout_ms)?
   Ok(TcpConn { handle: h })
-}
 
-fn net::read(conn: TcpConn, max_bytes: Int, timeout_ms: Int) -> Result<Option<Bytes>, String> {
+fn net::read(conn: TcpConn, max_bytes: Int, timeout_ms: Int) -> Result<Option<Bytes>, String>
   instar_net_read(conn.handle, max_bytes, timeout_ms)
-}
 
-fn net::write(conn: TcpConn, data: Bytes) -> Result<Int, String> {
+fn net::write(conn: TcpConn, data: Bytes) -> Result<Int, String>
   instar_net_write(conn.handle, data)
-}
 
-fn net::write_text(conn: TcpConn, text: String) -> Result<Int, String> {
+fn net::write_text(conn: TcpConn, text: String) -> Result<Int, String>
   instar_net_write(conn.handle, bytes(text))
-}
 
-fn net::close(conn: TcpConn) -> Result<Unit, String> {
+fn net::close(conn: TcpConn) -> Result<Unit, String>
   instar_net_close(conn.handle)
-}
 
-fn net::close_listener(listener: TcpListener) -> Result<Unit, String> {
+fn net::close_listener(listener: TcpListener) -> Result<Unit, String>
   instar_net_close(listener.handle)
-}

@@ -1,63 +1,53 @@
 // Shared wire models for the workspace gateway example.
-import std::json;
+import std::json
 
-struct RpcJoinResponse {
-  ready: Option<Bool>,
-  update_protocol: Option<String>,
-}
+struct RpcJoinResponse
+  ready: Option<Bool>
+  update_protocol: Option<String>
 
-struct MachineSummary {
-  id: String,
-  name: String,
-}
+struct MachineSummary
+  id: String
+  name: String
 
-struct MachineResponse {
-  machine: MachineSummary,
-}
+struct MachineResponse
+  machine: MachineSummary
 
-struct ProjectListRequest {
-  page: Option<Int>,
-  per_page: Option<Int>,
-  workspace_id: Option<String>,
-  profile_id: Option<String>,
-}
+struct ProjectListRequest
+  page: Option<Int>
+  per_page: Option<Int>
+  workspace_id: Option<String>
+  profile_id: Option<String>
 
-struct ProjectSummary {
-  id: String,
-  workspace_id: Option<String>,
-  kind: Option<String>,
-  profile_id: String,
-  name: String,
-  path: String,
-  last_accessed_at: String,
-  inserted_at: String,
-  updated_at: String,
-}
+struct ProjectSummary
+  id: String
+  workspace_id: Option<String>
+  kind: Option<String>
+  profile_id: String
+  name: String
+  path: String
+  last_accessed_at: String
+  inserted_at: String
+  updated_at: String
 
-struct Pagination {
-  page: Option<Int>,
-  per_page: Option<Int>,
-  total: Option<Int>,
-  total_pages: Option<Int>,
-}
+struct Pagination
+  page: Option<Int>
+  per_page: Option<Int>
+  total: Option<Int>
+  total_pages: Option<Int>
 
-struct ProjectList {
-  projects: List<ProjectSummary>,
-  pagination: Pagination,
-}
+struct ProjectList
+  projects: List<ProjectSummary>
+  pagination: Pagination
 
-struct ProjectEnsureRequest {
-  workspace_id: Option<String>,
-  path: String,
-  profile_id: Option<String>,
-}
+struct ProjectEnsureRequest
+  workspace_id: Option<String>
+  path: String
+  profile_id: Option<String>
 
-struct ProjectRenameRequest {
-  workspace_id: Option<String>,
-  project_id: String,
-  name: String,
-}
+struct ProjectRenameRequest
+  workspace_id: Option<String>
+  project_id: String
+  name: String
 
-struct ProjectResponse {
-  project: ProjectSummary,
-}
+struct ProjectResponse
+  project: ProjectSummary

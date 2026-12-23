@@ -1,22 +1,21 @@
 // Phoenix v2 RPC entry point and HTTP listener.
 
-import std::crypto;
-import std::http;
-import std::json;
-import std::net;
-import std::option;
-import std::pubsub;
-import std::rpc_client;
-import std::rpc_session;
-import std::text;
-import std::ws;
+import std::crypto
+import std::http
+import std::json
+import std::net
+import std::option
+import std::pubsub
+import std::rpc_client
+import std::rpc_session
+import std::text
+import std::ws
 
-struct RpcServer {
-  listener: TcpListener,
-  port: Int,
-}
+struct RpcServer
+  listener: TcpListener
+  port: Int
 
-fn rpc::default_opts(port: Int, bus: PubSub) -> RpcServerOpts {
+fn rpc::default_opts(port: Int, bus: PubSub) -> RpcServerOpts
   RpcServerOpts {
     host: "127.0.0.1",
     port: port,
@@ -26,140 +25,110 @@ fn rpc::default_opts(port: Int, bus: PubSub) -> RpcServerOpts {
     allowed_topics: [],
     pubsub: bus,
   }
-}
 
-fn rpc::err(reason: String, detail: String) -> RpcReply {
+fn rpc::err(reason: String, detail: String) -> RpcReply
   RpcErr(reason, detail)
-}
 
-fn rpc::ok(payload: Json) -> RpcReply {
+fn rpc::ok(payload: Json) -> RpcReply
   RpcOk(payload)
-}
 
-fn rpc_extract_token(req: HttpReq) -> Option<String> {
-  match http::query_param(req.query, "token") {
-    Some(tok) if tok.len() > 0 => Some(tok),
-    _ => match http::header(req, "authorization") {
-      Some(hdr) => {
-        if hdr.starts_with("Bearer ") {
-          match hdr.bytes().slice(7, hdr.len() - 7) {
-            Some(b) => utf8(b),
-            None => None,
-          }
-        } else {
+fn rpc_extract_token(req: HttpReq) -> Option<String>
+  match http::query_param(req.query, "token")
+    Some(tok) if tok.len() > 0 => Some(tok)
+    _ => match http::header(req, "authorization")
+      Some(hdr) =>
+        if hdr.starts_with("Bearer ")
+          match hdr.bytes().slice(7, hdr.len() - 7)
+            Some(b) => utf8(b)
+            None => None
+        else
           None
-        }
-      },
-      None => None,
-    },
-  }
-}
+      None => None
 
-type RpcActorMsg { RpcActorStop }
+type RpcActorMsg
+  RpcActorStop
 
 actor rpc_conn_actor(
   conn: TcpConn,
   opts: RpcServerOpts,
   handler: fn(RpcCtx, String, Json) -> RpcReply,
-) receives RpcActorMsg {
-  match http::read_request(conn, 15000) {
-    Ok(opt) => match opt {
-      Some(req) => {
-        if req.method == "GET" && (req.path == "/health" || req.path == "/api/health") {
+) receives RpcActorMsg
+  match http::read_request(conn, 15000)
+    Ok(opt) => match opt
+      Some(req) =>
+        if req.method == "GET" and (req.path == "/health" or req.path == "/api/health")
           let body = json::object()
             |> json::put("status", Text("ok"))
             |> json::put("engine", Text("instar"))
-            |> json::put("protocol", Text("phoenix-v2-etf"));
-          let _ = http::send_json(conn, 200, body);
-          let _ = net::close(conn);
+            |> json::put("protocol", Text("phoenix-v2-etf"))
+          let _ = http::send_json(conn, 200, body)
+          let _ = net::close(conn)
           stop
-        } else {
-          if !req.is_ws_upgrade {
-            let err_body = json::object() |> json::put("error", Text("not_found"));
-            let _ = http::send_json(conn, 404, err_body);
-            let _ = net::close(conn);
+        else
+          if not req.is_ws_upgrade
+            let err_body = json::object() |> json::put("error", Text("not_found"))
+            let _ = http::send_json(conn, 404, err_body)
+            let _ = net::close(conn)
             stop
-          } else {
-            if req.path == "/api/socket/local/websocket" || req.path == "/api/socket/run/websocket" {
-              let err_body = json::object() |> json::put("error", Text("forbidden"));
-              let _ = http::send_json(conn, 403, err_body);
-              let _ = net::close(conn);
+          else
+            if req.path == "/api/socket/local/websocket" or req.path == "/api/socket/run/websocket"
+              let err_body = json::object() |> json::put("error", Text("forbidden"))
+              let _ = http::send_json(conn, 403, err_body)
+              let _ = net::close(conn)
               stop
-            } else {
-              if req.path == "/api/socket/websocket" || req.path == "/socket/websocket" {
-                let authorized = if opts.auth_token.len() == 0 {
+            else
+              if req.path == "/api/socket/websocket" or req.path == "/socket/websocket"
+                let authorized = if opts.auth_token.len() == 0
                   false
-                } else {
-                  match rpc_extract_token(req) {
-                    Some(tok) => !tok.starts_with("mrt_") && crypto::secure_eq_str(tok, opts.auth_token),
-                    None => false,
-                  }
-                };
-                if !authorized {
-                  let err_body = json::object() |> json::put("error", Text("unauthorized"));
-                  let _ = http::send_json(conn, 403, err_body);
-                  let _ = net::close(conn);
+                else
+                  match rpc_extract_token(req)
+                    Some(tok) => not tok.starts_with("mrt_") and crypto::secure_eq_str(tok, opts.auth_token)
+                    None => false
+                if not authorized
+                  let err_body = json::object() |> json::put("error", Text("unauthorized"))
+                  let _ = http::send_json(conn, 403, err_body)
+                  let _ = net::close(conn)
                   stop
-                } else {
-                  match ws::accept(conn, req) {
-                    Ok(ws_conn) => {
-                      rpc_ws_session(ws_conn, opts, handler);
+                else
+                  match ws::accept(conn, req)
+                    Ok(ws_conn) =>
+                      rpc_ws_session(ws_conn, opts, handler)
                       stop
-                    },
-                    Err(_) => {
-                      let _ = net::close(conn);
+                    Err(_) =>
+                      let _ = net::close(conn)
                       stop
-                    },
-                  }
-                }
-              } else {
-                let err_body = json::object() |> json::put("error", Text("not_found"));
-                let _ = http::send_json(conn, 404, err_body);
-                let _ = net::close(conn);
+              else
+                let err_body = json::object() |> json::put("error", Text("not_found"))
+                let _ = http::send_json(conn, 404, err_body)
+                let _ = net::close(conn)
                 stop
-              }
-            }
-          }
-        }
-      },
-      None => {
-        let _ = net::close(conn);
+      None =>
+        let _ = net::close(conn)
         stop
-      },
-    },
-    Err(_) => {
-      let _ = net::close(conn);
+    Err(_) =>
+      let _ = net::close(conn)
       stop
-    },
-  }
-}
 
 actor rpc_accept_loop(
   listener: TcpListener,
   opts: RpcServerOpts,
   handler: fn(RpcCtx, String, Json) -> RpcReply,
-) receives RpcActorMsg {
-  match net::accept(listener, -1) {
-    Ok(opt) => match opt {
-      Some(conn) => {
-        let _ = spawn rpc_conn_actor(conn, opts, handler);
+) receives RpcActorMsg
+  match net::accept(listener, -1)
+    Ok(opt) => match opt
+      Some(conn) =>
+        let _ = spawn rpc_conn_actor(conn, opts, handler)
         rpc_accept_loop(listener, opts, handler)
-      },
-      None => rpc_accept_loop(listener, opts, handler),
-    },
-    Err(_) => stop,
-  }
-}
+      None => rpc_accept_loop(listener, opts, handler)
+    Err(_) => stop
 
 fn rpc::serve(
   opts: RpcServerOpts,
   handler: fn(RpcCtx, String, Json) -> RpcReply,
-) -> Result<RpcServer, String> {
-  let listener = net::listen(opts.host, opts.port)?;
-  let _ = spawn rpc_accept_loop(listener, opts, handler);
+) -> Result<RpcServer, String>
+  let listener = net::listen(opts.host, opts.port)?
+  let _ = spawn rpc_accept_loop(listener, opts, handler)
   Ok(RpcServer { listener: listener, port: listener.port })
-}
 
-fn rpc::shutdown(server: RpcServer) -> Unit {
-  let _ = net::close_listener(server.listener);
-}
+fn rpc::shutdown(server: RpcServer) -> Unit
+  let _ = net::close_listener(server.listener)

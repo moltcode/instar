@@ -1,34 +1,32 @@
 // Immutable Map<K, V> key, value, merge, and entry helpers (Elixir Map parity).
 
-import std::list;
+import std::list
 
-struct MapEntry<K, V> {
-  key: K,
-  value: V,
-}
+struct MapEntry<K, V>
+  key: K
+  value: V
 
-extern fn instar_sys_map_keys<K, V>(m: Map<K, V>) -> List<K>;
-extern fn instar_sys_map_values<K, V>(m: Map<K, V>) -> List<V>;
+extern fn instar_sys_map_keys<K, V>(m: Map<K, V>) -> List<K>
+extern fn instar_sys_map_values<K, V>(m: Map<K, V>) -> List<V>
 
-fn map::keys<K, V>(m: Map<K, V>) -> List<K> { instar_sys_map_keys(m) }
-fn map::values<K, V>(m: Map<K, V>) -> List<V> { instar_sys_map_values(m) }
+fn map::keys<K, V>(m: Map<K, V>) -> List<K>
+  instar_sys_map_keys(m)
+fn map::values<K, V>(m: Map<K, V>) -> List<V>
+  instar_sys_map_values(m)
 
-fn map::entries<K, V>(m: Map<K, V>) -> List<MapEntry<K, V>> {
-  let ks = instar_sys_map_keys(m);
-  let vs = instar_sys_map_values(m);
+fn map::entries<K, V>(m: Map<K, V>) -> List<MapEntry<K, V>>
+  let ks = instar_sys_map_keys(m)
+  let vs = instar_sys_map_values(m)
   List::build(ks.len(), |i| MapEntry { key: list::at(ks, i), value: list::at(vs, i) })
-}
 
-fn map::merge<K, V>(base: Map<K, V>, extra: Map<K, V>) -> Map<K, V> {
-  let ks = instar_sys_map_keys(extra);
-  let vs = instar_sys_map_values(extra);
-  var out = base;
+fn map::merge<K, V>(base: Map<K, V>, extra: Map<K, V>) -> Map<K, V>
+  let ks = instar_sys_map_keys(extra)
+  let vs = instar_sys_map_values(extra)
+  var out = base
   ks.len().times { out = out.insert(list::at(ks, it), list::at(vs, it)) }
   out
-}
 
-fn map::from_entries<K, V>(items: List<MapEntry<K, V>>) -> Map<K, V> {
-  var out: Map<K, V> = Map::new();
+fn map::from_entries<K, V>(items: List<MapEntry<K, V>>) -> Map<K, V>
+  var out: Map<K, V> = Map::new()
   items.each { out = out.insert(it.key, it.value) }
   out
-}

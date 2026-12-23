@@ -1,24 +1,18 @@
 // An RPC boundary for functions and services. No handler runs unless the
 // entire request decoded. Clients may see the explicit domain error string.
-import std::rpc;
+import std::rpc
 
-fn router::call<M, I, O>(payload: Json, pid: Pid<M>, handle: fn(Pid<M>, I) -> Result<Result<O, String>, CallError>) -> RpcReply {
-  match json::into<I>(payload) {
-    Err(e) => rpc::err("invalid_params", e),
-    Ok(req) => match handle(pid, req) {
-      Ok(Ok(res)) => rpc::ok(json::from(res)),
-      Ok(Err(reason)) => rpc::err(reason, reason),
-      Err(_) => rpc::err("service_unavailable", "service unavailable"),
-    },
-  }
-}
+fn router::call<M, I, O>(payload: Json, pid: Pid<M>, handle: fn(Pid<M>, I) -> Result<Result<O, String>, CallError>) -> RpcReply
+  match json::into<I>(payload)
+    Err(e) => rpc::err("invalid_params", e)
+    Ok(req) => match handle(pid, req)
+      Ok(Ok(res)) => rpc::ok(json::from(res))
+      Ok(Err(reason)) => rpc::err(reason, reason)
+      Err(_) => rpc::err("service_unavailable", "service unavailable")
 
-fn router::run<I, O>(payload: Json, handle: fn(I) -> Result<O, String>) -> RpcReply {
-  match json::into<I>(payload) {
-    Err(e) => rpc::err("invalid_params", e),
-    Ok(req) => match handle(req) {
-      Ok(res) => rpc::ok(json::from(res)),
-      Err(reason) => rpc::err(reason, reason),
-    },
-  }
-}
+fn router::run<I, O>(payload: Json, handle: fn(I) -> Result<O, String>) -> RpcReply
+  match json::into<I>(payload)
+    Err(e) => rpc::err("invalid_params", e)
+    Ok(req) => match handle(req)
+      Ok(res) => rpc::ok(json::from(res))
+      Err(reason) => rpc::err(reason, reason)

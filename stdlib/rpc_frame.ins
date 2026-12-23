@@ -1,41 +1,34 @@
 // Phoenix v2 frames shared by JSON and ETF clients and servers.
 
-import std::etf;
-import std::json;
-import std::option;
-import std::ws;
+import std::etf
+import std::json
+import std::option
+import std::ws
 
-struct RpcFrame {
-  join_ref: Option<String>,
-  msg_ref: Option<String>,
-  topic: String,
-  event: String,
-  payload: Json,
-}
+struct RpcFrame
+  join_ref: Option<String>
+  msg_ref: Option<String>
+  topic: String
+  event: String
+  payload: Json
 
-fn rpc_opt_str_json(opt: Option<String>) -> Json {
-  match opt {
-    Some(s) => Text(s),
-    None => Null,
-  }
-}
+fn rpc_opt_str_json(opt: Option<String>) -> Json
+  match opt
+    Some(s) => Text(s)
+    None => Null
 
 // A ref is a string, or null for a frame that expects no reply.
-fn rpc_frame_ref(val: Option<Json>) -> Result<Option<String>, String> {
-  match val {
-    Some(Text(s)) => Ok(Some(s)),
-    Some(Null) => Ok(None),
-    None => Ok(None),
-    Some(_) => Err("Phoenix frame ref must be a string or null"),
-  }
-}
+fn rpc_frame_ref(val: Option<Json>) -> Result<Option<String>, String>
+  match val
+    Some(Text(s)) => Ok(Some(s))
+    Some(Null) => Ok(None)
+    None => Ok(None)
+    Some(_) => Err("Phoenix frame ref must be a string or null")
 
-fn rpc_json_opt_str(val: Option<Json>) -> Option<String> {
-  match val {
-    Some(Text(s)) => Some(s),
-    _ => None,
-  }
-}
+fn rpc_json_opt_str(val: Option<Json>) -> Option<String>
+  match val
+    Some(Text(s)) => Some(s)
+    _ => None
 
 fn rpc_encode_json_frame(
   join_ref: Option<String>,
@@ -43,66 +36,56 @@ fn rpc_encode_json_frame(
   topic: String,
   event: String,
   payload: Json,
-) -> String {
+) -> String
   let parts: List<Json> = [
     rpc_opt_str_json(join_ref),
     rpc_opt_str_json(msg_ref),
     Text(topic),
     Text(event),
     payload,
-  ];
+  ]
   json::encode(Array(parts))
-}
 
-fn rpc_decode_json_frame(raw: String) -> Result<RpcFrame, String> {
-  let val = json::decode(raw)?;
-  match val {
-    Array(items) => {
-      if items.len() != 5 {
-        return Err("expected 5-element Phoenix JSON array");
-      };
-      let jr = rpc_frame_ref(items.get(0))?;
-      let rf = rpc_frame_ref(items.get(1))?;
-      let topic_opt = rpc_json_opt_str(items.get(2));
-      let event_opt = rpc_json_opt_str(items.get(3));
-      let payload = option::unwrap_or(items.get(4), json::object());
-      match topic_opt {
-        Some(topic) => match event_opt {
+fn rpc_decode_json_frame(raw: String) -> Result<RpcFrame, String>
+  let val = json::decode(raw)?
+  match val
+    Array(items) =>
+      if items.len() != 5
+        return Err("expected 5-element Phoenix JSON array")
+      let jr = rpc_frame_ref(items.get(0))?
+      let rf = rpc_frame_ref(items.get(1))?
+      let topic_opt = rpc_json_opt_str(items.get(2))
+      let event_opt = rpc_json_opt_str(items.get(3))
+      let payload = option::unwrap_or(items.get(4), json::object())
+      match topic_opt
+        Some(topic) => match event_opt
           Some(event) => Ok(RpcFrame {
             join_ref: jr,
             msg_ref: rf,
             topic: topic,
             event: event,
             payload: payload,
-          }),
-          None => Err("Phoenix JSON frame event must be string"),
-        },
-        None => Err("Phoenix JSON frame topic must be string"),
-      }
-    },
-    _ => Err("expected 5-element Phoenix JSON array"),
-  }
-}
+          })
+          None => Err("Phoenix JSON frame event must be string")
+        None => Err("Phoenix JSON frame topic must be string")
+    _ => Err("expected 5-element Phoenix JSON array")
 
-fn rpc_decode_etf_frame(raw: Bytes) -> Result<RpcFrame, String> {
-  let obj = etf::decode_phoenix(raw)?;
-  let jr = rpc_frame_ref(json::get(obj, "join_ref"))?;
-  let rf = rpc_frame_ref(json::get(obj, "ref"))?;
-  let payload = option::unwrap_or(json::get(obj, "payload"), json::object());
-  match json::string(obj, "topic") {
-    Some(topic) => match json::string(obj, "event") {
+fn rpc_decode_etf_frame(raw: Bytes) -> Result<RpcFrame, String>
+  let obj = etf::decode_phoenix(raw)?
+  let jr = rpc_frame_ref(json::get(obj, "join_ref"))?
+  let rf = rpc_frame_ref(json::get(obj, "ref"))?
+  let payload = option::unwrap_or(json::get(obj, "payload"), json::object())
+  match json::string(obj, "topic")
+    Some(topic) => match json::string(obj, "event")
       Some(event) => Ok(RpcFrame {
         join_ref: jr,
         msg_ref: rf,
         topic: topic,
         event: event,
         payload: payload,
-      }),
-      None => Err("missing event in ETF frame"),
-    },
-    None => Err("missing topic in ETF frame"),
-  }
-}
+      })
+      None => Err("missing event in ETF frame")
+    None => Err("missing topic in ETF frame")
 
 fn rpc_send_frame(
   conn: WsConn,
@@ -112,12 +95,10 @@ fn rpc_send_frame(
   topic: String,
   event: String,
   payload: Json,
-) -> Result<Unit, String> {
-  if use_etf {
-    let encoded = etf::encode_phoenix(join_ref, msg_ref, topic, event, payload)?;
+) -> Result<Unit, String>
+  if use_etf
+    let encoded = etf::encode_phoenix(join_ref, msg_ref, topic, event, payload)?
     ws::send_binary(conn, encoded)
-  } else {
-    let encoded = rpc_encode_json_frame(join_ref, msg_ref, topic, event, payload);
+  else
+    let encoded = rpc_encode_json_frame(join_ref, msg_ref, topic, event, payload)
     ws::send_text(conn, encoded)
-  }
-}

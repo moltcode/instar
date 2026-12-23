@@ -1,13 +1,19 @@
 // Hex, Base64, and URL-safe unpadded Base64URL encoding and decoding.
 
-extern fn instar_sys_hex_encode(data: Bytes) -> String;
-extern fn instar_sys_hex_decode(hex: String) -> Result<Bytes, String>;
-extern fn instar_sys_b64_encode(data: Bytes, url_safe: Bool) -> String;
-extern fn instar_sys_b64_decode(text: String, url_safe: Bool) -> Result<Bytes, String>;
+extern fn instar_sys_hex_encode(data: Bytes) -> String
+extern fn instar_sys_hex_decode(hex: String) -> Result<Bytes, String>
+extern fn instar_sys_b64_encode(data: Bytes, url_safe: Bool) -> String
+extern fn instar_sys_b64_decode(text: String, url_safe: Bool) -> Result<Bytes, String>
 
-fn encoding::hex_encode(data: Bytes) -> String { instar_sys_hex_encode(data) }
-fn encoding::hex_decode(hex: String) -> Result<Bytes, String> { instar_sys_hex_decode(hex) }
-fn encoding::base64_encode(data: Bytes) -> String { instar_sys_b64_encode(data, false) }
-fn encoding::base64_decode(text: String) -> Result<Bytes, String> { instar_sys_b64_decode(text, false) }
-fn encoding::base64url_encode(data: Bytes) -> String { instar_sys_b64_encode(data, true) }
-fn encoding::base64url_decode(text: String) -> Result<Bytes, String> { instar_sys_b64_decode(text, true) }
+fn encoding::hex_encode(data: Bytes) -> String
+  instar_sys_hex_encode(data)
+fn encoding::hex_decode(hex: String) -> Result<Bytes, String>
+  instar_sys_hex_decode(hex)
+fn encoding::base64_encode(data: Bytes) -> String
+  instar_sys_b64_encode(data, false)
+fn encoding::base64_decode(text: String) -> Result<Bytes, String>
+  instar_sys_b64_decode(text, false)
+fn encoding::base64url_encode(data: Bytes) -> String
+  instar_sys_b64_encode(data, true)
+fn encoding::base64url_decode(text: String) -> Result<Bytes, String>
+  instar_sys_b64_decode(text, true)

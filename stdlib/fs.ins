@@ -1,31 +1,45 @@
 // Extended atomic, streaming, recursive walk, glob, and temporary filesystem helpers
 // complementing prelude fs::{read_file, write_file, list_dir, exists, is_dir, mkdir_all}.
 
-extern fn instar_sys_fs_read_bytes(path: String) -> Result<Bytes, String>;
-extern fn instar_sys_fs_write_bytes(path: String, data: Bytes) -> Result<Unit, String>;
-extern fn instar_sys_fs_write_atomic(path: String, data: Bytes) -> Result<Unit, String>;
-extern fn instar_sys_fs_append(path: String, text: String) -> Result<Unit, String>;
-extern fn instar_sys_fs_remove(path: String) -> Result<Unit, String>;
-extern fn instar_sys_fs_remove_all(path: String) -> Result<Unit, String>;
-extern fn instar_sys_fs_rename(src: String, dst: String) -> Result<Unit, String>;
-extern fn instar_sys_fs_copy(src: String, dst: String) -> Result<Unit, String>;
-extern fn instar_sys_fs_walk(root: String) -> Result<List<String>, String>;
-extern fn instar_sys_fs_glob(pattern: String) -> Result<List<String>, String>;
-extern fn instar_sys_fs_temp_dir(prefix: String) -> Result<String, String>;
-extern fn instar_sys_fs_size(path: String) -> Result<Int, String>;
-extern fn instar_sys_fs_mtime_ms(path: String) -> Result<Int, String>;
+extern fn instar_sys_fs_read_bytes(path: String) -> Result<Bytes, String>
+extern fn instar_sys_fs_write_bytes(path: String, data: Bytes) -> Result<Unit, String>
+extern fn instar_sys_fs_write_atomic(path: String, data: Bytes) -> Result<Unit, String>
+extern fn instar_sys_fs_append(path: String, text: String) -> Result<Unit, String>
+extern fn instar_sys_fs_remove(path: String) -> Result<Unit, String>
+extern fn instar_sys_fs_remove_all(path: String) -> Result<Unit, String>
+extern fn instar_sys_fs_rename(src: String, dst: String) -> Result<Unit, String>
+extern fn instar_sys_fs_copy(src: String, dst: String) -> Result<Unit, String>
+extern fn instar_sys_fs_walk(root: String) -> Result<List<String>, String>
+extern fn instar_sys_fs_glob(pattern: String) -> Result<List<String>, String>
+extern fn instar_sys_fs_temp_dir(prefix: String) -> Result<String, String>
+extern fn instar_sys_fs_size(path: String) -> Result<Int, String>
+extern fn instar_sys_fs_mtime_ms(path: String) -> Result<Int, String>
 
-fn fs::read_bytes(path: String) -> Result<Bytes, String> { instar_sys_fs_read_bytes(path) }
-fn fs::write_bytes(path: String, data: Bytes) -> Result<Unit, String> { instar_sys_fs_write_bytes(path, data) }
-fn fs::write_atomic(path: String, text: String) -> Result<Unit, String> { instar_sys_fs_write_atomic(path, bytes(text)) }
-fn fs::write_atomic_bytes(path: String, data: Bytes) -> Result<Unit, String> { instar_sys_fs_write_atomic(path, data) }
-fn fs::append(path: String, text: String) -> Result<Unit, String> { instar_sys_fs_append(path, text) }
-fn fs::remove(path: String) -> Result<Unit, String> { instar_sys_fs_remove(path) }
-fn fs::remove_all(path: String) -> Result<Unit, String> { instar_sys_fs_remove_all(path) }
-fn fs::rename(src: String, dst: String) -> Result<Unit, String> { instar_sys_fs_rename(src, dst) }
-fn fs::copy(src: String, dst: String) -> Result<Unit, String> { instar_sys_fs_copy(src, dst) }
-fn fs::walk(root: String) -> Result<List<String>, String> { instar_sys_fs_walk(root) }
-fn fs::glob(pattern: String) -> Result<List<String>, String> { instar_sys_fs_glob(pattern) }
-fn fs::temp_dir(prefix: String) -> Result<String, String> { instar_sys_fs_temp_dir(prefix) }
-fn fs::size(path: String) -> Result<Int, String> { instar_sys_fs_size(path) }
-fn fs::mtime_ms(path: String) -> Result<Int, String> { instar_sys_fs_mtime_ms(path) }
+fn fs::read_bytes(path: String) -> Result<Bytes, String>
+  instar_sys_fs_read_bytes(path)
+fn fs::write_bytes(path: String, data: Bytes) -> Result<Unit, String>
+  instar_sys_fs_write_bytes(path, data)
+fn fs::write_atomic(path: String, text: String) -> Result<Unit, String>
+  instar_sys_fs_write_atomic(path, bytes(text))
+fn fs::write_atomic_bytes(path: String, data: Bytes) -> Result<Unit, String>
+  instar_sys_fs_write_atomic(path, data)
+fn fs::append(path: String, text: String) -> Result<Unit, String>
+  instar_sys_fs_append(path, text)
+fn fs::remove(path: String) -> Result<Unit, String>
+  instar_sys_fs_remove(path)
+fn fs::remove_all(path: String) -> Result<Unit, String>
+  instar_sys_fs_remove_all(path)
+fn fs::rename(src: String, dst: String) -> Result<Unit, String>
+  instar_sys_fs_rename(src, dst)
+fn fs::copy(src: String, dst: String) -> Result<Unit, String>
+  instar_sys_fs_copy(src, dst)
+fn fs::walk(root: String) -> Result<List<String>, String>
+  instar_sys_fs_walk(root)
+fn fs::glob(pattern: String) -> Result<List<String>, String>
+  instar_sys_fs_glob(pattern)
+fn fs::temp_dir(prefix: String) -> Result<String, String>
+  instar_sys_fs_temp_dir(prefix)
+fn fs::size(path: String) -> Result<Int, String>
+  instar_sys_fs_size(path)
+fn fs::mtime_ms(path: String) -> Result<Int, String>
+  instar_sys_fs_mtime_ms(path)

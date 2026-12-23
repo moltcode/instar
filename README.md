@@ -41,7 +41,7 @@ The [examples](examples/) and the [language tests](tests/natural.ins) are writte
 
 | Write | Meaning |
 |---|---|
-| A line followed by deeper lines | Opens a block. Lines at the same depth are statements, or rules, fields and variants. A shallower line closes the block. A line that ends or starts with an operator, comma or open bracket continues. Code inside brackets, and braced code, keeps its own punctuation. |
+| A line followed by deeper lines | Opens a block. Lines at the same depth are statements, or rules, fields and variants. A shallower line closes the block. A line that ends or starts with an operator, comma or open bracket continues. Inline expressions inside brackets (`{ }` for records, maps, verb blocks, one-line `if` and closures) keep their own punctuation. |
 | `fn f(x: T) -> R match x` | The whole body is one set of rules. |
 | `[]`, `[a, b]`, `[first, ..rest]` | List patterns. `..rest` binds a copy of the remaining items, so recursion over `[first, ..rest]` copies O(n²) items in total. Use it on short lists such as arguments, and verbs on long ones. Rules on a list are complete once every length is covered. |
 | `"--" + name` | Matches text that starts with `--` and binds the rest. |
@@ -53,7 +53,7 @@ The [examples](examples/) and the [language tests](tests/natural.ins) are writte
 | `and`, `or`, `not`, `else if` | Same as `&&`, `\|\|`, `!` and an `if` inside `else`. |
 | `a + b` on lists | Concatenation. |
 | `map.insert(k, v)`, `map.remove(k)` | A new map that shares most of the old one, so growing a map one key at a time is cheap. Keys are read in the order they were first added. |
-| `while` | Rejected with L110. Only the compiler's own source, built by the C seed, still loops. |
+| `while` | Rejected with L110. Only the compiler's own bootstrap sources (`compiler/*.ins` and `stdlib/prelude.ins`), built by `compiler/seed.c`, use the small braced `while` subset. |
 
 ## 1. Run a program
 
@@ -137,9 +137,9 @@ Pass a directory to `check`, `emit`, `build`, `run` or `test`. Instar looks for 
 
 ```sh
 mkdir -p service/src service/tests
-printf '%s\n' 'fn answer() -> Int { 42 }' > service/src/value.ins
-printf '%s\n' 'fn main() -> Unit { print(answer()); }' > service/src/main.ins
-printf '%s\n' 'test value { assert(answer() == 42); }' > service/tests/value.ins
+printf 'fn answer() -> Int\n  42\n' > service/src/value.ins
+printf 'fn main() -> Unit\n  print(answer())\n' > service/src/main.ins
+printf 'test value\n  assert(answer() == 42)\n' > service/tests/value.ins
 ./instar check --json service
 ./instar run service
 ./instar test service
@@ -149,10 +149,10 @@ printf '%s\n' 'test value { assert(answer() == 42); }' > service/tests/value.ins
 ### Workspaces without manifests
 
 ```text
-apps/gateway/src/main.ins   import store;          → packages/store/*.ins
-packages/store/store.ins    import models;         → packages/models/*.ins
-                            import shared::time;   → packages/shared/time.ins
-                            import std::sql;       → stdlib/sql.ins
+apps/gateway/src/main.ins   import store          → packages/store/*.ins
+packages/store/store.ins    import models         → packages/models/*.ins
+                            import shared::time   → packages/shared/time.ins
+                            import std::sql       → stdlib/sql.ins
 ```
 
 A package name selects one folder in the workspace root, `apps/` or `packages/`. A module selects one file or subdirectory inside that package. Flat sibling packages work too. Imports are local and transitive. The resolver rejects ambiguous directories and cycles. There are no versions, downloads or lockfiles. Imported declarations share a namespace within a target. Write `fn store::get(...)` to export that qualified name and give data types distinct names.
@@ -165,7 +165,7 @@ At a workspace root, `check` and `test` visit packages separately. Build or run 
 ./instar find --kind service project_store examples/workspace_gateway
 ```
 
-**Native adapters.** Declare `extern fn external::add(a: Int, b: Int) -> Int;` and provide `V external_add(int argc, V *args)` using [value.h](value.h). Run `./instar run app.ins --link adapter.c`. Repeated `--link` options accept up to 16 explicit C, object or archive files and disable binary reuse. The compiler checks callers. Native code is trusted to implement its signature, respect value lifetimes and avoid blocking the scheduler. See the [linkage test](tests/workspace.sh).
+**Native adapters.** Declare `extern fn external::add(a: Int, b: Int) -> Int` and provide `V external_add(int argc, V *args)` using [value.h](value.h). Run `./instar run app.ins --link adapter.c`. Repeated `--link` options accept up to 16 explicit C, object or archive files and disable binary reuse. The compiler checks callers. Native code is trusted to implement its signature, respect value lifetimes and avoid blocking the scheduler. See the [linkage test](tests/workspace.sh).
 
 **Bounds.** Each target admits up to 4,096 source files, 32 MiB combined, 64 KiB per line, one million tokens, 512 modules and 64 import levels. The file table holds 4,096 entries of 32 bytes plus path strings, up to about 4 MiB of paths on macOS. The graph uses a 32 KiB edge bitmap and 512 names of up to 132 bytes. Token positions use three 32-bit integers each, up to 12 MiB at the allocation ceiling. The compiler limits managed heap objects to 256 MiB. Auxiliary buffers and the native stack are separate. Generated functions have at most 2,048 value slots of 16 bytes each and a stack frame of 48 KiB, which the C compiler checks during a build. Split a function that goes over. A list literal has at most 2,048 items.
 

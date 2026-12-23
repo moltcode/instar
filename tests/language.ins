@@ -1,288 +1,309 @@
-import std::json;
-import std::list;
-import std::map;
+import std::json
+import std::list
+import std::map
 
-struct Person { id: Int, name: String, active: Option<Bool> }
-type AccountEvent { Login(Person), Logout }
-struct Batch<T> { items: List<T>, meta: Map<String, Int> }
-struct Chain { id: Int, next: Option<Chain> }
-struct WireEvent { type: String, actor: String, after: Option<Int> }
+struct Person
+  id: Int
+  name: String
+  active: Option<Bool>
+type AccountEvent
+  Login(Person)
+  Logout
+struct Batch<T>
+  items: List<T>
+  meta: Map<String
+  Int>
+struct Chain
+  id: Int
+  next: Option<Chain>
+struct WireEvent
+  type: String
+  actor: String
+  after: Option<Int>
 
 // More than 16 items are written into the list in place, and the text ones are new values.
-fn long_literal(n: Int) -> List<String> {
-  let x = text(n);
+fn long_literal(n: Int) -> List<String>
+  let x = text(n)
   [x, x + "a", x, x + "b", x, x + "c", x, x + "d", x, x + "e", x, x + "f", x, x + "g", x, x + "h", x, x + "i", x, x + "j"]
-}
-test long_list_literals {
-  let n = 7;
-  let ints = [0, 1, 2, 3, 4, 5, 6, n, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20];
-  assert(ints == 21.map { it });
-  let halves = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.5];
-  assert(halves.count { it == 0.5 } == 17 && halves.get(17) == Some(1.5));
-  let flags = [true, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, n > 7];
-  assert(flags.count { it } == 16);
-  let expected = "7,7a,7,7b,7,7c,7,7d,7,7e,7,7f,7,7g,7,7h,7,7i,7,7j";
-  [Heap, Arena, Pool, TurnArena, Fixed(20000), Ring(20000)].each |a| {
-    assert((with a { long_literal(7).join(",") }) == expected);
-    let kept = with a { long_literal(7) };
-    assert(kept.join(",") == expected);
-  };
+test long_list_literals
+  let n = 7
+  let ints = [0, 1, 2, 3, 4, 5, 6, n, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+  assert(ints == 21.map { it })
+  let halves = [0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.5]
+  assert(halves.count { it == 0.5 } == 17 and halves.get(17) == Some(1.5))
+  let flags = [true, false, true, true, true, true, true, true, true, true, true, true, true, true, true, true, true, n > 7]
+  assert(flags.count { it } == 16)
+  let expected = "7,7a,7,7b,7,7c,7,7d,7,7e,7,7f,7,7g,7,7h,7,7i,7,7j"
+  [Heap, Arena, Pool, TurnArena, Fixed(20000), Ring(20000)].each |a|
+    assert((with a { long_literal(7).join(",") }) == expected)
+    let kept = with a { long_literal(7) }
+    assert(kept.join(",") == expected)
   // Enough of them for the collector to run many times.
-  let many = 3000.map { long_literal(it) };
-  assert(many.all { it.len() == 20 } && many.get(2999) == Some(long_literal(2999)));
-}
+  let many = 3000.map { long_literal(it) }
+  assert(many.all { it.len() == 20 } and many.get(2999) == Some(long_literal(2999)))
 
-test contextual_field_names {
-  let event = WireEvent { type: "post", actor: "alice" };
-  let update = { ..event, after: Some(42) };
-  assert("{event.type} by {event.actor}" == "post by alice");
-  assert(update.after == Some(42));
-  let data = json::params(update);
-  assert(json::string(data, "type") == Some("post"));
-  assert(json::string(data, "actor") == Some("alice"));
-  assert(json::integer(data, "after") == Some(42));
-  assert(json::into<WireEvent>(data) == Ok(update));
-}
+test contextual_field_names
+  let event = WireEvent { type: "post", actor: "alice" }
+  let update = { ..event, after: Some(42) }
+  assert("{event.type} by {event.actor}" == "post by alice")
+  assert(update.after == Some(42))
+  let data = json::params(update)
+  assert(json::string(data, "type") == Some("post"))
+  assert(json::string(data, "actor") == Some("alice"))
+  assert(json::integer(data, "after") == Some(42))
+  assert(json::into<WireEvent>(data) == Ok(update))
 
-test static_record_layout_and_interpolation {
-  let event = with Arena { WireEvent { actor: "a\u0000λ", type: "post" } };
-  let update = { ..event, after: Some(42) };
-  assert(json::encode(json::from(update)) == "{\"actor\":\"a\\u0000λ\",\"type\":\"post\",\"after\":42}");
-  let reading = 1.25;
-  let enabled = false;
-  let wait = 37ms;
-  assert("{update.actor} {reading} {enabled} {wait} {{after}}" == "a\u0000λ 1.25 false 37ms " + "{" + "after}");
-  assert(json::into<WireEvent>(json::from(update)) == Ok(update));
-}
+test static_record_layout_and_interpolation
+  let event = with Arena { WireEvent { actor: "a\u0000λ", type: "post" } }
+  let update = { ..event, after: Some(42) }
+  assert(json::encode(json::from(update)) == "{\"actor\":\"a\\u0000λ\",\"type\":\"post\",\"after\":42}")
+  let reading = 1.25
+  let enabled = false
+  let wait = 37ms
+  assert("{update.actor} {reading} {enabled} {wait} {{after}}" == "a\u0000λ 1.25 false 37ms " + "{" + "after}")
+  assert(json::into<WireEvent>(json::from(update)) == Ok(update))
 
-fn account_id(user: Option<Person>) -> Option<Int> { Some(user?.id) }
-fn add_to(a: Int, b: Int) -> Int { a + b }
-fn greet(input: String) -> Result<String, String> {
-  let user = input |> json::parse<Person>()?;
+fn account_id(user: Option<Person>) -> Option<Int>
+  Some(user?.id)
+fn add_to(a: Int, b: Int) -> Int
+  a + b
+fn greet(input: String) -> Result<String, String>
+  let user = input |> json::parse<Person>()?
   Ok("hello {user.name} #{user.id}")
-}
 
-test transformations {
-  let old = Person { id: 1, name: "Instar", active: None };
-  let user = Person { ..old, id: 2 };
-  let copy = { ..user, id: 3 };
-  let x = 1 + 2 |> add_to(5) |> add_to(copy.id);
-  let m = {"first": x, "second": 6};
-  let empty: Map<String, Int> = {};
-  assert(empty.len() == 0);
-  assert(m.get("first") == Some(11));
-  assert("hi {user.name} {x} {{name}}" == "hi Instar 11 " + "{" + "name}");
-  assert(account_id(None) == None);
-  assert(account_id(Some(user)) == Some(2));
-  assert(old.id == 1);
-}
+test transformations
+  let old = Person { id: 1, name: "Instar", active: None }
+  let user = Person { ..old, id: 2 }
+  let copy = { ..user, id: 3 }
+  let x = 1 + 2 |> add_to(5) |> add_to(copy.id)
+  let m = {"first": x, "second": 6}
+  let empty: Map<String, Int> = {}
+  assert(empty.len() == 0)
+  assert(m.get("first") == Some(11))
+  assert("hi {user.name} {x} {{name}}" == "hi Instar 11 " + "{" + "name}")
+  assert(account_id(None) == None)
+  assert(account_id(Some(user)) == Some(2))
+  assert(old.id == 1)
 
-test automatic_codecs {
-  let input = "{\"name\":\"Jane\",\"extra\":true,\"id\":3}";
-  let p = Person { id: 3, name: "Jane" };
-  assert(p.active == None);
-  assert(p.id |> Integer == Integer(3));
-  assert({"user": json::from(p)} |> Object |> json::get("user") == Some(json::from(p)));
-  assert(greet(input) == Ok("hello Jane #3"));
-  assert(json::parse<Person>(input) == Ok(p));
-  assert(json::parse<Person>("{\"id\":3,\"name\":\"Jane\",\"active\":null}") == Ok(p));
-  let b = Batch { items: [Login(p), Logout], meta: {"n": 1} };
-  assert(json::into<Batch<AccountEvent>>(json::from(b)) == Ok(b));
-  let chain = Chain { id: 1, next: Some(Chain { id: 2, next: None }) };
-  assert(json::parse<Chain>(json::encode(json::from(chain))) == Ok(chain));
-  let rows = Batch { items: [Integer(7), Null], meta: {"n": 2} };
-  assert(json::into<Batch<Json>>(json::from(rows)) == Ok(rows));
-}
+test automatic_codecs
+  let input = "{\"name\":\"Jane\",\"extra\":true,\"id\":3}"
+  let p = Person { id: 3, name: "Jane" }
+  assert(p.active == None)
+  assert(p.id |> Integer == Integer(3))
+  assert({"user": json::from(p)} |> Object |> json::get("user") == Some(json::from(p)))
+  assert(greet(input) == Ok("hello Jane #3"))
+  assert(json::parse<Person>(input) == Ok(p))
+  assert(json::parse<Person>("{\"id\":3,\"name\":\"Jane\",\"active\":null}") == Ok(p))
+  let b = Batch { items: [Login(p), Logout], meta: {"n": 1} }
+  assert(json::into<Batch<AccountEvent>>(json::from(b)) == Ok(b))
+  let chain = Chain { id: 1, next: Some(Chain { id: 2, next: None }) }
+  assert(json::parse<Chain>(json::encode(json::from(chain))) == Ok(chain))
+  let rows = Batch { items: [Integer(7), Null], meta: {"n": 2} }
+  assert(json::into<Batch<Json>>(json::from(rows)) == Ok(rows))
 
-test bad_wire_data {
-  assert(greet("{\"id\":4}") == Err("expected String at name"));
-  assert(greet("{\"id\":false}") == Err("expected Int at id"));
-  assert(json::parse<AccountEvent>("{\"tag\":\"Login\",\"fields\":[]}") == Err("expected AccountEvent at AccountEvent"));
-  match greet("{") { Ok(_) => panic("malformed JSON accepted"), Err(_) => () };
-}
+test bad_wire_data
+  assert(greet("{\"id\":4}") == Err("expected String at name"))
+  assert(greet("{\"id\":false}") == Err("expected Int at id"))
+  assert(json::parse<AccountEvent>("{\"tag\":\"Login\",\"fields\":[]}") == Err("expected AccountEvent at AccountEvent"))
+  match greet("{") { Ok(_) => panic("malformed JSON accepted"), Err(_) => () }
 
-service counter(count: Int) {
-  cast add(by: Int) { count = count + by; }
-  call get() -> Int { count }
-  call inc() -> Int within 2s { count = count + 1; count }
-  cast reset() { count = 0; }
-  call apply(input: String) -> Result<Int, String> {
-    let n = json::parse<Int>(input)?;
-    if n < 0 { return Err("negative"); };
-    count = count + n;
+service counter(count: Int)
+  cast add(by: Int)
+    count = count + by
+  call get() -> Int
+    count
+  call inc() -> Int within 2s
+    count = count + 1
+    count
+  cast reset()
+    count = 0
+  call apply(input: String) -> Result<Int, String>
+    let n = json::parse<Int>(input)?
+    if n < 0 { return Err("negative") }
+    count = count + n
     Ok(count)
-  }
-}
 
-test service_protocol {
-  let pid = counter::start(3);
-  assert(counter::add(pid, 4) == Ok(()));
-  assert(counter::get(pid) == Ok(7));
-  assert(counter::inc(pid) == Ok(8));
-  assert(counter::reset(pid) == Ok(()));
-  assert(counter::get(pid) == Ok(0));
-  assert(counter::apply(pid, "false") == Ok(Err("expected Int at Int")));
-  assert(counter::apply(pid, "-1") == Ok(Err("negative")));
-  assert(counter::apply(pid, "6") == Ok(Ok(6)));
-  assert(counter::get(pid) == Ok(6));
-  kill(pid);
-  let opts = SupervisorOpts { strategy: OneForOne, max_restarts: 3, within: 1s };
-  match Supervisor::start(opts, [counter::child(1)]) {
-    Ok(sup) => Supervisor::stop(sup),
-    Err(_) => panic("supervised service did not start"),
-  };
-}
+test service_protocol
+  let pid = counter::start(3)
+  assert(counter::add(pid, 4) == Ok(()))
+  assert(counter::get(pid) == Ok(7))
+  assert(counter::inc(pid) == Ok(8))
+  assert(counter::reset(pid) == Ok(()))
+  assert(counter::get(pid) == Ok(0))
+  assert(counter::apply(pid, "false") == Ok(Err("expected Int at Int")))
+  assert(counter::apply(pid, "-1") == Ok(Err("negative")))
+  assert(counter::apply(pid, "6") == Ok(Ok(6)))
+  assert(counter::get(pid) == Ok(6))
+  kill(pid)
+  let opts = SupervisorOpts { strategy: OneForOne, max_restarts: 3, within: 1s }
+  match Supervisor::start(opts, [counter::child(1)])
+    Ok(sup) => Supervisor::stop(sup)
+    Err(_) => panic("supervised service did not start")
 
-fn decode_row<T>(value: Json) -> Result<T, String> { json::into<T>(value) }
-fn pick(row: Result<Option<Int>, String>) -> Result<Int, String> {
-  let x = match row {
-    Ok(Some(n)) => n,
-    Ok(None) => return Err("missing"),
-    Err(e) => return Err(e),
-  };
+fn decode_row<T>(value: Json) -> Result<T, String>
+  json::into<T>(value)
+fn pick(row: Result<Option<Int>, String>) -> Result<Int, String>
+  let x = match row
+    Ok(Some(n)) => n
+    Ok(None) => return Err("missing")
+    Err(e) => return Err(e)
   Ok(x)
-}
-fn query_map(q: String) -> Map<String, String> {
-  var value = "";
-  match q { s if s.len() > 0 => { value = s; }, _ => {} };
+fn query_map(q: String) -> Map<String, String>
+  var value = ""
+  match q { s if s.len() > 0 => { value = s }, _ => {} }
   {"q": value}
-}
-test callback_and_decoding {
+test callback_and_decoding
   let cb: fn(String) -> Result<Int, String> = |line| {
     let row = line |> json::parse<Person>()?;
     Ok(row.id)
-  };
+  }
   let src = "{
     \"name\":\"Jane\",
     \"id\":1
-  }";
-  assert(cb(src) == Ok(1));
-  assert(cb("{}") == Err("expected Int at id"));
-  let person = Person { name: "Jane", id: 1, active: None };
-  assert((json::from(person) |> decode_row<Person>()) == Ok(person));
-  assert(pick(Ok(Some(1))) == Ok(1));
-  assert(pick(Ok(None)) == Err("missing"));
-  assert(query_map("word").get("q") == Some("word"));
-}
+  }"
+  assert(cb(src) == Ok(1))
+  assert(cb("{}") == Err("expected Int at id"))
+  let person = Person { name: "Jane", id: 1, active: None }
+  assert((json::from(person) |> decode_row<Person>()) == Ok(person))
+  assert(pick(Ok(Some(1))) == Ok(1))
+  assert(pick(Ok(None)) == Err("missing"))
+  assert(query_map("word").get("q") == Some("word"))
 
 // Both helpers are generic. Their definitions may appear in either order.
-fn transfer<T>(v: T) -> Result<List<T>, String> { read_all<T>(json::from([v])) }
-fn read_all<T>(j: Json) -> Result<List<T>, String> { json::into<List<T>>(j) }
-fn pack<T>(x: T) -> Json { json::from(x) }
-test generic_wire_data {
-  assert(transfer(Logout) == Ok([Logout]));
-  assert(pack(Null) == Null);
-  let p = Person { id: 1, name: "A", active: Some(true) };
-  assert(pack(Login(p)) == json::from(Login(p)));
-  let x = "value";
-  assert("{prefix{x}" == "{prefixvalue");
+fn transfer<T>(v: T) -> Result<List<T>, String>
+  read_all<T>(json::from([v]))
+fn read_all<T>(j: Json) -> Result<List<T>, String>
+  json::into<List<T>>(j)
+fn pack<T>(x: T) -> Json
+  json::from(x)
+test generic_wire_data
+  assert(transfer(Logout) == Ok([Logout]))
+  assert(pack(Null) == Null)
+  let p = Person { id: 1, name: "A", active: Some(true) }
+  assert(pack(Login(p)) == json::from(Login(p)))
+  let x = "value"
+  assert("{prefix{x}" == "{prefixvalue")
   // One shared Null and 65,537 x 16-byte slots, just over 1 MiB.
-  let none = Null;
-  let huge = Array(List::build(65537, |i| none));
-  assert(json::into<List<Json>>(huge) == Err("JSON projection limit exceeded"));
-}
+  let none = Null
+  let huge = Array(List::build(65537, |i| none))
+  assert(json::into<List<Json>>(huge) == Err("JSON projection limit exceeded"))
 
-struct SettingsPatch { enabled: Option<Bool>, note: Option<Json>, max: Option<Int> }
-test request_defaults {
-  let patch = SettingsPatch { enabled: Some(false), note: Some(Null) };
-  let params = json::params(patch);
-  assert(json::get(params, "max") == None);
-  assert(json::get(params, "enabled") == Some(Boolean(false)));
-  assert(json::get(params, "note") == Some(Null));
-  assert(json::get(json::from(patch), "max") == Some(Null));
-  assert(json::params(SettingsPatch {}) == json::object());
-}
+struct SettingsPatch
+  enabled: Option<Bool>
+  note: Option<Json>
+  max: Option<Int>
+test request_defaults
+  let patch = SettingsPatch { enabled: Some(false), note: Some(Null) }
+  let params = json::params(patch)
+  assert(json::get(params, "max") == None)
+  assert(json::get(params, "enabled") == Some(Boolean(false)))
+  assert(json::get(params, "note") == Some(Null))
+  assert(json::get(json::from(patch), "max") == Some(Null))
+  assert(json::params(SettingsPatch {}) == json::object())
 
 // A value may nest far deeper than an actor's 256 KiB C stack has frames for.
-type DeepList { DeepEnd, DeepLink(Int, DeepList) }
-type DeepMsg { DeepRun(Reply<Bool>) }
-fn deep_list(n: Int, tail: DeepList) -> DeepList { if n == 0 { tail } else { deep_list(n - 1, DeepLink(n, tail)) } }
-fn deep_checks() -> Bool {
-  let a = deep_list(20000, DeepEnd);
-  let b = deep_list(20000, DeepEnd);
-  let other = deep_list(20000, DeepLink(0, DeepEnd));
-  let evacuated = with Arena { deep_list(20000, DeepEnd) };
-  let keyed = { a: 1 };
-  a == b && a != other && evacuated == a && keyed.get(b) == Some(1) && keyed.get(other) == None
-}
-actor deep_worker() receives DeepMsg { receive { DeepRun(r) => { let ok = deep_checks(); reply(r, ok); stop } } }
-test deep_values_fit_an_actor_stack {
-  let worker = spawn deep_worker();
-  assert(call(worker, |r| DeepRun(r), 30s) == Ok(true));
-}
+type DeepList
+  DeepEnd
+  DeepLink(Int, DeepList)
+type DeepMsg
+  DeepRun(Reply<Bool>)
+fn deep_list(n: Int, tail: DeepList) -> DeepList
+  if n == 0 { tail } else { deep_list(n - 1, DeepLink(n, tail)) }
+fn deep_checks() -> Bool
+  let a = deep_list(20000, DeepEnd)
+  let b = deep_list(20000, DeepEnd)
+  let other = deep_list(20000, DeepLink(0, DeepEnd))
+  let evacuated = with Arena { deep_list(20000, DeepEnd) }
+  let keyed = { a: 1 }
+  a == b and a != other and evacuated == a and keyed.get(b) == Some(1) and keyed.get(other) == None
+actor deep_worker() receives DeepMsg
+  receive { DeepRun(r) => { let ok = deep_checks(); reply(r, ok); stop } }
+test deep_values_fit_an_actor_stack
+  let worker = spawn deep_worker()
+  assert(call(worker, |r| DeepRun(r), 30s) == Ok(true))
 
-fn same_value<T>(a: T, b: T) -> Bool { a == b }
-fn key_count<K>(k: K) -> Int { len({ k: 1 }) }
-fn apply_twice<T>(x: T, f: fn(T) -> T) -> T { f(f(x)) }
-struct Boxed<T> { v: T }
-fn same_box<T>(b: Boxed<Int>, unused: T) -> Bool { b == b }
-fn plus_one(x: Int) -> Int { x + 1 }
-test generic_equality_checks_each_use {
-  assert(same_value([1.5], [1.5]) && same_value(Some("a"), Some("a")) && !same_value(1, 2));
-  assert(key_count("a") == 1 && key_count([1, 2]) == 1);
+fn same_value<T>(a: T, b: T) -> Bool
+  a == b
+fn key_count<K>(k: K) -> Int
+  len({ k: 1 })
+fn apply_twice<T>(x: T, f: fn(T) -> T) -> T
+  f(f(x))
+struct Boxed<T>
+  v: T
+fn same_box<T>(b: Boxed<Int>, unused: T) -> Bool
+  b == b
+fn plus_one(x: Int) -> Int
+  x + 1
+test generic_equality_checks_each_use
+  assert(same_value([1.5], [1.5]) and same_value(Some("a"), Some("a")) and not same_value(1, 2))
+  assert(key_count("a") == 1 and key_count([1, 2]) == 1)
   // A function has no equality, but it may pass through code that never compares it.
-  assert(apply_twice(1, plus_one) == 3 && same_box(Boxed { v: 1 }, plus_one));
-}
+  assert(apply_twice(1, plus_one) == 3 and same_box(Boxed { v: 1 }, plus_one))
 
-fn sym_a_b::c() -> Int { 1 }
-fn sym_a::b_c() -> Int { 2 }
-fn sym_module_a_b() -> Int { 3 }
-fn sym_module::a_b() -> Int { 4 }
-test names_that_differ_only_by_separator {
-  assert(sym_a_b::c() == 1 && sym_a::b_c() == 2 && sym_module_a_b() == 3 && sym_module::a_b() == 4);
-}
+fn sym_a_b::c() -> Int
+  1
+fn sym_a::b_c() -> Int
+  2
+fn sym_module_a_b() -> Int
+  3
+fn sym_module::a_b() -> Int
+  4
+test names_that_differ_only_by_separator
+  assert(sym_a_b::c() == 1 and sym_a::b_c() == 2 and sym_module_a_b() == 3 and sym_module::a_b() == 4)
 
-fn key_name(s: String) -> String { s }
-test map_keys_may_be_expressions {
-  let m = { key_name("a"): 1, "b" + "c": 2 };
-  assert(m.get("a") == Some(1) && m.get("bc") == Some(2));
-  assert({ [1, 2]: 3 }.get([1, 2]) == Some(3) && { (1 + 1): 4 }.get(2) == Some(4));
-  let block = { let q: Int = 4; q };
-  assert(block == 4 && { key_name("z") } == "z");
-}
+fn key_name(s: String) -> String
+  s
+test map_keys_may_be_expressions
+  let m = { key_name("a"): 1, "b" + "c": 2 }
+  assert(m.get("a") == Some(1) and m.get("bc") == Some(2))
+  assert({ [1, 2]: 3 }.get([1, 2]) == Some(3) and { (1 + 1): 4 }.get(2) == Some(4))
+  let block = { let q: Int = 4; q }
+  assert(block == 4 and { key_name("z") } == "z")
 
-test counts_and_number_limits {
-  let negative = 0 - 5;
-  assert(negative.map { it } == [] && negative.keep { true } == []);
-  assert(-9_223_372_036_854_775_808 == -9223372036854775808);
-  assert(-9_223_372_036_854_775_808 + 1 == -9_223_372_036_854_775_807);
-}
+test counts_and_number_limits
+  let negative = 0 - 5
+  assert(negative.map { it } == [] and negative.keep { true } == [])
+  assert(-9_223_372_036_854_775_808 == -9223372036854775808)
+  assert(-9_223_372_036_854_775_808 + 1 == -9_223_372_036_854_775_807)
 
-test braces_in_text {
-  let x = 7;
-  let open = "\u007b";
-  let close = "\u007d";
-  assert("{{x}}" == open + "x" + close && "{{{x}}}" == open + "7" + close);
-  assert("{{{{x}}}}" == open + open + "x" + close + close);
+test braces_in_text
+  let x = 7
+  let open = "\u007b"
+  let close = "\u007d"
+  assert("{{x}}" == open + "x" + close and "{{{x}}}" == open + "7" + close)
+  assert("{{{{x}}}}" == open + open + "x" + close + close)
   // The innermost pairs count, and a brace without a partner is text.
-  assert("{{x}" == open + "7" && "{{{x}}" == open + open + "x" + close && "{x}}" == "7" + close);
-}
+  assert("{{x}" == open + "7" and "{{{x}}" == open + open + "x" + close and "{x}}" == "7" + close)
 
-fn empty_or_one(n: Int) -> Map<String, Int> { match n { 0 => {}, _ => { "a": n } } }
-fn nothing_or(n: Int) -> Unit { match n { 0 => {}, _ => panic("not zero") } }
-fn map_after_a_match(n: Int) -> Map<String, Int> {
-  var seen = 0;
-  match n { 0 => {}, 1 => {}, _ => { seen = n; } };
-  match n { 2 => { seen = seen + 1; }, _ => {} };
-  match n { _ => {} };
+fn empty_or_one(n: Int) -> Map<String, Int> match n
+  0 => {}
+  _ => { "a": n }
+fn nothing_or(n: Int) -> Unit match n
+  0 => {}
+  _ => panic("not zero")
+fn map_after_a_match(n: Int) -> Map<String, Int>
+  var seen = 0
+  match n { 0 => {}, 1 => {}, _ => { seen = n } }
+  match n { 2 => { seen = seen + 1 }, _ => {} }
+  match n { _ => {} }
   { "seen": seen }
-}
-test empty_braces_follow_the_wanted_type {
-  assert(empty_or_one(0).len() == 0 && empty_or_one(2) == { "a": 2 });
-  assert(map_after_a_match(0) == { "seen": 0 } && map_after_a_match(2) == { "seen": 3 });
-  nothing_or(0);
-}
-fn arm_from_braces(n: Int) -> Bool { match n { 0 => {} == (), _ => false } }
-test an_arm_may_start_with_empty_braces {
-  assert(arm_from_braces(0) && !arm_from_braces(1));
-}
+test empty_braces_follow_the_wanted_type
+  assert(empty_or_one(0).len() == 0 and empty_or_one(2) == { "a": 2 })
+  assert(map_after_a_match(0) == { "seen": 0 } and map_after_a_match(2) == { "seen": 3 })
+  nothing_or(0)
+fn arm_from_braces(n: Int) -> Bool match n
+  0 => {} == ()
+  _ => false
+test an_arm_may_start_with_empty_braces
+  assert(arm_from_braces(0) and not arm_from_braces(1))
 
-service keeper(n: Int) { call get() -> Int { n } }
-fn same<KeeperMsg>(x: KeeperMsg) -> KeeperMsg { x }
-test type_parameters_may_share_a_service_name {
-  assert(same(1) == 1 && same("a") == "a");
-  assert(keeper::get(keeper::start(4)) == Ok(4));
-}
+service keeper(n: Int)
+  call get() -> Int { n }
+fn same<KeeperMsg>(x: KeeperMsg) -> KeeperMsg
+  x
+test type_parameters_may_share_a_service_name
+  assert(same(1) == 1 and same("a") == "a")
+  assert(keeper::get(keeper::start(4)) == Ok(4))
 
 // A variant without fields is a constant, but the library also makes some while it runs. The two
 // have to be the same value everywhere.
@@ -369,11 +390,16 @@ test empty_braces_may_start_a_longer_expression
   assert(if {} == seen { true } else { false })
 
 // Each caller comes before what it calls, in the text of a string or as a method.
-fn framed<T>(v: T) -> String { "<{encoded(v)}>" }
-fn encoded<T>(v: T) -> String { json::encode(json::from(v)) }
-fn counted<T>(m: Map<String, T>) -> String { "{m.len()} " + m.as_wire() }
-fn quoted<T>(m: Map<String, T>) -> String { "'{m.as_wire()}' {{framed}}" }
-fn map::as_wire<T>(m: Map<String, T>) -> String { json::encode(json::from(m)) }
+fn framed<T>(v: T) -> String
+  "<{encoded(v)}>"
+fn encoded<T>(v: T) -> String
+  json::encode(json::from(v))
+fn counted<T>(m: Map<String, T>) -> String
+  "{m.len()} " + m.as_wire()
+fn quoted<T>(m: Map<String, T>) -> String
+  "'{m.as_wire()}' {{framed}}"
+fn map::as_wire<T>(m: Map<String, T>) -> String
+  json::encode(json::from(m))
 
 test codec_helpers_may_come_after_their_callers
   assert(framed([1, 2]) == "<[1,2]>" and framed(Some("a")) == "<\"a\">")

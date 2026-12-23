@@ -1,51 +1,43 @@
 // Monitored async tasks and bounded parallel streams (1-to-1 with Elixir Task.async / Task.async_stream).
 // Heavy runtime I/O, SQL, HTTP, and crypto inside tasks offload automatically onto the 2*ncpu OS thread pool.
 
-type TaskHolder<T> {
-  TaskAwait(Reply<Result<T, String>>),
-  TaskCancel,
-}
+type TaskHolder<T>
+  TaskAwait(Reply<Result<T, String>>)
+  TaskCancel
 
-struct Task<T> {
-  holder: Pid<TaskHolder<T>>,
-}
+struct Task<T>
+  holder: Pid<TaskHolder<T>>
 
-extern fn instar_task_cores() -> Int;
-extern fn instar_task_async<T>(work: fn() -> T) -> Pid<TaskHolder<T>>;
-extern fn instar_task_await<T>(holder: Pid<TaskHolder<T>>, timeout: Duration) -> Result<T, String>;
-extern fn instar_task_cancel<T>(holder: Pid<TaskHolder<T>>) -> Unit;
+extern fn instar_task_cores() -> Int
+extern fn instar_task_async<T>(work: fn() -> T) -> Pid<TaskHolder<T>>
+extern fn instar_task_await<T>(holder: Pid<TaskHolder<T>>, timeout: Duration) -> Result<T, String>
+extern fn instar_task_cancel<T>(holder: Pid<TaskHolder<T>>) -> Unit
 
-fn task::cores() -> Int {
+fn task::cores() -> Int
   instar_task_cores()
-}
 
-fn task::async<T>(work: fn() -> T) -> Task<T> {
+fn task::async<T>(work: fn() -> T) -> Task<T>
   Task { holder: instar_task_async(work) }
-}
 
-fn task::await<T>(t: Task<T>, timeout: Duration) -> Result<T, String> {
+fn task::await<T>(t: Task<T>, timeout: Duration) -> Result<T, String>
   instar_task_await(t.holder, timeout)
-}
 
-fn task::cancel<T>(t: Task<T>) -> Unit {
+fn task::cancel<T>(t: Task<T>) -> Unit
   instar_task_cancel(t.holder)
-}
 
-fn task::await_all<T>(tasks: List<Task<T>>, timeout: Duration) -> List<Result<T, String>> {
+fn task::await_all<T>(tasks: List<Task<T>>, timeout: Duration) -> List<Result<T, String>>
   tasks.map { task::await(it, timeout) }
-}
 
 fn task::async_stream<T, U>(
   items: List<T>,
   max_concurrency: Int,
   timeout: Duration,
   f: fn(T) -> U,
-) -> List<Result<U, String>> {
-  let limit = if max_concurrency <= 0 {
+) -> List<Result<U, String>>
+  let limit = if max_concurrency <= 0
     task::cores() * 2
-  } else if max_concurrency > 256 { 256 } else { max_concurrency };
+  else if max_concurrency > 256 { 256 } else { max_concurrency }
   task::stream_batches(items, 0, limit, timeout, f, [])
-}
 
 // Starts one batch of at most `limit` tasks, waits for all of them, then
 // starts the next batch.
@@ -56,18 +48,15 @@ fn task::stream_batches<T, U>(
   timeout: Duration,
   f: fn(T) -> U,
   done: List<Result<U, String>>,
-) -> List<Result<U, String>> {
-  if offset >= items.len() { return done; };
-  let left = items.len() - offset;
-  let size = if left < limit { left } else { limit };
-  let batch = size.map { |k|
-    let item = List::at(items, offset + k);
-    let t: Task<U> = task::async(|| f(item));
+) -> List<Result<U, String>>
+  if offset >= items.len() { return done }
+  let left = items.len() - offset
+  let size = if left < limit { left } else { limit }
+  let batch = size.map |k|
+    let item = List::at(items, offset + k)
+    let t: Task<U> = task::async(|| f(item))
     t
-  };
   task::stream_batches(items, offset + limit, limit, timeout, f, done + batch.map { task::await(it, timeout) })
-}
 
-fn task::parallel_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<Result<U, String>> {
+fn task::parallel_map<T, U>(items: List<T>, f: fn(T) -> U) -> List<Result<U, String>>
   task::async_stream(items, task::cores() * 2, 30s, f)
-}

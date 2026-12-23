@@ -1,0 +1,14 @@
+// Cooperative OS shutdown signal handling (SIGINT, SIGTERM).
+
+extern fn instar_signal_trap_shutdown() -> Result<Unit, String>
+extern fn instar_signal_shutdown_requested() -> Bool
+extern fn instar_signal_wait_shutdown(timeout_ms: Int) -> Bool
+
+fn signal::trap_shutdown() -> Result<Unit, String>
+  instar_signal_trap_shutdown()
+
+fn signal::shutdown_requested() -> Bool
+  instar_signal_shutdown_requested()
+
+fn signal::wait_shutdown(timeout_ms: Int) -> Bool
+  instar_signal_wait_shutdown(timeout_ms)

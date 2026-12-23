@@ -192,7 +192,7 @@ fn decode_as(s: Buffer, o: Buffer, n: String, piped: String) -> String {
   if lookup(s,"guard")!="" {bad(s,"decoding in a guard");};
   let t=read_type(s);
   validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));
-  need(s,">");
+  if !close_angle(s) {bad(s,"expected '>'");};
   need(s,"(");
   var input="Json";
   var parse="false";

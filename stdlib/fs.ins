@@ -1,5 +1,21 @@
-// Extended atomic, streaming, recursive walk, glob, and temporary filesystem helpers
-// complementing prelude fs::{read_file, write_file, list_dir, exists, is_dir, mkdir_all}.
+// Extended atomic, streaming, POSIX metadata, open-file, recursive walk, glob, and temporary
+// filesystem helpers complementing prelude fs::{read_file, write_file, list_dir, exists, is_dir, mkdir_all}.
+
+struct StatInfo
+  kind: String
+  mode: Int
+  size: Int
+  nlink: Int
+  uid: Int
+  gid: Int
+  ino: Int
+  dev: Int
+  atime_ns: Int
+  mtime_ns: Int
+  ctime_ns: Int
+
+struct File
+  handle: Int
 
 extern fn instar_sys_fs_read_bytes(path: String) -> Result<Bytes, String>
 extern fn instar_sys_fs_write_bytes(path: String, data: Bytes) -> Result<Unit, String>
@@ -14,6 +30,25 @@ extern fn instar_sys_fs_glob(pattern: String) -> Result<List<String>, String>
 extern fn instar_sys_fs_temp_dir(prefix: String) -> Result<String, String>
 extern fn instar_sys_fs_size(path: String) -> Result<Int, String>
 extern fn instar_sys_fs_mtime_ms(path: String) -> Result<Int, String>
+extern fn instar_sys_fs_lstat(path: String) -> Result<StatInfo, String>
+extern fn instar_sys_fs_stat(path: String) -> Result<StatInfo, String>
+extern fn instar_sys_fs_fstat(handle: Int) -> Result<StatInfo, String>
+extern fn instar_sys_fs_chmod(path: String, mode: Int) -> Result<Unit, String>
+extern fn instar_sys_fs_symlink(target: String, link_path: String) -> Result<Unit, String>
+extern fn instar_sys_fs_readlink(path: String) -> Result<String, String>
+extern fn instar_sys_fs_truncate(path: String, size: Int) -> Result<Unit, String>
+extern fn instar_sys_fs_utimes(path: String, atime_ns: Int, mtime_ns: Int) -> Result<Unit, String>
+extern fn instar_sys_fs_mkdir(path: String, mode: Int) -> Result<Unit, String>
+extern fn instar_sys_fs_clone(src: String, dst: String) -> Result<Unit, String>
+extern fn instar_sys_fs_is_case_insensitive(path: String) -> Bool
+extern fn instar_sys_fs_open_ro(path: String) -> Result<Int, String>
+extern fn instar_sys_fs_open_rw(path: String, create: Bool, excl: Bool, mode: Int) -> Result<Int, String>
+extern fn instar_sys_fs_pread(handle: Int, offset: Int, count: Int) -> Result<Bytes, String>
+extern fn instar_sys_fs_pwrite(handle: Int, offset: Int, data: Bytes) -> Result<Int, String>
+extern fn instar_sys_fs_ftruncate(handle: Int, size: Int) -> Result<Unit, String>
+extern fn instar_sys_fs_fsync(handle: Int) -> Result<Unit, String>
+extern fn instar_sys_fs_flock(handle: Int, exclusive: Bool, nonblocking: Bool) -> Result<Bool, String>
+extern fn instar_sys_fs_close(handle: Int) -> Result<Unit, String>
 
 fn fs::read_bytes(path: String) -> Result<Bytes, String>
   instar_sys_fs_read_bytes(path)
@@ -43,3 +78,44 @@ fn fs::size(path: String) -> Result<Int, String>
   instar_sys_fs_size(path)
 fn fs::mtime_ms(path: String) -> Result<Int, String>
   instar_sys_fs_mtime_ms(path)
+fn fs::lstat(path: String) -> Result<StatInfo, String>
+  instar_sys_fs_lstat(path)
+fn fs::stat(path: String) -> Result<StatInfo, String>
+  instar_sys_fs_stat(path)
+fn fs::chmod(path: String, mode: Int) -> Result<Unit, String>
+  instar_sys_fs_chmod(path, mode)
+fn fs::symlink(target: String, link_path: String) -> Result<Unit, String>
+  instar_sys_fs_symlink(target, link_path)
+fn fs::readlink(path: String) -> Result<String, String>
+  instar_sys_fs_readlink(path)
+fn fs::truncate(path: String, size: Int) -> Result<Unit, String>
+  instar_sys_fs_truncate(path, size)
+fn fs::utimes(path: String, atime_ns: Int, mtime_ns: Int) -> Result<Unit, String>
+  instar_sys_fs_utimes(path, atime_ns, mtime_ns)
+fn fs::mkdir(path: String, mode: Int) -> Result<Unit, String>
+  instar_sys_fs_mkdir(path, mode)
+fn fs::clone(src: String, dst: String) -> Result<Unit, String>
+  instar_sys_fs_clone(src, dst)
+fn fs::is_case_insensitive(path: String) -> Bool
+  instar_sys_fs_is_case_insensitive(path)
+
+fn fs::open_ro(path: String) -> Result<File, String>
+  let h = instar_sys_fs_open_ro(path)?
+  Ok(File { handle: h })
+fn fs::open_rw(path: String, create: Bool, excl: Bool, mode: Int) -> Result<File, String>
+  let h = instar_sys_fs_open_rw(path, create, excl, mode)?
+  Ok(File { handle: h })
+fn fs::pread(f: File, offset: Int, count: Int) -> Result<Bytes, String>
+  instar_sys_fs_pread(f.handle, offset, count)
+fn fs::pwrite(f: File, offset: Int, data: Bytes) -> Result<Int, String>
+  instar_sys_fs_pwrite(f.handle, offset, data)
+fn fs::ftruncate(f: File, size: Int) -> Result<Unit, String>
+  instar_sys_fs_ftruncate(f.handle, size)
+fn fs::fsync(f: File) -> Result<Unit, String>
+  instar_sys_fs_fsync(f.handle)
+fn fs::fstat(f: File) -> Result<StatInfo, String>
+  instar_sys_fs_fstat(f.handle)
+fn fs::flock(f: File, exclusive: Bool, nonblocking: Bool) -> Result<Bool, String>
+  instar_sys_fs_flock(f.handle, exclusive, nonblocking)
+fn fs::close(f: File) -> Result<Unit, String>
+  instar_sys_fs_close(f.handle)

@@ -1,0 +1,173 @@
+import std::bytes
+import std::fs
+import std::net
+import std::process
+import std::signal
+
+fn nested_generics(x: Option<List<Int>>) -> Int
+  match x
+    Some(xs) => xs.len()
+    None => 0
+
+test hex_octal_binary_and_bitwise
+  assert(0xFF == 255)
+  assert(0Xdead_beef == 3735928559)
+  assert(0x8000_0000 == 2147483648)
+  assert(0o755 == 493)
+  assert(0o100_644 == 33188)
+  assert(0b1010_0101 == 165)
+
+  assert((0xF0 & 0x3C) == 0x30)
+  assert(0xF0 & 0x3C == 0x30)
+  assert((0xF0 | 0x0F) == 0xFF)
+  assert((0xAA ^ 0x55) == 0xFF)
+  assert(~0 == -1)
+  assert((~0xFF & 0xFFFF) == 0xFF00)
+  assert((1 << 31) == 0x80000000)
+  assert((0x80000000 >> 24) == 0x80)
+  assert((-8 >> 1) == -4)
+  assert((0x12 << 8 | 0x34) == 0x1234)
+  assert(nested_generics(Some([1, 2, 3])) == 3)
+  assert(nested_generics(None) == 0)
+
+  let code = 0x03
+  let matched = match code
+    0x01 => 10
+    0x03 => 30
+    _ => 0
+  assert(matched == 30)
+
+test bytes_builder_and_big_endian
+  let b = bytes::builder()
+  bytes::push_u8(b, 0x7F)
+  bytes::push_u16_be(b, 0x1234)
+  bytes::push_u32_be(b, 0x8000_0001)
+  bytes::push_u64_be(b, 0x0102_0304_0506_0708)
+  bytes::push_xdr_string(b, "abc")
+  bytes::push_xdr_opaque(b, bytes("1234"))
+  bytes::push_zeroes(b, 2)
+  assert(bytes::builder_len(b) == 1 + 2 + 4 + 8 + 8 + 8 + 2)
+  let out = bytes::finish(b)
+  assert(out.len() == 33)
+  assert(out.get(0) == Some(0x7F))
+  assert(bytes::read_u16_be(out, 1) == Some(0x1234))
+  assert(bytes::read_u32_be(out, 3) == Some(0x80000001))
+  assert(bytes::read_u64_be(out, 7) == Some(0x0102030405060708))
+  // XDR string "abc" = u32(3) + "abc" + 1 zero pad
+  assert(bytes::read_u32_be(out, 15) == Some(3))
+  assert(out.get(22) == Some(0))
+  // XDR opaque "1234" = u32(4) + "1234" + 0 pad
+  assert(bytes::read_u32_be(out, 23) == Some(4))
+  assert(bytes::index_of_byte(out, 0x34, 0) == 2)
+  assert(bytes::index_of_byte(out, 0x34, 3) == 30)
+  assert(bytes::index_of_byte(out, 0xEE, 0) == -1)
+
+  let joined = bytes::join([bytes::u32_be(1), bytes::u64_be(2), bytes::zeroes(4)])
+  assert(joined.len() == 16)
+  assert(bytes::read_u32_be(joined, 0) == Some(1))
+  assert(bytes::read_u64_be(joined, 4) == Some(2))
+  assert(bytes::read_u32_be(joined, 12) == Some(0))
+  assert(bytes::concat(bytes("ab"), bytes("cd")) == bytes("abcd"))
+
+test posix_fs_open_file_and_clone
+  let dir = match fs::temp_dir("instar-p0-")
+    Ok(d) => d
+    Err(e) => panic(e)
+  let sub = dir + "/sub"
+  assert(fs::mkdir(sub, 0o700) == Ok(()))
+  let st_sub = match fs::lstat(sub)
+    Ok(s) => s
+    Err(e) => panic(e)
+  assert(st_sub.kind == "dir")
+  assert((st_sub.mode & 0o777) == 0o700)
+
+  let fpath = sub + "/data.bin"
+  let f = match fs::open_rw(fpath, true, true, 0o640)
+    Ok(h) => h
+    Err(e) => panic(e)
+  assert(fs::pwrite(f, 0, bytes("hello world")) == Ok(11))
+  assert(fs::pwrite(f, 6, bytes("instar")) == Ok(6))
+  assert(fs::fsync(f) == Ok(()))
+  assert(fs::pread(f, 0, 12) == Ok(bytes("hello instar")))
+  assert(fs::ftruncate(f, 5) == Ok(()))
+  let fst = match fs::fstat(f)
+    Ok(s) => s
+    Err(e) => panic(e)
+  assert(fst.size == 5)
+  assert(fs::flock(f, true, true) == Ok(true))
+  assert(fs::close(f) == Ok(()))
+
+  // Clone and verify independence
+  let cloned = sub + "/cloned.bin"
+  assert(fs::clone(fpath, cloned) == Ok(()))
+  assert(fs::read_bytes(cloned) == Ok(bytes("hello")))
+  assert(fs::chmod(cloned, 0o755) == Ok(()))
+  let cst = match fs::lstat(cloned)
+    Ok(s) => s
+    Err(e) => panic(e)
+  assert((cst.mode & 0o777) == 0o755)
+  assert(fs::utimes(cloned, 1_700_000_000_000_000_000, 1_700_000_123_000_000_000) == Ok(()))
+  let cst2 = match fs::lstat(cloned)
+    Ok(s) => s
+    Err(e) => panic(e)
+  assert(cst2.mtime_ns == 1_700_000_123_000_000_000)
+
+  // Symlink + O_NOFOLLOW check
+  let linkp = sub + "/link.bin"
+  assert(fs::symlink("data.bin", linkp) == Ok(()))
+  assert(fs::readlink(linkp) == Ok("data.bin"))
+  let lst = match fs::lstat(linkp)
+    Ok(s) => s
+    Err(e) => panic(e)
+  assert(lst.kind == "symlink")
+  let nofollow_res = fs::open_ro(linkp)
+  let refused = match nofollow_res
+    Ok(h) =>
+      let _ = fs::close(h)
+      false
+    Err(_) => true
+  assert(refused)
+
+  assert(fs::remove_all(dir) == Ok(()))
+
+test net_unix_socket_and_read_exact
+  let dir = match fs::temp_dir("instar-unix-")
+    Ok(d) => d
+    Err(e) => panic(e)
+  let sock = dir + "/s.sock"
+  let listener = match net::listen_unix(sock)
+    Ok(l) => l
+    Err(e) => panic(e)
+  let st = match fs::lstat(sock)
+    Ok(s) => s
+    Err(e) => panic(e)
+  assert(st.kind == "socket")
+  assert((st.mode & 0o777) == 0o600)
+
+  let client = match net::connect_unix(sock, 2000)
+    Ok(c) => c
+    Err(e) => panic(e)
+  let server = match net::accept(listener, 2000)
+    Ok(Some(c)) => c
+    _ => panic("expected unix accept")
+  assert(net::write_all(client, bytes("abcdefgh")) == Ok(()))
+  assert(net::read_exact(server, 4, 2000) == Ok(Some(bytes("abcd"))))
+  assert(net::read_exact(server, 4, 2000) == Ok(Some(bytes("efgh"))))
+  let _ = net::close(client)
+  assert(net::read_exact(server, 4, 2000) == Ok(None))
+  let _ = net::close(server)
+  let _ = net::close_listener(listener)
+  assert(fs::remove_all(dir) == Ok(()))
+
+test signal_trap_smoke
+  assert(signal::trap_shutdown() == Ok(()))
+  assert(not signal::shutdown_requested())
+  assert(not signal::wait_shutdown(1))
+
+test process_run_bytes_env_stdin
+  let env: Map<String, String> = { "GRAFT_TEST_VAR": "ok42" }
+  let r = match process::run_bytes("/bin/sh", ["-c", "printf '%s:' \"$GRAFT_TEST_VAR\"; cat"], ".", env, bytes("hi"))
+    Ok(o) => o
+    Err(e) => panic(e)
+  assert(r.code == 0)
+  assert(r.stdout == bytes("ok42:hi"))

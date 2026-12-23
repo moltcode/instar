@@ -24,7 +24,7 @@ rt_net_ws_frame.o rt_net_ws_upgrade.o: rt_net_ws_internal.h
 rt_sql.o rt_sql_exec.o rt_sql_query.o rt_sql_values.o: rt_sql_internal.h
 rt_sys.o rt_sys_watch.o: rt_sys_internal.h
 rt_sys_cmd.o rt_sys_proc.o rt_sys_proc_control.o rt_sys_proc_spawn.o: rt_sys_proc_internal.h rt_sys_internal.h
-rt_sys_fs.o rt_sys_fs_list.o rt_sys_uuid.o rt_sys_watch.o: rt_sys_fs_internal.h
+rt_sys_fs.o rt_sys_fs_fd.o rt_sys_fs_list.o rt_sys_uuid.o rt_sys_watch.o: rt_sys_fs_internal.h rt_sys_internal.h
 rt_sys_encoding.o rt_sys_uuid.o: rt_sys_encoding_internal.h
 rt_sys_yaml.o rt_sys_yaml_scalar.o: rt_sys_yaml_internal.h
 

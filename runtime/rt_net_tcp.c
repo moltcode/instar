@@ -13,6 +13,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 
 static void net_tune_socket(int fd) {
@@ -302,6 +304,193 @@ V instar_net_connect(int n, V *args) {
     }
     V res = job->ok ? rt_ok(vi(job->handle)) : rt_err(vs(job->err));
     job->handle = 0; // the program has it now
+    rt_release();
+    return res;
+}
+
+typedef struct NetUnixListenJob {
+    char path[256];
+    int64_t handle;
+    bool ok;
+    char err[256];
+} NetUnixListenJob;
+
+static void net_unix_listen_cleanup(void *ud) {
+    net_close_handle(((NetUnixListenJob *)ud)->handle);
+    free(ud);
+}
+
+static void net_unix_listen_worker(void *ud) {
+    NetUnixListenJob *j = (NetUnixListenJob *)ud;
+    struct sockaddr_un su;
+    memset(&su, 0, sizeof(su));
+    su.sun_family = AF_UNIX;
+    size_t plen = strlen(j->path);
+    if (plen == 0 || plen >= sizeof(su.sun_path)) {
+        snprintf(j->err, sizeof(j->err), "unix socket path too long or empty");
+        return;
+    }
+    memcpy(su.sun_path, j->path, plen);
+
+    struct stat st;
+    if (lstat(su.sun_path, &st) == 0) {
+        if (!S_ISSOCK(st.st_mode)) {
+            snprintf(j->err, sizeof(j->err), "path exists and is not a socket");
+            return;
+        }
+        if (unlink(su.sun_path) != 0) {
+            snprintf(j->err, sizeof(j->err), "unlink stale socket failed: %s", strerror(errno));
+            return;
+        }
+    }
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        snprintf(j->err, sizeof(j->err), "unix socket failed: %s", strerror(errno));
+        return;
+    }
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    if (bind(fd, (struct sockaddr *)&su, sizeof(su)) != 0) {
+        snprintf(j->err, sizeof(j->err), "unix bind failed: %s", strerror(errno));
+        close(fd);
+        return;
+    }
+    if (chmod(su.sun_path, 0600) != 0) {
+        snprintf(j->err, sizeof(j->err), "unix chmod 0600 failed: %s", strerror(errno));
+        (void)unlink(su.sun_path);
+        close(fd);
+        return;
+    }
+    if (listen(fd, 128) != 0) {
+        snprintf(j->err, sizeof(j->err), "unix listen failed: %s", strerror(errno));
+        (void)unlink(su.sun_path);
+        close(fd);
+        return;
+    }
+    int64_t h = net_alloc_slot(fd, true, false, 0, j->err, sizeof(j->err));
+    if (h < 0) {
+        (void)unlink(su.sun_path);
+        close(fd);
+        return;
+    }
+    j->handle = h;
+    j->ok = true;
+}
+
+V instar_net_listen_unix(int n, V *args) {
+    if (n < 1 || args[0].kind != V_STRING) {
+        return rt_err(vs("net::listen_unix expects (path)"));
+    }
+    size_t plen = (size_t)size(args[0]);
+    if (plen == 0 || plen >= 256 || !rt_c_string(args[0])) {
+        return rt_err(vs("invalid unix socket path"));
+    }
+    NetUnixListenJob *job = (NetUnixListenJob *)calloc(1, sizeof(NetUnixListenJob));
+    if (!job) return rt_err(vs("out of memory"));
+    memcpy(job->path, str(args[0]), plen);
+    job->path[plen] = '\0';
+
+    if (!rt_dirty_submit_owned(net_unix_listen_worker, net_unix_listen_cleanup, job)) {
+        return rt_err(vs("dirty pool overloaded"));
+    }
+    V res = job->ok ? rt_ok(vi(job->handle)) : rt_err(vs(job->err));
+    job->handle = 0;
+    rt_release();
+    return res;
+}
+
+typedef struct NetUnixConnectJob {
+    char path[256];
+    int64_t timeout_ms;
+    int64_t handle;
+    bool ok;
+    char err[256];
+} NetUnixConnectJob;
+
+static void net_unix_connect_cleanup(void *ud) {
+    net_close_handle(((NetUnixConnectJob *)ud)->handle);
+    free(ud);
+}
+
+static void net_unix_connect_worker(void *ud) {
+    NetUnixConnectJob *j = (NetUnixConnectJob *)ud;
+    struct sockaddr_un su;
+    memset(&su, 0, sizeof(su));
+    su.sun_family = AF_UNIX;
+    size_t plen = strlen(j->path);
+    if (plen == 0 || plen >= sizeof(su.sun_path)) {
+        snprintf(j->err, sizeof(j->err), "unix socket path too long or empty");
+        return;
+    }
+    memcpy(su.sun_path, j->path, plen);
+
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) {
+        snprintf(j->err, sizeof(j->err), "unix socket failed: %s", strerror(errno));
+        return;
+    }
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
+    int orig_flags = fcntl(fd, F_GETFL, 0);
+    if (orig_flags >= 0) (void)fcntl(fd, F_SETFL, orig_flags | O_NONBLOCK);
+    int rc = connect(fd, (struct sockaddr *)&su, sizeof(su));
+    if (rc != 0) {
+        if (errno != EINPROGRESS) {
+            snprintf(j->err, sizeof(j->err), "unix connect failed: %s", strerror(errno));
+            close(fd);
+            return;
+        }
+        int64_t deadline = net_make_deadline(j->timeout_ms);
+        int pr = net_poll_fd(NULL, fd, POLLOUT, deadline);
+        if (pr <= 0) {
+            snprintf(j->err, sizeof(j->err), "%s", pr == 0 ? "timeout" : "unix connect cancelled");
+            close(fd);
+            return;
+        }
+        int so_err = 0;
+        socklen_t elen = sizeof(so_err);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &elen) != 0 || so_err != 0) {
+            snprintf(j->err, sizeof(j->err), "unix connect failed: %s", strerror(so_err ? so_err : errno));
+            close(fd);
+            return;
+        }
+    }
+    if (orig_flags >= 0) (void)fcntl(fd, F_SETFL, orig_flags);
+    int64_t h = net_alloc_slot(fd, false, false, 0, j->err, sizeof(j->err));
+    if (h < 0) {
+        close(fd);
+        return;
+    }
+    j->handle = h;
+    j->ok = true;
+}
+
+V instar_net_connect_unix(int n, V *args) {
+    if (n < 2 || args[0].kind != V_STRING || args[1].kind != V_INT) {
+        return rt_err(vs("net::connect_unix expects (path, timeout_ms)"));
+    }
+    size_t plen = (size_t)size(args[0]);
+    if (plen == 0 || plen >= 256 || !rt_c_string(args[0])) {
+        return rt_err(vs("invalid unix socket path"));
+    }
+    NetUnixConnectJob *job = (NetUnixConnectJob *)calloc(1, sizeof(NetUnixConnectJob));
+    if (!job) return rt_err(vs("out of memory"));
+    memcpy(job->path, str(args[0]), plen);
+    job->path[plen] = '\0';
+    job->timeout_ms = args[1].i;
+
+    if (!rt_dirty_submit_owned(net_unix_connect_worker, net_unix_connect_cleanup, job)) {
+        return rt_err(vs("dirty pool overloaded"));
+    }
+    V res = job->ok ? rt_ok(vi(job->handle)) : rt_err(vs(job->err));
+    job->handle = 0;
     rt_release();
     return res;
 }

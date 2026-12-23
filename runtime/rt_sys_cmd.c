@@ -19,7 +19,10 @@ typedef struct SyncCmdJob {
     RtSched *sched;
     pid_t child; // Under sched->wake_mu. Zero before publication, -1 if cancelled or disarmed.
     char **argv;
+    char **envp;
     char *cwd;
+    uint8_t *in_buf;
+    size_t in_len;
     char *out_buf;
     size_t out_len;
     char *err_buf;
@@ -38,24 +41,50 @@ static void sync_cmd_cancel(void *ud) {
     j->child = -1;
 }
 
-static void sync_cmd_read_pipes(SyncCmdJob *j, int out_fd, int err_fd) {
+static void sync_cmd_io_pipes(SyncCmdJob *j, int in_fd, int out_fd, int err_fd) {
     size_t out_cap = 4096, err_cap = 1024;
+    size_t in_off = 0;
     j->out_buf = (char *)malloc(out_cap);
     j->err_buf = (char *)malloc(err_cap);
-    while (out_fd >= 0 || err_fd >= 0) {
-        struct pollfd pfds[2];
-        int nf = 0, map[2] = {0, 0};
+    if (in_fd >= 0) {
+        int fl = fcntl(in_fd, F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(in_fd, F_SETFL, fl | O_NONBLOCK);
+    }
+    while (in_fd >= 0 || out_fd >= 0 || err_fd >= 0) {
+        struct pollfd pfds[3];
+        int nf = 0, map[3] = {0, 0, 0};
+        if (in_fd >= 0) { pfds[nf].fd = in_fd; pfds[nf].events = POLLOUT; pfds[nf].revents = 0; map[nf++] = 2; }
         if (out_fd >= 0) { pfds[nf].fd = out_fd; pfds[nf].events = POLLIN; pfds[nf].revents = 0; map[nf++] = 0; }
         if (err_fd >= 0) { pfds[nf].fd = err_fd; pfds[nf].events = POLLIN; pfds[nf].revents = 0; map[nf++] = 1; }
         int r = poll(pfds, (nfds_t)nf, 200);
         if (r < 0 && errno == EINTR) continue;
         if (r < 0) break;
         for (int i = 0; i < nf; i++) {
+            if (map[i] == 2) {
+                if (!(pfds[i].revents & (POLLOUT | POLLHUP | POLLERR))) continue;
+                if (in_off >= j->in_len || (pfds[i].revents & (POLLHUP | POLLERR))) {
+                    close(in_fd);
+                    in_fd = -1;
+                    continue;
+                }
+                ssize_t w = write(in_fd, j->in_buf + in_off, j->in_len - in_off);
+                if (w > 0) {
+                    in_off += (size_t)w;
+                    if (in_off >= j->in_len) {
+                        close(in_fd);
+                        in_fd = -1;
+                    }
+                } else if (w < 0 && errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK) {
+                    close(in_fd);
+                    in_fd = -1;
+                }
+                continue;
+            }
             if (!(pfds[i].revents & (POLLIN | POLLHUP | POLLERR))) continue;
-            char tmp[8192];
+            char tmp[16384];
             ssize_t n = read(pfds[i].fd, tmp, sizeof(tmp));
             if (n > 0) {
-                if (map[i] == 0 && j->out_len + (size_t)n < 16 * 1024 * 1024) {
+                if (map[i] == 0 && j->out_len + (size_t)n < 64 * 1024 * 1024) {
                     if (j->out_len + (size_t)n + 1 > out_cap) {
                         while (j->out_len + (size_t)n + 1 > out_cap) out_cap *= 2;
                         j->out_buf = (char *)realloc(j->out_buf, out_cap);
@@ -77,6 +106,7 @@ static void sync_cmd_read_pipes(SyncCmdJob *j, int out_fd, int err_fd) {
             }
         }
     }
+    if (in_fd >= 0) close(in_fd);
     if (out_fd >= 0) close(out_fd);
     if (err_fd >= 0) close(err_fd);
 }
@@ -90,13 +120,15 @@ static void sync_cmd_worker(void *ud) {
         pthread_mutex_unlock(&s->wake_mu);
         if (cancelled) return;
     }
-    int out_p[2], err_p[2];
-    if (pipe(out_p) != 0) { j->sys_err = errno; return; }
-    if (pipe(err_p) != 0) { j->sys_err = errno; close(out_p[0]); close(out_p[1]); return; }
+    int in_p[2] = {-1, -1}, out_p[2], err_p[2];
+    if (j->in_len > 0 && pipe(in_p) != 0) { j->sys_err = errno; return; }
+    if (pipe(out_p) != 0) { j->sys_err = errno; if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); } return; }
+    if (pipe(err_p) != 0) { j->sys_err = errno; if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); } close(out_p[0]); close(out_p[1]); return; }
 
     pid_t pid = fork();
     if (pid < 0) {
         j->sys_err = errno;
+        if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); }
         close(out_p[0]); close(out_p[1]);
         close(err_p[0]); close(err_p[1]);
         return;
@@ -104,18 +136,26 @@ static void sync_cmd_worker(void *ud) {
     if (pid == 0) {
         (void)setpgid(0, 0);
         if (j->cwd && j->cwd[0] && chdir(j->cwd) != 0) _exit(126);
-        int devnull = open("/dev/null", O_RDONLY);
-        if (devnull >= 0) dup2(devnull, STDIN_FILENO);
+        if (in_p[0] >= 0) {
+            dup2(in_p[0], STDIN_FILENO);
+        } else {
+            int devnull = open("/dev/null", O_RDONLY);
+            if (devnull >= 0) dup2(devnull, STDIN_FILENO);
+        }
         dup2(out_p[1], STDOUT_FILENO);
         dup2(err_p[1], STDERR_FILENO);
         int maxfd = (int)sysconf(_SC_OPEN_MAX);
         if (maxfd < 0 || maxfd > 4096) maxfd = 1024;
         for (int fd = 3; fd < maxfd; fd++) close(fd);
+        if (j->envp) {
+            environ = j->envp;
+        }
         execvp(j->argv[0], j->argv);
         _exit(127);
     }
     // Establish the group from both sides of fork before publishing the PID.
     (void)setpgid(pid, pid);
+    if (in_p[0] >= 0) close(in_p[0]);
     close(out_p[1]);
     close(err_p[1]);
     if (s) {
@@ -125,7 +165,7 @@ static void sync_cmd_worker(void *ud) {
         if (cancelled) sync_cmd_cancel(j);
         pthread_mutex_unlock(&s->wake_mu);
     }
-    sync_cmd_read_pipes(j, out_p[0], err_p[0]);
+    sync_cmd_io_pipes(j, in_p[1], out_p[0], err_p[0]);
     if (s) {
         siginfo_t info;
         while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
@@ -144,7 +184,9 @@ static void sync_cmd_cleanup(void *ud) {
     SyncCmdJob *j = (SyncCmdJob *)ud;
     if (!j) return;
     sys_free_strvec(j->argv);
+    sys_free_strvec(j->envp);
     free(j->cwd);
+    free(j->in_buf);
     free(j->out_buf);
     free(j->err_buf);
     free(j);
@@ -175,4 +217,41 @@ V instar_sys_proc_run(int n, V *args) {
     };
     rt_release();
     return rt_ok(record("CmdOut", 3, keys, vals, VUNIT));
+}
+
+V instar_sys_proc_run_bytes(int n, V *args) {
+    if (n < 5) return rt_err(vs("invalid arguments"));
+    if (!sys_proc_args_clean(args[0], args[1], args[2], args[3])) return rt_err(vs(RT_ERR_NUL));
+    if (args[4].kind != V_BYTES) return rt_err(vs("stdin must be Bytes"));
+    size_t ilen = v_bytes_len(args[4]);
+    if (ilen > 16 * 1024 * 1024) return rt_err(vs("stdin exceeds 16 MiB"));
+    SyncCmdJob *j = (SyncCmdJob *)calloc(1, sizeof(SyncCmdJob));
+    j->sched = rt_sched;
+    j->argv = sys_build_argv(args[0], args[1], NULL);
+    j->envp = size(args[3]) > 0 ? sys_build_envp(args[3]) : NULL;
+    j->cwd = strdup(str(args[2]));
+    if (ilen > 0) {
+        j->in_buf = (uint8_t *)malloc(ilen);
+        if (!j->in_buf) { sync_cmd_cleanup(j); return rt_err(vs("out of memory")); }
+        memcpy(j->in_buf, v_bytes_ptr(args[4]), ilen);
+        j->in_len = ilen;
+    }
+    bool ok = rt_dirty_submit_cancellable(sync_cmd_worker, sync_cmd_cancel, sync_cmd_cleanup, j);
+    if (!ok) {
+        rt_release();
+        return rt_err(vs("dirty pool overloaded"));
+    }
+    if (j->sys_err != 0) {
+        V e = rt_err(vs(strerror(j->sys_err)));
+        rt_release();
+        return e;
+    }
+    static const char *keys[3] = { "code", "stdout", "stderr" };
+    V vals[3] = { vi(j->exit_code), VUNIT, VUNIT };
+    LmFrame fr = {lm_top, vals, 3};
+    lm_top = &fr;
+    vals[1] = v_bytes(j->out_buf ? (const uint8_t *)j->out_buf : (const uint8_t *)"", j->out_len);
+    vals[2] = rt_text(j->err_buf ? j->err_buf : "", j->err_len);
+    rt_release();
+    return lm_return(&fr, rt_ok(record("CmdBytesOut", 3, keys, vals, VUNIT)));
 }

@@ -49,6 +49,7 @@ struct winsize;
 // Zero or less means 80 columns or 24 rows. False when the kernel's 16 bits can't hold a size.
 bool sys_pty_size(V cols, V rows, struct winsize *ws);
 char **sys_build_argv(V exe, V args_list, int *out_argc);
+char **sys_build_envp(V env);
 void sys_free_strvec(char **vec);
 
 V instar_sys_proc_write(int n, V *args);

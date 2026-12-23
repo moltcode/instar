@@ -201,12 +201,18 @@ int main(int argc, char **argv) {
         die("unknown command");
     if (!realpath(argv[0], executable))
         ioerr(argv[0]);
-    strcpy(root, executable);
-    for (int i = 0; i < 2; i++) {
-        char *p = strrchr(root, '/');
-        if (!p)
-            die("invalid compiler directory");
-        *p = 0;
+    const char *env_home = getenv("INSTAR_HOME");
+    if (env_home && *env_home) {
+        if (!realpath(env_home, root))
+            ioerr(env_home);
+    } else {
+        strcpy(root, executable);
+        for (int i = 0; i < 2; i++) {
+            char *p = strrchr(root, '/');
+            if (!p)
+                die("invalid compiler directory");
+            *p = 0;
+        }
     }
     umask(077);
     atexit(cleanup);

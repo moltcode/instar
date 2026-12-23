@@ -1,8 +1,25 @@
 #!/bin/sh
 set -eu
-root=${0%/*}
+if [ -n "${INSTAR_HOME:-}" ]; then
+    root=$INSTAR_HOME
+else
+    self=$0
+    case $self in
+        */*) ;;
+        *) self=$(command -v "$self") ;;
+    esac
+    while [ -L "$self" ]; do
+        link=$(readlink "$self")
+        case $link in
+            /*) self=$link ;;
+            *) self=${self%/*}/$link ;;
+        esac
+    done
+    root=$(CDPATH= cd -- "${self%/*}" && pwd)
+fi
 if [ ! -x "$root/bin/instarc" ] || [ ! -f "$root/runtime/libinstarrt.a" ] || [ ! -f "$root/value.o" ]; then
     make -s -C "$root" all >&2
 fi
 if [ "${1:-}" = selfhost ]; then exec make -s -C "$root" selfhost; fi
+export INSTAR_HOME="$root"
 exec "$root/bin/instarc" "$@"

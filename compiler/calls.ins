@@ -105,13 +105,13 @@ fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String
 fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool) -> String {
   let ts=buffer();
   need(s,"<");
-  while peek(s)!=">" {
+  while peek(s)!=">" && peek(s)!=">>" {
     let t=read_type(s);
     validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));
     push(ts,t);
-    if peek(s)!=">" {need(s,",");};
+    if peek(s)!=">" && peek(s)!=">>" {need(s,",");};
   };
-  need(s,">");
+  if !close_angle(s) {bad(s,"expected '>'");};
   need(s,"(");
   if len(ts)==0 || len(ts)!=len(split(lookup(s,"vars:"+n))) {bad(s,"wrong number of type arguments for "+n);};
   return invoke_call(s,o,n,receiver,"",tail,join(ts,","));

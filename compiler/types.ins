@@ -123,6 +123,7 @@ fn known(s: Buffer, t: String) -> String {
 fn close_angle(s: Buffer) -> Bool {
   if eat(s,">") {return true;};
   if peek(s)==">=" {set(s,pos(s),"=");return true;};
+  if peek(s)==">>" {set(s,pos(s),">");return true;};
   return false;
 }
 fn read_type(s: Buffer) -> String {
@@ -139,7 +140,7 @@ fn read_type(s: Buffer) -> String {
   if named(lookup(s,"generics"),n+"'") {n=n+"'";};
   if eat(s,"<") {
     push(a,read_type(s));
-    while eat(s,",") && peek(s)!=">" {push(a,read_type(s));};
+    while eat(s,",") && peek(s)!=">" && peek(s)!=">>" {push(a,read_type(s));};
     if !close_angle(s){bad(s,"expected '>'");};
   };
   return combine(n,join(a,","));

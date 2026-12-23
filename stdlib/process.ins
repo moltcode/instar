@@ -16,6 +16,11 @@ struct CmdOut
   stdout: String
   stderr: String
 
+struct CmdBytesOut
+  code: Int
+  stdout: Bytes
+  stderr: String
+
 extern fn instar_sys_proc_spawn<M>(exe: String, args: List<String>, cwd: String, env: Map<String, String>, tagger: fn(ProcEvent) -> M, owner: Pid<M>) -> Result<Proc, String>
 extern fn instar_sys_proc_write(id: Int, data: Bytes) -> Result<Unit, String>
 extern fn instar_sys_proc_close_stdin(id: Int) -> Unit
@@ -23,6 +28,7 @@ extern fn instar_sys_proc_signal(id: Int, sig: Int) -> Result<Unit, String>
 extern fn instar_sys_proc_kill(id: Int) -> Unit
 extern fn instar_sys_proc_alive(id: Int) -> Bool
 extern fn instar_sys_proc_run(exe: String, args: List<String>, cwd: String) -> Result<CmdOut, String>
+extern fn instar_sys_proc_run_bytes(exe: String, args: List<String>, cwd: String, env: Map<String, String>, stdin: Bytes) -> Result<CmdBytesOut, String>
 
 fn process::start_into<M>(exe: String, args: List<String>, cwd: String, env: Map<String, String>, on_event: fn(ProcEvent) -> M, owner: Pid<M>) -> Result<Proc, String>
   instar_sys_proc_spawn(exe, args, cwd, env, on_event, owner)
@@ -50,3 +56,6 @@ fn process::alive(p: Proc) -> Bool
 
 fn process::run(exe: String, args: List<String>, cwd: String) -> Result<CmdOut, String>
   instar_sys_proc_run(exe, args, cwd)
+
+fn process::run_bytes(exe: String, args: List<String>, cwd: String, env: Map<String, String>, stdin: Bytes) -> Result<CmdBytesOut, String>
+  instar_sys_proc_run_bytes(exe, args, cwd, env, stdin)

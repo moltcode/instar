@@ -37,20 +37,21 @@ char **sys_build_argv(V exe, V args_list, int *out_argc) {
     return argv;
 }
 
-static char **sys_build_envp(V env) {
+char **sys_build_envp(V env) {
+    V pairs = env.kind == V_MAP ? lm_map_pairs(env) : env;
     int base_n = 0;
     if (environ) {
         while (environ[base_n]) base_n++;
     }
-    int extra_pairs = size(env) / 2;
+    int extra_pairs = size(pairs) / 2;
     char **envp = (char **)calloc((size_t)(base_n + extra_pairs + 1), sizeof(char *));
     int k = 0;
     for (int i = 0; i < base_n; i++) {
         envp[k++] = strdup(environ[i]);
     }
     for (int i = 0; i < extra_pairs * 2; i += 2) {
-        const char *ek = str(at(env, i));
-        const char *ev = str(at(env, i + 1));
+        const char *ek = str(at(pairs, i));
+        const char *ev = str(at(pairs, i + 1));
         size_t kl = strlen(ek), vl = strlen(ev);
         char *pair = (char *)malloc(kl + vl + 2);
         memcpy(pair, ek, kl);

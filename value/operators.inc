@@ -421,6 +421,10 @@ V op(const char *s, V a, V b) {
         return vb(!equal(a, b));
     if (*s == '!')
         return vb(!a.i);
+    if (!strcmp(s, "<<"))
+        return vi(lm_int_shl(a.i, b.i));
+    if (!strcmp(s, ">>"))
+        return vi(lm_int_shr(a.i, b.i));
     if (*s == '<' || *s == '>') {
         if (a.kind == V_FLOAT && (isnan(a.f) || isnan(b.f)))
             return vb(false);
@@ -471,6 +475,14 @@ V op(const char *s, V a, V b) {
     case '/':
     case '%':
         return vi(lm_int_divmod(x, y, *s == '%'));
+    case '&':
+        return vi(lm_int_band(x, y));
+    case '|':
+        return vi(lm_int_bor(x, y));
+    case '^':
+        return vi(lm_int_bxor(x, y));
+    case '~':
+        return vi(lm_int_bnot(x));
     default:
         lm_fail("unknown operator");
     }

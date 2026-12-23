@@ -267,6 +267,33 @@ static inline int64_t lm_int_divmod(int64_t a, int64_t b, bool remainder) {
     }
     return remainder ? a % b : a / b;
 }
+
+static inline int64_t lm_int_band(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a & (uint64_t)b);
+}
+
+static inline int64_t lm_int_bor(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a | (uint64_t)b);
+}
+
+static inline int64_t lm_int_bxor(int64_t a, int64_t b) {
+    return (int64_t)((uint64_t)a ^ (uint64_t)b);
+}
+
+static inline int64_t lm_int_bnot(int64_t a) {
+    return (int64_t)(~(uint64_t)a);
+}
+
+static inline int64_t lm_int_shl(int64_t a, int64_t b) {
+    if (b < 0 || b >= 64) lm_fail("shift count out of range");
+    return (int64_t)((uint64_t)a << (unsigned)b);
+}
+
+static inline int64_t lm_int_shr(int64_t a, int64_t b) {
+    if (b < 0 || b >= 64) lm_fail("shift count out of range");
+    if (a >= 0 || b == 0) return (int64_t)((uint64_t)a >> (unsigned)b);
+    return (int64_t)(~((~(uint64_t)a) >> (unsigned)b));
+}
 LmHeap *lm_heap_new(int policy, int64_t max_bytes);
 void lm_heap_set_policy(LmHeap *, int policy, int64_t policy_cap);
 void lm_heap_destroy(LmHeap *);

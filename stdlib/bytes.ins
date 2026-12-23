@@ -1,10 +1,98 @@
+struct BytesBuilder
+  buf: Buffer
+
+extern fn instar_bytes_builder_new() -> Buffer
+extern fn instar_bytes_builder_push(buf: Buffer, data: Bytes) -> Unit
+extern fn instar_bytes_builder_push_u8(buf: Buffer, v: Int) -> Unit
+extern fn instar_bytes_builder_push_u16_be(buf: Buffer, v: Int) -> Unit
+extern fn instar_bytes_builder_push_u32_be(buf: Buffer, v: Int) -> Unit
+extern fn instar_bytes_builder_push_u64_be(buf: Buffer, v: Int) -> Unit
+extern fn instar_bytes_builder_push_zeroes(buf: Buffer, n: Int) -> Unit
+extern fn instar_bytes_builder_len(buf: Buffer) -> Int
+extern fn instar_bytes_builder_finish(buf: Buffer) -> Bytes
+extern fn instar_bytes_concat(a: Bytes, b: Bytes) -> Bytes
+extern fn instar_bytes_join(parts: List<Bytes>) -> Bytes
+extern fn instar_bytes_zeroes(n: Int) -> Bytes
+extern fn instar_bytes_index_of(data: Bytes, byte: Int, offset: Int) -> Int
+extern fn instar_bytes_read_u32_be(data: Bytes, offset: Int) -> Option<Int>
+extern fn instar_bytes_read_u64_be(data: Bytes, offset: Int) -> Option<Int>
+extern fn instar_bytes_u32_be(v: Int) -> Bytes
+extern fn instar_bytes_u64_be(v: Int) -> Bytes
+
+fn bytes::empty() -> Bytes
+  bytes("")
+
+fn bytes::zeroes(n: Int) -> Bytes
+  instar_bytes_zeroes(n)
+
 fn bytes::take(data: Bytes, n: Int) -> Option<Bytes>
   data.slice(0, n)
+
 fn bytes::drop(data: Bytes, n: Int) -> Option<Bytes>
   if n < 0 { None } else { data.slice(n, data.len() - n) }
+
+fn bytes::concat(a: Bytes, b: Bytes) -> Bytes
+  instar_bytes_concat(a, b)
+
+fn bytes::join(parts: List<Bytes>) -> Bytes
+  instar_bytes_join(parts)
+
+fn bytes::index_of_byte(data: Bytes, byte: Int, offset: Int) -> Int
+  instar_bytes_index_of(data, byte, offset)
+
 fn bytes::read_u16_be(data: Bytes, offset: Int) -> Option<Int>
   match data.get(offset)
     Some(hi) => match data.get(offset + 1)
-      Some(lo) => Some(hi * 256 + lo)
+      Some(lo) => Some((hi << 8) | lo)
       None => None
     None => None
+
+fn bytes::read_u32_be(data: Bytes, offset: Int) -> Option<Int>
+  instar_bytes_read_u32_be(data, offset)
+
+fn bytes::read_u64_be(data: Bytes, offset: Int) -> Option<Int>
+  instar_bytes_read_u64_be(data, offset)
+
+fn bytes::u32_be(v: Int) -> Bytes
+  instar_bytes_u32_be(v)
+
+fn bytes::u64_be(v: Int) -> Bytes
+  instar_bytes_u64_be(v)
+
+fn bytes::builder() -> BytesBuilder
+  BytesBuilder { buf: instar_bytes_builder_new() }
+
+fn bytes::push(b: BytesBuilder, data: Bytes) -> Unit
+  instar_bytes_builder_push(b.buf, data)
+
+fn bytes::push_u8(b: BytesBuilder, v: Int) -> Unit
+  instar_bytes_builder_push_u8(b.buf, v)
+
+fn bytes::push_u16_be(b: BytesBuilder, v: Int) -> Unit
+  instar_bytes_builder_push_u16_be(b.buf, v)
+
+fn bytes::push_u32_be(b: BytesBuilder, v: Int) -> Unit
+  instar_bytes_builder_push_u32_be(b.buf, v)
+
+fn bytes::push_u64_be(b: BytesBuilder, v: Int) -> Unit
+  instar_bytes_builder_push_u64_be(b.buf, v)
+
+fn bytes::push_zeroes(b: BytesBuilder, n: Int) -> Unit
+  instar_bytes_builder_push_zeroes(b.buf, n)
+
+fn bytes::push_xdr_opaque(b: BytesBuilder, data: Bytes) -> Unit
+  let n = data.len()
+  instar_bytes_builder_push_u32_be(b.buf, n)
+  instar_bytes_builder_push(b.buf, data)
+  let rem = n & 3
+  if rem != 0
+    instar_bytes_builder_push_zeroes(b.buf, 4 - rem)
+
+fn bytes::push_xdr_string(b: BytesBuilder, s: String) -> Unit
+  bytes::push_xdr_opaque(b, bytes(s))
+
+fn bytes::builder_len(b: BytesBuilder) -> Int
+  instar_bytes_builder_len(b.buf)
+
+fn bytes::finish(b: BytesBuilder) -> Bytes
+  instar_bytes_builder_finish(b.buf)

@@ -68,6 +68,23 @@ fn digit(t: String) -> Bool {
   let c = char_at(t,0);
   return c >= "0" && c <= "9";
 }
+fn hex_digit(t: String) -> Bool {
+  let c = char_at(t,0);
+  return (c >= "0" && c <= "9") || (c >= "a" && c <= "f") || (c >= "A" && c <= "F");
+}
+fn oct_digit(t: String) -> Bool {
+  let c = char_at(t,0);
+  return c >= "0" && c <= "7";
+}
+fn bin_digit(t: String) -> Bool {
+  let c = char_at(t,0);
+  return c == "0" || c == "1";
+}
+fn base_digit(base: Int, t: String) -> Bool {
+  if base==16 { return hex_digit(t); };
+  if base==8 { return oct_digit(t); };
+  return bin_digit(t);
+}
 fn identifier(t: String) -> Bool {
   return lower(t) || upper(t) || char_at(t,0) == "_";
 }
@@ -89,6 +106,20 @@ fn token_end(s: Buffer, line: String, start: Int) -> Int {
     return i;
   };
   if digit(c) {
+    if c=="0" && (char_at(line,i)=="x" || char_at(line,i)=="X" || char_at(line,i)=="o" || char_at(line,i)=="O" || char_at(line,i)=="b" || char_at(line,i)=="B") {
+      let tag = char_at(line,i);
+      var base = 2;
+      if tag=="x" || tag=="X" { base = 16; };
+      if tag=="o" || tag=="O" { base = 8; };
+      i = i + 1;
+      if !base_digit(base, char_at(line,i)) { bad(s,"expected digit in integer literal"); };
+      while base_digit(base, char_at(line,i)) || char_at(line,i)=="_" {
+        if char_at(line,i)=="_" && !base_digit(base, char_at(line,i+1)) { bad(s,"expected digit after underscore"); };
+        i = i + 1;
+      };
+      if identifier(char_at(line,i)) || digit(char_at(line,i)) { bad(s,"invalid integer literal"); };
+      return i;
+    };
     while digit(char_at(line,i)) || char_at(line,i)=="_" {
       if char_at(line,i)=="_" && !digit(char_at(line,i+1)) { bad(s,"expected digit after underscore"); };
       i=i+1;
@@ -110,8 +141,8 @@ fn token_end(s: Buffer, line: String, start: Int) -> Int {
     };
     return -1;
   };
-  if has("=> -> == != >= <= && || :: .. |>",c+char_at(line,i)) {return i+1;};
-  if index_of("(){}[].,:;?+-*/%|!<>=",c)<0 { bad(s,"invalid character"); };
+  if has("=> -> == != >= <= && || :: .. |> << >>",c+char_at(line,i)) {return i+1;};
+  if index_of("(){}[].,:;?+-*/%|&^~!<>=",c)<0 { bad(s,"invalid character"); };
   return i;
 }
 fn unclosed_brace(tok: String) -> Bool {
@@ -357,8 +388,8 @@ fn layout_mark(s: Buffer, toks: Buffer, marks: Buffer, t: String, prior: Int) ->
 // an operator or an open bracket. A line ending in > closes a type, as in
 // -> Result<T, E>, so it can open a body.
 fn continues(prev: String, next: String) -> Bool {
-  if has("( [ { , . + - * / % == != < <= >= && || |> and or not :: -> :",prev) {return true;};
-  return has(". |> + * / % == != < <= > >= && || and or =>",next);
+  if has("( [ { , . + - * / % & ^ << ~ == != < <= >= && || |> and or not :: -> :",prev) {return true;};
+  return has(". |> + * / % & | ^ << >> == != < <= > >= && || and or =>",next);
 }
 // Rules, fields and variants are separated by commas, statements by semicolons
 // and service methods by nothing.

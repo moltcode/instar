@@ -4,8 +4,12 @@ fn precedence(t: String) -> Int {
   if t=="==" || t=="!=" {return 3;};
   if has("< <= > >=",t) {return 4;};
   if t=="|>" {return 5;};
-  if t=="+" || t=="-" {return 6;};
-  if has("* / %",t) {return 7;};
+  if t=="|" {return 6;};
+  if t=="^" {return 7;};
+  if t=="&" {return 8;};
+  if t=="<<" || t==">>" {return 9;};
+  if t=="+" || t=="-" {return 10;};
+  if has("* / %",t) {return 11;};
   return 0;
 }
 fn plain_number(t: String) -> String {
@@ -18,6 +22,9 @@ fn plain_number(t: String) -> String {
   return join(digits,"");
 }
 fn numeric(s: Buffer, o: Buffer, t: String) -> String {
+  if char_at(t,0)=="0" && (char_at(t,1)=="x" || char_at(t,1)=="X" || char_at(t,1)=="o" || char_at(t,1)=="O" || char_at(t,1)=="b" || char_at(t,1)=="B") {
+    return scalar_temp(s,o,"Int",text(num(plain_number(t))));
+  };
   var i=0;
   while i<len(t) && char_at(t,i)!="m" && char_at(t,i)!="s" {i=i+1;};
   let x=plain_number(part(t,0,i));
@@ -98,7 +105,10 @@ fn scalar_op(s: Buffer, o: Buffer, op: String, x: String, y: String) -> String {
     if y=="VUNIT" {return scalar_temp(s,o,t,"-"+a);};
     return scalar_temp(s,o,t,a+op+scalar_expr(s,y,t));
   };
-  if y=="VUNIT" {return scalar_temp(s,o,t,"lm_int_sub(0,"+a+")");};
+  if y=="VUNIT" {
+    if op=="~" {return scalar_temp(s,o,t,"lm_int_bnot("+a+")");};
+    return scalar_temp(s,o,t,"lm_int_sub(0,"+a+")");
+  };
   let b=scalar_expr(s,y,t);
   if op=="/" || op=="%" {
     var remainder="false";
@@ -108,6 +118,11 @@ fn scalar_op(s: Buffer, o: Buffer, op: String, x: String, y: String) -> String {
   var name="mul";
   if op=="+" {name="add";};
   if op=="-" {name="sub";};
+  if op=="&" {name="band";};
+  if op=="|" {name="bor";};
+  if op=="^" {name="bxor";};
+  if op=="<<" {name="shl";};
+  if op==">>" {name="shr";};
   return scalar_temp(s,o,t,"lm_int_"+name+"("+a+","+b+")");
 }
 // { key: value } is a map when a ':' follows the first expression. In a block that expression
@@ -133,9 +148,15 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     let v=parse_expr(s,o,1,want,tail);need(s,")");return v;
   };
   if eat(s,"!") || eat(s,"not") {
-    let x=parse_expr(s,o,8,"Bool",false);
+    let x=parse_expr(s,o,12,"Bool",false);
     fit(s,"Bool",ty(s,x));
     return scalar_temp(s,o,"Bool","!"+scalar_expr(s,x,"Bool"));
+  };
+  if eat(s,"~") {
+    let x=parse_expr(s,o,12,"Int",false);
+    fit(s,"Int",ty(s,x));
+    if lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
+    return scalar_op(s,o,"~",x,"VUNIT");
   };
   if eat(s,"-") {
     if digit(peek(s)) && plain_number(peek(s))=="9223372036854775808" {
@@ -143,7 +164,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
       return scalar_temp(s,o,"Int","INT64_MIN");
     };
     let literal=digit(peek(s));
-    let x=parse_expr(s,o,8,"",false);
+    let x=parse_expr(s,o,12,"",false);
     if !has("Int Float",ty(s,x)){bad(s,"expected number");};
     // Negating the smallest Int panics, and a receive guard must not.
     if ty(s,x)=="Int" && !literal && lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
@@ -330,8 +351,11 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> Strin
           typ="Bool";
         } else {
           if lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
-          if !has("Int Float",typ) && !(op=="+" && (typ=="String" || outer(typ)=="List")) {bad(s,"expected numeric operands");};
-          if op=="%" {fit(s,"Int",typ);};
+          if has("% & | ^ << >>",op) {
+            fit(s,"Int",typ);
+          } else {
+            if !has("Int Float",typ) && !(op=="+" && (typ=="String" || outer(typ)=="List")) {bad(s,"expected numeric operands");};
+          };
         };
         let operand=ty(s,x);
         if has("Int Float Bool Duration Unit",operand) && (ty(s,y)==operand || ty(s,y)=="Never") {

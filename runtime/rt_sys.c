@@ -176,6 +176,7 @@ void rt_sys_drain_events(void) {
 void rt_sys_cleanup_all(void) {
     sys_proc_cleanup_all();
     sys_watch_cleanup_all();
+    sys_fs_fd_cleanup_all();
 
     RtEngine *eng = rt_engine;
     if (eng) {

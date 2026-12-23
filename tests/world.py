@@ -42,9 +42,6 @@ STACK_LIMIT = {
 }
 # Tracked unimplemented language/stdlib features: must reject cleanly at compile time.
 KNOWN_MISSING = {
-    "int_hex_literal",
-    "int_bit_and",
-    "int_shift",
     "int_pow",
     "float_to_int",
     "float_from_int",

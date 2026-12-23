@@ -17,7 +17,7 @@ ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
     if (pr == 0) return -2;
     if (pr < 0) return -1;
 
-    uint8_t tmp[8192];
+    uint8_t tmp[32768];
     size_t avail = RT_NET_MAX_FRAME_BYTES - s->rlen;
     size_t want = avail < sizeof(tmp) ? avail : sizeof(tmp);
     ssize_t n;
@@ -196,6 +196,63 @@ V instar_net_read(int n, V *args) {
     if (!job->ok) res = rt_err(vs(job->err));
     else if (job->eof) res = rt_ok(rt_none());
     else res = rt_ok(rt_some(v_bytes(job->data, job->len)));
+    rt_release();
+    return res;
+}
+
+static void net_read_exact_worker(void *ud) {
+    NetReadJob *j = (NetReadJob *)ud;
+    RtNetSlot *s = j->slot;
+    int64_t deadline = net_make_deadline(j->timeout_ms);
+    if (j->max_bytes == 0) {
+        j->ok = true;
+        return;
+    }
+    j->data = (uint8_t *)malloc(j->max_bytes);
+    if (!j->data) {
+        snprintf(j->err, sizeof(j->err), "out of memory");
+        return;
+    }
+    pthread_mutex_lock(&s->read_mu);
+    int r = net_read_exact(s, j->data, j->max_bytes, deadline, true);
+    pthread_mutex_unlock(&s->read_mu);
+    if (r == 1) {
+        j->len = j->max_bytes;
+        j->ok = true;
+    } else if (r == 0) {
+        j->eof = true;
+        j->ok = true;
+    } else if (r == -2) {
+        snprintf(j->err, sizeof(j->err), "timeout");
+    } else {
+        snprintf(j->err, sizeof(j->err), "unexpected eof or socket read failed");
+    }
+}
+
+V instar_net_read_exact(int n, V *args) {
+    if (n < 3 || args[0].kind != V_INT || args[1].kind != V_INT || args[2].kind != V_INT) {
+        return rt_err(vs("net::read_exact expects (handle, count, timeout_ms)"));
+    }
+    int64_t need = args[1].i;
+    if (need < 0 || need > RT_NET_MAX_FRAME_BYTES) {
+        return rt_err(vs("net::read_exact count out of range (0..4MiB)"));
+    }
+    RtNetSlot *s = net_acquire(args[0].i);
+    if (!s) return rt_err(vs("invalid or closed socket handle"));
+
+    NetReadJob *job = (NetReadJob *)calloc(1, sizeof(NetReadJob));
+    if (!job) { net_release(s); return rt_err(vs("out of memory")); }
+    job->slot = s;
+    job->max_bytes = (size_t)need;
+    job->timeout_ms = args[2].i;
+
+    if (!rt_dirty_submit_owned(net_read_exact_worker, net_read_cleanup, job)) {
+        return rt_err(vs("dirty pool overloaded"));
+    }
+    V res;
+    if (!job->ok) res = rt_err(vs(job->err));
+    else if (job->eof) res = rt_ok(rt_none());
+    else res = rt_ok(rt_some(v_bytes(job->data ? job->data : (const uint8_t *)"", job->len)));
     rt_release();
     return res;
 }

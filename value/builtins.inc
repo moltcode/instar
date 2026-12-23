@@ -125,9 +125,22 @@ V B_truncate(V v, V len) {
 V B_num(V text) {
     if (!size(text))
         return vi(0);
+    const char *s = str(text);
     char *end;
     errno = 0;
-    int64_t x = strtoll(str(text), &end, 10);
+    int64_t x;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        if (!s[2]) lm_fail("L002 invalid or out-of-range integer");
+        x = strtoll(s + 2, &end, 16);
+    } else if (s[0] == '0' && (s[1] == 'o' || s[1] == 'O')) {
+        if (!s[2]) lm_fail("L002 invalid or out-of-range integer");
+        x = strtoll(s + 2, &end, 8);
+    } else if (s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) {
+        if (!s[2]) lm_fail("L002 invalid or out-of-range integer");
+        x = strtoll(s + 2, &end, 2);
+    } else {
+        x = strtoll(s, &end, 10);
+    }
     if (errno || *end)
         lm_fail("L002 invalid or out-of-range integer");
     return vi(x);
@@ -287,4 +300,233 @@ V B_slice(V data, V from, V len) {
     return optional(ok, ok ? v_bytes(v_bytes_ptr(data) + from.i, len.i) : VUNIT);
 }
 V B_Bytes_get(V data, V i) { return B_List_get(data, i); }
+
+enum { INSTAR_MAX_BYTES_ALLOC = 64 * 1024 * 1024 };
+
+V instar_bytes_builder_new(int n, V *args) {
+    (void)n; (void)args;
+    return buffer();
+}
+
+static void bytes_builder_append(V buf_v, const uint8_t *src, size_t len) {
+    if (len == 0) return;
+    need_kind(buf_v, V_BUFFER);
+    V roots[] = {buf_v, VUNIT};
+    LmFrame f = {lm_top, roots, 2};
+    lm_top = &f;
+    roots[1] = v_bytes(src, len);
+    push(obj(roots[0]), roots[1]);
+    lm_top = f.prev;
+}
+
+V instar_bytes_builder_push(int n, V *args) {
+    if (n < 2) lm_fail("bytes::push expects (builder, bytes)");
+    need_kind(args[0], V_BUFFER);
+    need_kind(args[1], V_BYTES);
+    if (size(args[1]) > 0) push(obj(args[0]), args[1]);
+    return VUNIT;
+}
+
+V instar_bytes_builder_push_u8(int n, V *args) {
+    if (n < 2) lm_fail("bytes::push_u8 expects (builder, int)");
+    uint8_t b = (uint8_t)((uint64_t)args[1].i & 0xFFU);
+    bytes_builder_append(args[0], &b, 1);
+    return VUNIT;
+}
+
+V instar_bytes_builder_push_u16_be(int n, V *args) {
+    if (n < 2) lm_fail("bytes::push_u16_be expects (builder, int)");
+    uint16_t v = (uint16_t)((uint64_t)args[1].i & 0xFFFFU);
+    uint8_t b[2] = {(uint8_t)(v >> 8), (uint8_t)v};
+    bytes_builder_append(args[0], b, 2);
+    return VUNIT;
+}
+
+V instar_bytes_builder_push_u32_be(int n, V *args) {
+    if (n < 2) lm_fail("bytes::push_u32_be expects (builder, int)");
+    uint32_t v = (uint32_t)((uint64_t)args[1].i & 0xFFFFFFFFU);
+    uint8_t b[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+    bytes_builder_append(args[0], b, 4);
+    return VUNIT;
+}
+
+V instar_bytes_builder_push_u64_be(int n, V *args) {
+    if (n < 2) lm_fail("bytes::push_u64_be expects (builder, int)");
+    uint64_t v = (uint64_t)args[1].i;
+    uint8_t b[8] = {
+        (uint8_t)(v >> 56), (uint8_t)(v >> 48), (uint8_t)(v >> 40), (uint8_t)(v >> 32),
+        (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v
+    };
+    bytes_builder_append(args[0], b, 8);
+    return VUNIT;
+}
+
+V instar_bytes_builder_push_zeroes(int n, V *args) {
+    if (n < 2) lm_fail("bytes::push_zeroes expects (builder, count)");
+    need_kind(args[0], V_BUFFER);
+    int64_t cnt = args[1].i;
+    if (cnt <= 0) return VUNIT;
+    if (cnt > INSTAR_MAX_BYTES_ALLOC) lm_fail("bytes::push_zeroes exceeds limit");
+    V roots[] = {args[0], VUNIT};
+    LmFrame f = {lm_top, roots, 2};
+    lm_top = &f;
+    uint8_t *dst;
+    roots[1] = lm_bytes_sized((size_t)cnt, &dst);
+    push(obj(roots[0]), roots[1]);
+    return lm_return(&f, VUNIT);
+}
+
+V instar_bytes_builder_len(int n, V *args) {
+    if (n < 1) lm_fail("bytes::builder_len expects (builder)");
+    need_kind(args[0], V_BUFFER);
+    Obj *o = obj(args[0]);
+    Buffer *b = o->buf;
+    int64_t total = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (b->items[i].kind == V_BYTES) total += size(b->items[i]);
+    }
+    return vi(total);
+}
+
+V instar_bytes_builder_finish(int n, V *args) {
+    if (n < 1) lm_fail("bytes::finish expects (builder)");
+    need_kind(args[0], V_BUFFER);
+    V roots[] = {args[0]};
+    LmFrame f = {lm_top, roots, 1};
+    lm_top = &f;
+    Obj *o = obj(roots[0]);
+    Buffer *b = o->buf;
+    size_t total = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (b->items[i].kind == V_BYTES) {
+            size_t cl = (size_t)size(b->items[i]);
+            if (cl > INSTAR_MAX_BYTES_ALLOC - total) lm_fail("bytes::finish exceeds limit");
+            total += cl;
+        }
+    }
+    if (total == 0) return lm_return(&f, v_bytes(NULL, 0));
+    uint8_t *dst;
+    V out = lm_bytes_sized(total, &dst);
+    // Re-fetch after potential GC inside lm_bytes_sized.
+    o = obj(roots[0]);
+    b = o->buf;
+    size_t off = 0;
+    for (int i = 0; i < o->n; i++) {
+        if (b->items[i].kind == V_BYTES) {
+            size_t cl = (size_t)size(b->items[i]);
+            if (cl > 0) {
+                memcpy(dst + off, v_bytes_ptr(b->items[i]), cl);
+                off += cl;
+            }
+        }
+    }
+    return lm_return(&f, out);
+}
+
+V instar_bytes_concat(int n, V *args) {
+    if (n < 2) lm_fail("bytes::concat expects (a, b)");
+    need_kind(args[0], V_BYTES);
+    need_kind(args[1], V_BYTES);
+    size_t la = (size_t)size(args[0]), lb = (size_t)size(args[1]);
+    if (la == 0) return args[1];
+    if (lb == 0) return args[0];
+    if (lb > INSTAR_MAX_BYTES_ALLOC - la) lm_fail("bytes::concat exceeds limit");
+    V roots[] = {args[0], args[1]};
+    LmFrame f = {lm_top, roots, 2};
+    lm_top = &f;
+    uint8_t *dst;
+    V out = lm_bytes_sized(la + lb, &dst);
+    memcpy(dst, v_bytes_ptr(roots[0]), la);
+    memcpy(dst + la, v_bytes_ptr(roots[1]), lb);
+    return lm_return(&f, out);
+}
+
+V instar_bytes_join(int n, V *args) {
+    if (n < 1) lm_fail("bytes::join expects (parts)");
+    need_kind(args[0], V_LIST);
+    V roots[] = {args[0]};
+    LmFrame f = {lm_top, roots, 1};
+    lm_top = &f;
+    int cnt = size(roots[0]);
+    size_t total = 0;
+    for (int i = 0; i < cnt; i++) {
+        V item = at(roots[0], i);
+        need_kind(item, V_BYTES);
+        size_t cl = (size_t)size(item);
+        if (cl > INSTAR_MAX_BYTES_ALLOC - total) lm_fail("bytes::join exceeds limit");
+        total += cl;
+    }
+    if (total == 0) return lm_return(&f, v_bytes(NULL, 0));
+    uint8_t *dst;
+    V out = lm_bytes_sized(total, &dst);
+    size_t off = 0;
+    for (int i = 0; i < cnt; i++) {
+        V item = at(roots[0], i);
+        size_t cl = (size_t)size(item);
+        if (cl > 0) {
+            memcpy(dst + off, v_bytes_ptr(item), cl);
+            off += cl;
+        }
+    }
+    return lm_return(&f, out);
+}
+
+V instar_bytes_zeroes(int n, V *args) {
+    if (n < 1) lm_fail("bytes::zeroes expects (n)");
+    int64_t cnt = args[0].i;
+    if (cnt < 0 || cnt > INSTAR_MAX_BYTES_ALLOC) lm_fail("bytes::zeroes invalid length");
+    uint8_t *dst;
+    return lm_bytes_sized((size_t)cnt, &dst);
+}
+
+V instar_bytes_index_of(int n, V *args) {
+    if (n < 3) lm_fail("bytes::index_of_byte expects (data, byte, offset)");
+    need_kind(args[0], V_BYTES);
+    int len = size(args[0]);
+    int64_t off = args[2].i;
+    if (off < 0 || off >= len) return vi(-1);
+    const uint8_t *p = v_bytes_ptr(args[0]);
+    const uint8_t *found = (const uint8_t *)memchr(p + off, (int)(args[1].i & 0xFF), (size_t)(len - off));
+    return vi(found ? (int64_t)(found - p) : -1);
+}
+
+V instar_bytes_read_u32_be(int n, V *args) {
+    if (n < 2) lm_fail("bytes::read_u32_be expects (data, offset)");
+    need_kind(args[0], V_BYTES);
+    int len = size(args[0]);
+    int64_t off = args[1].i;
+    if (off < 0 || off > len - 4) return optional(false, VUNIT);
+    const uint8_t *p = v_bytes_ptr(args[0]) + off;
+    uint32_t v = ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
+    return optional(true, vi((int64_t)v));
+}
+
+V instar_bytes_read_u64_be(int n, V *args) {
+    if (n < 2) lm_fail("bytes::read_u64_be expects (data, offset)");
+    need_kind(args[0], V_BYTES);
+    int len = size(args[0]);
+    int64_t off = args[1].i;
+    if (off < 0 || off > len - 8) return optional(false, VUNIT);
+    const uint8_t *p = v_bytes_ptr(args[0]) + off;
+    uint64_t v = ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) | ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32)
+               | ((uint64_t)p[4] << 24) | ((uint64_t)p[5] << 16) | ((uint64_t)p[6] << 8)  | (uint64_t)p[7];
+    return optional(true, vi((int64_t)v));
+}
+
+V instar_bytes_u32_be(int n, V *args) {
+    if (n < 1) lm_fail("bytes::u32_be expects (v)");
+    uint32_t v = (uint32_t)((uint64_t)args[0].i & 0xFFFFFFFFU);
+    uint8_t b[4] = {(uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v};
+    return v_bytes(b, 4);
+}
+
+V instar_bytes_u64_be(int n, V *args) {
+    if (n < 1) lm_fail("bytes::u64_be expects (v)");
+    uint64_t v = (uint64_t)args[0].i;
+    uint8_t b[8] = {
+        (uint8_t)(v >> 56), (uint8_t)(v >> 48), (uint8_t)(v >> 40), (uint8_t)(v >> 32),
+        (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v
+    };
+    return v_bytes(b, 8);
+}
 #endif

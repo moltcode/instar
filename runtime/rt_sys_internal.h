@@ -43,5 +43,6 @@ void sys_watch_roots_locked(uint64_t only_pid);
 void sys_release_proc_slot_on_sched(int idx, int64_t expected_id);
 void sys_proc_cleanup_all(void);
 void sys_watch_cleanup_all(void);
+void sys_fs_fd_cleanup_all(void);
 
 #endif

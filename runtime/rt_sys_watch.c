@@ -14,10 +14,13 @@
 
 #ifdef __APPLE__
 #include <sys/event.h>
+#elif defined(__linux__)
+#include <poll.h>
+#include <sys/inotify.h>
 #endif
 
 // ---------------------------------------------------------------------------
-// Filesystem Watcher (kqueue + directory snapshot diff, auto-stopped on exit)
+// Filesystem Watcher (native notifications + snapshot diff, auto-stopped on exit)
 // ---------------------------------------------------------------------------
 
 // Up to 64 watchers, each with two snapshots of 256 entries. At 272 bytes
@@ -31,6 +34,121 @@ typedef struct FsStamp {
     int64_t size;
 } FsStamp;
 
+#if defined(__linux__)
+typedef struct LinuxWatch {
+    int fd;
+    int stop_pipe[2];
+    int root_wd;
+    int parent_wd;
+    size_t name_offset;
+    size_t name_len;
+} LinuxWatch;
+
+static const uint32_t sys_watch_mask = IN_CREATE | IN_DELETE | IN_MODIFY | IN_CLOSE_WRITE |
+    IN_MOVED_FROM | IN_MOVED_TO | IN_ATTRIB | IN_DELETE_SELF | IN_MOVE_SELF;
+
+static void sys_watch_linux_close(LinuxWatch *watch) {
+    if (watch->fd >= 0) close(watch->fd);
+    if (watch->stop_pipe[0] >= 0) close(watch->stop_pipe[0]);
+    if (watch->stop_pipe[1] >= 0) close(watch->stop_pipe[1]);
+    watch->fd = watch->stop_pipe[0] = watch->stop_pipe[1] = -1;
+}
+
+static int sys_watch_linux_open(LinuxWatch *watch, const char *path, bool is_dir) {
+    watch->fd = inotify_init1(IN_CLOEXEC | IN_NONBLOCK);
+    if (watch->fd < 0) return errno;
+
+    // The parent tracks the name across renames. The root watch also catches
+    // writes through a different name for the same inode and edits in a directory.
+    size_t end = strlen(path);
+    while (end > 0 && path[end - 1] == '/') end--;
+    size_t start = end;
+    while (start > 0 && path[start - 1] != '/') start--;
+    watch->name_offset = start;
+    watch->name_len = end - start;
+    watch->parent_wd = -1;
+    if (end > 0) {
+        char parent[PATH_MAX];
+        if (start == 0) {
+            strcpy(parent, ".");
+        } else {
+            memcpy(parent, path, start);
+            parent[start] = '\0';
+        }
+        watch->parent_wd = inotify_add_watch(watch->fd, parent, sys_watch_mask);
+    }
+    watch->root_wd = inotify_add_watch(watch->fd, path, sys_watch_mask);
+    if ((watch->root_wd >= 0 || (!is_dir && watch->parent_wd >= 0)) &&
+        pipe2(watch->stop_pipe, O_CLOEXEC | O_NONBLOCK) == 0) return 0;
+
+    int err = errno;
+    sys_watch_linux_close(watch);
+    return err;
+}
+
+static int sys_watch_linux_drain(LinuxWatch *watch, const char *path) {
+    bool changed = false;
+    bool reattach = false;
+    // Bound each drain so a busy directory can't keep the thread from checking
+    // the stop pipe or taking the next snapshot. Excess events stay readable.
+    char buffer[8192];
+    for (int batch = 0; batch < 4; batch++) {
+        ssize_t len = read(watch->fd, buffer, sizeof(buffer));
+        if (len < 0 && errno == EINTR) continue;
+        if (len < 0 && errno == EAGAIN) break;
+        if (len <= 0) return -1;
+
+        for (size_t offset = 0; offset < (size_t)len;) {
+            struct inotify_event ev;
+            memcpy(&ev, buffer + offset, sizeof(ev));
+            const char *name = buffer + offset + sizeof(ev);
+            offset += sizeof(ev) + ev.len;
+
+            if (ev.mask & IN_Q_OVERFLOW) {
+                changed = reattach = true;
+                continue;
+            }
+            if (ev.wd == watch->root_wd) {
+                changed = true;
+                if (ev.mask & (IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) reattach = true;
+                if (ev.mask & IN_IGNORED) watch->root_wd = -1;
+            }
+            if (ev.wd == watch->parent_wd) {
+                if (ev.len == 0 || (strlen(name) == watch->name_len &&
+                    memcmp(name, path + watch->name_offset, watch->name_len) == 0)) {
+                    changed = true;
+                    if (ev.mask & (IN_CREATE | IN_DELETE | IN_MOVED_FROM | IN_MOVED_TO |
+                                   IN_DELETE_SELF | IN_MOVE_SELF | IN_IGNORED)) reattach = true;
+                }
+                if (ev.mask & IN_IGNORED) watch->parent_wd = -1;
+            }
+        }
+    }
+
+    if (reattach) {
+        int wd = inotify_add_watch(watch->fd, path, sys_watch_mask);
+        if (watch->root_wd >= 0 && watch->root_wd != watch->parent_wd && watch->root_wd != wd)
+            (void)inotify_rm_watch(watch->fd, watch->root_wd);
+        watch->root_wd = wd;
+    }
+    return changed;
+}
+
+static bool sys_watch_linux_wait(LinuxWatch *watch, const char *path) {
+    struct pollfd fds[] = {
+        { .fd = watch->fd, .events = POLLIN },
+        { .fd = watch->stop_pipe[0], .events = POLLIN },
+    };
+    for (;;) {
+        int ready = poll(fds, 2, -1);
+        if (ready < 0 && errno == EINTR) continue;
+        if (ready < 0 || fds[1].revents || !(fds[0].revents & POLLIN)) return false;
+        int changed = sys_watch_linux_drain(watch, path);
+        if (changed != 0) return changed > 0;
+    }
+}
+#endif
+
 typedef struct RtSysWatch {
     bool active;
     bool stopping;
@@ -38,8 +156,12 @@ typedef struct RtSysWatch {
     char *root_path;
     FsStamp *init_stamps;
     int init_stamp_count;
+#ifdef __APPLE__
     int kq_fd;
     int watch_fd;
+#elif defined(__linux__)
+    LinuxWatch linux_watch;
+#endif
     uint64_t owner_pid;
     LmHeap *tagger_heap;
     V tagger;
@@ -115,15 +237,15 @@ static void *sys_watch_main(void *arg) {
     FsStamp *prev = g_watches[idx].init_stamps;
     g_watches[idx].init_stamps = NULL;
     int prev_n = g_watches[idx].init_stamp_count;
+#ifdef __APPLE__
     int kq = g_watches[idx].kq_fd;
     g_watches[idx].kq_fd = -1;
     int wfd = g_watches[idx].watch_fd;
     g_watches[idx].watch_fd = -1;
-    pthread_mutex_unlock(&g_sys_mu);
-#ifndef __APPLE__
-    (void)kq;
-    (void)wfd;
+#elif defined(__linux__)
+    LinuxWatch linux_watch = g_watches[idx].linux_watch;
 #endif
+    pthread_mutex_unlock(&g_sys_mu);
 
     for (;;) {
         pthread_mutex_lock(&g_sys_mu);
@@ -139,6 +261,8 @@ static void *sys_watch_main(void *arg) {
         } else {
             usleep(40000);
         }
+#elif defined(__linux__)
+        if (!sys_watch_linux_wait(&linux_watch, root)) break;
 #else
         usleep(40000);
 #endif
@@ -169,6 +293,10 @@ static void *sys_watch_main(void *arg) {
 #ifdef __APPLE__
     if (wfd >= 0) close(wfd);
     if (kq >= 0) close(kq);
+#elif defined(__linux__)
+    pthread_mutex_lock(&g_sys_mu);
+    sys_watch_linux_close(&g_watches[idx].linux_watch);
+    pthread_mutex_unlock(&g_sys_mu);
 #endif
     free(root);
     free(prev);
@@ -191,6 +319,9 @@ static void sys_stop_watch_slot(int idx, int64_t expected_id) {
         return;
     }
     w->stopping = true;
+#if defined(__linux__)
+    if (w->linux_watch.stop_pipe[1] >= 0) rt_notify_pipe(w->linux_watch.stop_pipe[1]);
+#endif
     th = w->thread;
     join_th = w->thread_started;
     w->thread_started = false;
@@ -208,15 +339,21 @@ static void sys_stop_watch_slot(int idx, int64_t expected_id) {
     g_watches[idx].root_path = NULL;
     FsStamp *init_s = g_watches[idx].init_stamps;
     g_watches[idx].init_stamps = NULL;
+#ifdef __APPLE__
     int kq = g_watches[idx].kq_fd;
     g_watches[idx].kq_fd = -1;
     int wfd = g_watches[idx].watch_fd;
     g_watches[idx].watch_fd = -1;
+#elif defined(__linux__)
+    sys_watch_linux_close(&g_watches[idx].linux_watch);
+#endif
     g_watches[idx].active = false;
     if (g_active_sources > 0) g_active_sources--;
     pthread_mutex_unlock(&g_sys_mu);
+#ifdef __APPLE__
     if (wfd >= 0) close(wfd);
     if (kq >= 0) close(kq);
+#endif
     free(init_s);
     free(rp);
 }
@@ -250,13 +387,19 @@ V instar_sys_watch_start(int n, V *args) {
     uint64_t owner_packed;
     if (!sys_live_owner(args[2], &owner_packed)) return rt_err(vs(SYS_ERR_OWNER));
 
+#if defined(__linux__)
+    // Subscribe before taking the baseline so a change between the scan and
+    // starting the thread leaves an event pending.
+    LinuxWatch linux_watch = { .stop_pipe = { -1, -1 } };
+    int err = sys_watch_linux_open(&linux_watch, path, S_ISDIR(st.st_mode));
+    if (err != 0) return rt_err(vs(strerror(err)));
+#endif
     enum { MAX_STAMPS = 256 };
     FsStamp *init_stamps = (FsStamp *)calloc(MAX_STAMPS, sizeof(FsStamp));
     int init_n = sys_scan_dir_stamps(path, init_stamps, MAX_STAMPS);
-    int kq = -1, wfd = -1;
 #ifdef __APPLE__
-    kq = kqueue();
-    wfd = open(path, O_EVTONLY | O_CLOEXEC);
+    int kq = kqueue();
+    int wfd = open(path, O_EVTONLY | O_CLOEXEC);
     if (kq >= 0 && wfd >= 0) {
         struct kevent kev;
         EV_SET(&kev, wfd, EVFILT_VNODE, EV_ADD | EV_CLEAR,
@@ -276,8 +419,12 @@ V instar_sys_watch_start(int n, V *args) {
     if (slot < 0) {
         pthread_mutex_unlock(&g_sys_mu);
         lm_heap_destroy(th);
+#ifdef __APPLE__
         if (wfd >= 0) close(wfd);
         if (kq >= 0) close(kq);
+#elif defined(__linux__)
+        sys_watch_linux_close(&linux_watch);
+#endif
         free(init_stamps);
         return rt_err(vs("watcher table full (max 64)"));
     }
@@ -288,8 +435,12 @@ V instar_sys_watch_start(int n, V *args) {
     g_watches[slot].root_path = strdup(path);
     g_watches[slot].init_stamps = init_stamps;
     g_watches[slot].init_stamp_count = init_n;
+#ifdef __APPLE__
     g_watches[slot].kq_fd = kq;
     g_watches[slot].watch_fd = wfd;
+#elif defined(__linux__)
+    g_watches[slot].linux_watch = linux_watch;
+#endif
     g_watches[slot].owner_pid = owner_packed;
     g_watches[slot].tagger_heap = th;
     g_watches[slot].tagger = saved_watch_tagger;

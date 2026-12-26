@@ -250,33 +250,84 @@ test interactive_pty_and_fs_watch
     Err(_) => panic("pty fetch failed")
   assert(term_out.contains("ECHO:neo-trinity"))
 
-actor watch_collector(sink: Pid<BoxMsg>, wanted: String) receives FsEvent
+type WatchMsg
+  WatchEvent(FsEvent)
+  NextChange(Reply<String>)
+
+actor watch_collector(wanted: String) receives WatchMsg
   receive
-    FsChanged(_, changed_path, kind) =>
+    WatchEvent(FsChanged(_, changed_path, kind)) =>
       if changed_path == wanted
-        let _ = send(sink, Deliver(changed_path + ":" + kind))
-        stop
+        receive
+          NextChange(r) => { reply(r, kind); watch_collector(wanted) }
+          _ => defer
       else
-        watch_collector(sink, wanted)
-    after 4s =>
-      let _ = send(sink, Deliver("timeout"))
-      stop
+        watch_collector(wanted)
+    _ => defer
+
+fn start_test_watch(path: String, watcher: Pid<WatchMsg>) -> FsWatch
+  match fs_watch::start_into(path, |ev| WatchEvent(ev), watcher)
+    Ok(w) => w
+    Err(e) => panic(e)
 
 test directory_fs_watch_events
   let tmp = match fs::temp_dir("instar-watch-") { Ok(d) => d, Err(e) => panic(e) }
   let target = path::join(tmp, "note.txt")
-  let box1 = spawn result_box()
-  let wc = spawn watch_collector(box1, target)
-  let w = match fs_watch::start(tmp, wc)
-    Ok(wh) => wh
-    Err(e) => { let _ = fs::remove_all(tmp); panic(e) }
+  let wc = spawn watch_collector(target)
+  let w = start_test_watch(tmp, wc)
   assert(fs::write_atomic(target, "watched") == Ok(()))
-  let ev_info = match call(box1, |r| Fetch(r), 3s)
-    Ok(s) => s
-    Err(_) => { fs_watch::close(w); let _ = fs::remove_all(tmp); panic("watch fetch failed") }
+  assert(call(wc, NextChange, 3s) == Ok("created"))
+  assert(fs::write_atomic(target, "changed text") == Ok(()))
+  assert(call(wc, NextChange, 3s) == Ok("modified"))
+  assert(fs::remove(target) == Ok(()))
+  assert(call(wc, NextChange, 3s) == Ok("removed"))
   fs_watch::close(w)
+  kill(wc)
   assert(fs::remove_all(tmp) == Ok(()))
-  assert(ev_info == target + ":created" or ev_info == target + ":modified")
+
+test file_fs_watch_survives_atomic_replacement
+  let tmp = match fs::temp_dir("instar-watch-file-") { Ok(d) => d, Err(e) => panic(e) }
+  let target = path::join(tmp, "note.txt")
+  assert(fs::write_file(target, "first") == Ok(()))
+  let wc = spawn watch_collector(target)
+  let w = start_test_watch(target, wc)
+  assert(fs::write_atomic(target, "second") == Ok(()))
+  assert(call(wc, NextChange, 3s) == Ok("modified"))
+  assert(fs::write_atomic(target, "third version") == Ok(()))
+  assert(call(wc, NextChange, 3s) == Ok("modified"))
+  assert(fs::append(target, "!") == Ok(()))
+  assert(call(wc, NextChange, 3s) == Ok("modified"))
+  fs_watch::close(w)
+  kill(wc)
+  assert(fs::remove_all(tmp) == Ok(()))
+
+test linux_fs_watch_delivery_and_idle_stop
+  let os = match process::run("uname", ["-s"], "/") { Ok(r) => r.stdout, Err(e) => panic(e) }
+  if text::trim(os) == "Linux"
+    let tmp = match fs::temp_dir("instar-watch-latency-") { Ok(d) => d, Err(e) => panic(e) }
+    let target = path::join(tmp, "note.txt")
+    assert(fs::write_file(target, "") == Ok(()))
+    let wc = spawn watch_collector(target)
+    let w = start_test_watch(target, wc)
+    let start = time::mono_ms()
+    8.times
+      assert(fs::append(target, "x") == Ok(()))
+      assert(call(wc, NextChange, 3s) == Ok("modified"))
+    let delivery_ms = time::mono_ms() - start
+    fs_watch::close(w)
+
+    var stop_ms = 0
+    8.times
+      let idle = start_test_watch(tmp, wc)
+      sleep(5ms)
+      let start = time::mono_ms()
+      fs_watch::close(idle)
+      stop_ms = stop_ms + (time::mono_ms() - start)
+    kill(wc)
+    assert(fs::remove_all(tmp) == Ok(()))
+    // Each old 40 ms polling interval added up across these serial operations.
+    assert(delivery_ms < 200)
+    assert(stop_ms < 160)
 
 type TagAMsg
   TagA(ProcEvent)

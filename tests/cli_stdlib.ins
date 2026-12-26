@@ -24,6 +24,16 @@ test cli_unix_listen_replaces_only_a_socket
   let _ = net::close_listener(again)
   assert(fs::remove_all(dir) == Ok(()))
 
+test cli_unix_listen_is_private_to_its_owner
+  let dir = match fs::temp_dir("instar_unix_") { Ok(d) => d, Err(e) => panic(e) }
+  let sock = dir + "/rpc.sock"
+  let ln = match cli::unix_listen(sock) { Ok(l) => l, Err(e) => panic(e) }
+  let info = match fs::lstat(sock) { Ok(i) => i, Err(e) => panic(e) }
+  assert(info.kind == "socket")
+  assert(info.mode % 512 == 384) // 0600
+  let _ = net::close_listener(ln)
+  assert(fs::remove_all(dir) == Ok(()))
+
 test cli_unix_domain_socket_roundtrip
   let dir = match fs::temp_dir("instar_unix_")
     Ok(d) => d

@@ -264,15 +264,22 @@ V instar_unix_listen(int n, V *args) {
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-    if (bind(fd, (struct sockaddr *)&su, sizeof(su)) != 0 || listen(fd, 64) != 0) {
+    if (bind(fd, (struct sockaddr *)&su, sizeof(su)) != 0) {
         int e = errno;
         close(fd);
         return rt_err(vs(strerror(e)));
     }
-    (void)chmod(su.sun_path, 0600);
+    // Nobody can connect before listen, so the mode is set first.
+    if (chmod(su.sun_path, 0600) != 0 || listen(fd, 64) != 0) {
+        int e = errno;
+        (void)unlink(su.sun_path);
+        close(fd);
+        return rt_err(vs(strerror(e)));
+    }
     char err[256] = {0};
     int64_t h = net_alloc_slot(fd, true, false, 0, err, sizeof(err));
     if (h < 0) {
+        (void)unlink(su.sun_path);
         close(fd);
         return rt_err(vs(err[0] ? err : "net slot table full"));
     }

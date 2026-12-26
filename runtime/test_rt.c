@@ -14,7 +14,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #ifdef __linux__
 #include <sys/syscall.h>
@@ -4443,6 +4446,84 @@ static V main_test_ws_framing(V *env, V *args) {
     return VUNIT;
 }
 
+#ifdef __linux__
+// ---------------------------------------------------------------------------
+// Test 43: A Unix socket is private before anyone can connect, and a failed listen leaves no file
+// ---------------------------------------------------------------------------
+extern V instar_unix_listen(int n, V *args);
+extern V instar_net_listen_unix(int n, V *args);
+
+// The runtime links against these two instead of the C library's.
+static _Atomic int g_listen_mode = -1; // permissions of the Unix socket when listen was called
+static _Atomic bool g_listen_fails, g_chmod_fails;
+int listen(int fd, int backlog) {
+    struct sockaddr_un su = {0};
+    socklen_t len = sizeof(su);
+    struct stat st;
+    if (getsockname(fd, (struct sockaddr *)&su, &len) == 0 && su.sun_family == AF_UNIX && stat(su.sun_path, &st) == 0)
+        atomic_store(&g_listen_mode, (int)(st.st_mode & 0777));
+    if (atomic_load(&g_listen_fails)) { errno = EADDRINUSE; return -1; }
+    return (int)syscall(SYS_listen, fd, backlog);
+}
+int chmod(const char *path, mode_t mode) {
+    if (atomic_load(&g_chmod_fails)) { errno = EPERM; return -1; }
+    return (int)syscall(SYS_fchmodat, AT_FDCWD, path, mode);
+}
+
+static V main_test_unix_listen_private(V *env, V *args) {
+    (void)env; (void)args;
+    V (*const listens[])(int, V *) = {instar_unix_listen, instar_net_listen_unix};
+    char dir[] = "/tmp/instar_listen_XXXXXX", path[64];
+    CHECK(mkdtemp(dir));
+    snprintf(path, sizeof(path), "%s/s", dir);
+    mode_t old = umask(0);
+    for (size_t i = 0; i < sizeof(listens) / sizeof(listens[0]); i++) {
+        struct stat st;
+        V arg = vs(path);
+        atomic_store(&g_listen_mode, -1);
+        V got = listens[i](1, &arg);
+        CHECK(is_tag(got, "Ok"));
+        CHECK(atomic_load(&g_listen_mode) == 0600);
+        CHECK(stat(path, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
+        V h = at(got, 0);
+        (void)instar_net_close(1, &h);
+        (void)unlink(path);
+
+        // Without its permissions the socket never listens.
+        atomic_store(&g_listen_mode, -1);
+        atomic_store(&g_chmod_fails, true);
+        arg = vs(path);
+        CHECK(is_tag(listens[i](1, &arg), "Err"));
+        atomic_store(&g_chmod_fails, false);
+        CHECK(atomic_load(&g_listen_mode) == -1);
+        CHECK(lstat(path, &st) != 0 && errno == ENOENT);
+
+        atomic_store(&g_listen_fails, true);
+        arg = vs(path);
+        CHECK(is_tag(listens[i](1, &arg), "Err"));
+        atomic_store(&g_listen_fails, false);
+        CHECK(lstat(path, &st) != 0 && errno == ENOENT);
+
+        // Room for the socket's descriptor but not for the pipe its slot needs.
+        struct rlimit was, tight;
+        int next = dup(0);
+        CHECK(next >= 0 && close(next) == 0 && getrlimit(RLIMIT_NOFILE, &was) == 0);
+        tight = was;
+        tight.rlim_cur = (rlim_t)next + 1;
+        CHECK(setrlimit(RLIMIT_NOFILE, &tight) == 0);
+        atomic_store(&g_listen_mode, -1);
+        arg = vs(path);
+        got = listens[i](1, &arg);
+        CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
+        CHECK(is_tag(got, "Err") && atomic_load(&g_listen_mode) == 0600);
+        CHECK(lstat(path, &st) != 0 && errno == ENOENT);
+    }
+    umask(old);
+    CHECK(rmdir(dir) == 0);
+    return VUNIT;
+}
+#endif
+
 int main(void) {
     printf("Instar Runtime C11 + ASM Acceptance Suite\n");
     run_case("01 mailbox & virtual-clock 30s idle reset", main_test_mailbox, true, 2, 16);
@@ -4500,6 +4581,9 @@ int main(void) {
     run_case("41b x25519 leaves no shared secret on the stack", main_test_crypto_wipes, false, 2, 16);
     run_case("42a socket reads, writes and accepts keep their deadlines", main_test_net_deadlines, false, 2, 16);
     run_case("42b refused WebSocket frames end the stream", main_test_ws_framing, false, 2, 16);
+#ifdef __linux__
+    run_case("43 a unix socket is private before it listens, and a failed listen leaves no file", main_test_unix_listen_private, false, 2, 16);
+#endif
     printf("ALL %d RUNTIME ACCEPTANCE TESTS PASSED.\n", g_tests_passed);
     return 0;
 }

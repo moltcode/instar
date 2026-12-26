@@ -34,25 +34,27 @@ actor pubsub_loop(
 ) receives PubSubCmd
   receive
     PubSubSub(topic, target, r) =>
-      if pubsub_has_sub(subs, topic, target)
+      if not is_alive(target)
+        // A subscribe request can arrive before the monitor notification.
+        let next_subs = subs.filter(|e| e.pid != target)
+        let next_mons = mons.remove(target)
+        reply(r, Err("subscriber is not running"))
+        pubsub_loop(next_subs, next_mons)
+      else if pubsub_has_sub(subs, topic, target)
         reply(r, Ok(()))
         pubsub_loop(subs, mons)
+      else if subs.len() >= 4096
+        reply(r, Err("pubsub subscription limit (4096) exceeded"))
+        pubsub_loop(subs, mons)
       else
-        if not is_alive(target)
-          reply(r, Err("subscriber is not running"))
-          pubsub_loop(subs, mons)
-        else if subs.len() >= 4096
-          reply(r, Err("pubsub subscription limit (4096) exceeded"))
-          pubsub_loop(subs, mons)
+        let next_mons = if mons.contains(target)
+          mons
         else
-          let next_mons = if mons.contains(target)
-            mons
-          else
-            let m = monitor(target, |why| PubSubDown(target, why))
-            mons.insert(target, m)
-          let next_subs = subs.push(PubSubEntry { topic: topic, pid: target })
-          reply(r, Ok(()))
-          pubsub_loop(next_subs, next_mons)
+          let m = monitor(target, |why| PubSubDown(target, why))
+          mons.insert(target, m)
+        let next_subs = subs.push(PubSubEntry { topic: topic, pid: target })
+        reply(r, Ok(()))
+        pubsub_loop(next_subs, next_mons)
     PubSubUnsub(topic, target, r) =>
       let next_subs = subs.filter(|e| not (e.topic == topic and e.pid == target))
       let next_mons = if pubsub_has_pid(next_subs, target)

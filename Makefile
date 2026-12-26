@@ -2,7 +2,7 @@
 CC ?= cc
 SDK := $(firstword $(wildcard /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk /Library/Developer/CommandLineTools/SDKs/MacOSX26.5.sdk))
 SYSROOT := $(if $(SDK),-isysroot $(SDK))
-LIBS := -lpthread -lsqlite3 $(if $(filter Linux,$(shell uname -s)),-lm -lutil)
+LIBS := -lpthread $(if $(filter Linux,$(shell uname -s)),-lm -lutil)
 WARN := -Wall -Wextra -Werror
 CFLAGS ?= -O2
 BUILD = $(CC) $(SYSROOT) -std=c11 -I. $(WARN)
@@ -52,8 +52,8 @@ test: all selfhost
 	python3 tests/world.py
 	./instar check examples/workspace_gateway
 	./instar test examples/workspace_gateway
-bin/test-search: tests/search.c value.o runtime/libinstarrt.a value.h | bin
-	$(BUILD) $(CFLAGS) $< value.o runtime/libinstarrt.a $(LIBS) -o $@
+bin/test-search: tests/search.c value.o runtime/libinstarrt.a value.h sqlite-cc.sh | bin
+	sh sqlite-cc.sh --link $(BUILD) $(CFLAGS) $< value.o runtime/libinstarrt.a $(LIBS) -o $@
 bin/bench: tests/bench.c | bin
 	$(BUILD) -O2 $< -o $@
 bench: all bin/bench

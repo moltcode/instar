@@ -17,10 +17,8 @@ void rt_worker_wake(RtSched *w) {
     if (!w) return;
     if (atomic_load_explicit(&w->is_parked, memory_order_seq_cst)) {
         if (!atomic_exchange_explicit(&w->wake_notified, true, memory_order_acq_rel)) {
-            if (w->wake_pipe[1] >= 0) {
-                char b = 1;
-                (void)write(w->wake_pipe[1], &b, 1);
-            }
+            if (w->wake_pipe[1] >= 0)
+                rt_notify_pipe(w->wake_pipe[1]);
         }
     }
 }

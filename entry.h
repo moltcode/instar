@@ -13,11 +13,12 @@
 #ifndef INSTAR_TOOL
 #include "runtime/rt.h"
 // A function makes sure 64 KiB of stack are left once its own frame is on it. So a frame has to
-// fit in what its caller left, or it could run past the guard page. The driver sets the limit.
+// fit in what its caller left, or it could run past the guard page. The driver enables this
+// diagnostic at 48 KiB with -Wframe-larger-than=49152.
 #ifdef __clang__
 #pragma clang diagnostic error "-Wframe-larger-than"
 #else
-#pragma GCC diagnostic error "-Wframe-larger-than="
+#pragma GCC diagnostic error "-Wframe-larger-than=49152"
 #endif
 // A single state frame survives tail transitions between any two actors.
 typedef struct State State;

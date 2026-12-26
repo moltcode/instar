@@ -12,6 +12,13 @@
 #include <pthread.h>
 #include <stdatomic.h>
 #include <string.h>
+#include <unistd.h>
+
+static inline void rt_notify_pipe(int fd) {
+    char byte = 1;
+    ssize_t ignored = write(fd, &byte, sizeof byte);
+    (void)ignored;
+}
 
 // Context struct matching ctx_arm64.S / ctx_x86_64.S exact layouts.
 #if defined(__aarch64__) || defined(_M_ARM64)

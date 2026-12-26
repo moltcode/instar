@@ -63,10 +63,8 @@ bool sys_post_event(RtSysEvent *ev) {
     atomic_store_explicit(&dst_w->wake_hint, true, memory_order_release);
     pthread_mutex_unlock(&dst_w->wake_mu);
 
-    if (dst_w->wake_pipe[1] >= 0) {
-        char b = 1;
-        (void)write(dst_w->wake_pipe[1], &b, 1);
-    }
+    if (dst_w->wake_pipe[1] >= 0)
+        rt_notify_pipe(dst_w->wake_pipe[1]);
     return true;
 }
 

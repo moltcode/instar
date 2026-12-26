@@ -2057,6 +2057,7 @@ static V copy_fair_ticker_actor(V *env, V *args) {
         g_copy_fair_ticks++;
         rt_yield_slow();
     }
+    return VUNIT;
 }
 
 // Spins running full lm_collect() on its own heap across mid-copy yields until a

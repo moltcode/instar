@@ -280,7 +280,8 @@ static void discover(const char *input) {
     qsort(files, file_count, sizeof *files, by_name);
     has_tests = false;
     modules_n = 1;
-    snprintf(modules[0].name, sizeof modules[0].name, "%s", leaf(dir));
+    int name_max = sizeof modules[0].name - 1;
+    snprintf(modules[0].name, sizeof modules[0].name, "%.*s", name_max, leaf(dir));
     if (strcmp(lm_mode, "tool") && strcmp(lm_mode, "api"))
         visit_module(0, 0, file_count, 0);
 }

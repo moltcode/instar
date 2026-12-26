@@ -45,3 +45,7 @@ SYM(instar_ctx_trampoline):
     ud2
 
 #endif
+
+#ifdef __ELF__
+.section .note.GNU-stack,"",@progbits
+#endif

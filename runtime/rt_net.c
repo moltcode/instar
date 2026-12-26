@@ -52,17 +52,13 @@ void rt_net_signal_shutdown(void) {
         if (s->in_use) {
             s->closing = true;
             if (s->fd >= 0 && !s->is_listener) (void)shutdown(s->fd, SHUT_RDWR);
-            if (s->wake_pipe[1] >= 0) {
-                char b = 1;
-                (void)write(s->wake_pipe[1], &b, 1);
-            }
+            if (s->wake_pipe[1] >= 0)
+                rt_notify_pipe(s->wake_pipe[1]);
         }
     }
     pthread_mutex_unlock(&g_net_mu);
-    if (wfd >= 0) {
-        char b = 1;
-        (void)write(wfd, &b, 1);
-    }
+    if (wfd >= 0)
+        rt_notify_pipe(wfd);
 }
 
 void rt_net_cleanup_all(void) {
@@ -273,10 +269,8 @@ void net_close_handle(int64_t handle) {
     if (s->gen == 0) s->gen = 1;
     s->closing = true;
     if (s->fd >= 0 && !s->is_listener) (void)shutdown(s->fd, SHUT_RDWR);
-    if (s->wake_pipe[1] >= 0) {
-        char b = 1;
-        (void)write(s->wake_pipe[1], &b, 1);
-    }
+    if (s->wake_pipe[1] >= 0)
+        rt_notify_pipe(s->wake_pipe[1]);
     if (s->active_ops == 0) {
         close_fd = s->fd; s->fd = -1;
         wp0 = s->wake_pipe[0]; s->wake_pipe[0] = -1;

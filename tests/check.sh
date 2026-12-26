@@ -52,7 +52,9 @@ echo 'PASS bootstrap equivalence, native examples, debug and optimized tests'
     echo '}; int main(void) { return all[0] == 0; }'
 } > "$work/names.c"
 [ "$(wc -l < "$work/names")" -gt 80 ]
-${CC:-cc} -std=c11 -I. "$work/names.c" value.o runtime/libinstarrt.a -lpthread -lsqlite3 -lm -lutil -o "$work/all-names"
+platform_libs=
+if [ "$(uname -s)" = Linux ]; then platform_libs='-lm -lutil'; fi
+sh sqlite-cc.sh --link ${CC:-cc} -std=c11 -I. "$work/names.c" value.o runtime/libinstarrt.a -lpthread $platform_libs -o "$work/all-names"
 "$work/all-names"
 echo 'PASS every library name has a C function'
 
@@ -159,7 +161,7 @@ grep -q 'L003 split this list' "$work/error"
 literals 1000 16 > "$work/literal.ins"
 for mode in '' --release; do
     if ./instar run "$work/literal.ins" $mode 2>"$work/error"; then echo 'accepted a 300 KB frame' >&2; exit 1; fi
-    grep -q "stack frame size .*L_big" "$work/error"
+    grep -Eq 'stack frame size .*L_big|the frame size of .* is larger than 49152 bytes' "$work/error"
 done
 # A release build puts a function into its only caller. Their frames together must not go over the
 # limit when each of them is small.

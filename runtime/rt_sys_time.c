@@ -20,10 +20,10 @@ V instar_sys_time_format_iso(int n, V *args) {
     int rem_ms = (int)(ms % 1000);
     if (rem_ms < 0) { sec -= 1; rem_ms += 1000; }
     struct tm g;
-    gmtime_r(&sec, &g);
-    char buf[40];
-    snprintf(buf, sizeof(buf), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
-             g.tm_year + 1900, g.tm_mon + 1, g.tm_mday,
+    if (!gmtime_r(&sec, &g)) return vs("");
+    char buf[96];
+    snprintf(buf, sizeof(buf), "%04lld-%02d-%02dT%02d:%02d:%02d.%03dZ",
+             (long long)g.tm_year + 1900, g.tm_mon + 1, g.tm_mday,
              g.tm_hour, g.tm_min, g.tm_sec, rem_ms);
     return vs(buf);
 }

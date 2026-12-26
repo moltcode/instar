@@ -2,11 +2,14 @@
 #define _GNU_SOURCE
 
 #include "rt.h"
+#ifdef __APPLE__
 #include <mach/mach.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 static int64_t now_ns(void) {
     struct timespec ts;
@@ -19,11 +22,22 @@ static int64_t now_ns(void) {
 }
 
 static size_t rss_bytes(void) {
+#ifdef __APPLE__
     struct mach_task_basic_info info;
     mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
     if (task_info(mach_task_self(), MACH_TASK_BASIC_INFO, (task_info_t)&info, &count) == KERN_SUCCESS) {
         return (size_t)info.resident_size;
     }
+#elif defined(__linux__)
+    FILE *statm = fopen("/proc/self/statm", "r");
+    if (statm) {
+        size_t pages;
+        int fields = fscanf(statm, "%*s %zu", &pages);
+        fclose(statm);
+        long page_size = sysconf(_SC_PAGESIZE);
+        if (fields == 1 && page_size > 0) return pages * (size_t)page_size;
+    }
+#endif
     return 0;
 }
 
@@ -333,7 +347,7 @@ static void run_b(InstarFn fn, size_t stack_kb, int64_t mbox_lim) {
 }
 
 int main(void) {
-    printf("Instar 0.1 Native Runtime Benchmarks (clang -O2, 1 core scheduler, ARM64 ASM switch)\n");
+    puts("Instar Native Runtime Benchmarks");
     run_b(main_bench_pingpong, 64, 65536);
     run_b(main_bench_fanin, 64, 250000);
     run_b(main_bench_selective, 64, 65536);

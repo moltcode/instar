@@ -51,6 +51,30 @@ static void run_cmd(const char *root, char **args) {
     if (!WIFEXITED(status) || WEXITSTATUS(status))
         exit(1);
 }
+
+static bool host_target(const char *t) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    return !strcmp(t, "darwin-arm64");
+#elif defined(__APPLE__) && defined(__x86_64__)
+    return !strcmp(t, "darwin-amd64");
+#elif defined(__linux__) && defined(__aarch64__)
+    return !strcmp(t, "linux-arm64");
+#elif defined(__linux__) && defined(__x86_64__)
+    return !strcmp(t, "linux-amd64");
+#else
+    (void)t;
+    return false;
+#endif
+}
+
+static int sqlite_prefix(const char *root, char *script, char *mode, char **args) {
+    path(script, root, "sqlite-cc.sh");
+    args[0] = "sh";
+    args[1] = script;
+    args[2] = mode;
+    return 3;
+}
+
 static int setup_target_cc(const char *t, char **args, bool *is_darwin_out, bool *use_zig_ar) {
     bool t_darwin = !strncmp(t, "darwin-", 7);
     bool t_arm64 = ends(t, "-arm64");
@@ -71,19 +95,10 @@ static int setup_target_cc(const char *t, char **args, bool *is_darwin_out, bool
     }
 #endif
 #ifdef __linux__
-    if (!t_darwin) {
-#if defined(__aarch64__)
-        bool host_match = t_arm64;
-#elif defined(__x86_64__)
-        bool host_match = !t_arm64;
-#else
-        bool host_match = false;
-#endif
-        if (host_match) {
-            char *cc = getenv("CC");
-            args[i++] = (cc && *cc) ? cc : "cc";
-            return i;
-        }
+    if (host_target(t)) {
+        char *cc = getenv("CC");
+        args[i++] = (cc && *cc) ? cc : "cc";
+        return i;
     }
 #endif
     const char *override_cc = getenv("INSTAR_TARGET_CC");
@@ -145,6 +160,7 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
                   st_rdy.st_mtime >= st_vref.st_mtime && st_val.st_mtime >= st_vref.st_mtime;
 
     bool is_darwin = false, zig_ar = false;
+    bool host_sqlite = need_sql && host_target(t);
     char *cc_prefix[16];
     int pfx = cached ? 0 : setup_target_cc(t, cc_prefix, &is_darwin, &zig_ar);
 
@@ -193,7 +209,8 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
         const char *nm = e->d_name;
         if (!ends(nm, ".c")) continue;
         if (strncmp(nm, "rt.", 3) && strncmp(nm, "rt_", 3)) continue;
-        if (!need_sql && !strncmp(nm, "rt_sql", 6)) continue;
+        bool is_sql = !strncmp(nm, "rt_sql", 6);
+        if (is_sql && !need_sql) continue;
         if (obj_n >= max_objs) die("too many runtime objects");
         char csrc[PATH_MAX], oname[128];
         path(csrc, rt_dir, nm);
@@ -201,7 +218,8 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
         path(out_objs[obj_n], tdir, oname);
         if (!cached) {
             char *args[36];
-            int i = 0;
+            char sqlite_cc[PATH_MAX];
+            int i = is_sql && host_sqlite ? sqlite_prefix(root, sqlite_cc, "--compile", args) : 0;
             for (int k = 0; k < pfx; k++) args[i++] = cc_prefix[k];
             args[i++] = "-std=c11";
             args[i++] = "-Os";
@@ -240,21 +258,23 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         exe = dest;
     }
     char *args[160];
-    int i = 0;
+    char sqlite_cc[PATH_MAX];
+    // A cross compiler resolves SQLite in its target sysroot.
+    bool host_link = !*build->target || host_target(build->target);
+    int i = need_sql && host_link ? sqlite_prefix(root, sqlite_cc, "--link", args) : 0;
     bool is_darwin = false;
     if (*build->target) {
         bool zig_ar = false;
         target_obj_n = collect_target_runtime(root, build->target, need_sql, value, target_objs, 96);
-        i = setup_target_cc(build->target, args, &is_darwin, &zig_ar);
+        i += setup_target_cc(build->target, args + i, &is_darwin, &zig_ar);
     } else {
         path(value, root, "value.o");
         path(rt, root, "runtime/libinstarrt.a");
 #ifdef __APPLE__
         is_darwin = true;
 #endif
-        args[i++] = getenv("CC");
-        if (!args[0] || !*args[0])
-            args[0] = "cc";
+        char *cc = getenv("CC");
+        args[i++] = (cc && *cc) ? cc : "cc";
 #ifdef INSTAR_SDK
         args[i++] = "-isysroot";
         args[i++] = INSTAR_SDK;
@@ -262,7 +282,7 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
     }
     args[i++] = "-std=c11";
     args[i++] = build->release ? "-O2" : "-O0";
-    args[i++] = "-Wframe-larger-than=49152"; // an error in generated code, see entry.h
+    args[i++] = "-Wframe-larger-than=49152"; // entry.h promotes this diagnostic to an error
     if (build->release && !is_darwin) {
         args[i++] = "-ffunction-sections";
         args[i++] = "-fdata-sections";
@@ -287,11 +307,11 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         }
     }
     args[i++] = "-lpthread";
-    if (need_sql)
+    if (need_sql && !host_link)
         args[i++] = "-lsqlite3";
     if (!is_darwin) {
         args[i++] = "-lm";
-        if (!*build->target)
+        if (host_link)
             args[i++] = "-lutil";
     }
     args[i++] = "-o";

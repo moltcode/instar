@@ -85,10 +85,8 @@ static void *dirty_worker_main(void *arg) {
                 notify_wake = true;
             }
             pthread_mutex_unlock(&s->wake_mu);
-            if (notify_wake && s->wake_pipe[1] >= 0) {
-                char b = 1;
-                (void)write(s->wake_pipe[1], &b, 1);
-            }
+            if (notify_wake && s->wake_pipe[1] >= 0)
+                rt_notify_pipe(s->wake_pipe[1]);
         } else {
             caller_gone = true;
         }

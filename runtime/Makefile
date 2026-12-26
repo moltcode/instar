@@ -7,7 +7,7 @@ VALUE ?= ../value.o
 
 RT_SRCS := rt.c $(sort $(wildcard rt_*.c))
 RT_OBJS := ctx_arm64.o ctx_x86_64.o $(RT_SRCS:.c=.o)
-LIBS := -lpthread -lsqlite3
+LIBS := -lpthread $(if $(filter Linux,$(shell uname -s)),-lm -lutil)
 
 .PHONY: all test bench clean
 
@@ -22,6 +22,8 @@ rt_net_http_client.o rt_net_http_parse.o rt_net_http_server.o rt_net_ws_upgrade.
 rt_net_etf_decode.o rt_net_etf_encode.o rt_net_etf_phoenix.o: rt_net_etf_internal.h
 rt_net_ws_frame.o rt_net_ws_upgrade.o: rt_net_ws_internal.h
 rt_sql.o rt_sql_exec.o rt_sql_query.o rt_sql_values.o: rt_sql_internal.h
+$(filter rt_sql%.o,$(RT_OBJS)): ../sqlite-cc.sh
+$(filter rt_sql%.o,$(RT_OBJS)): SQLITE_CC = sh ../sqlite-cc.sh --compile
 rt_sys.o rt_sys_watch.o: rt_sys_internal.h
 rt_sys_cmd.o rt_sys_proc.o rt_sys_proc_control.o rt_sys_proc_spawn.o: rt_sys_proc_internal.h rt_sys_internal.h
 rt_sys_fs.o rt_sys_fs_fd.o rt_sys_fs_list.o rt_sys_uuid.o rt_sys_watch.o: rt_sys_fs_internal.h rt_sys_internal.h
@@ -29,7 +31,7 @@ rt_sys_encoding.o rt_sys_uuid.o: rt_sys_encoding_internal.h
 rt_sys_yaml.o rt_sys_yaml_scalar.o: rt_sys_yaml_internal.h
 
 %.o: %.c rt.h rt_internal.h ../value.h
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(SQLITE_CC) $(CC) $(CFLAGS) -c $< -o $@
 
 %.o: %.S
 	$(CC) $(ASFLAGS) -c $< -o $@
@@ -40,14 +42,14 @@ libinstarrt.a: $(RT_OBJS)
 ../value.o: ../value.c ../value.h ../utf8.h rt.h $(wildcard ../value/*.inc ../stdlib/*.inc)
 	$(MAKE) -C .. value.o
 
-test_rt: test_rt.c libinstarrt.a $(VALUE)
-	$(CC) $(CFLAGS) test_rt.c $(VALUE) libinstarrt.a $(LIBS) -o test_rt
+test_rt: test_rt.c libinstarrt.a $(VALUE) ../sqlite-cc.sh
+	sh ../sqlite-cc.sh --link $(CC) $(CFLAGS) test_rt.c $(VALUE) libinstarrt.a $(LIBS) -o test_rt
 
 test: test_rt
 	./test_rt
 
-bench_rt: bench_rt.c libinstarrt.a $(VALUE)
-	$(CC) $(CFLAGS) bench_rt.c $(VALUE) libinstarrt.a $(LIBS) -o bench_rt
+bench_rt: bench_rt.c libinstarrt.a $(VALUE) ../sqlite-cc.sh
+	sh ../sqlite-cc.sh --link $(CC) $(CFLAGS) bench_rt.c $(VALUE) libinstarrt.a $(LIBS) -o bench_rt
 
 bench: bench_rt
 	./bench_rt

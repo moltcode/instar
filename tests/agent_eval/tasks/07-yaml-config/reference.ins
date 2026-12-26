@@ -1,0 +1,24 @@
+import std::cli
+import std::option
+import std::yaml
+
+struct Settings
+  port: Int
+  tls: Option<Bool>
+
+struct Config
+  name: String
+  server: Settings
+
+fn read_config(s: String) -> Result<Config, String>
+  json::into<Config>(yaml::parse(s)?)
+
+fn main() -> Unit
+  match cli::read_stdin_text(4096)
+    Err(e) => panic(e)
+    Ok(input) => match read_config(input)
+      Ok(c) if c.server.port > 0 and c.server.port <= 65535 =>
+        let scheme = if c.server.tls.unwrap_or(false) { "https" } else { "http" }
+        let port = c.server.port
+        print("{c.name}|{port}|{scheme}")
+      _ => print("invalid")

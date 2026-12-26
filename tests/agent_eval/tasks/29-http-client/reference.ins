@@ -1,0 +1,21 @@
+import std::http
+import std::list
+import std::url
+
+fn show(response: HttpResp) -> Unit
+  if response.status != 200
+    print("status={response.status}")
+  else
+    match json::decode(response.body)
+      Ok(body) => match json::integer(body, "count")
+        Some(n) => print(n)
+        None => print("invalid")
+      Err(_) => print("invalid")
+
+fn main() -> Unit
+  let base = list::at(args(), 1)
+  let name = url::encode_component(list::at(args(), 2))
+  let headers: Map<String, String> = Map::new()
+  match http::request("GET", base + "/count/" + name, headers, "", 2000)
+    Ok(response) => show(response)
+    Err(e) => panic(e)

@@ -1,0 +1,50 @@
+[
+  {
+    "args": [
+      "00000002686900000000"
+    ],
+    "stdout": "hi\n\n"
+  },
+  {
+    "args": [
+      "00000002c3a900000004f09f9088"
+    ],
+    "stdout": "é\n🐈\n"
+  },
+  {
+    "args": [
+      ""
+    ],
+    "stdout": ""
+  },
+  {
+    "args": [
+      "000000016100"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "0000000161000000036263"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "00000001ff"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "ffffffff"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "xyz"
+    ],
+    "stdout": "invalid\n"
+  }
+]

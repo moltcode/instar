@@ -1,0 +1,37 @@
+[
+  {
+    "args": [
+      "S#E",
+      "..."
+    ],
+    "stdout": "4\n"
+  },
+  {
+    "args": [
+      "S#E",
+      ".#."
+    ],
+    "stdout": "unreachable\n"
+  },
+  {
+    "args": [
+      "ES"
+    ],
+    "stdout": "1\n"
+  },
+  {
+    "args": [
+      "S..",
+      "##.",
+      "E.."
+    ],
+    "stdout": "6\n"
+  },
+  {
+    "args": [
+      "#E",
+      "S#"
+    ],
+    "stdout": "unreachable\n"
+  }
+]

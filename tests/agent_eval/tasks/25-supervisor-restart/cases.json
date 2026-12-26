@@ -1,0 +1,19 @@
+[
+  {
+    "args": [
+      "10",
+      "3",
+      "-2"
+    ],
+    "stdout": "before=13\nafter=10\nbefore=8\nafter=10\n"
+  },
+  {
+    "args": [
+      "-5",
+      "0",
+      "7",
+      "-10"
+    ],
+    "stdout": "before=-5\nafter=-5\nbefore=2\nafter=-5\nbefore=-15\nafter=-5\n"
+  }
+]

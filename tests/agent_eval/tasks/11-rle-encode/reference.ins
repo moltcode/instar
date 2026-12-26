@@ -1,0 +1,21 @@
+import std::list
+import std::text
+
+fn encode(s: String) -> String
+  var previous = ""
+  var count = 0
+  var runs: List<String> = []
+  text::chars(s).each { |c|
+    if c == previous {
+      count = count + 1
+    } else {
+      if count > 0 { runs = runs + ["{count}:{previous}"] };
+      previous = c;
+      count = 1;
+    }
+  }
+  if count > 0 { runs = runs + ["{count}:{previous}"] }
+  text::join(runs, ",")
+
+fn main() -> Unit
+  print(encode(list::at(args(), 1)))

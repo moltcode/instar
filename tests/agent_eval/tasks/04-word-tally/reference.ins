@@ -1,0 +1,16 @@
+import std::cli
+import std::list
+import std::map
+import std::option
+import std::text
+
+fn main() -> Unit
+  match cli::read_stdin_text(4096)
+    Err(e) => panic(e)
+    Ok(input) =>
+      let words = input.lower_ascii().words()
+      let counts = list::tally(words)
+      map::keys(counts).sort { it }.each { |word|
+        let count = counts.get(word).unwrap_or(0);
+        print("{word}={count}")
+      }

@@ -1,0 +1,23 @@
+[
+  {
+    "args": [
+      "",
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    ],
+    "stdout": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\nmatch\n"
+  },
+  {
+    "args": [
+      "café 🐈",
+      "0000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "stdout": "2e25ccb98e59e3efa7e05e88cdb26c963fb353b6b43297aa0714d1bf97521cfc\nmismatch\n"
+  },
+  {
+    "args": [
+      "line\n",
+      "c73b73af8851e9e91bc6b4dc12e7dace0a2bfb931c1d0b8b36ef367319f58cd1"
+    ],
+    "stdout": "c73b73af8851e9e91bc6b4dc12e7dace0a2bfb931c1d0b8b36ef367319f58cd1\nmatch\n"
+  }
+]

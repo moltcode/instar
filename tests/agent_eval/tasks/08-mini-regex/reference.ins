@@ -1,0 +1,17 @@
+import std::list
+import std::text
+
+fn matches(pattern: List<String>, input: List<String>, p: Int, i: Int) -> Bool
+  match pattern.get(p)
+    None => i == input.len()
+    Some(atom) =>
+      let hit = i < input.len() and (atom == "." or input.get(i) == Some(atom))
+      if pattern.get(p + 1) == Some("*")
+        matches(pattern, input, p + 2, i) or (hit and matches(pattern, input, p, i + 1))
+      else
+        hit and matches(pattern, input, p + 1, i + 1)
+
+fn main() -> Unit
+  let pattern = text::chars(list::at(args(), 1))
+  let input = text::chars(list::at(args(), 2))
+  print(if matches(pattern, input, 0, 0) { "yes" } else { "no" })

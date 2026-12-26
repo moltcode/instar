@@ -1,0 +1,44 @@
+[
+  {
+    "args": [
+      "fbff"
+    ],
+    "stdout": "-_8\n"
+  },
+  {
+    "args": [
+      "00FF80"
+    ],
+    "stdout": "AP-A\n"
+  },
+  {
+    "args": [
+      "41"
+    ],
+    "stdout": "QQ\n"
+  },
+  {
+    "args": [
+      ""
+    ],
+    "stdout": "\n"
+  },
+  {
+    "args": [
+      "0a0"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "zz"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "ab cd"
+    ],
+    "stdout": "invalid\n"
+  }
+]

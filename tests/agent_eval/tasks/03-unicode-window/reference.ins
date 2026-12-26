@@ -1,0 +1,16 @@
+import std::list
+import std::option
+import std::text
+
+fn window(s: String, start: Int, length: Int) -> String
+  let size = text::chars(s).len()
+  if start < 0 or start > size or length < 0 or length > size - start
+    "invalid"
+  else
+    text::slice(s, start, length)
+
+fn main() -> Unit
+  let s = list::at(args(), 1)
+  let start = list::at(args(), 2).parse_int().unwrap_or(-1)
+  let length = list::at(args(), 3).parse_int().unwrap_or(-1)
+  print(window(s, start, length))

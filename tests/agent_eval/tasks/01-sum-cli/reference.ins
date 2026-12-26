@@ -1,0 +1,13 @@
+import std::cli
+import std::list
+import std::text
+
+fn main() -> Unit
+  var sum = 0
+  list::drop(args(), 1).each { |arg|
+    match arg.parse_int() {
+      Some(n) => { sum = sum + n },
+      None => { eprint("invalid integer"); cli::exit(2) },
+    }
+  }
+  print(sum)

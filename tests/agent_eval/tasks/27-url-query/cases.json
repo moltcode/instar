@@ -1,0 +1,32 @@
+[
+  {
+    "args": [
+      "a=1&a=2&name=red+pear"
+    ],
+    "stdout": "a\t1\na\t2\nname\tred pear\n"
+  },
+  {
+    "args": [
+      "&&x=ab=cd&%C3%A9=%2B&n&=zero"
+    ],
+    "stdout": "x\tab=cd\né\t+\nn\t\n\tzero\n"
+  },
+  {
+    "args": [
+      ""
+    ],
+    "stdout": ""
+  },
+  {
+    "args": [
+      "ok=1&x=%G1"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "x=%FF"
+    ],
+    "stdout": "invalid\n"
+  }
+]

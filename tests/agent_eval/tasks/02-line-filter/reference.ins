@@ -1,0 +1,9 @@
+import std::cli
+import std::list
+import std::text
+
+fn main() -> Unit
+  let term = list::at(args(), 1).lower_ascii()
+  match cli::read_stdin_text(4096)
+    Ok(input) => input.lines().each { if it.lower_ascii().contains(term) { print(it) } }
+    Err(e) => panic(e)

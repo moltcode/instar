@@ -1,0 +1,30 @@
+[
+  {
+    "args": [
+      "fox"
+    ],
+    "stdout": "FOX\nRed fox\n",
+    "stdin": "FOX\ncat\nRed fox"
+  },
+  {
+    "args": [
+      "x"
+    ],
+    "stdout": "X x\nnext\nX x\n",
+    "stdin": "X x\nnext\nX x\n"
+  },
+  {
+    "args": [
+      "abc"
+    ],
+    "stdout": "",
+    "stdin": "AB\n"
+  },
+  {
+    "args": [
+      "z"
+    ],
+    "stdout": "",
+    "stdin": ""
+  }
+]

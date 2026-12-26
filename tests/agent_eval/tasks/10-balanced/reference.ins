@@ -1,0 +1,23 @@
+import std::list
+import std::text
+
+fn balanced(s: String) -> Bool
+  let pairs = {")": "(", "]": "[", "}}": "{{"}
+  var stack: List<String> = []
+  text::chars(s).each { |c|
+    if c == "(" or c == "[" or c == "{{" {
+      stack = stack + [c]
+    } else {
+      match pairs.get(c) {
+        Some(open) => {
+          if list::last(stack) != Some(open) { return false };
+          stack = list::take(stack, stack.len() - 1)
+        },
+        None => (),
+      }
+    }
+  }
+  stack.len() == 0
+
+fn main() -> Unit
+  print(if balanced(list::at(args(), 1)) { "yes" } else { "no" })

@@ -1,0 +1,7 @@
+import std::encoding
+import std::list
+
+fn main() -> Unit
+  match encoding::hex_decode(list::at(args(), 1))
+    Ok(data) => print(encoding::base64url_encode(data))
+    Err(_) => print("invalid")

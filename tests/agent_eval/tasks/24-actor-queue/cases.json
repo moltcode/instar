@@ -1,0 +1,34 @@
+[
+  {
+    "args": [
+      "1",
+      "push:a",
+      "push:b",
+      "pop",
+      "pop"
+    ],
+    "stdout": "ok\nfull\nvalue:a\nempty\n"
+  },
+  {
+    "args": [
+      "2",
+      "size",
+      "push:empty",
+      "push:🍐",
+      "size",
+      "pop",
+      "push:last",
+      "pop",
+      "size",
+      "pop",
+      "pop"
+    ],
+    "stdout": "0\nok\nok\n2\nvalue:empty\nok\nvalue:🍐\n1\nvalue:last\nempty\n"
+  },
+  {
+    "args": [
+      "3"
+    ],
+    "stdout": ""
+  }
+]

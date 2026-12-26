@@ -1,0 +1,12 @@
+import std::list
+import std::time
+
+fn difference(a: String, b: String) -> Option<Int>
+  let start = time::parse_iso(a)?
+  let finish = time::parse_iso(b)?
+  Some(finish - start)
+
+fn main() -> Unit
+  match difference(list::at(args(), 1), list::at(args(), 2))
+    Some(ms) => print(ms)
+    None => print("invalid")

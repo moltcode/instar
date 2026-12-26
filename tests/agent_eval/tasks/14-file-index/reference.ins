@@ -1,0 +1,24 @@
+import std::fs
+import std::list
+import std::path
+import std::text
+
+fn index(dir: String, output: String) -> Result<Int, String>
+  let names = fs::list_dir(dir)?
+  let entries = names.sort { it }
+  var rows: List<String> = []
+  entries.each { |name|
+    let full = path::join(dir, name);
+    let info = fs::stat(full)?;
+    if ends_with(name, ".txt") and info.kind == "file" {
+      let size = info.size;
+      rows = rows + ["{name}\t{size}\n"];
+    }
+  }
+  fs::write_atomic(output, text::join(rows, ""))?
+  Ok(rows.len())
+
+fn main() -> Unit
+  match index(list::at(args(), 1), list::at(args(), 2))
+    Ok(n) => print(n)
+    Err(e) => panic(e)

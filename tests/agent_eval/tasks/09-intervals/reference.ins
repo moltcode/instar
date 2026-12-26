@@ -1,0 +1,32 @@
+import std::list
+import std::math
+import std::option
+import std::text
+
+struct Interval
+  start: Int
+  end: Int
+
+fn read_interval(arg: String) -> Interval
+  let parts = arg.split(":")
+  Interval {
+    start: list::at(parts, 0).parse_int().unwrap_or(0),
+    end: list::at(parts, 1).parse_int().unwrap_or(0),
+  }
+
+fn show(item: Interval) -> Unit
+  print("{item.start}:{item.end}")
+
+fn main() -> Unit
+  let xs = list::drop(args(), 1).map { read_interval(it) }.sort { it.start }
+  var active: Option<Interval> = None
+  xs.each { |item|
+    match active {
+      Some(prev) if item.start <= prev.end => { active = Some({ ..prev, end: math::max(prev.end, item.end) }) },
+      Some(prev) => { show(prev); active = Some(item) },
+      None => { active = Some(item) },
+    }
+  }
+  match active
+    Some(last) => show(last)
+    None => ()

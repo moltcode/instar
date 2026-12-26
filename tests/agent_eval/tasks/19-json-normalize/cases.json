@@ -1,0 +1,36 @@
+[
+  {
+    "args": [],
+    "stdin": "[{\"name\":\" Sam \"}]",
+    "json": [
+      {
+        "name": "Sam",
+        "email": null
+      }
+    ]
+  },
+  {
+    "args": [],
+    "stdin": "[{\"name\":\"  Zoë \",\"email\":\" Z@EXAMPLE.ORG \"},{\"name\":\"   \",\"email\":null},{\"name\":\"Jo\",\"email\":\"\"}]",
+    "json": [
+      {
+        "name": "Zoë",
+        "email": "z@example.org"
+      },
+      {
+        "name": "Jo",
+        "email": ""
+      }
+    ]
+  },
+  {
+    "args": [],
+    "stdin": "[]",
+    "json": []
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "[{\"name\":\"J\",\"email\":false}]"
+  }
+]

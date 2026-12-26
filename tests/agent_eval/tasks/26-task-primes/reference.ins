@@ -1,0 +1,17 @@
+import std::list
+import std::option
+import std::task
+import std::text
+
+fn factor(n: Int, d: Int) -> Bool
+  if d * d > n { false } else if n % d == 0 { true } else { factor(n, d + 1) }
+
+fn count_primes(limit: Int) -> String
+  let count = list::range(2, limit + 1).count { not factor(it, 2) }
+  "{limit}={count}"
+
+fn main() -> Unit
+  let bounds = list::drop(args(), 1).map { it.parse_int().unwrap_or(0) }
+  task::parallel_map(bounds, count_primes).each { |result|
+    match result { Ok(line) => print(line), Err(e) => panic(e) }
+  }

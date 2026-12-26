@@ -1,0 +1,13 @@
+import std::cli
+import std::json
+
+struct Order
+  qty: Int
+  price: Int
+
+fn main() -> Unit
+  match cli::read_stdin_text(4096)
+    Err(e) => panic(e)
+    Ok(input) => match json::parse<List<Order>>(input)
+      Ok(orders) => print(orders.sum { it.qty * it.price })
+      Err(_) => print("invalid")

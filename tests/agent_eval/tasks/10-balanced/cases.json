@@ -1,0 +1,38 @@
+[
+  {
+    "args": [
+      "a([b]{c})"
+    ],
+    "stdout": "yes\n"
+  },
+  {
+    "args": [
+      "([)]"
+    ],
+    "stdout": "no\n"
+  },
+  {
+    "args": [
+      ")("
+    ],
+    "stdout": "no\n"
+  },
+  {
+    "args": [
+      "[stuff"
+    ],
+    "stdout": "no\n"
+  },
+  {
+    "args": [
+      ""
+    ],
+    "stdout": "yes\n"
+  },
+  {
+    "args": [
+      "{}[()]é"
+    ],
+    "stdout": "yes\n"
+  }
+]

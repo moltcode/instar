@@ -1,0 +1,33 @@
+[
+  {
+    "args": [
+      "docs",
+      "report.tsv"
+    ],
+    "stdout": "3\n",
+    "files": {
+      "docs/z.txt": "é",
+      "docs/.a.txt": "data",
+      "docs/b.txt": "",
+      "docs/nested.txt/skip.txt": "x",
+      "docs/skip.md": "skip",
+      "report.tsv": "obsolete"
+    },
+    "expect_files": {
+      "report.tsv": ".a.txt\t4\nb.txt\t0\nz.txt\t2\n"
+    }
+  },
+  {
+    "args": [
+      "empty",
+      "report.tsv"
+    ],
+    "stdout": "0\n",
+    "files": {
+      "empty/skip": "x"
+    },
+    "expect_files": {
+      "report.tsv": ""
+    }
+  }
+]

@@ -1,0 +1,51 @@
+[
+  {
+    "args": [
+      "a.*b",
+      "axxb"
+    ],
+    "stdout": "yes\n"
+  },
+  {
+    "args": [
+      "a*a",
+      "aaa"
+    ],
+    "stdout": "yes\n"
+  },
+  {
+    "args": [
+      "a*b",
+      "b"
+    ],
+    "stdout": "yes\n"
+  },
+  {
+    "args": [
+      "a*b",
+      "aba"
+    ],
+    "stdout": "no\n"
+  },
+  {
+    "args": [
+      ".",
+      "é"
+    ],
+    "stdout": "yes\n"
+  },
+  {
+    "args": [
+      "",
+      "x"
+    ],
+    "stdout": "no\n"
+  },
+  {
+    "args": [
+      "a*.*",
+      ""
+    ],
+    "stdout": "yes\n"
+  }
+]

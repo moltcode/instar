@@ -1,0 +1,29 @@
+[
+  {
+    "args": [
+      "5",
+      "read",
+      "add:-2",
+      "read",
+      "reset"
+    ],
+    "stdout": "5\n3\nfinal=5\n"
+  },
+  {
+    "args": [
+      "-4",
+      "add:2",
+      "add:10",
+      "read",
+      "reset",
+      "add:-7"
+    ],
+    "stdout": "8\nfinal=-11\n"
+  },
+  {
+    "args": [
+      "0"
+    ],
+    "stdout": "final=0\n"
+  }
+]

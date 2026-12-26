@@ -1,0 +1,8 @@
+import std::crypto
+import std::list
+
+fn main() -> Unit
+  let actual = crypto::sha256_hex(list::at(args(), 1))
+  let expected = list::at(args(), 2)
+  print(actual)
+  print(if crypto::secure_eq_str(actual, expected) { "match" } else { "mismatch" })

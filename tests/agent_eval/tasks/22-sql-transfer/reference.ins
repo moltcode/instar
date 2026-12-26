@@ -1,0 +1,39 @@
+import std::list
+import std::option
+import std::sql
+import std::text
+
+fn amount(s: String) -> Int
+  s.parse_int().unwrap_or(0)
+
+fn move_funds(db: SqlDb, n: Int) -> Result<Unit, String>
+  let _ = sql::exec(db, "UPDATE accounts SET balance = balance - ? WHERE name = 'a'", [sql::i(n)])?
+  let _ = sql::exec(db, "UPDATE accounts SET balance = balance + ? WHERE name = 'b'", [sql::i(n)])?
+  let negative = sql::scalar_int(db, "SELECT count(*) AS n FROM accounts WHERE balance < 0", [], "n")?
+  if negative > 0 { Err("overdrawn") } else { Ok(()) }
+
+fn simulate(argv: List<String>) -> Result<Unit, String>
+  let db = sql::open(list::at(argv, 0))?
+  let a0 = amount(list::at(argv, 1))
+  let b0 = amount(list::at(argv, 2))
+  let _ = sql::exec(db, "CREATE TABLE accounts (name TEXT PRIMARY KEY, balance INTEGER NOT NULL)", [])?
+  let _ = sql::exec(db, "INSERT INTO accounts VALUES ('a', ?), ('b', ?)", [sql::i(a0), sql::i(b0)])?
+  let accepted = list::drop(argv, 3).count { |item|
+    let n = amount(item);
+    match sql::transaction(db, |tx| move_funds(tx, n)) {
+      Ok(_) => true,
+      Err("overdrawn") => false,
+      Err(e) => panic(e),
+    }
+  }
+  let a = sql::scalar_int(db, "SELECT balance FROM accounts WHERE name = 'a'", [], "balance")?
+  let b = sql::scalar_int(db, "SELECT balance FROM accounts WHERE name = 'b'", [], "balance")?
+  sql::close(db)?
+  print("accepted={accepted}")
+  print("a={a} b={b}")
+  Ok(())
+
+fn main() -> Unit
+  match simulate(list::drop(args(), 1))
+    Ok(_) => ()
+    Err(e) => panic(e)

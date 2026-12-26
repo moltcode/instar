@@ -1,0 +1,56 @@
+[
+  {
+    "args": [
+      "2:a,3:é,1:a"
+    ],
+    "stdout": "aaéééa\n"
+  },
+  {
+    "args": [
+      "01:🍊,2: "
+    ],
+    "stdout": "🍊  \n"
+  },
+  {
+    "args": [
+      ""
+    ],
+    "stdout": "\n"
+  },
+  {
+    "args": [
+      "0:x"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "101:x"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "2:ab"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "2:a,"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "+2:a"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "2:\n"
+    ],
+    "stdout": "invalid\n"
+  }
+]

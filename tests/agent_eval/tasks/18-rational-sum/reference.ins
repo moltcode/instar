@@ -1,0 +1,18 @@
+import std::list
+import std::math
+import std::option
+import std::text
+
+fn piece(parts: List<String>, i: Int) -> Int
+  list::at(parts, i).parse_int().unwrap_or(0)
+
+fn main() -> Unit
+  let a = list::at(args(), 1).split("/")
+  let b = list::at(args(), 2).split("/")
+  let denom = piece(a, 1) * piece(b, 1)
+  let numer = piece(a, 0) * piece(b, 1) + piece(b, 0) * piece(a, 1)
+  let sign = if denom < 0 { -1 } else { 1 }
+  let divisor = math::gcd(math::abs(numer), math::abs(denom))
+  let n = sign * (numer / divisor)
+  let d = sign * (denom / divisor)
+  print("{n}/{d}")

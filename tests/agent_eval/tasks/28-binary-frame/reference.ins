@@ -1,0 +1,17 @@
+import std::bytes
+import std::encoding
+import std::list
+
+fn frames(data: Bytes, offset: Int, rows: List<String>) -> Option<List<String>>
+  if offset == data.len() { return Some(rows) }
+  let n = bytes::read_u32_be(data, offset)?
+  let part = slice(data, offset + 4, n)?
+  let content = utf8(part)?
+  frames(data, offset + 4 + n, rows + [content])
+
+fn main() -> Unit
+  match encoding::hex_decode(list::at(args(), 1))
+    Err(_) => print("invalid")
+    Ok(data) => match frames(data, 0, [])
+      Some(rows) => rows.each { print(it) }
+      None => print("invalid")

@@ -1,0 +1,29 @@
+import std::list
+import std::option
+import std::sql
+import std::text
+
+struct Stock
+  name: String
+  qty: Int
+
+fn apply(db: SqlDb, command: String) -> Result<Int, String>
+  match command.split(":")
+    ["put", name, qty] =>
+      let n = qty.parse_int().unwrap_or(0)
+      sql::exec(db, "INSERT INTO stock VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET qty = excluded.qty", [sql::s(name), sql::i(n)])
+    ["del", name] => sql::exec(db, "DELETE FROM stock WHERE name = ?", [sql::s(name)])
+    _ => Err("invalid command")
+
+fn inventory(argv: List<String>) -> Result<List<Stock>, String>
+  let db = sql::open(list::at(argv, 0))?
+  let _ = sql::exec(db, "CREATE TABLE stock (name TEXT PRIMARY KEY, qty INTEGER NOT NULL)", [])?
+  list::drop(argv, 1).each { let _ = apply(db, it)? }
+  let rows = sql::query_as<Stock>(db, "SELECT name, qty FROM stock ORDER BY name", [])?
+  sql::close(db)?
+  Ok(rows)
+
+fn main() -> Unit
+  match inventory(list::drop(args(), 1))
+    Ok(rows) => rows.each { print("{it.name}={it.qty}") }
+    Err(e) => panic(e)

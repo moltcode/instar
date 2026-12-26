@@ -1,0 +1,17 @@
+[
+  {
+    "args": [],
+    "stdout": "fig=1\npear=2\n",
+    "stdin": "Pear fig pear"
+  },
+  {
+    "args": [],
+    "stdout": "a=2\na!=1\nz=2\n",
+    "stdin": "Z\tA\nz a a!\r\n"
+  },
+  {
+    "args": [],
+    "stdout": "",
+    "stdin": " \t\n"
+  }
+]

@@ -1,0 +1,35 @@
+import std::http
+import std::list
+import std::task
+import std::text
+
+fn respond(conn: TcpConn, req: HttpReq) -> Unit
+  match req.path.split("/")
+    ["", "square", raw] if req.method == "GET" => match raw.parse_int()
+      Some(n) =>
+        let _ = http::send_text(conn, 200, text(n * n))
+        ()
+      None =>
+        let _ = http::send_text(conn, 404, "missing")
+        ()
+    _ =>
+      let _ = http::send_text(conn, 404, "missing")
+      ()
+
+fn fetch(base: String, item: String) -> String
+  let path = if item == "missing" { "/missing" } else { "/square/" + item }
+  let headers: Map<String, String> = Map::new()
+  match http::request("GET", base + path, headers, "", 2000)
+    Ok(resp) => "{resp.status}:{resp.body}"
+    Err(e) => panic(e)
+
+fn main() -> Unit
+  match http::serve("127.0.0.1", 0, respond)
+    Err(e) => panic(e)
+    Ok(listener) =>
+      let base = "http://127.0.0.1:{listener.port}"
+      let jobs = list::drop(args(), 1).map { |item| task::async(|| fetch(base, item)) }
+      task::await_all(jobs, 3s).each { |res|
+        match res { Ok(line) => print(line), Err(e) => panic(e) }
+      }
+      assert(net::close_listener(listener) == Ok(()))

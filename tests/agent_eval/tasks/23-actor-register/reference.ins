@@ -1,0 +1,39 @@
+import std::list
+import std::option
+import std::text
+
+type Msg
+  Add(Int)
+  Read(Reply<Int>)
+  Reset
+  Finish
+
+actor counter(n: Int, initial: Int) receives Msg
+  receive
+    Add(delta) => counter(n + delta, initial)
+    Read(r) =>
+      reply(r, n)
+      counter(n, initial)
+    Reset => counter(initial, initial)
+    Finish => stop
+
+fn read_value(p: Pid<Msg>) -> Int
+  match call(p, Read, 1s)
+    Ok(n) => n
+    Err(_) => panic("read failed")
+
+fn perform(p: Pid<Msg>, op: String) -> Unit
+  match op.split(":")
+    ["read"] => print(read_value(p))
+    ["add", n] => assert(send(p, Add(n.parse_int().unwrap_or(0))) == Ok(()))
+    ["reset"] => assert(send(p, Reset) == Ok(()))
+    _ => panic("bad command")
+
+fn main() -> Unit
+  let argv = list::drop(args(), 1)
+  let initial = list::at(argv, 0).parse_int().unwrap_or(0)
+  let p = spawn counter(initial, initial)
+  list::drop(argv, 1).each { perform(p, it) }
+  let final_value = read_value(p)
+  print("final={final_value}")
+  assert(send(p, Finish) == Ok(()))

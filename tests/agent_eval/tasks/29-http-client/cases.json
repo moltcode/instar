@@ -1,0 +1,58 @@
+[
+  {
+    "args": [
+      "{url}",
+      "red pear"
+    ],
+    "stdout": "17\n",
+    "http": {
+      "status": 200,
+      "body": "{\"count\":17,\"other\":false}",
+      "paths": [
+        "/count/red%20pear"
+      ]
+    }
+  },
+  {
+    "args": [
+      "{url}",
+      "a/b?c"
+    ],
+    "stdout": "status=404\n",
+    "http": {
+      "status": 404,
+      "body": "{\"count\":5}",
+      "paths": [
+        "/count/a%2Fb%3Fc"
+      ]
+    }
+  },
+  {
+    "args": [
+      "{url}",
+      "apple"
+    ],
+    "stdout": "invalid\n",
+    "http": {
+      "status": 200,
+      "body": "{\"count\":\"9\"}",
+      "paths": [
+        "/count/apple"
+      ]
+    }
+  },
+  {
+    "args": [
+      "{url}",
+      "bob"
+    ],
+    "stdout": "invalid\n",
+    "http": {
+      "status": 200,
+      "body": "{",
+      "paths": [
+        "/count/bob"
+      ]
+    }
+  }
+]

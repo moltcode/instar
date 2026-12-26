@@ -1,0 +1,54 @@
+import std::list
+import std::option
+import std::supervisor
+import std::text
+
+type WorkerMsg
+  Add(Int, Reply<Int>)
+  Get(Reply<Int>)
+  Halt
+
+actor worker(n: Int) receives WorkerMsg
+  receive
+    Add(delta, r) =>
+      let next = n + delta
+      reply(r, next)
+      worker(next)
+    Get(r) =>
+      reply(r, n)
+      worker(n)
+    Halt => stop
+
+fn value(r: Result<Int, CallError>) -> Int
+  match r
+    Ok(n) => n
+    Err(_) => panic("worker call failed")
+
+fn resolve(reg: Registry<String, WorkerMsg>, old: Option<Pid<WorkerMsg>>, attempts: Int) -> Pid<WorkerMsg>
+  match reg.lookup("counter")
+    Some(p) if old != Some(p) and is_alive(p) => p
+    _ =>
+      if attempts == 0 { panic("worker did not appear") }
+      sleep(2ms)
+      resolve(reg, old, attempts - 1)
+
+fn step(reg: Registry<String, WorkerMsg>, p: Pid<WorkerMsg>, delta: Int) -> Pid<WorkerMsg>
+  let before = value(call(p, |r| Add(delta, r), 1s))
+  print("before={before}")
+  assert(send(p, Halt) == Ok(()))
+  let next = resolve(reg, Some(p), 500)
+  let restarted = value(call(next, Get, 1s))
+  print("after={restarted}")
+  next
+
+fn main() -> Unit
+  let argv = list::drop(args(), 1)
+  let initial = list::at(argv, 0).parse_int().unwrap_or(0)
+  let reg: Registry<String, WorkerMsg> = Registry::new("workers")
+  let spec = supervisor::named(reg, "counter", || spawn worker(initial))
+  match supervisor::start([spec])
+    Err(_) => panic("supervisor failed")
+    Ok(sup) =>
+      var current = resolve(reg, None, 500)
+      list::drop(argv, 1).each { current = step(reg, current, it.parse_int().unwrap_or(0)) }
+      Supervisor::stop(sup)

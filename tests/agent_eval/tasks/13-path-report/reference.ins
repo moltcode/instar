@@ -1,0 +1,8 @@
+import std::list
+import std::path
+
+fn main() -> Unit
+  let joined = path::join(list::at(args(), 1), list::at(args(), 2))
+  let dir = path::dirname(joined)
+  let base = path::basename(joined)
+  print("{joined}|{dir}|{base}")

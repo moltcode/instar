@@ -1,0 +1,26 @@
+[
+  {
+    "args": [
+      "aaéééa"
+    ],
+    "stdout": "2:a,3:é,1:a\n"
+  },
+  {
+    "args": [
+      ""
+    ],
+    "stdout": "\n"
+  },
+  {
+    "args": [
+      "000👋🐈🐈 "
+    ],
+    "stdout": "3:0,1:👋,2:🐈,1: \n"
+  },
+  {
+    "args": [
+      "aaaaaaaaaaaa"
+    ],
+    "stdout": "12:a\n"
+  }
+]

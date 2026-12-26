@@ -1,0 +1,32 @@
+[
+  {
+    "args": [],
+    "stdout": "api|4000|http\n",
+    "stdin": "name: api\nserver: {port: 4000}"
+  },
+  {
+    "args": [],
+    "stdout": "inventory|443|https\n",
+    "stdin": "name: inventory\nserver:\n  port: 443\n  tls: true\n"
+  },
+  {
+    "args": [],
+    "stdout": "hello|65535|http\n",
+    "stdin": "name: hello\nserver: {port: 65535, tls: null}"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "name: bad\nserver: {port: 65536}"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "name: 42\nserver: {port: 2}"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "name: bad\nserver: [\n"
+  }
+]

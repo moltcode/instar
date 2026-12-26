@@ -1,0 +1,42 @@
+[
+  {
+    "args": [],
+    "stdout": "2\n",
+    "stdin": "name,qty\n\"pear, red\",3\nfig,-1"
+  },
+  {
+    "args": [],
+    "stdout": "11\n",
+    "stdin": "name,qty\n\"é\"\"s\",9\n\"\",2\n"
+  },
+  {
+    "args": [],
+    "stdout": "0\n",
+    "stdin": "name,qty\n"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "name,qty\n\"unclosed,5\n"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "name,qty\na,1,2"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "name,qty\n\n"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "wrong,qty\n"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "name,qty\npear, 1"
+  }
+]

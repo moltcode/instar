@@ -1,0 +1,61 @@
+[
+  {
+    "args": [
+      "stock.db",
+      "put:fig:2",
+      "put:fig:4",
+      "put:pear:1",
+      "del:pear"
+    ],
+    "stdout": "fig=4\n",
+    "sqlite": {
+      "file": "stock.db",
+      "query": "SELECT name, qty FROM stock ORDER BY name",
+      "rows": [
+        [
+          "fig",
+          4
+        ]
+      ]
+    }
+  },
+  {
+    "args": [
+      "inventory.db",
+      "put:O'Neil:3",
+      "put:apple:-1",
+      "put:Banana:0",
+      "del:missing"
+    ],
+    "stdout": "Banana=0\nO'Neil=3\napple=-1\n",
+    "sqlite": {
+      "file": "inventory.db",
+      "query": "SELECT name, qty FROM stock ORDER BY name",
+      "rows": [
+        [
+          "Banana",
+          0
+        ],
+        [
+          "O'Neil",
+          3
+        ],
+        [
+          "apple",
+          -1
+        ]
+      ]
+    }
+  },
+  {
+    "args": [
+      "empty.db"
+    ],
+    "stdout": "",
+    "sqlite": {
+      "file": "empty.db",
+      "query": "SELECT name, qty FROM stock",
+      "rows": []
+    }
+  }
+]

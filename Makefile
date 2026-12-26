@@ -13,7 +13,7 @@ SRC := $(sort $(wildcard compiler/*.ins)) stdlib/prelude.ins
 DRIVER_OBJS := bin/driver.o bin/driver_native.o
 VALUE_INCLUDES := $(wildcard value/*.inc stdlib/*.inc)
 .DELETE_ON_ERROR:
-.PHONY: all selfhost runtime test clean bench bench-gateway bench-libs versus
+.PHONY: all selfhost runtime test clean bench bench-gateway bench-libs versus eval-agents
 
 all: bin/instarc value.o runtime
 runtime:
@@ -58,6 +58,9 @@ test: all selfhost $(BENCH_RUNNER)
 	./instar check libraries
 	./instar test libraries
 	python3 libraries/apps/bench_libs/scorecard.py --smoke
+	python3 tests/agent_eval/run.py --reference --smoke
+eval-agents: all
+	python3 tests/agent_eval/run.py --reference
 bin/test-search: tests/search.c value.o runtime/libinstarrt.a value.h sqlite-cc.sh | bin
 	sh sqlite-cc.sh --link $(BUILD) $(CFLAGS) $< value.o runtime/libinstarrt.a $(LIBS) -o $@
 bin/bench: tests/bench.c | bin

@@ -1,0 +1,32 @@
+[
+  {
+    "args": [],
+    "stdout": "300\n",
+    "stdin": "[{\"qty\":2,\"price\":150}]"
+  },
+  {
+    "args": [],
+    "stdout": "104\n",
+    "stdin": "[{\"price\":40,\"qty\":3,\"sku\":\"a\"},{\"price\":8,\"qty\":-2}]"
+  },
+  {
+    "args": [],
+    "stdout": "0\n",
+    "stdin": "[]"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "[{\"qty\":\"2\",\"price\":150}]"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "[{\"qty\":2}]"
+  },
+  {
+    "args": [],
+    "stdout": "invalid\n",
+    "stdin": "["
+  }
+]

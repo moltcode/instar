@@ -1,0 +1,22 @@
+import std::list
+import std::text
+import std::url
+
+fn decode(s: String) -> Result<String, String>
+  url::decode_component(s.replace("+", " "))
+
+fn pair(s: String) -> Result<String, String>
+  let fields = s.split("=")
+  let key = decode(list::at(fields, 0))?
+  let value = decode(text::join(list::drop(fields, 1), "="))?
+  Ok("{key}\t{value}")
+
+fn query(s: String) -> Result<List<String>, String>
+  var rows: List<String> = []
+  s.split("&").keep { it != "" }.each { rows = rows + [pair(it)?] }
+  Ok(rows)
+
+fn main() -> Unit
+  match query(list::at(args(), 1))
+    Ok(rows) => rows.each { print(it) }
+    Err(_) => print("invalid")

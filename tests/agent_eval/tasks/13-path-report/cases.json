@@ -1,0 +1,37 @@
+[
+  {
+    "args": [
+      "docs/old",
+      "../new/a.txt"
+    ],
+    "stdout": "docs/new/a.txt|docs/new|a.txt\n"
+  },
+  {
+    "args": [
+      "ignored",
+      "//a/../../"
+    ],
+    "stdout": "/|/|/\n"
+  },
+  {
+    "args": [
+      "",
+      "../../c"
+    ],
+    "stdout": "../../c|../..|c\n"
+  },
+  {
+    "args": [
+      "",
+      ""
+    ],
+    "stdout": ".|.|.\n"
+  },
+  {
+    "args": [
+      "/a",
+      "/b"
+    ],
+    "stdout": "/b|/|b\n"
+  }
+]

@@ -1,0 +1,25 @@
+import std::list
+import std::text
+
+fn decode_run(s: String) -> Option<String>
+  match s.split(":")
+    [n, c] =>
+      if text::chars(n).len() == 0 or not text::chars(n).all { it >= "0" and it <= "9" }
+        return None
+      let count = n.parse_int()?
+      if count < 1 or count > 100 or text::chars(c).len() != 1 or c == "\n" or c == "\r"
+        None
+      else
+        Some(text::repeat_text(c, count))
+    _ => None
+
+fn decode(s: String) -> Option<String>
+  if s == "" { return Some("") }
+  var decoded = ""
+  s.split(",").each { decoded = decoded + decode_run(it)? }
+  Some(decoded)
+
+fn main() -> Unit
+  match decode(list::at(args(), 1))
+    Some(output) => print(output)
+    None => print("invalid")

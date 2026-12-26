@@ -543,7 +543,8 @@ static void gray_push(LmHeap *h, Obj *o) {
     o->flags |= OBJ_MARKED;
     if (o->region_id != 0)
         vec_push_obj(&h->reg_marked_vec, &h->reg_marked_len, &h->reg_marked_cap, o);
-    vec_push_gray(&h->gray_vec, &h->gray_len, &h->gray_cap, (LmGray){ o, 0 });
+    if (obj_can_have_children(o))
+        vec_push_gray(&h->gray_vec, &h->gray_len, &h->gray_cap, (LmGray){ o, 0 });
 }
 
 static void clear_region_major_marks(LmHeap *h) {
@@ -575,7 +576,12 @@ static inline void mark_in(LmHeap *h, V v) {
         }
         if (o->flags & OBJ_OLD)
             return;
-        minor_push(h, o);
+        // The nursery sweep can promote a leaf from its mark alone. Region objects still
+        // use the worklist so the collector can clear their temporary marks.
+        if (obj_can_have_children(o))
+            minor_push(h, o);
+        else
+            o->flags |= OBJ_MINOR_MARK;
         return;
     }
     if (o->region_id != 0) {

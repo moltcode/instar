@@ -10,6 +10,12 @@
 #pragma GCC diagnostic ignored "-Wunused-function"
 // A function with many slots stays one, so that its frame is not added to its caller's.
 #define LM_APART __attribute__((noinline))
+// GCC needs a hint to fully unroll short loops once the compiler has prepaid their work.
+#if defined(__GNUC__) && !defined(__clang__) && defined(__OPTIMIZE__)
+#define LM_UNROLL_SMALL _Pragma("GCC unroll 16")
+#else
+#define LM_UNROLL_SMALL
+#endif
 #ifndef INSTAR_TOOL
 #include "runtime/rt.h"
 // A function makes sure 64 KiB of stack are left once its own frame is on it. So a frame has to

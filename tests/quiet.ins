@@ -74,6 +74,17 @@ test quiet_loops_take_turns
   // Every inner loop here is far shorter than one batch.
   assert(turns(|| 200_000.sum { grid(3) }) > 100)
 
+fn sum_short(xs: List<Int>) -> Int
+  0x9.sum { xs.at(it) }
+
+test short_literal_loops_take_turns_and_check_arithmetic
+  let xs = 9.map { it }
+  assert(sum_short(xs) == 36)
+  assert(turns(|| 50_000.sum { sum_short(xs) }) > 100)
+  assert(worked(|| sum_short([9223372036854775807, 1])) == Err(Exited(Panic("integer overflow"))))
+  assert(worked(|| sum_short([1, 2])) == Err(Exited(Panic("index out of bounds"))))
+  assert(9.keep { it < 2 } == [0, 1])
+
 // Each step calls the one before twice, so the last is 4,096 calls with no loop in sight.
 fn step0(n: Int) -> Int
   n + 1

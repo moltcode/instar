@@ -49,6 +49,7 @@ test text_and_bytes
 
 test split_text
   assert("".split(",") == [""] and ",".split(",") == ["", ""] and "a,,b,".split(",") == ["a", "", "b", ""])
+  assert("\u0000tail".split("\u0000") == ["", "tail"] and "head,".split(",") == ["head", ""])
   assert("aaaaa".split("aa") == ["", "", "a"] and "ab".split("abc") == ["ab"] and "abc".split("abc") == ["", ""])
   assert("a\u0000b\u0000".split("\u0000") == ["a", "b", ""] and "λ→λ".split("→") == ["λ", "λ"])
   let edge = "0123456789012345678901234567890123456789" // longer than the short search takes

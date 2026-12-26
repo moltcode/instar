@@ -22,9 +22,15 @@ fn plain_number(t: String) -> String {
   };
   return join(digits,"");
 }
+fn int_literal(s: Buffer, o: Buffer, number: Int) -> String {
+  let digits=text(number);
+  let v=scalar_temp(s,o,"Int",digits);
+  if lookup(s,"guard")=="" {put(s,"int_literal:"+v,digits);};
+  return v;
+}
 fn numeric(s: Buffer, o: Buffer, t: String) -> String {
   if char_at(t,0)=="0" && (char_at(t,1)=="x" || char_at(t,1)=="X" || char_at(t,1)=="o" || char_at(t,1)=="O" || char_at(t,1)=="b" || char_at(t,1)=="B") {
-    return scalar_temp(s,o,"Int",text(num(plain_number(t))));
+    return int_literal(s,o,num(plain_number(t)));
   };
   var i=0;
   while i<len(t) && char_at(t,i)!="m" && char_at(t,i)!="s" {i=i+1;};
@@ -35,7 +41,7 @@ fn numeric(s: Buffer, o: Buffer, t: String) -> String {
     if char_at(t,i)=="s" {ms=ms*1000;};
     return scalar_temp(s,o,"Duration",text(ms));
   };
-  return scalar_temp(s,o,"Int",text(num(x)));
+  return int_literal(s,o,num(x));
 }
 fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   let c=expression(s,o,"Bool",false);
@@ -511,6 +517,7 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   if np && has("map keep find sort",n) {require_preemptible(s,n+" blocks");};
   let t=ty(s,xs);
   let counted=t=="Int";
+  let bound=num(lookup(s,"int_literal:"+xs));
   var elem="Int";
   var size_code="";
   if counted {size_code=scalar_expr(s,xs,"Int");} else {
@@ -539,7 +546,6 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   let parent_busy=lookup(s,"busy");
   put(s,"busy","");
   let code=buffer();
-  line(code,"if(!("+ri+"<"+rc+"))break;");
   open_scope(s);
   var name="it";
   if eat(s,"|") {name=ident(s,false);need(s,"|");need(s,"{");} else {
@@ -574,17 +580,28 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   if lookup(s,"live")!=live {bad(s,"reply may not be spent in a "+n+" block");};
   let busy=lookup(s,"busy")!="";
   if !busy {put(s,"busy",parent_busy);};
-  var poll="";
-  var finish="";
-  if !np {
-    if busy {poll="lm_poll();";} else {
-      put(s,"polls","yes");
-      poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
-      finish="lm_loop_flush(&loop_budget);";
+  let body_code=join(code,"");
+  // Pay for the entire short loop before entering it. It can return early, so charge its
+  // upper bound, including the final condition. The poll still sees all of the caller's roots.
+  if !np && !busy && n!="find" && counted && bound>0 && bound<=16 && len(body_code)<=2048 {
+    put(s,"polls","yes");
+    line(o,"lm_loop_charge("+text(bound+1)+");");
+    line(o,"LM_UNROLL_SMALL for(;"+ri+"<"+rc+";){");
+    line(o,body_code+"}");
+  } else {
+    var poll="";
+    var finish="";
+    if !np {
+      if busy {poll="lm_poll();";} else {
+        put(s,"polls","yes");
+        poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
+        finish="lm_loop_flush(&loop_budget);";
+      };
     };
+    line(o,"for(;;){"+poll);
+    line(o,"if(!("+ri+"<"+rc+"))break;");
+    line(o,body_code+"}"+finish);
   };
-  line(o,"for(;;){"+poll);
-  line(o,join(code,"")+"}"+finish);
   if n=="keep" {line(o,"lm_list_trim("+out+","+kept+");");};
   if n=="sort" {
     comparable(s,arg(ty(s,out),0),"order",buffer());

@@ -165,12 +165,17 @@ enum { LM_LOOP_BATCH = 1024 };
 void lm_poll_work(int32_t);
 // Only loops that allocate nothing count their rounds in batches, so the turn is all there is to
 // check. The stack was checked where the function that holds the loop, or its caller, was entered.
+static inline void lm_loop_charge(int32_t cost) {
+    lm_thread.reductions -= cost;
+    if (__builtin_expect(lm_thread.reductions <= 0, 0))
+        lm_poll_work(0);
+}
+
 static inline void lm_loop_flush(unsigned *remaining) {
     if (*remaining != LM_LOOP_BATCH) {
-        lm_thread.reductions -= LM_LOOP_BATCH - (int32_t)*remaining;
+        int32_t cost = LM_LOOP_BATCH - (int32_t)*remaining;
         *remaining = LM_LOOP_BATCH;
-        if (__builtin_expect(lm_thread.reductions <= 0, 0))
-            lm_poll_work(0);
+        lm_loop_charge(cost);
     }
 }
 _Noreturn void lm_fail(const char *);

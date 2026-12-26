@@ -61,6 +61,7 @@ fn value_slot(s: Buffer, typ: String) -> String {
     put(s,"scalar:"+id,t);
     put(s,"raw:"+v,raw);
     put(s,"var:"+v,"");
+    if t=="Int" {put(s,"int_literal:"+v,"");};
     put(s,v,t);
     return v;
   };

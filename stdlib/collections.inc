@@ -78,13 +78,13 @@ static int count_text(V text, V part) {
 }
 
 // Split text repeats itself: words, names and numbers come back. Equal short parts share one
-// String, which nothing can tell from a copy. A table remembers the last part for each hash, takes
-// 4 to 8 bytes a part and at most 64 KiB, and a part it has forgotten is simply made again.
+// String. The table probes a few nearby slots so two parts with the same bucket can both stay
+// cached. The table uses at most 64 KiB, and a part it has forgotten is simply made again.
 typedef struct {
     uint32_t hash;
     int place; // in the list, from 1
 } SeenPart;
-enum { SHARE_FROM = 32, SHARE_SLOTS = 8192 };
+enum { SHARE_FROM = 32, SHARE_SLOTS = 8192, SHARE_PROBES = 4 };
 static int share_slots(int parts) {
     int slots = SHARE_FROM / 2;
     while (slots < parts / 2 && slots < SHARE_SLOTS)
@@ -111,13 +111,23 @@ static V shared_part(V list, int place, SeenPart *seen, int slots, const char *s
     if (n >= LM_BLOB_THRESHOLD)
         return literal(s, (size_t)n);
     uint32_t hash = part_hash(s, n);
-    SeenPart *slot = &seen[hash & (uint32_t)(slots - 1)];
-    if (slot->place && slot->hash == hash) {
-        V old = obj(list)->data[slot->place - 1];
-        if (size(old) == n && !memcmp(str(old), s, (size_t)n))
-            return old;
+    unsigned mask = (unsigned)slots - 1U, home = hash & mask, at = home;
+    const V *parts = obj(list)->data;
+    for (unsigned i = 0; i < SHARE_PROBES; i++, at = (at + 1U) & mask) {
+        SeenPart slot = seen[at];
+        if (!slot.place) {
+            home = at;
+            break;
+        }
+        if (slot.hash == hash) {
+            V old = parts[slot.place - 1];
+            // Only short, heap-backed strings enter the table.
+            const Obj *part = old.ptr;
+            if (part->n == n && !memcmp(part->data, s, (size_t)n))
+                return old;
+        }
     }
-    *slot = (SeenPart){hash, place + 1};
+    seen[home] = (SeenPart){hash, place + 1};
     return literal(s, (size_t)n);
 }
 
@@ -125,6 +135,19 @@ V B_split_on(V text, V sep) {
     int n = size(text), m = size(sep);
     if (!m)
         lm_fail("split requires a nonempty separator");
+    // A short field pair needs no count pass or intermediate roots. Allocation cannot
+    // poll here, and both copies still go through the current allocator and its limits.
+    if (m == 1 && n < 64) {
+        const char *s = str(text), c = *str(sep);
+        const char *first = memchr(s, c, (size_t)n);
+        if (!first)
+            return sequence(1, &text);
+        size_t rest = (size_t)(s + n - first - 1);
+        if (!memchr(first + 1, c, rest)) {
+            V parts[] = {literal(s, (size_t)(first - s)), literal(first + 1, rest)};
+            return sequence(2, parts);
+        }
+    }
     V roots[4] = {text, sep};
     LmFrame f = {lm_top, roots, 4};
     lm_top = &f;

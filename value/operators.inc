@@ -73,8 +73,12 @@ static Equality equal_shallow(V a, V b, Walk *w) {
     case V_FLOAT:
         return a.f == b.f ? EQ_YES : EQ_NO;
     case V_STRING:
-    case V_BYTES:
-        return size(a) == size(b) && !compare_bytes(str(a), str(b), size(a), w) ? EQ_YES : EQ_NO;
+    case V_BYTES: {
+        if (a.ptr == b.ptr)
+            return EQ_YES;
+        int n = size(a);
+        return n == size(b) && !compare_bytes(str(a), str(b), n, w) ? EQ_YES : EQ_NO;
+    }
     case V_FN:
     case V_REPLY:
     case V_RESOURCE:

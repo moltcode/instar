@@ -29,10 +29,17 @@ int lm_map_len(V map) { return map_is_trie(map) ? (int)obj(map)->data[0].i : siz
 
 // v_hash mixes its low bits poorly, and those choose the first branches.
 static uint64_t map_hash_walk(V key, Walk *w) {
-    bool ok;
-    uint64_t h = hash_walk(key, &ok, w);
-    if (!ok)
-        lm_fail("invalid map key");
+    uint64_t h;
+    if (key.kind == V_STRING || key.kind == V_BYTES) {
+        int n = size(key);
+        h = hash_bytes(str(key), (size_t)n);
+        w->bytes += WALK_STEP + (size_t)n;
+    } else {
+        bool ok;
+        h = hash_walk(key, &ok, w);
+        if (!ok)
+            lm_fail("invalid map key");
+    }
     h = (h ^ (h >> 32)) * 0x9E3779B97F4A7C15ULL;
     return h ^ (h >> 29);
 }
@@ -51,24 +58,37 @@ static void map_set_bits(V node, MapBits b) {
     obj(node)->data[0] = vi((int64_t)((uint64_t)b.entries << 32 | b.children));
 }
 static uint32_t map_branch(uint64_t hash, int shift) { return 1U << (hash >> shift & 31U); }
+static inline int map_popcount(uint32_t bits) {
+#if defined(__x86_64__) && !defined(__POPCNT__)
+    // The baseline x86-64 target uses a library call for the builtin.
+    bits -= (bits >> 1) & 0x55555555U;
+    bits = (bits & 0x33333333U) + ((bits >> 2) & 0x33333333U);
+    bits = (bits + (bits >> 4)) & 0x0f0f0f0fU;
+    return (int)((bits * 0x01010101U) >> 24);
+#else
+    return __builtin_popcount(bits);
+#endif
+}
 static int map_entry_slot(MapBits b, uint32_t bit) {
-    return 1 + 3 * __builtin_popcount(b.entries & (bit - 1));
+    return 1 + 3 * map_popcount(b.entries & (bit - 1));
 }
 static int map_child_slot(MapBits b, uint32_t bit) {
-    return 1 + 3 * __builtin_popcount(b.entries) + __builtin_popcount(b.children & (bit - 1));
+    return 1 + 3 * map_popcount(b.entries) + map_popcount(b.children & (bit - 1));
 }
 
 // A copy of `v` with `drop` slots at `pos` replaced by `n` new ones.
 static V map_splice(V v, int pos, int drop, int n, const V *add) {
     int rest = size(v) - pos - drop, len = pos + n + rest;
-    V out = group((int)v.kind, NULL, len, NULL, 0);
-    V *to = obj(out)->data, *from = obj(v)->data;
+    size_t bytes = (size_t)len * sizeof(V);
+    Obj *out = alloc_obj_charged((int)v.kind, len, bytes, sizeof(Obj) + bytes);
+    out->label = NULL;
+    V *to = out->data, *from = obj(v)->data;
     memcpy(to, from, (size_t)pos * sizeof(V));
     if (n > 0)
         memcpy(to + pos, add, (size_t)n * sizeof(V));
     memcpy(to + pos + n, from + pos + drop, (size_t)rest * sizeof(V));
-    lm_check_escape_range(obj(out), to, len);
-    return out;
+    lm_check_escape_range(out, to, len);
+    return (V){v.kind, .ptr = out};
 }
 
 static int map_flat_index(V pairs, V key) {

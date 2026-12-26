@@ -13,7 +13,9 @@ LIBS := -lpthread $(if $(filter Linux,$(shell uname -s)),-lm -lutil)
 
 all: libinstarrt.a
 
-$(filter rt_crypto%.o,$(RT_OBJS)) rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_fs.o rt_sys_uuid.o: rt_crypto_internal.h
+$(filter rt_crypto%.o,$(RT_OBJS)): rt_crypto_internal.h ../sodium-cc.sh
+$(filter rt_crypto%.o,$(RT_OBJS)): SODIUM_CC = sh ../sodium-cc.sh --compile
+rt_csprng.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_fs.o rt_sys_uuid.o: rt_csprng.h
 rt_os_builtin.o: capture.inc
 rt_fs_builtin.o rt_os_builtin.o rt_net_ws_frame.o rt_sql_query.o rt_value.o: ../utf8.h
 $(filter rt_net%.o,$(RT_OBJS)): rt_net_buffer.h
@@ -31,19 +33,21 @@ rt_sys_encoding.o rt_sys_uuid.o: rt_sys_encoding_internal.h
 rt_sys_yaml.o rt_sys_yaml_scalar.o: rt_sys_yaml_internal.h
 
 %.o: %.c rt.h rt_internal.h ../value.h
-	$(SQLITE_CC) $(CC) $(CFLAGS) -c $< -o $@
+	$(SQLITE_CC) $(SODIUM_CC) $(CC) $(CFLAGS) -c $< -o $@
 
 %.o: %.S
 	$(CC) $(ASFLAGS) -c $< -o $@
 
-libinstarrt.a: $(RT_OBJS)
-	ar rcs $@ $(RT_OBJS)
+libinstarrt.a: $(RT_OBJS) Makefile
+	rm -f $@.tmp
+	ar rcs $@.tmp $(RT_OBJS)
+	mv $@.tmp $@
 
 ../value.o: ../value.c ../value.h ../utf8.h rt.h $(wildcard ../value/*.inc ../stdlib/*.inc)
 	$(MAKE) -C .. value.o
 
-test_rt: test_rt.c rt_internal.h rt_crypto_internal.h rt_net_internal.h libinstarrt.a $(VALUE) ../sqlite-cc.sh
-	sh ../sqlite-cc.sh --link $(CC) $(CFLAGS) test_rt.c $(VALUE) libinstarrt.a $(LIBS) -o test_rt
+test_rt: test_rt.c rt_internal.h rt_csprng.h rt_net_internal.h libinstarrt.a $(VALUE) ../sqlite-cc.sh ../sodium-cc.sh
+	sh ../sqlite-cc.sh --link sh ../sodium-cc.sh --link $(CC) $(CFLAGS) test_rt.c $(VALUE) libinstarrt.a $(LIBS) -o test_rt
 
 test: test_rt
 	./test_rt
@@ -55,4 +59,4 @@ bench: bench_rt
 	./bench_rt
 
 clean:
-	rm -f $(RT_OBJS) libinstarrt.a test_rt bench_rt ../value.o
+	rm -f $(RT_OBJS) rt_crypto_*.o libinstarrt.a libinstarrt.a.tmp test_rt bench_rt ../value.o

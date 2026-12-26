@@ -1,61 +1,8 @@
-#define _DARWIN_C_SOURCE
-#define _GNU_SOURCE
-
 #include "rt_internal.h"
 #include "rt_crypto_internal.h"
-#include <errno.h>
-#include <fcntl.h>
-#include <stdlib.h>
-#include <unistd.h>
-#ifdef __linux__
-#include <sys/random.h>
-#endif
+#include <sodium.h>
 
-#define RT_CRYPTO_MAX_RANDOM  (64U * 1024U)
-
-bool rt_crypto_ct_memeq(const uint8_t *a, size_t la, const uint8_t *b, size_t lb) {
-    size_t n = la > lb ? la : lb;
-    unsigned diff = la != lb;
-    for (size_t i = 0; i < n; i++) {
-        unsigned ca = i < la ? a[i] : 0;
-        unsigned cb = i < lb ? b[i] : 0;
-        diff |= (ca ^ cb);
-    }
-    return diff == 0;
-}
-
-bool rt_crypto_csprng_fill(uint8_t *out, size_t n) {
-    if (n == 0) return true;
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-    arc4random_buf(out, n);
-    return true;
-#else
-    size_t off = 0;
-#ifdef __linux__
-    // Needs no descriptor, so a process that has run out of them still gets random bytes.
-    while (off < n) {
-        ssize_t r = getrandom(out + off, n - off, 0);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        off += (size_t)r;
-    }
-#else
-    int fd;
-    do {
-        fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
-    } while (fd < 0 && errno == EINTR);
-    if (fd < 0) return false;
-    while (off < n) {
-        ssize_t r = read(fd, out + off, n - off);
-        if (r < 0 && errno == EINTR) continue;
-        if (r <= 0) break;
-        off += (size_t)r;
-    }
-    close(fd);
-#endif
-    return off == n;
-#endif
-}
+#define RT_CRYPTO_MAX_RANDOM (64U * 1024U)
 
 // ---------------------------------------------------------------------------
 // Hex & Base64URL
@@ -143,9 +90,10 @@ V instar_crypto_random_bytes(int n, V *args) {
     if (n < 1) return rt_err(vs("missing length"));
     int64_t len = args[0].i;
     if (len < 0 || (uint64_t)len > RT_CRYPTO_MAX_RANDOM) return rt_err(vs("invalid random length"));
+    if (!rt_crypto_sodium_ready()) return rt_err(vs("csprng unavailable"));
     uint8_t *out;
     V b = lm_bytes_sized((size_t)len, &out);
-    if (len > 0 && !rt_crypto_csprng_fill(out, (size_t)len)) return rt_err(vs("csprng unavailable"));
+    if (len > 0) randombytes_buf(out, (size_t)len);
     return rt_ok(b);
 }
 
@@ -155,7 +103,8 @@ V instar_crypto_secure_eq(int n, V *args) {
     size_t la = v_bytes_len(args[0]);
     const uint8_t *b = v_bytes_ptr(args[1]);
     size_t lb = v_bytes_len(args[1]);
-    return vb(rt_crypto_ct_memeq(a, la, b, lb));
+    // Length is public. Sodium compares equal-length buffers in constant time.
+    return vb(la == lb && rt_crypto_sodium_ready() && sodium_memcmp(a, b, la) == 0);
 }
 
 V instar_crypto_hex_encode(int n, V *args) {

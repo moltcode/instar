@@ -144,10 +144,11 @@ static void program(const char *file) {
         tmp[0] = 0;
     } else input_stream = snapshot(file, NULL);
     path(tmp, dir, "program.c");
-    FILE *out = fopen(tmp, "w");
+    FILE *out = fopen(tmp, check ? "w" : "w+");
     if (!out)
         ioerr(tmp);
     translate(file, input_stream, out);
+    bool need_crypto = !check && uses_crypto(out);
     if (fclose(out))
         ioerr(tmp);
     if (!check) {
@@ -159,7 +160,7 @@ static void program(const char *file) {
             .link_count = link_count,
             .link_inputs = link_inputs,
         };
-        instar_driver_native(&native, tmp, build && !cached_build ? output : exe, need_sql);
+        instar_driver_native(&native, tmp, build && !cached_build ? output : exe, need_sql, need_crypto);
     }
     cleanup();
     tmp[0] = 0;

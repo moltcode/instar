@@ -2,6 +2,8 @@
 
 Lightweight C11 + hand-written assembly runtime (`libinstarrt.a`, ~115 KiB) providing isolated processes, deterministic 4,000-reduction preemption, selective receive, supervision trees, typed registries and tables, dirty FFI offloading, and C-level runtime profiles for two-node distribution and two-version hot code upgrades.
 
+`std::crypto` uses libsodium 1.0.18 or newer. `sodium-cc.sh` gets host flags from pkg-config or Homebrew and sets the library search path on Linux. Programs with reachable crypto calls link libsodium. The dirty pool handles large inputs, X25519 shared-secret derivation, and Ed25519 signing and verification. Jobs copy their inputs off the actor heap. Crypto inputs are capped at 16 MiB per argument, with a 64 KiB cap on random output. UUIDs, filesystem operations and WebSocket randomness use `rt_csprng.c`, and the WebSocket handshake keeps its protocol SHA-1 implementation.
+
 ## Files
 
 | File | Responsibility |

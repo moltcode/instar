@@ -50,6 +50,7 @@ test: all selfhost $(BENCH_RUNNER)
 	$(MAKE) bin/test-search
 	./bin/test-search
 	sh tests/check.sh
+	sh tests/native_link.sh
 	sh tests/workspace.sh
 	python3 tests/world.py
 	./instar check examples/workspace_gateway

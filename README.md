@@ -60,7 +60,9 @@ The [examples](examples/) and the [language tests](tests/natural.ins) are writte
 
 ## 1. Run a program
 
-Use Make and a C11 compiler with POSIX threads and the system SQLite headers and library. The tested host is Apple Silicon macOS. The runtime also has an x86-64 context switcher.
+Use Make and a C11 compiler with POSIX threads, SQLite development files and libsodium 1.0.18 or newer. For libsodium, install `libsodium-dev` on Debian or Ubuntu, or run `brew install libsodium` on macOS or Linux. The runtime supports arm64 and x86-64.
+
+Instar links libsodium into native programs that call `std::crypto`. UUIDs, filesystem operations and WebSockets use the OS random source directly. For cross-builds that use crypto, install the target's libsodium headers and library in the cross compiler's sysroot.
 
 ```sh
 make -j3
@@ -245,4 +247,4 @@ The block supports local bindings, counted verbs, branches, scalar operators, re
 
 The [runtime](runtime/README.md) runs a lock-free round-robin pool of `ncpu` sharded scheduler worker boxes (one OS thread per active box, lazy-started, overridable via `INSTAR_WORKERS`, `RtConfig.workers` or `SpawnOpts.worker`), a separate blocking work pool and isolated per-actor generational + bounded-slice incremental heaps with O(1) transit-heap page splicing on cross-worker messages, zero-copy reference-counted binaries (`>= 64 B`) and ambient lexical/turn allocators. A variant without fields is a constant and takes no memory. While one waits in a mailbox, its place in the queue counts against `max_heap_bytes`. A function that allocates nothing, loops or not, and calls only such functions is compiled without a scheduler poll on entry. Its loops still count towards the turn, and a call tree of more than about 32 steps polls again. The default actor stack reserves 256 KiB of virtual address space. The compiler checks actor transitions and direct self-tail recursion. Mutually recursive ordinary functions still consume stack. Generic code uses a common tagged representation. Pattern coverage is conservative for nested patterns, so a complete set of narrow cases may need a final catch-all. Search is token-based and cannot disambiguate every shadowed reference.
 
-Network distribution and two-version replacement are C-level experiments. Treat the native networking and crypto code as experimental pending independent review.
+Network distribution and two-version replacement are C-level experiments. Treat the native networking code and the integration with libsodium as experimental pending independent review.

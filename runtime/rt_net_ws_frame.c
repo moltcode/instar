@@ -1,7 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
 
-#include "rt_crypto_internal.h"
+#include "rt_csprng.h"
 #include "rt_net_internal.h"
 #include "../utf8.h"
 #include <stdio.h>
@@ -223,7 +223,7 @@ static V ws_send_frame_impl(int64_t handle, uint8_t opcode, const uint8_t *paylo
     }
     uint8_t mask[4] = {0, 0, 0, 0};
     if (do_mask) {
-        if (!rt_crypto_csprng_fill(mask, sizeof(mask))) {
+        if (!rt_csprng_fill(mask, sizeof(mask))) {
             net_release(s);
             return rt_err(vs("csprng unavailable"));
         }

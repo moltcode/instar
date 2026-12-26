@@ -2,7 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "rt_internal.h"
-#include "rt_crypto_internal.h"
+#include "rt_csprng.h"
 #include "rt_net_internal.h"
 #include "../entry.h"
 #include <assert.h>
@@ -1687,8 +1687,10 @@ static V main_test_crypto_rfcs(V *env, V *args) {
     CHECK(hex_eq(at(sig2, 0),
                  "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
                  "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"));
+    CHECK(equal(sig2, instar_crypto_ed25519_sign(2, (V[]){seed2, msg2})));
     V v2_a[3] = {pk2, msg2, at(sig2, 0)};
     CHECK(instar_crypto_ed25519_verify(3, v2_a).i == 1);
+    CHECK(instar_crypto_ed25519_verify(3, (V[]){v_bytes(zero32, 32), msg2, at(sig2, 0)}).i == 0);
     // Reject non-canonical s >= L (all 0xFF in upper 32 bytes)
     uint8_t bad_sig[64];
     memcpy(bad_sig, v_bytes_ptr(at(sig2, 0)), 64);
@@ -4287,20 +4289,16 @@ static V main_test_randomness_fails_closed(V *env, V *args) {
     atomic_store(&g_getrandom_calls, 0);
     atomic_store(&g_getrandom_mode, 1);
     uint8_t some[32] = {0}, zero[8] = {0};
-    CHECK(rt_crypto_csprng_fill(some, sizeof(some)));
+    CHECK(rt_csprng_fill(some, sizeof(some)));
     CHECK(atomic_load(&g_getrandom_calls) == 22);
     for (int i = 0; i < 32; i += 8) CHECK(memcmp(some + i, zero, 8) != 0);
     CHECK(is_tag(instar_ws_send_text(2, send), "Ok"));
     CHECK(read(peer, got, sizeof(got)) == 11 && got[0] == 0x81 && got[1] == (0x80 | 5));
     for (int i = 0; i < 5; i++) CHECK((got[6 + i] ^ got[2 + (i & 3)]) == "hello"[i]);
 
-    // Without randomness nothing goes out: a mask or key of zeros would look like it worked.
+    // A client with no OS randomness must send neither a frame nor a handshake.
     atomic_store(&g_getrandom_mode, 2);
-    CHECK(!rt_crypto_csprng_fill(some, sizeof(some)));
-    V len = vi(16);
-    CHECK(err_is(instar_crypto_random_bytes(1, &len), "csprng unavailable"));
-    CHECK(err_is(instar_crypto_x25519_keypair(0, NULL), "csprng unavailable"));
-    CHECK(err_is(instar_crypto_ed25519_keypair(0, NULL), "csprng unavailable"));
+    CHECK(!rt_csprng_fill(some, sizeof(some)));
     CHECK(err_is(instar_ws_send_text(2, send), "csprng unavailable"));
     CHECK(recv(peer, got, sizeof(got), MSG_DONTWAIT) < 0);
     V url[3] = {vs("ws://127.0.0.1:1/"), B_Map_new(), vi(1000)};
@@ -4313,35 +4311,29 @@ static V main_test_randomness_fails_closed(V *env, V *args) {
 }
 #endif
 
-// A stack of our own shows what a finished call left behind.
-static void *sign_on_stack(void *arg) {
-    uint8_t *buf = (uint8_t *)arg;
-    rt_crypto_x25519_scalarmult(buf + 64, buf, buf + 32);
-    return NULL;
-}
-
-static V main_test_crypto_wipes(V *env, V *args) {
+static V main_test_crypto_random_and_compare(V *env, V *args) {
     (void)env; (void)args;
-    CHECK(rt_crypto_ct_memeq((const uint8_t *)"ab", 2, (const uint8_t *)"ab", 2));
-    CHECK(!rt_crypto_ct_memeq((const uint8_t *)"ab\0", 3, (const uint8_t *)"ab", 2));
-    CHECK(!rt_crypto_ct_memeq((const uint8_t *)"ab", 2, (const uint8_t *)"ac", 2));
+    V random = instar_crypto_random_bytes(1, (V[]){vi(32)});
+    CHECK(is_tag(random, "Ok") && v_bytes_len(at(random, 0)) == 32);
 
-    static uint8_t buf[96] = {1, 2, 3, [32] = 9};
-    enum { STACK = 1 << 20 };
-    uint8_t *stack = NULL;
-    CHECK(posix_memalign((void **)&stack, 65536, STACK) == 0);
-    memset(stack, 0, STACK);
-    pthread_attr_t attr;
-    pthread_t th;
-    CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstack(&attr, stack, STACK) == 0);
-    CHECK(pthread_create(&th, &attr, sign_on_stack, buf) == 0 && pthread_join(th, NULL) == 0);
-    pthread_attr_destroy(&attr);
-    // The shared secret as 16-bit limbs, the way the field code holds it.
-    int64_t limbs[16];
-    for (int i = 0; i < 16; i++) limbs[i] = buf[64 + 2 * i] | (int64_t)buf[65 + 2 * i] << 8;
-    for (size_t at = 0; at + sizeof(limbs) <= STACK; at += 8)
-        CHECK(memcmp(stack + at, limbs, sizeof(limbs)) != 0);
-    free(stack);
+    const uint8_t same[] = {'a', 'b', 0}, different[] = {'a', 'c'};
+    V ab = v_bytes(same, 2);
+    CHECK(instar_crypto_secure_eq(2, (V[]){ab, v_bytes(same, 2)}).i == 1);
+    CHECK(instar_crypto_secure_eq(2, (V[]){ab, v_bytes(same, sizeof(same))}).i == 0);
+    CHECK(instar_crypto_secure_eq(2, (V[]){ab, v_bytes(different, sizeof(different))}).i == 0);
+
+    V xpair = instar_crypto_x25519_keypair(0, NULL);
+    CHECK(is_tag(xpair, "Ok") && v_bytes_len(at(xpair, 0)) == 64);
+    const uint8_t *xbytes = v_bytes_ptr(at(xpair, 0));
+    V xpublic = instar_crypto_x25519_public(1, (V[]){v_bytes(xbytes + 32, 32)});
+    CHECK(is_tag(xpublic, "Ok") && equal(at(xpublic, 0), v_bytes(xbytes, 32)));
+
+    V edpair = instar_crypto_ed25519_keypair(0, NULL);
+    CHECK(is_tag(edpair, "Ok") && v_bytes_len(at(edpair, 0)) == 96);
+    const uint8_t *edbytes = v_bytes_ptr(at(edpair, 0));
+    V sig = instar_crypto_ed25519_sign(2, (V[]){v_bytes(edbytes + 32, 64), ab});
+    CHECK(is_tag(sig, "Ok"));
+    CHECK(instar_crypto_ed25519_verify(3, (V[]){v_bytes(edbytes, 32), ab, at(sig, 0)}).i == 1);
     return VUNIT;
 }
 
@@ -4585,9 +4577,9 @@ int main(void) {
     run_case("39 one long comparison gives turns and can be killed", main_test_one_long_comparison_takes_turns, true, 2, 16);
     run_case("40 dist call under memory limit collects garbage and rejects over-limit reply", main_test_dist_call_memory_limit, false, 2, 16);
 #ifdef __linux__
-    run_case("41a without system randomness nothing is sent and no key is made", main_test_randomness_fails_closed, false, 2, 16);
+    run_case("41a WebSockets send nothing without OS randomness", main_test_randomness_fails_closed, false, 2, 16);
 #endif
-    run_case("41b x25519 leaves no shared secret on the stack", main_test_crypto_wipes, false, 2, 16);
+    run_case("41b crypto randomness, key generation and equality", main_test_crypto_random_and_compare, false, 2, 16);
     run_case("42a socket reads, writes and accepts keep their deadlines", main_test_net_deadlines, false, 2, 16);
     run_case("42b refused WebSocket frames end the stream", main_test_ws_framing, false, 2, 16);
 #ifdef __linux__

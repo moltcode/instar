@@ -67,8 +67,8 @@ static bool host_target(const char *t) {
 #endif
 }
 
-static int sqlite_prefix(const char *root, char *script, char *mode, char **args) {
-    path(script, root, "sqlite-cc.sh");
+static int dependency_prefix(const char *root, const char *wrapper, char *script, char *mode, char **args) {
+    path(script, root, wrapper);
     args[0] = "sh";
     args[1] = script;
     args[2] = mode;
@@ -137,9 +137,12 @@ static int setup_target_cc(const char *t, char **args, bool *is_darwin_out, bool
     }
     die("no cross-compiler found for --target (install zig, <arch>-linux-musl-gcc, or set INSTAR_TARGET_CC)");
 }
-static int collect_target_runtime(const char *root, const char *t, bool need_sql, char *val_obj, char out_objs[][PATH_MAX], int max_objs) {
+static int collect_target_runtime(const char *root, const char *t, bool need_sql, bool need_crypto,
+                                  char *val_obj, char out_objs[][PATH_MAX], int max_objs) {
     char tdir_rel[128], tdir[PATH_MAX], ready[PATH_MAX], stamp[PATH_MAX], rt_dir[PATH_MAX];
-    snprintf(tdir_rel, sizeof tdir_rel, "bin/target-%s", t);
+    // Give each dependency combination its own objects and readiness stamp.
+    snprintf(tdir_rel, sizeof tdir_rel, "bin/target-%s-%s%s", t,
+             need_sql ? "sql" : "core", need_crypto ? "-crypto" : "");
     path(tdir, root, tdir_rel);
     if (mkdir(tdir, 0700) && errno != EEXIST) ioerr(tdir);
     int lock = open(tdir, O_RDONLY | O_CLOEXEC);
@@ -147,7 +150,7 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
 
     char val_ref[PATH_MAX];
     path(val_obj, tdir, "value.o");
-    path(ready, tdir, need_sql ? "ready.sql" : "ready.core");
+    path(ready, tdir, "ready");
     path(stamp, root, "runtime/libinstarrt.a");
     path(val_ref, root, "value.o");
     path(rt_dir, root, "runtime");
@@ -160,7 +163,7 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
                   st_rdy.st_mtime >= st_vref.st_mtime && st_val.st_mtime >= st_vref.st_mtime;
 
     bool is_darwin = false, zig_ar = false;
-    bool host_sqlite = need_sql && host_target(t);
+    bool host = host_target(t);
     char *cc_prefix[16];
     int pfx = cached ? 0 : setup_target_cc(t, cc_prefix, &is_darwin, &zig_ar);
 
@@ -210,7 +213,8 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
         if (!ends(nm, ".c")) continue;
         if (strncmp(nm, "rt.", 3) && strncmp(nm, "rt_", 3)) continue;
         bool is_sql = !strncmp(nm, "rt_sql", 6);
-        if (is_sql && !need_sql) continue;
+        bool is_crypto = !strncmp(nm, "rt_crypto", 9);
+        if ((is_sql && !need_sql) || (is_crypto && !need_crypto)) continue;
         if (obj_n >= max_objs) die("too many runtime objects");
         char csrc[PATH_MAX], oname[128];
         path(csrc, rt_dir, nm);
@@ -218,8 +222,12 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
         path(out_objs[obj_n], tdir, oname);
         if (!cached) {
             char *args[36];
-            char sqlite_cc[PATH_MAX];
-            int i = is_sql && host_sqlite ? sqlite_prefix(root, sqlite_cc, "--compile", args) : 0;
+            char script[PATH_MAX];
+            int i = 0;
+            if (host && is_sql)
+                i = dependency_prefix(root, "sqlite-cc.sh", script, "--compile", args);
+            if (host && is_crypto)
+                i = dependency_prefix(root, "sodium-cc.sh", script, "--compile", args);
             for (int k = 0; k < pfx; k++) args[i++] = cc_prefix[k];
             args[i++] = "-std=c11";
             args[i++] = "-Os";
@@ -248,7 +256,8 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
     return obj_n;
 }
 
-void instar_driver_native(const struct NativeBuild *build, const char *cfile, const char *exe, bool need_sql) {
+void instar_driver_native(const struct NativeBuild *build, const char *cfile, const char *exe,
+                          bool need_sql, bool need_crypto) {
     const char *root = build->root;
     char value[PATH_MAX], rt[PATH_MAX], dest[PATH_MAX];
     char target_objs[96][PATH_MAX];
@@ -258,14 +267,18 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         exe = dest;
     }
     char *args[160];
-    char sqlite_cc[PATH_MAX];
-    // A cross compiler resolves SQLite in its target sysroot.
+    char sqlite_cc[PATH_MAX], sodium_cc[PATH_MAX];
+    // Cross compilers resolve both libraries in the target sysroot.
     bool host_link = !*build->target || host_target(build->target);
-    int i = need_sql && host_link ? sqlite_prefix(root, sqlite_cc, "--link", args) : 0;
+    int i = 0;
+    if (host_link && need_sql)
+        i += dependency_prefix(root, "sqlite-cc.sh", sqlite_cc, "--link", args + i);
+    if (host_link && need_crypto)
+        i += dependency_prefix(root, "sodium-cc.sh", sodium_cc, "--link", args + i);
     bool is_darwin = false;
     if (*build->target) {
         bool zig_ar = false;
-        target_obj_n = collect_target_runtime(root, build->target, need_sql, value, target_objs, 96);
+        target_obj_n = collect_target_runtime(root, build->target, need_sql, need_crypto, value, target_objs, 96);
         i += setup_target_cc(build->target, args + i, &is_darwin, &zig_ar);
     } else {
         path(value, root, "value.o");
@@ -309,6 +322,8 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
     args[i++] = "-lpthread";
     if (need_sql && !host_link)
         args[i++] = "-lsqlite3";
+    if (need_crypto && !host_link)
+        args[i++] = "-lsodium";
     if (!is_darwin) {
         args[i++] = "-lm";
         if (host_link)

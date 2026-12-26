@@ -1,7 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
 
-#include "rt_crypto_internal.h"
+#include "rt_csprng.h"
 #include "rt_net_http_internal.h"
 #include "rt_net_ws_internal.h"
 #include <stdio.h>
@@ -122,7 +122,7 @@ static void ws_connect_worker(void *ud) {
     WsConnectJob *j = (WsConnectJob *)ud;
     int64_t deadline = net_make_deadline(j->timeout_ms);
     uint8_t nonce[16];
-    if (!rt_crypto_csprng_fill(nonce, sizeof(nonce))) {
+    if (!rt_csprng_fill(nonce, sizeof(nonce))) {
         snprintf(j->err, sizeof(j->err), "csprng unavailable");
         return;
     }

@@ -153,3 +153,21 @@ static bool uses_sql(const char *entry_file) {
             return true;
     return file_count == 0 && entry_file && file_mentions_sql(entry_file);
 }
+
+// The emitter omits unused definitions, including their native declarations.
+static bool uses_crypto(FILE *generated) {
+    static const char prefix[] = "extern V instar_crypto_";
+    if (fseek(generated, 0, SEEK_SET)) ioerr("generated C");
+    char *line = NULL;
+    size_t cap = 0;
+    bool found = false;
+    while (getline(&line, &cap, generated) >= 0) {
+        if (!strncmp(line, prefix, sizeof(prefix) - 1)) {
+            found = true;
+            break;
+        }
+    }
+    if (!found && !feof(generated)) ioerr("generated C");
+    free(line);
+    return found;
+}

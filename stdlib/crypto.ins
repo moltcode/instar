@@ -1,5 +1,7 @@
 // Cryptography primitives (CSPRNG, SHA-256/512, HMAC, HKDF, ChaCha20-Poly1305 AEAD,
-// X25519, Ed25519, constant-time compare, hex/base64url). Pure C11 runtime, zero external deps.
+// X25519, Ed25519, constant-time compare, hex/base64url). Uses libsodium 1.0.18+.
+// Comparison is constant-time for equal-length inputs. Ed25519 signing accepts
+// a 32-byte seed or the 64-byte secret returned by key generation.
 
 struct KeyPair
   public: Bytes

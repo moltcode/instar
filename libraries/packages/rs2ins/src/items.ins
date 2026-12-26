@@ -1,0 +1,181 @@
+struct RsItem
+  kind: String
+  name: String
+  start: Int
+  body: Int
+  end: Int
+
+struct RsCatalog
+  items: List<RsItem>
+  types: Map<String, String>
+  values: Map<String, String>
+  variants: Map<String, Int>
+
+struct RsParser
+  tokens: List<RsToken>
+  closes: Map<Int, Int>
+  catalog: RsCatalog
+  nesting: Int
+
+struct RsPiece
+  inline: String
+  layout: String
+  next: Int
+  uses_list: Bool
+
+struct RsMany
+  items: List<String>
+  next: Int
+  uses_list: Bool
+
+fn rs_piece(code: String, next: Int) -> RsPiece
+  RsPiece { inline: code, layout: "", next: next, uses_list: false }
+
+fn rs_at(p: RsParser, i: Int) -> RsToken
+  match p.tokens.get(i)
+    Some(t) => t
+    None => List::at(p.tokens, p.tokens.len() - 1)
+
+fn rs_value(p: RsParser, i: Int) -> String
+  rs_at(p, i).value
+
+fn rs_need(p: RsParser, i: Int, expected: String) -> Result<Int, PortError>
+  let tok = rs_at(p, i)
+  if tok.value == expected { return Ok(i + 1) }
+  let found = if tok.value == "" { "end of source" } else { tok.value }
+  rs_error(tok.line, "E_SYNTAX", "expected " + expected + ", found " + found)
+
+fn rs_close(p: RsParser, i: Int) -> Int match p.closes.get(i)
+  Some(n) => n
+  None => i
+
+fn rs_upper(s: String) -> Bool
+  let c = rs_byte(bytes(s), 0)
+  c >= 65 and c <= 90
+
+fn rs_name(p: RsParser, i: Int, upper: Bool) -> Result<String, PortError>
+  let t = rs_at(p, i)
+  if t.kind == "word" and t.value != "_" and rs_upper(t.value) == upper
+    return Ok(t.value)
+  rs_error(t.line, "E_NAME", if upper { "expected an ASCII type or variant name starting with an uppercase letter" } else { "expected an ASCII binding or field name" })
+
+fn rs_local_name(name: String) -> String
+  if starts_with(name, "rs_") or starts_with(name, "instar_") or ["fn", "type", "actor", "receives", "receive", "struct", "test", "let", "var", "if", "else", "after", "defer", "spawn", "spawn_link", "while", "return", "match", "true", "false", "stop", "with", "and", "or", "not", "nonpreemptive", "print", "len", "text", "bytes", "assert", "panic", "sleep", "args", "any", "link", "unlink", "send", "exit", "kill", "range", "keys", "list", "join", "insert", "remove", "update_counter", "register", "unregister", "delete", "match_prefix", "scan_prefix", "demonitor", "is_alive", "eprint", "slice", "utf8", "starts_with", "ends_with", "split_on", "split_lines", "split_words", "replace_all", "trim_space", "parse_decimal", "ascii_lower", "time_now_ms"].contains(name)
+    return "rs_" + name
+  name
+
+fn rs_type_name(name: String) -> String
+  if starts_with(name, "RsType_") or ["Int", "Bool", "Float", "Duration", "Unit", "Bytes", "Buffer", "AnyPid", "Monitor", "NodeId", "SupervisorMsg", "DynamicSupMsg", "Pid", "Reply", "List", "Map", "Table", "Registry", "Option", "Result", "CallError", "SendError", "RegError", "ExitReason", "Strategy", "TableKind", "Overflow", "Allocator", "AllocStats", "SpawnOpts", "ProcInfo", "SupError", "ChildSpec", "SupervisorOpts", "TableOpts", "Json"].contains(name)
+    return "RsType_" + name
+  name
+
+fn rs_variant_name(p: RsParser, owner: String, name: String) -> String
+  if p.catalog.variants.get(name) != Some(1) or starts_with(name, "RsTag_") or p.catalog.types.get(name) != None or rs_type_name(name) != name or ["Some", "None", "Ok", "Err", "Timeout", "Exited", "NoProc", "MailboxFull", "NodeUnreachable", "ProtocolMismatch", "Dead", "AlreadyRegistered", "NotFound", "Normal", "Shutdown", "Panic", "OutOfMemory", "MailboxOverflow", "Custom", "OneForOne", "OneForAll", "RestForOne", "Hash", "Ordered", "DropNewest", "DropOldest", "Heap", "Arena", "Pool", "Fixed", "Ring", "TurnArena", "MaxChildren", "StartFailed", "RestartIntensity", "Permanent", "Transient", "Temporary", "Null", "Boolean", "Integer", "Number", "String", "Array", "Object"].contains(name)
+    return "RsTag_" + text(owner.len()) + "_" + owner + "_" + name
+  name
+
+fn rs_const_name(name: String) -> String
+  "rs_const_" + name
+
+fn rs_find_body(p: RsParser, i: Int, stop_at: String, budget: Int) -> Result<Int, PortError>
+  let t = rs_at(p, i)
+  if t.value == stop_at { return Ok(i) }
+  if budget <= 0 { return rs_error(t.line, "E_FUNCTION_SIZE", "function header exceeds the token limit") }
+  if t.value == "" or t.value == "}" or (stop_at == "{" and t.value == ";")
+    return rs_error(t.line, "E_SYNTAX", "expected " + stop_at)
+  let next = rs_close(p, i) + 1
+  rs_find_body(p, next, stop_at, budget - (next - i))
+
+fn rs_variants(p: RsParser, owner: String, i: Int, seen: Map<String, Int>) -> Result<Map<String, Int>, PortError>
+  if rs_value(p, i) == "}" { return Ok(seen) }
+  let name = rs_name(p, i, true)?
+  let key = owner + "::" + name
+  if seen.get(key) != None { return rs_error(rs_at(p, i).line, "E_NAME", "duplicate variant " + key) }
+  let total = match seen.get(name)
+    Some(n) => n
+    None => 0
+  let updated = seen.insert(key, 1).insert(name, total + 1)
+  let next = if rs_value(p, i + 1) == "(" { rs_close(p, i + 1) + 1 } else { i + 1 }
+  if rs_value(p, next) == "}" { return Ok(updated) }
+  let comma = rs_need(p, next, ",")?
+  rs_variants(p, owner, comma, updated)
+
+fn rs_catalog(p: RsParser, i: Int, limits: PortLimits, draft: RsCatalog) -> Result<RsCatalog, PortError>
+  let first = rs_at(p, i)
+  if first.value == "" { return Ok(draft) }
+  let start = if first.value == "pub" { i + 1 } else { i }
+  let head = rs_at(p, start)
+  let kind = head.value
+  if rs_value(p, start + 1) == "!" and head.kind == "word"
+    return rs_error(head.line, "E_MACRO", "macros cannot produce top-level items")
+  if not ["fn", "struct", "enum", "const"].contains(kind)
+    return rs_error(head.line, "E_ITEM", "expected a function, named struct, enum or constant")
+  let is_type = kind == "enum" or kind == "struct"
+  let name = rs_name(p, start + 1, is_type or kind == "const")?
+  if is_type and ["Box", "Vec", "Option", "Result", "String"].contains(name)
+    return rs_error(head.line, "E_TYPE", "declaration shadows a built-in Rust type: " + name)
+  if rs_value(p, start + 2) == "<"
+    return rs_error(rs_at(p, start + 2).line, "E_GENERIC", "generic declarations cannot be ported")
+  if (if is_type { draft.types.get(name) } else { draft.values.get(name) }) != None
+    return rs_error(head.line, "E_NAME", "duplicate declaration of " + name)
+  var body = start + 2
+  var finish = body
+  if kind == "fn"
+    rs_need(p, body, "(")?
+    body = rs_find_body(p, rs_close(p, body) + 1, "{", limits.max_function_tokens)?
+    finish = rs_close(p, body)
+    if finish - start + 1 > limits.max_function_tokens
+      return rs_error(head.line, "E_FUNCTION_SIZE", "function " + name + " exceeds the token limit")
+  else if kind == "const"
+    rs_need(p, body, ":")?
+    finish = rs_find_body(p, body + 1, ";", p.tokens.len())?
+  else
+    rs_need(p, body, "{")?
+    finish = rs_close(p, body)
+  let entry = RsItem { kind: kind, name: name, start: start, body: body, end: finish }
+  let types = if is_type { draft.types.insert(name, kind) } else { draft.types }
+  let values = if is_type { draft.values } else { draft.values.insert(name, kind) }
+  let variants = if kind == "enum" { rs_variants(p, name, body + 1, draft.variants)? } else { draft.variants }
+  let updated = RsCatalog { items: draft.items + [entry], types: types, values: values, variants: variants }
+  rs_catalog(p, finish + 1, limits, updated)
+
+fn rs_type(p: RsParser, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  let t = rs_at(p, i)
+  if depth <= 0 { return rs_error(t.line, "E_NESTING", "type nesting exceeds the limit") }
+  if t.value == "&" or t.value == "&&"
+    if rs_value(p, i + 1) == "["
+      let item_type = rs_type(p, i + 2, depth - 1)?
+      let next = rs_need(p, item_type.next, "]")?
+      return Ok(rs_piece("List<" + item_type.inline + ">", next))
+    return rs_type(p, i + 1, depth - 1)
+  if t.value == "("
+    let next = rs_need(p, i + 1, ")")?
+    return Ok(rs_piece("Unit", next))
+  let simple = match t.value
+    "i64" => "Int"
+    "usize" => "Int"
+    "f64" => "Float"
+    "bool" => "Bool"
+    "str" => "String"
+    "String" => "String"
+    _ => ""
+  if simple != "" { return Ok(rs_piece(simple, i + 1)) }
+  if ["Box", "Vec", "Option", "Result"].contains(t.value)
+    let start = rs_need(p, i + 1, "<")?
+    let element = rs_type(p, start, depth - 1)?
+    var next = element.next
+    var code = element.inline
+    if t.value == "Result"
+      let error_start = rs_need(p, next, ",")?
+      let error_type = rs_type(p, error_start, depth - 1)?
+      next = error_type.next
+      code = code + ", " + error_type.inline
+    if rs_value(p, next) == "," { next = next + 1 }
+    next = rs_need(p, next, ">")?
+    let name = if t.value == "Vec" { "List" } else { t.value }
+    return Ok(rs_piece(if name == "Box" { code } else { name + "<" + code + ">" }, next))
+  if rs_value(p, i + 1) == "<"
+    return rs_error(t.line, "E_GENERIC", "only Box, Vec, Option and Result type arguments can be ported")
+  if p.catalog.types.get(t.value) != None
+    return Ok(rs_piece(rs_type_name(t.value), i + 1))
+  rs_error(t.line, "E_TYPE", "unsupported Rust type: " + t.value)

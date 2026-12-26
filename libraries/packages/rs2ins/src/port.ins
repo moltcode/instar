@@ -1,0 +1,132 @@
+// Translate a single, well-typed Rust source file without calling Rust tooling. Supported
+// declarations are named structs, unit/tuple enum variants, uppercase constants and free
+// functions. Shared references and Box are erased, slices and Vec become List, and i64
+// and usize share the target's signed Int. Integer behavior follows Instar's checked
+// 64-bit arithmetic. String literals are single line; println! accepts positional {}
+// and doubled braces. Zero-based ranges accept map/filter followed by integer sum,
+// count or Vec collect. Unsupported grammar returns a PortError rather than partial source.
+//
+// Import rs2ins and call rs2ins::port or rs2ins::port_with. PortResult counts Rust fn and
+// struct/enum declarations. Constants become private-by-convention zero-argument functions.
+// Limits count source lines, nested syntax and tokens per Rust function. The hard input
+// caps are 256 KiB and 32768 tokens. Error lines are one-based and codes are stable.
+fn rs2ins::default_limits() -> PortLimits
+  PortLimits { max_lines: 2048, max_nesting: 16, max_function_tokens: 512 }
+
+fn rs2ins::port(src: String) -> Result<PortResult, PortError>
+  rs2ins::port_with(src, rs2ins::default_limits())
+
+fn rs2ins::port_with(src: String, limits: PortLimits) -> Result<PortResult, PortError>
+  if limits.max_lines < 1 or limits.max_nesting < 1 or limits.max_nesting > 32 or limits.max_function_tokens < 1 or limits.max_function_tokens > 1024
+    return rs_error(1, "E_LIMITS", "limits require positive lines, nesting in 1..32 and function tokens in 1..1024")
+  if src.len() > 262144
+    return rs_error(1, "E_SIZE", "source exceeds the 256 KiB limit")
+  let scanned = rs_scan(bytes(src), limits, 0, 1, 0, "", Map::new(), [], Map::new())?
+  let empty = RsCatalog { items: [], types: Map::new(), values: Map::new(), variants: Map::new() }
+  let draft = RsParser { tokens: scanned.tokens, closes: scanned.closes, catalog: empty, nesting: limits.max_nesting }
+  let catalog = rs_catalog(draft, 0, limits, empty)?
+  let parser = RsParser { ..draft, catalog: catalog }
+  rs_emit(parser, 0, [], false, 0, 0)
+
+fn rs_emit(p: RsParser, i: Int, out: List<String>, needs_list: Bool, functions: Int, types: Int) -> Result<PortResult, PortError>
+  if i == p.catalog.items.len()
+    let imports = if needs_list { ["std::list"] } else { [] }
+    let header = if needs_list { "import std::list\n\n" } else { "" }
+    let src = if out.len() == 0 { "" } else { header + join(out, "\n\n") + "\n" }
+    return Ok(PortResult { source: src, imports: imports, functions: functions, types: types })
+  let item = List::at(p.catalog.items, i)
+  let scope = RsScope { locals: Map::new(), records: true, closure: false }
+  let translated = match item.kind
+    "fn" => rs_function(p, item, scope)?
+    "const" => rs_constant(p, item, scope)?
+    "struct" => rs_struct(p, item)?
+    _ => rs_enum(p, item)?
+  let is_type = item.kind == "struct" or item.kind == "enum"
+  rs_emit(p, i + 1, out + [translated.inline], needs_list or translated.uses_list, functions + (if item.kind == "fn" { 1 } else { 0 }), types + (if is_type { 1 } else { 0 }))
+
+struct RsParams
+  args: List<String>
+  next: Int
+  scope: RsScope
+
+fn rs_params(p: RsParser, i: Int, params: RsParams) -> Result<RsParams, PortError>
+  if rs_value(p, i) == ")" { return Ok(RsParams { ..params, next: i + 1 }) }
+  let is_mut = rs_value(p, i) == "mut"
+  let start = if is_mut { i + 1 } else { i }
+  let name = rs_name(p, start, false)?
+  if is_mut { return rs_error(rs_at(p, i).line, "E_SYNTAX", "mutable function parameters require an explicit let mut binding") }
+  if params.scope.locals.get(name) != None { return rs_error(rs_at(p, start).line, "E_NAME", "duplicate parameter " + name) }
+  let ty_at = rs_need(p, start + 1, ":")?
+  let ty = rs_type(p, ty_at, p.nesting)?
+  let scope = rs_add_local(params.scope, name, false, start)
+  let updated = RsParams { args: params.args + [rs_bound_name(scope, name) + ": " + ty.inline], next: ty.next + 1, scope: scope }
+  if rs_value(p, ty.next) == ")" { return Ok(updated) }
+  let comma = rs_need(p, ty.next, ",")?
+  rs_params(p, comma, updated)
+
+fn rs_function(p: RsParser, item: RsItem, scope: RsScope) -> Result<RsPiece, PortError>
+  let params = rs_params(p, item.start + 3, RsParams { args: [], next: 0, scope: scope })?
+  let result = if rs_value(p, params.next) == "->"
+    rs_type(p, params.next + 1, p.nesting)?
+  else
+    rs_piece("Unit", params.next)
+  let body = rs_block(p, params.scope, result.next, p.nesting)?
+  if body.next != item.end + 1 { return rs_error(rs_at(p, body.next).line, "E_SYNTAX", "unexpected token after function body") }
+  let sig = "fn " + rs_local_name(item.name) + "(" + join(params.args, ", ") + ") -> " + result.inline
+  Ok(RsPiece { ..body, inline: sig + "\n" + rs_indent(body.layout) })
+
+fn rs_constant(p: RsParser, item: RsItem, scope: RsScope) -> Result<RsPiece, PortError>
+  let ty = rs_type(p, item.body + 1, p.nesting)?
+  let init = rs_need(p, ty.next, "=")?
+  let expr = rs_expr(p, scope, init, p.nesting, 1)?
+  rs_need(p, expr.next, ";")?
+  if expr.next != item.end { return rs_error(rs_at(p, expr.next).line, "E_SYNTAX", "unexpected token in constant initializer") }
+  let code = "fn " + rs_const_name(item.name) + "() -> " + ty.inline + "\n" + rs_indent(rs_layout(expr))
+  Ok(RsPiece { ..expr, inline: code })
+
+fn rs_fields(p: RsParser, i: Int, fields: List<String>, seen: List<String>) -> Result<List<String>, PortError>
+  if rs_value(p, i) == "}" { return Ok(fields) }
+  let start = if rs_value(p, i) == "pub" { i + 1 } else { i }
+  let name = rs_name(p, start, false)?
+  if seen.contains(name) { return rs_error(rs_at(p, start).line, "E_NAME", "duplicate struct field " + name) }
+  let colon = rs_need(p, start + 1, ":")?
+  let ty = rs_type(p, colon, p.nesting)?
+  let updated = fields + [name + ": " + ty.inline]
+  if rs_value(p, ty.next) == "}" { return Ok(updated) }
+  let comma = rs_need(p, ty.next, ",")?
+  rs_fields(p, comma, updated, seen + [name])
+
+fn rs_struct(p: RsParser, item: RsItem) -> Result<RsPiece, PortError>
+  let fields = rs_fields(p, item.body + 1, [], [])?
+  let name = rs_type_name(item.name)
+  let code = if fields.len() == 0 { "struct " + name + " {}" } else { "struct " + name + "\n" + rs_indent(join(fields, "\n")) }
+  Ok(rs_piece(code, item.end + 1))
+
+fn rs_variant_types(p: RsParser, i: Int, types: List<String>) -> Result<RsMany, PortError>
+  if rs_value(p, i) == ")" { return Ok(RsMany { items: types, next: i + 1, uses_list: false }) }
+  let ty = rs_type(p, i, p.nesting)?
+  let updated = types + [ty.inline]
+  if rs_value(p, ty.next) == ")" { return Ok(RsMany { items: updated, next: ty.next + 1, uses_list: false }) }
+  let comma = rs_need(p, ty.next, ",")?
+  rs_variant_types(p, comma, updated)
+
+fn rs_enum_fields(p: RsParser, owner: String, i: Int, variants: List<String>) -> Result<List<String>, PortError>
+  if rs_value(p, i) == "}" { return Ok(variants) }
+  let t = rs_at(p, i)
+  let name = rs_variant_name(p, owner, t.value)
+  var code = name
+  var next = i + 1
+  if rs_value(p, next) == "("
+    let args = rs_variant_types(p, next + 1, [])?
+    if args.items.len() == 0 { return rs_error(t.line, "E_TYPE", "empty tuple variant cannot be ported") }
+    code = name + "(" + join(args.items, ", ") + ")"
+    next = args.next
+  let updated = variants + [code]
+  if rs_value(p, next) == "}" { return Ok(updated) }
+  let comma = rs_need(p, next, ",")?
+  rs_enum_fields(p, owner, comma, updated)
+
+fn rs_enum(p: RsParser, item: RsItem) -> Result<RsPiece, PortError>
+  let variants = rs_enum_fields(p, item.name, item.body + 1, [])?
+  if variants.len() == 0 { return rs_error(rs_at(p, item.start).line, "E_TYPE", "empty enums cannot be ported") }
+  Ok(rs_piece("type " + rs_type_name(item.name) + "\n" + rs_indent(join(variants, "\n")), item.end + 1))

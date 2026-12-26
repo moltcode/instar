@@ -1,0 +1,96 @@
+import std::fs
+
+fn rs_test_root() -> String match env::get("INSTAR_HOME")
+  Some(root) => root
+  None => os::cwd()
+
+fn rs_test_fixture(path: String) -> String match fs::read_file(rs_test_root() + "/" + path)
+  Ok(src) => src
+  Err(reason) => panic(reason)
+
+fn rs_test_port(src: String) -> PortResult match rs2ins::port(src)
+  Ok(result) => result
+  Err(error) => panic("{error.code} at line {error.line} {error.reason}")
+
+fn rs_test_error(result: Result<PortResult, PortError>, code: String, line: Int) -> Unit
+  match result
+    Err(error) =>
+      assert(error.code == code)
+      assert(error.line == line)
+      assert(error.reason.len() > 0)
+    Ok(port) => panic("expected {code}, got {port.source}")
+
+fn rs_test_native(source: String, expected: String) -> Unit
+  let dir = match fs::temp_dir("rs2ins-test-")
+    Ok(path) => path
+    Err(reason) => panic(reason)
+  let path = dir + "/ported.ins"
+  let output = match fs::write_file(path, source)
+    Ok(_) => os::capture(rs_test_root() + "/instar", ["run", path])
+    Err(reason) => Err(reason)
+  assert(fs::remove_all(dir) == Ok(()))
+  if output != Ok(expected)
+    eprint(output)
+    eprint(source)
+    panic("ported program did not produce the expected output")
+
+test trees_native
+  let result = rs_test_port(rs_test_fixture("tests/versus/trees/trees.rs"))
+  assert(result.imports == [] and result.functions == 3 and result.types == 1)
+  assert(result.source.contains("Node(Tree, Tree)") and result.source.contains(".sum { count("))
+  rs_test_native(result.source, "2621420\n")
+
+test subset_native
+  let result = rs_test_port(rs_test_fixture("libraries/packages/rs2ins/tests/subset.rs"))
+  assert(result.imports == ["std::list"] and result.functions == 9 and result.types == 3)
+  rs_test_native(result.source, "\u007bλ\u007d: 3 2.5 12 6 13 2 9 14\n")
+
+test rejects_benchmarks
+  rs_test_error(rs2ins::port(rs_test_fixture("tests/versus/bank/bank.rs")), "E_ITEM", 1)
+  rs_test_error(rs2ins::port(rs_test_fixture("tests/versus/primes/primes.rs")), "E_LOOP", 6)
+
+test rejects_rust_constructs
+  rs_test_error(rs2ins::port("// comments count\nunsafe fn bad() \u007b\u007d"), "E_UNSAFE", 2)
+  rs_test_error(rs2ins::port("fn bad(x: *const i64) \u007b\u007d"), "E_RAW_POINTER", 1)
+  rs_test_error(rs2ins::port("fn bad(x: *mut i64) \u007b\u007d"), "E_RAW_POINTER", 1)
+  rs_test_error(rs2ins::port("fn bad(x: i64) \u007b let p = &raw const x; \u007d"), "E_RAW_POINTER", 1)
+  rs_test_error(rs2ins::port("fn bad<'a>(x: &'a i64) \u007b\u007d"), "E_LIFETIME", 1)
+  rs_test_error(rs2ins::port("trait Bad \u007b\u007d"), "E_TRAIT", 1)
+  rs_test_error(rs2ins::port("impl Bad \u007b\u007d"), "E_TRAIT", 1)
+  rs_test_error(rs2ins::port("fn bad(x: &dyn Bad) \u007b\u007d"), "E_TRAIT", 1)
+  rs_test_error(rs2ins::port("async fn bad() \u007b\u007d"), "E_ASYNC", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b task.await; \u007d"), "E_ASYNC", 1)
+  rs_test_error(rs2ins::port("fn bad(x: &mut i64) \u007b\u007d"), "E_MUT_BORROW", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b loop \u007b\u007d \u007d"), "E_LOOP", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b for n in 0..5 \u007b\u007d \u007d"), "E_LOOP", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b dbg!(1); \u007d"), "E_MACRO", 1)
+  rs_test_error(rs2ins::port("macro_rules! bad \u007b\u007d"), "E_MACRO", 1)
+  rs_test_error(rs2ins::port("fn bad<T>(x: T) \u007b\u007d"), "E_GENERIC", 1)
+  rs_test_error(rs2ins::port("fn bad() where i64: Copy \u007b\u007d"), "E_GENERIC", 1)
+  rs_test_error(rs2ins::port("fn bad(x: Other<i64>) \u007b\u007d"), "E_GENERIC", 1)
+  rs_test_error(rs2ins::port("extern \"C\" \u007b\u007d"), "E_ITEM", 1)
+  rs_test_error(rs2ins::port("mod bad \u007b\u007d"), "E_ITEM", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b println!(\"\u007b:?\u007d\", 1); \u007d"), "E_FORMAT", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b (1..3).count(); \u007d"), "E_ITERATOR", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b 1.not_a_method(); \u007d"), "E_METHOD", 1)
+  rs_test_error(rs2ins::port("fn bad() \u007b 1 2; \u007d"), "E_SYNTAX", 1)
+
+test complexity_limits
+  let limits = rs2ins::default_limits()
+  rs_test_error(rs2ins::port_with("fn main() \u007b\n  ()\n\u007d", { ..limits, max_lines: 1 }), "E_LINES", 2)
+  rs_test_error(rs2ins::port_with("fn main() \u007b (((()))) \u007d", { ..limits, max_nesting: 3 }), "E_NESTING", 1)
+  rs_test_error(rs2ins::port_with("fn main() \u007b let a = 1; \u007d", { ..limits, max_function_tokens: 7 }), "E_FUNCTION_SIZE", 1)
+  rs_test_error(rs2ins::port_with("", { ..limits, max_nesting: 0 }), "E_LIMITS", 1)
+  rs_test_error(rs2ins::port_with("/*\n*/", { ..limits, max_lines: 1 }), "E_LINES", 2)
+  rs_test_error(rs2ins::port_with("fn a() -> bool \u007b !!!!true \u007d", { ..limits, max_nesting: 3 }), "E_NESTING", 1)
+
+test literals_are_data
+  let port = rs_test_port("/* unsafe /* while */ trait */ fn main() \u007b println!(\"unsafe &mut \u007b\u007bname\u007d\u007d\"); \u007d")
+  assert(port.source.contains("unsafe &mut \\u007bname\\u007d"))
+  assert(port.imports == [])
+
+test scalar_boundaries
+  let src = "fn main() \u007b println!(\"{} {} {} {}\", -9223372036854775808i64, 0xf64, 1e1, \"\u007bsafe\u007d\"); \u007d"
+  let port = rs_test_port(src)
+  rs_test_native(port.source, "-9223372036854775808 3940 10 \u007bsafe\u007d\n")
+  rs_test_error(rs2ins::port("const BIG: i64 = 9223372036854775808;"), "E_LITERAL", 1)

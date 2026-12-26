@@ -1,0 +1,331 @@
+import std::bytes
+import std::text
+
+struct RsLocal
+  name: String
+  mutable: Bool
+
+struct RsScope
+  locals: Map<String, RsLocal>
+  records: Bool
+  closure: Bool
+
+fn rs_add_local(scope: RsScope, name: String, mutability: Bool, i: Int) -> RsScope
+  if name == "_" { return scope }
+  let emitted = if scope.locals.get(name) == None { rs_local_name(name) } else { "rs_shadow_" + text(i) }
+  { ..scope, locals: scope.locals.insert(name, RsLocal { name: emitted, mutable: mutability }) }
+
+fn rs_bound_name(scope: RsScope, name: String) -> String match scope.locals.get(name)
+  Some(local) => local.name
+  None => name
+
+fn rs_decimals(s: String) -> Bool
+  let data = bytes(s)
+  data.len() > 0 and data.len().all { rs_digit(rs_byte(data, it)) }
+
+fn rs_no_suffix(s: String, suffix: String) -> String
+  rs_slice(bytes(s), 0, s.len() - suffix.len())
+
+fn rs_radix(src: Bytes, i: Int, base: Int, current: Int) -> Option<Int>
+  if i == src.len() { return Some(current) }
+  let c = rs_byte(src, i)
+  let digit = if rs_digit(c) { c - 48 } else if c >= 65 and c <= 70 { c - 55 } else if c >= 97 and c <= 102 { c - 87 } else { -1 }
+  if digit < 0 or digit >= base or current > (9223372036854775807 - digit) / base { return None }
+  rs_radix(src, i + 1, base, current * base + digit)
+
+fn rs_number(t: RsToken, allow_min: Bool) -> Result<String, PortError>
+  let raw = replace_all(t.value, "_", "")
+  let base = match rs_slice(bytes(raw), 0, 2)
+    "0x" => 16
+    "0o" => 8
+    "0b" => 2
+    _ => 10
+  let suffix = if ends_with(raw, "usize") { "usize" } else if ends_with(raw, "i64") { "i64" } else if base == 10 and ends_with(raw, "f64") { "f64" } else { "" }
+  let number = rs_no_suffix(raw, suffix)
+  let invalid = "expected an in-range i64, usize or f64 literal"
+  if base != 10
+    match rs_radix(bytes(number), 2, base, 0)
+      Some(n) if number.len() > 2 => return Ok(text(n))
+      _ => return rs_error(t.line, "E_LITERAL", invalid)
+  if rs_decimals(number) and suffix != "f64"
+    match parse_decimal(number)
+      Some(n) => return Ok(text(n))
+      None => if allow_min and suffix != "usize" and number == "9223372036854775808" { return Ok(number) }
+    return rs_error(t.line, "E_LITERAL", invalid)
+  if (suffix == "" or suffix == "f64") and text::parse_float(number) != None
+    return rs_float_decimal(number, t.line)
+  rs_error(t.line, "E_LITERAL", invalid)
+
+// Instar's float syntax is decimal, so move the point before emitting an exponent literal.
+fn rs_float_decimal(number: String, line: Int) -> Result<String, PortError>
+  let exponent = replace_all(number, "E", "e").split("e")
+  let base = List::at(exponent, 0)
+  let halves = base.split(".")
+  let whole = List::at(halves, 0)
+  let digits = join(halves, "")
+  let shift = if exponent.len() == 1
+    0
+  else
+    match parse_decimal(List::at(exponent, 1))
+      Some(n) if n >= -512 and n <= 512 => n
+      _ => return rs_error(line, "E_LITERAL", "float exponent exceeds the supported decimal range")
+  let point = whole.len() + shift
+  if point <= 0 { return Ok("0." + "0".repeat_text(-point) + digits) }
+  if point >= digits.len() { return Ok(digits + "0".repeat_text(point - digits.len()) + ".0") }
+  let data = bytes(digits)
+  Ok(rs_slice(data, 0, point) + "." + rs_slice(data, point, data.len()))
+
+fn rs_copy_bytes(out: BytesBuilder, src: Bytes, start: Int, end: Int) -> Unit
+  if end > start
+    match src.slice(start, end - start)
+      Some(part) => bytes::push(out, part)
+      None => ()
+
+fn rs_written(out: BytesBuilder) -> String match utf8(bytes::finish(out))
+  Some(value) => value
+  None => ""
+
+// Escape literal braces so they can never introduce Instar interpolation.
+fn rs_string_piece(out: BytesBuilder, src: Bytes, i: Int, end: Int, start: Int) -> Unit
+  if i == end { return rs_copy_bytes(out, src, start, end) }
+  let c = rs_byte(src, i)
+  if c == 92 and rs_byte(src, i + 1) != 48
+    return rs_string_piece(out, src, i + 2, end, start)
+  let replacement = match c
+    92 => "\\u0000"
+    123 => "\\u007b"
+    125 => "\\u007d"
+    _ => ""
+  if replacement == "" { return rs_string_piece(out, src, i + 1, end, start) }
+  let next = i + (if c == 92 { 2 } else { 1 })
+  rs_copy_bytes(out, src, start, i)
+  bytes::push(out, bytes(replacement))
+  rs_string_piece(out, src, next, end, next)
+
+fn rs_string(s: String) -> String
+  let data = bytes(s)
+  let out = bytes::builder()
+  rs_string_piece(out, data, 1, data.len() - 1, 1)
+  "\"" + rs_written(out) + "\""
+
+fn rs_embed(code: String) -> String
+  replace_all(replace_all(code, "\\", "\\\\"), "\"", "\\\"")
+
+fn rs_interpolation(code: String) -> String
+  let expr = if starts_with(code, "\"") or starts_with(code, "{") { "(" + code + ")" } else { code }
+  "{" + rs_embed(expr) + "}"
+
+fn rs_format(out: BytesBuilder, src: Bytes, i: Int, start: Int, line: Int, args: List<String>, arg: Int) -> Result<String, PortError>
+  let end = src.len() - 1
+  if i == end
+    if arg != args.len() { return rs_error(line, "E_FORMAT", "println! has extra arguments") }
+    rs_string_piece(out, src, start, end, start)
+    return Ok("\"" + rs_written(out) + "\"")
+  let c = rs_byte(src, i)
+  let next = rs_byte(src, i + 1)
+  if c == 92 { return rs_format(out, src, i + 2, start, line, args, arg) }
+  if c != 123 and c != 125 { return rs_format(out, src, i + 1, start, line, args, arg) }
+  rs_string_piece(out, src, start, i, start)
+  if next == c
+    let escaped = if c == 123 { "\\u007b" } else { "\\u007d" }
+    bytes::push(out, bytes(escaped))
+    return rs_format(out, src, i + 2, i + 2, line, args, arg)
+  if c == 123 and next == 125
+    match args.get(arg)
+      Some(value) =>
+        bytes::push(out, bytes(rs_interpolation(value)))
+        return rs_format(out, src, i + 2, i + 2, line, args, arg + 1)
+      None => return rs_error(line, "E_FORMAT", "println! is missing a positional argument")
+  rs_error(line, "E_FORMAT", "println! supports only {} placeholders and doubled literal braces")
+
+fn rs_precedence(op: String) -> Int
+  if op == "||" { return 1 }
+  if op == "&&" { return 2 }
+  if ["==", "!=", "<", ">", "<=", ">="].contains(op) { return 3 }
+  if op == "|" { return 4 }
+  if op == "^" { return 5 }
+  if op == "&" { return 6 }
+  if op == "<<" or op == ">>" { return 7 }
+  if op == "+" or op == "-" { return 8 }
+  if op == "*" or op == "/" or op == "%" { return 9 }
+  0
+
+fn rs_expr(p: RsParser, scope: RsScope, i: Int, depth: Int, min_prec: Int) -> Result<RsPiece, PortError>
+  if depth <= 0 { return rs_error(rs_at(p, i).line, "E_NESTING", "expression nesting exceeds the limit") }
+  let left = rs_prefix(p, scope, i, depth)?
+  rs_binary(p, scope, left, depth, min_prec)
+
+fn rs_binary(p: RsParser, scope: RsScope, left: RsPiece, depth: Int, min_prec: Int) -> Result<RsPiece, PortError>
+  let t = rs_at(p, left.next)
+  let right = rs_at(p, left.next + 1)
+  let shift = (t.value == "<" or t.value == ">") and right.value == t.value and t.end == right.offset
+  let op = if shift { t.value + t.value } else { t.value }
+  let prec = rs_precedence(op)
+  if prec < min_prec { return Ok(left) }
+  let rhs = rs_expr(p, scope, left.next + (if shift { 2 } else { 1 }), depth, prec + 1)?
+  let left_code = if left.layout == "" { left.inline } else { "(" + left.inline + ")" }
+  let right_code = if rhs.layout == "" { rhs.inline } else { "(" + rhs.inline + ")" }
+  let merged = RsPiece { ..rs_piece(left_code + " " + op + " " + right_code, rhs.next), uses_list: left.uses_list or rhs.uses_list }
+  rs_binary(p, scope, merged, depth, min_prec)
+
+fn rs_prefix(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  let op = rs_value(p, i)
+  if ["!", "-", "&", "&&", "*"].contains(op)
+    if depth <= 1 { return rs_error(rs_at(p, i).line, "E_NESTING", "unary expression exceeds the nesting limit") }
+    let t = rs_at(p, i + 1)
+    if op == "-" and t.kind == "number" and not [".", "[", "?"].contains(rs_value(p, i + 2))
+      let literal = rs_number(t, true)?
+      return Ok(rs_piece("-" + literal, i + 2))
+    let operand = rs_prefix(p, scope, i + 1, depth - 1)?
+    if op == "&" or op == "&&" or op == "*" { return Ok(operand) }
+    let code = if operand.layout != "" or starts_with(operand.inline, "-") { "(" + operand.inline + ")" } else { operand.inline }
+    return Ok(RsPiece { ..operand, inline: op + code, layout: "" })
+  let base = rs_atom(p, scope, i, depth)?
+  rs_postfix(p, scope, base, depth)
+
+fn rs_postfix(p: RsParser, scope: RsScope, base: RsPiece, depth: Int) -> Result<RsPiece, PortError>
+  let i = base.next
+  let t = rs_at(p, i)
+  if t.value == "?"
+    if scope.closure { return rs_error(t.line, "E_ITERATOR", "a range closure cannot propagate through its caller") }
+    let code = if base.layout == "" { base.inline } else { "(" + base.inline + ")" }
+    return rs_postfix(p, scope, RsPiece { ..base, inline: code + "?", layout: "", next: i + 1 }, depth)
+  if t.value == "["
+    let index = rs_expr(p, RsScope { ..scope, records: true }, i + 1, depth - 1, 1)?
+    let next = rs_need(p, index.next, "]")?
+    let code = "List::at(" + base.inline + ", " + index.inline + ")"
+    return rs_postfix(p, scope, RsPiece { ..rs_piece(code, next), uses_list: base.uses_list or index.uses_list }, depth)
+  if t.value != "." { return Ok(base) }
+  let name = rs_name(p, i + 1, false)?
+  let receiver = if base.layout == "" and not ends_with(base.inline, "?") { base.inline } else { "(" + base.inline + ")" }
+  if rs_value(p, i + 2) != "("
+    return rs_postfix(p, scope, RsPiece { ..base, inline: receiver + "." + name, layout: "", next: i + 2 }, depth)
+  if not ["len", "is_empty", "as_str", "as_slice", "to_string"].contains(name)
+    return rs_error(rs_at(p, i + 1).line, "E_METHOD", "unsupported method: " + name)
+  let next = rs_need(p, i + 3, ")")?
+  let code = match name
+    "len" => receiver + ".len()"
+    "is_empty" => "(" + receiver + ".len() == 0)"
+    "to_string" => "\"" + rs_interpolation(receiver) + "\""
+    _ => receiver
+  rs_postfix(p, scope, RsPiece { ..base, inline: code, layout: "", next: next }, depth)
+
+fn rs_args(p: RsParser, scope: RsScope, i: Int, depth: Int, end: String, args: RsMany) -> Result<RsMany, PortError>
+  if rs_value(p, i) == end { return Ok(RsMany { ..args, next: i + 1 }) }
+  let arg = rs_expr(p, RsScope { ..scope, records: true }, i, depth, 1)?
+  let updated = RsMany { items: args.items + [arg.inline], next: arg.next, uses_list: args.uses_list or arg.uses_list }
+  if rs_value(p, arg.next) == end { return Ok(RsMany { ..updated, next: arg.next + 1 }) }
+  let comma = rs_need(p, arg.next, ",")?
+  rs_args(p, scope, comma, depth, end, updated)
+
+fn rs_empty_args() -> RsMany
+  RsMany { items: [], next: 0, uses_list: false }
+
+fn rs_macro(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  let t = rs_at(p, i)
+  if t.value == "vec"
+    let start = rs_need(p, i + 2, "[")?
+    let items = rs_args(p, scope, start, depth - 1, "]", rs_empty_args())?
+    return Ok(RsPiece { ..rs_piece("[" + join(items.items, ", ") + "]", items.next), uses_list: items.uses_list })
+  if t.value != "println"
+    return rs_error(t.line, "E_MACRO", "unsupported macro: " + t.value + "!")
+  let start = rs_need(p, i + 2, "(")?
+  let format = rs_at(p, start)
+  if format.value == ")" { return Ok(rs_piece("print(\"\")", start + 1)) }
+  if format.kind != "string" { return rs_error(format.line, "E_FORMAT", "println! requires a literal format string") }
+  var args = rs_empty_args()
+  if rs_value(p, start + 1) == ","
+    args = rs_args(p, scope, start + 2, depth - 1, ")", args)?
+  else
+    args = RsMany { ..args, next: rs_need(p, start + 1, ")")? }
+  let code = if format.value == "\"{}\"" and args.items.len() == 1
+    List::at(args.items, 0)
+  else
+    rs_format(bytes::builder(), bytes(format.value), 1, 1, format.line, args.items, 0)?
+  Ok(RsPiece { ..rs_piece("print(" + code + ")", args.next), uses_list: args.uses_list })
+
+fn rs_record(p: RsParser, scope: RsScope, i: Int, depth: Int, fields: RsMany, seen: List<String>) -> Result<RsMany, PortError>
+  if rs_value(p, i) == "}" { return Ok(RsMany { ..fields, next: i + 1 }) }
+  let name = rs_name(p, i, false)?
+  if seen.contains(name) { return rs_error(rs_at(p, i).line, "E_NAME", "duplicate record field " + name) }
+  let value = if rs_value(p, i + 1) == ":"
+    rs_expr(p, RsScope { ..scope, records: true }, i + 2, depth, 1)?
+  else
+    match scope.locals.get(name)
+      Some(local) => rs_piece(local.name, i + 1)
+      None => return rs_error(rs_at(p, i).line, "E_NAME", "unknown shorthand field binding " + name)
+  let updated = RsMany { items: fields.items + [name + ": " + value.inline], next: value.next, uses_list: fields.uses_list or value.uses_list }
+  if rs_value(p, value.next) == "}" { return Ok(RsMany { ..updated, next: value.next + 1 }) }
+  let comma = rs_need(p, value.next, ",")?
+  rs_record(p, scope, comma, depth, updated, seen + [name])
+
+fn rs_tag(p: RsParser, owner: String, name: String, i: Int) -> Result<String, PortError>
+  if (owner == "" or owner == "Option") and (name == "Some" or name == "None")
+    return Ok(name)
+  if (owner == "" or owner == "Result") and (name == "Ok" or name == "Err")
+    return Ok(name)
+  if p.catalog.variants.get(owner + "::" + name) != None
+    return Ok(rs_variant_name(p, owner, name))
+  rs_error(rs_at(p, i).line, "E_NAME", "unsupported path: " + owner + "::" + name)
+
+fn rs_call(p: RsParser, scope: RsScope, owner: String, name: String, i: Int, open: Int, depth: Int) -> Result<RsPiece, PortError>
+  let special = owner + "::" + name
+  let builtin = ["Box::new", "String::from", "String::new", "Vec::new"].contains(special)
+  let callee = if builtin { "" } else if owner == "" and p.catalog.values.get(name) == Some("fn") { rs_local_name(name) } else { rs_tag(p, owner, name, i)? }
+  let args = rs_args(p, scope, open + 1, depth - 1, ")", rs_empty_args())?
+  var code = callee + "(" + join(args.items, ", ") + ")"
+  if builtin
+    let takes_value = name != "new" or owner == "Box"
+    if args.items.len() != (if takes_value { 1 } else { 0 })
+      return rs_error(rs_at(p, i).line, "E_SYNTAX", "wrong number of arguments for " + special)
+    if takes_value
+      let argument = List::at(args.items, 0)
+      let start = open + 1
+      let atom_end = rs_close(p, start + 1) + 1
+      let simple = [")", ","].contains(rs_value(p, start + 1))
+      let call = rs_value(p, start + 1) == "(" and [")", ","].contains(rs_value(p, atom_end))
+      code = if simple or call { argument } else { "(" + argument + ")" }
+    else
+      code = if owner == "String" { "\"\"" } else { "[]" }
+  Ok(RsPiece { ..rs_piece(code, args.next), uses_list: args.uses_list })
+
+fn rs_atom(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  let t = rs_at(p, i)
+  let first = t.value
+  let next = rs_value(p, i + 1)
+  if t.kind == "number" { return Ok(rs_piece(rs_number(t, false)?, i + 1)) }
+  if t.kind == "string" { return Ok(rs_piece(rs_string(first), i + 1)) }
+  if first == "true" or first == "false" { return Ok(rs_piece(first, i + 1)) }
+  if first == "if" { return rs_if(p, scope, i, depth) }
+  if first == "match" { return rs_match(p, scope, i, depth) }
+  if first == "{"
+    let block = rs_block(p, scope, i, depth - 1)?
+    return Ok(RsPiece { ..block, layout: block.inline })
+  if first == "("
+    if next == ")" { return Ok(rs_piece("()", i + 2)) }
+    let inner = rs_expr(p, RsScope { ..scope, records: true }, i + 1, depth - 1, 1)?
+    if rs_value(p, inner.next) == ".." { return rs_range(p, scope, i, inner, depth - 1) }
+    let close = rs_need(p, inner.next, ")")?
+    return Ok(RsPiece { ..inner, inline: "(" + inner.inline + ")", layout: "", next: close })
+  if first == "["
+    let items = rs_args(p, scope, i + 1, depth - 1, "]", rs_empty_args())?
+    return Ok(RsPiece { ..rs_piece("[" + join(items.items, ", ") + "]", items.next), uses_list: items.uses_list })
+  if t.kind != "word" { return rs_error(t.line, "E_SYNTAX", "expected a supported Rust expression") }
+  if next == "!" { return rs_macro(p, scope, i, depth) }
+  if next == "("
+    if scope.locals.get(first) != None { return rs_error(t.line, "E_SYNTAX", "calling a local value is outside the subset") }
+    return rs_call(p, scope, "", first, i, i + 1, depth)
+  if next == "::"
+    if rs_value(p, i + 2) == "<" { return rs_error(t.line, "E_GENERIC", "generic calls cannot be ported") }
+    let name = rs_value(p, i + 2)
+    if rs_value(p, i + 3) == "(" { return rs_call(p, scope, first, name, i, i + 3, depth) }
+    return Ok(rs_piece(rs_tag(p, first, name, i)?, i + 3))
+  if next == "{" and scope.records and p.catalog.types.get(first) == Some("struct")
+    let fields = rs_record(p, scope, i + 2, depth - 1, rs_empty_args(), [])?
+    return Ok(RsPiece { ..rs_piece(rs_type_name(first) + " { " + join(fields.items, ", ") + " }", fields.next), uses_list: fields.uses_list })
+  match scope.locals.get(first)
+    Some(local) => return Ok(rs_piece(local.name, i + 1))
+    None => ()
+  if p.catalog.values.get(first) == Some("const") { return Ok(rs_piece(rs_const_name(first) + "()", i + 1)) }
+  if first == "None" { return Ok(rs_piece(first, i + 1)) }
+  rs_error(t.line, "E_NAME", "unknown value: " + first)

@@ -1,0 +1,96 @@
+struct RsStage
+  method: String
+  param: String
+  body: String
+  index: Int
+  uses_list: Bool
+
+fn rs_range(p: RsParser, scope: RsScope, i: Int, lower: RsPiece, depth: Int) -> Result<RsPiece, PortError>
+  if lower.inline != "0" { return rs_error(rs_at(p, i).line, "E_ITERATOR", "only ranges starting at zero can be ported") }
+  let bound = rs_expr(p, RsScope { ..scope, records: true }, lower.next + 1, depth, 1)?
+  let close = rs_need(p, bound.next, ")")?
+  rs_range_steps(p, scope, bound, close, depth, [])
+
+fn rs_range_steps(p: RsParser, scope: RsScope, bound: RsPiece, i: Int, depth: Int, stages: List<RsStage>) -> Result<RsPiece, PortError>
+  let method = rs_at(p, i + 1)
+  if rs_value(p, i) != "." or not ["map", "filter", "count", "sum", "collect"].contains(method.value)
+    return rs_error(rs_at(p, i).line, "E_ITERATOR", "expected map, filter, count, sum or collect on a zero-based range")
+  if stages.len() >= p.nesting { return rs_error(method.line, "E_NESTING", "range pipeline exceeds the nesting limit") }
+  let start = i + 2
+  if method.value == "map" or method.value == "filter"
+    let open = rs_need(p, start, "(")?
+    let bar = rs_need(p, open, "|")?
+    let param_at = if method.value == "filter" and rs_value(p, bar) == "&" { bar + 1 } else { bar }
+    let name = if rs_value(p, param_at) == "_" { "_" } else { rs_name(p, param_at, false)? }
+    let expr_at = rs_need(p, param_at + 1, "|")?
+    let param = if name == "_" and scope.locals.get("it") == None
+      ""
+    else if name != "_" and stages.len() == 0
+      rs_local_name(name)
+    else
+      "rs_iter_" + text(param_at)
+    var local = RsScope { ..scope, records: true, closure: true }
+    if name != "_" { local = RsScope { ..local, locals: local.locals.insert(name, RsLocal { name: param, mutable: false }) } }
+    let expr = rs_expr(p, local, expr_at, depth, 1)?
+    let close = rs_need(p, expr.next, ")")?
+    let stage = RsStage { method: method.value, param: param, body: expr.inline, index: param_at, uses_list: expr.uses_list }
+    return rs_range_steps(p, scope, bound, close, depth, stages + [stage])
+  let generic = rs_range_type(p, method, start)?
+  let open = rs_need(p, generic.next, "(")?
+  let close = rs_need(p, open, ")")?
+  let result = rs_range_code(bound, stages, method.value, close)
+  if generic.inline == "" { return Ok(result) }
+  let code = "{ let rs_collected: " + generic.inline + " = " + result.inline + "; rs_collected }"
+  Ok(RsPiece { ..result, inline: code })
+
+fn rs_range_type(p: RsParser, method: RsToken, i: Int) -> Result<RsPiece, PortError>
+  if rs_value(p, i) != "::" { return Ok(rs_piece("", i)) }
+  let start = rs_need(p, i + 1, "<")?
+  if method.value == "sum" and ["i64", "usize"].contains(rs_value(p, start))
+    return Ok(rs_piece("", rs_need(p, start + 1, ">")?))
+  if method.value == "collect" and rs_value(p, start) == "Vec"
+    if rs_value(p, start + 1) == "<" and rs_value(p, start + 2) == "_"
+      let inner = rs_need(p, start + 3, ">")?
+      return Ok(rs_piece("", rs_need(p, inner, ">")?))
+    let ty = rs_type(p, start, p.nesting)?
+    return Ok(RsPiece { ..ty, next: rs_need(p, ty.next, ">")? })
+  rs_error(method.line, "E_GENERIC", "supported range type arguments are sum::<i64/usize> and collect::<Vec<T>>")
+
+fn rs_range_code(bound: RsPiece, stages: List<RsStage>, terminal: String, next: Int) -> RsPiece
+  let data = bytes(bound.inline)
+  let receiver = if rs_word_end(data, 0) == data.len() { bound.inline } else { "(" + bound.inline + ")" }
+  let uses_list = bound.uses_list or stages.any { it.uses_list }
+  let method = if terminal == "collect" { "map" } else { terminal }
+  if stages.len() == 0
+    let body = if terminal == "count" { "true" } else { "it" }
+    return RsPiece { ..rs_piece(receiver + "." + method + " { " + body + " }", next), uses_list: uses_list }
+  if stages.len() == 1
+    let stage = List::at(stages, 0)
+    let item = if stage.param == "" { "it" } else { stage.param }
+    let param = if stage.param == "" { "" } else { "|" + stage.param + "| " }
+    let verb = if stage.method == "filter" and terminal == "collect" { "keep" } else { method }
+    let body = if stage.method == "filter" and terminal == "sum"
+      "if " + stage.body + " { " + item + " } else \u007b 0 \u007d"
+    else if stage.method == "map" and terminal == "count"
+      "let _ = " + stage.body + "; true"
+    else
+      stage.body
+    return RsPiece { ..rs_piece(receiver + "." + verb + " { " + param + body + " }", next), uses_list: uses_list }
+  let flatten = terminal == "collect" and stages.any { it.method == "filter" }
+  let body = rs_pipeline(stages, 0, "rs_element", terminal, flatten)
+  let expr = receiver + "." + method + " { |rs_element| " + body + " }"
+  let code = if flatten { "list::flatten(" + expr + ")" } else { expr }
+  RsPiece { ..rs_piece(code, next), uses_list: uses_list or flatten }
+
+fn rs_pipeline(stages: List<RsStage>, i: Int, item: String, terminal: String, flatten: Bool) -> String
+  if i == stages.len()
+    if terminal == "count" { return "true" }
+    return if flatten { "[" + item + "]" } else { item }
+  let step = List::at(stages, i)
+  let bind = if step.param == "" { "" } else { "let " + step.param + " = " + item + "; " }
+  if step.method == "map"
+    let mapped = "rs_mapped_" + text(step.index)
+    return bind + "let " + mapped + " = " + step.body + "; " + rs_pipeline(stages, i + 1, mapped, terminal, flatten)
+  let skipped = if terminal == "sum" { "0" } else if terminal == "count" { "false" } else { "[]" }
+  let kept = rs_pipeline(stages, i + 1, item, terminal, flatten)
+  bind + "if " + step.body + " { " + kept + " } else { " + skipped + " }"

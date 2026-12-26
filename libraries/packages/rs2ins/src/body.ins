@@ -1,0 +1,173 @@
+fn rs_indent(code: String) -> String
+  "  " + replace_all(code, "\n", "\n  ")
+
+fn rs_layout(piece: RsPiece) -> String
+  if piece.layout == "" { piece.inline } else { piece.layout }
+
+struct RsBlockLines
+  inline: List<String>
+  layout: List<String>
+  uses_list: Bool
+
+fn rs_line(lines: RsBlockLines, expr: RsPiece) -> RsBlockLines
+  RsBlockLines { inline: lines.inline + [expr.inline], layout: lines.layout + [rs_layout(expr)], uses_list: lines.uses_list or expr.uses_list }
+
+fn rs_finish_block(lines: RsBlockLines, next: Int) -> RsPiece
+  let code = if lines.inline.len() == 0 { "()" } else { join(lines.inline, "; ") }
+  let layout = if lines.layout.len() == 0 { "()" } else { join(lines.layout, "\n") }
+  RsPiece { inline: "{ " + code + " }", layout: layout, next: next, uses_list: lines.uses_list }
+
+fn rs_block(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  if depth < 0 { return rs_error(rs_at(p, i).line, "E_NESTING", "block nesting exceeds the limit") }
+  let next = rs_need(p, i, "{")?
+  rs_statements(p, scope, next, depth, RsBlockLines { inline: [], layout: [], uses_list: false })
+
+fn rs_binding(p: RsParser, scope: RsScope, i: Int, depth: Int, lines: RsBlockLines) -> Result<RsPiece, PortError>
+  let mutable = rs_value(p, i + 1) == "mut"
+  let bind_at = i + (if mutable { 2 } else { 1 })
+  let name = if rs_value(p, bind_at) == "_" { "_" } else { rs_name(p, bind_at, false)? }
+  if mutable and name == "_" { return rs_error(rs_at(p, bind_at).line, "E_NAME", "mut requires a named binding") }
+  let updated = rs_add_local(scope, name, mutable, bind_at)
+  let annotated = if rs_value(p, bind_at + 1) == ":"
+    rs_type(p, bind_at + 2, p.nesting)?
+  else
+    rs_piece("", bind_at + 1)
+  let expr_at = rs_need(p, annotated.next, "=")?
+  let value = rs_expr(p, scope, expr_at, depth, 1)?
+  let next = rs_need(p, value.next, ";")?
+  let annotation = if annotated.inline == "" { "" } else { ": " + annotated.inline }
+  let prefix = (if mutable { "var " } else { "let " }) + rs_bound_name(updated, name) + annotation + " = "
+  let bind = RsPiece { ..value, inline: prefix + value.inline, layout: prefix + rs_layout(value) }
+  rs_statements(p, updated, next, depth, rs_line(lines, bind))
+
+fn rs_return(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  if scope.closure { return rs_error(rs_at(p, i).line, "E_ITERATOR", "return inside a range closure cannot be ported") }
+  if [";", "}", ","].contains(rs_value(p, i + 1)) { return Ok(rs_piece("return ()", i + 1)) }
+  let value = rs_expr(p, scope, i + 1, depth, 1)?
+  Ok(RsPiece { ..value, inline: "return " + value.inline, layout: "return " + rs_layout(value) })
+
+fn rs_assign(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  let t = rs_at(p, i)
+  if scope.closure { return rs_error(t.line, "E_ITERATOR", "assignment inside a range closure cannot be ported") }
+  let local = match scope.locals.get(t.value)
+    Some(binding) if binding.mutable => binding
+    _ => return rs_error(t.line, "E_ASSIGN", "assignment requires a mutable local binding")
+  let value = rs_expr(p, scope, i + 2, depth, 1)?
+  let next = rs_need(p, value.next, ";")?
+  let op = rs_value(p, i + 1)
+  let prefix = local.name + " = "
+  if op == "="
+    return Ok(RsPiece { ..value, inline: prefix + value.inline, layout: prefix + rs_layout(value), next: next })
+  // Rust evaluates the right-hand side before reading the target of a primitive
+  // compound assignment. A nested Rust block can modify the same local.
+  let temp = "rs_rhs_" + text(i)
+  let bind = "let " + temp + " = "
+  let assign = prefix + local.name + " " + rs_no_suffix(op, "=") + " " + temp
+  Ok(RsPiece { ..value, inline: bind + value.inline + "; " + assign, layout: bind + rs_layout(value) + "\n" + assign, next: next })
+
+fn rs_statements(p: RsParser, scope: RsScope, i: Int, depth: Int, lines: RsBlockLines) -> Result<RsPiece, PortError>
+  let tok = rs_at(p, i)
+  let t = tok.value
+  if t == "}" { return Ok(rs_finish_block(lines, i + 1)) }
+  if t == ";" { return rs_statements(p, scope, i + 1, depth, lines) }
+  if t == "let" { return rs_binding(p, scope, i, depth, lines) }
+  if t == "return"
+    let result = rs_return(p, scope, i, depth)?
+    let end = if rs_value(p, result.next) == ";" { result.next + 1 } else { result.next }
+    let next = rs_need(p, end, "}")?
+    return Ok(rs_finish_block(rs_line(lines, result), next))
+  if tok.kind == "word" and ["=", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="].contains(rs_value(p, i + 1))
+    let assignment = rs_assign(p, scope, i, depth)?
+    return rs_statements(p, scope, assignment.next, depth, rs_line(lines, assignment))
+  let expr = rs_expr(p, scope, i, depth, 1)?
+  let delimiter = rs_value(p, expr.next)
+  if delimiter == "}" { return Ok(rs_finish_block(rs_line(lines, expr), expr.next + 1)) }
+  if delimiter != ";" and expr.layout == ""
+    return rs_error(rs_at(p, expr.next).line, "E_SYNTAX", "expected a semicolon or the end of the block")
+  let next = if delimiter == ";" { expr.next + 1 } else { expr.next }
+  if starts_with(expr.inline, "print(")
+    return rs_statements(p, scope, next, depth, rs_line(lines, expr))
+  let dropped = RsPiece { ..expr, inline: "let _ = " + expr.inline, layout: "let _ = " + rs_layout(expr) }
+  rs_statements(p, scope, next, depth, rs_line(lines, dropped))
+
+fn rs_if(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  let condition = rs_expr(p, RsScope { ..scope, records: false }, i + 1, depth - 1, 1)?
+  let yes = rs_block(p, scope, condition.next, depth - 1)?
+  let head = "if " + condition.inline
+  var result = RsPiece { inline: head + " " + yes.inline, layout: head + "\n" + rs_indent(yes.layout), next: yes.next, uses_list: condition.uses_list or yes.uses_list }
+  if rs_value(p, yes.next) == "else"
+    let start = yes.next + 1
+    let chained = rs_value(p, start) == "if"
+    let no = if chained { rs_if(p, scope, start, depth - 1)? } else { rs_block(p, scope, start, depth - 1)? }
+    let layout = if chained { "else " + no.layout } else { "else\n" + rs_indent(no.layout) }
+    result = RsPiece { inline: result.inline + " else " + no.inline, layout: result.layout + "\n" + layout, next: no.next, uses_list: result.uses_list or no.uses_list }
+  Ok(result)
+
+struct RsPattern
+  inline: String
+  next: Int
+  scope: RsScope
+  bound: List<String>
+
+fn rs_patterns(p: RsParser, i: Int, depth: Int, pat: RsPattern) -> Result<RsPattern, PortError>
+  if rs_value(p, i) == ")" { return Ok(RsPattern { ..pat, next: i + 1 }) }
+  let child = rs_pattern(p, i, depth, pat.scope, pat.bound)?
+  let separator = if ends_with(pat.inline, "(") { "" } else { ", " }
+  let combined = RsPattern { ..child, inline: pat.inline + separator + child.inline }
+  if rs_value(p, child.next) == ")" { return Ok(RsPattern { ..combined, next: child.next + 1 }) }
+  let next = rs_need(p, child.next, ",")?
+  rs_patterns(p, next, depth, combined)
+
+fn rs_pattern(p: RsParser, i: Int, depth: Int, scope: RsScope, bound: List<String>) -> Result<RsPattern, PortError>
+  let t = rs_at(p, i)
+  if depth <= 0 { return rs_error(t.line, "E_NESTING", "pattern nesting exceeds the limit") }
+  if t.value == "&" or t.value == "&&" { return rs_pattern(p, i + 1, depth - 1, scope, bound) }
+  let base = RsPattern { inline: t.value, next: i + 1, scope: scope, bound: bound }
+  let next = rs_at(p, i + 1)
+  if t.value == "_" or t.value == "true" or t.value == "false" { return Ok(base) }
+  if t.kind == "number" or (t.value == "-" and next.kind == "number")
+    let negative = t.value == "-"
+    let number = rs_number(if negative { next } else { t }, negative)?
+    return Ok(RsPattern { ..base, inline: (if negative { "-" } else { "" }) + number, next: i + (if negative { 2 } else { 1 }) })
+  if t.kind == "string" { return Ok(RsPattern { ..base, inline: rs_string(t.value) }) }
+  if t.value == "(" and next.value == ")" { return Ok(RsPattern { ..base, inline: "()", next: i + 2 }) }
+  if next.value == "::" or rs_upper(t.value)
+    let qualified = next.value == "::"
+    let name = if qualified { rs_value(p, i + 2) } else { t.value }
+    let owner = if qualified { t.value } else { "" }
+    let tag = rs_tag(p, owner, name, i)?
+    let end = i + (if qualified { 3 } else { 1 })
+    if rs_value(p, end) == "("
+      let children = rs_patterns(p, end + 1, depth - 1, RsPattern { ..base, inline: tag + "(" })?
+      return Ok(RsPattern { ..children, inline: children.inline + ")" })
+    return Ok(RsPattern { ..base, inline: tag, next: end })
+  if t.kind != "word" or ["ref", "mut", "if", "else", "let", "return", "match"].contains(t.value)
+    return rs_error(t.line, "E_PATTERN", "unsupported match pattern")
+  if bound.contains(t.value) { return rs_error(t.line, "E_PATTERN", "duplicate name in match pattern: " + t.value) }
+  let updated = rs_add_local(scope, t.value, false, i)
+  Ok(RsPattern { ..base, inline: rs_bound_name(updated, t.value), scope: updated, bound: bound + [t.value] })
+
+fn rs_match_arms(p: RsParser, scope: RsScope, i: Int, depth: Int, arms: RsBlockLines) -> Result<RsPiece, PortError>
+  if rs_value(p, i) == "}"
+    if arms.inline.len() == 0 { return rs_error(rs_at(p, i).line, "E_PATTERN", "expected at least one match arm") }
+    return Ok(RsPiece { inline: join(arms.inline, ", "), layout: join(arms.layout, "\n"), next: i + 1, uses_list: arms.uses_list })
+  let pat = rs_pattern(p, i, depth, scope, [])?
+  let guarded = rs_value(p, pat.next) == "if"
+  let guard = if guarded { rs_expr(p, pat.scope, pat.next + 1, depth, 1)? } else { rs_piece("", pat.next) }
+  let start = rs_need(p, guard.next, "=>")?
+  let expr = if rs_value(p, start) == "return" { rs_return(p, pat.scope, start, depth)? } else { rs_expr(p, pat.scope, start, depth, 1)? }
+  let head = pat.inline + (if guarded { " if " + guard.inline } else { "" }) + " =>"
+  let layout = if expr.layout == "" { head + " " + expr.inline } else { head + "\n" + rs_indent(expr.layout) }
+  let arm = RsPiece { ..expr, inline: head + " " + expr.inline, layout: layout, uses_list: guard.uses_list or expr.uses_list }
+  let delimiter = rs_value(p, expr.next)
+  if delimiter == "," { return rs_match_arms(p, scope, expr.next + 1, depth, rs_line(arms, arm)) }
+  if delimiter == "}" or (expr.layout != "" and rs_value(p, start) != "return")
+    return rs_match_arms(p, scope, expr.next, depth, rs_line(arms, arm))
+  rs_error(rs_at(p, expr.next).line, "E_SYNTAX", "expected a comma between match arms")
+
+fn rs_match(p: RsParser, scope: RsScope, i: Int, depth: Int) -> Result<RsPiece, PortError>
+  let value = rs_expr(p, RsScope { ..scope, records: false }, i + 1, depth - 1, 1)?
+  let start = rs_need(p, value.next, "{")?
+  let arms = rs_match_arms(p, scope, start, depth - 1, RsBlockLines { inline: [], layout: [], uses_list: false })?
+  let head = "match " + value.inline
+  Ok(RsPiece { inline: head + " { " + arms.inline + " }", layout: head + "\n" + rs_indent(arms.layout), next: arms.next, uses_list: value.uses_list or arms.uses_list })

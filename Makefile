@@ -52,6 +52,8 @@ test: all selfhost
 	python3 tests/world.py
 	./instar check examples/workspace_gateway
 	./instar test examples/workspace_gateway
+	./instar check libraries
+	./instar test libraries
 bin/test-search: tests/search.c value.o runtime/libinstarrt.a value.h sqlite-cc.sh | bin
 	sh sqlite-cc.sh --link $(BUILD) $(CFLAGS) $< value.o runtime/libinstarrt.a $(LIBS) -o $@
 bin/bench: tests/bench.c | bin

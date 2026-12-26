@@ -1,0 +1,197 @@
+struct PortLimits
+  max_lines: Int
+  max_nesting: Int
+  max_function_tokens: Int
+
+struct PortResult
+  source: String
+  imports: List<String>
+  functions: Int
+  types: Int
+
+struct PortError
+  line: Int
+  code: String
+  reason: String
+
+struct RsToken
+  value: String
+  kind: String
+  line: Int
+  offset: Int
+  end: Int
+
+struct RsTokens
+  tokens: List<RsToken>
+  closes: Map<Int, Int>
+
+fn rs_error<T>(line: Int, code: String, reason: String) -> Result<T, PortError>
+  Err(PortError { line: line, code: code, reason: reason })
+
+fn rs_byte(src: Bytes, at: Int) -> Int match src.get(at)
+  Some(n) => n
+  None => -1
+
+fn rs_slice(src: Bytes, start: Int, end: Int) -> String match src.slice(start, end - start)
+  Some(part) => match utf8(part)
+    Some(s) => s
+    None => ""
+  None => ""
+
+fn rs_digit(c: Int) -> Bool
+  c >= 48 and c <= 57
+
+fn rs_letter(c: Int) -> Bool
+  (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95
+
+fn rs_word_end(src: Bytes, i: Int) -> Int
+  let c = rs_byte(src, i)
+  if rs_letter(c) or rs_digit(c) { rs_word_end(src, i + 1) } else { i }
+
+fn rs_number_end(src: Bytes, i: Int) -> Int
+  let c = rs_byte(src, i)
+  let next_byte = rs_byte(src, i + 1)
+  if rs_letter(c) or rs_digit(c) or (c == 46 and rs_digit(next_byte))
+    return rs_number_end(src, i + 1)
+  if c == 46 and next_byte != 46 and not rs_letter(next_byte) { return i + 1 }
+  if (c == 43 or c == 45) and rs_digit(next_byte)
+    let before = rs_byte(src, i - 1)
+    if before == 101 or before == 69 { return rs_number_end(src, i + 1) }
+  i
+
+fn rs_line_end(src: Bytes, i: Int) -> Int
+  let c = rs_byte(src, i)
+  if c == -1 or c == 10 { i } else { rs_line_end(src, i + 1) }
+
+struct RsGap
+  next: Int
+  line: Int
+
+fn rs_comment_end(src: Bytes, i: Int, line: Int, depth: Int, max_lines: Int) -> Result<RsGap, PortError>
+  if line > max_lines { return rs_error(line, "E_LINES", "source exceeds the line limit") }
+  let c = rs_byte(src, i)
+  let next = rs_byte(src, i + 1)
+  if c == -1 { return rs_error(line, "E_SYNTAX", "unclosed block comment") }
+  if c == 47 and next == 42 { return rs_comment_end(src, i + 2, line, depth + 1, max_lines) }
+  if c == 42 and next == 47
+    if depth == 1 { return Ok(RsGap { next: i + 2, line: line }) }
+    return rs_comment_end(src, i + 2, line, depth - 1, max_lines)
+  rs_comment_end(src, i + 1, line + (if c == 10 { 1 } else { 0 }), depth, max_lines)
+
+fn rs_gap(src: Bytes, i: Int, line: Int, max_lines: Int) -> Result<RsGap, PortError>
+  let c = rs_byte(src, i)
+  if c == -1 { return Ok(RsGap { next: i, line: line }) }
+  if line > max_lines { return rs_error(line, "E_LINES", "source exceeds the line limit") }
+  if c == 10 { return rs_gap(src, i + 1, line + 1, max_lines) }
+  if c == 32 or c == 9 or c == 13 { return rs_gap(src, i + 1, line, max_lines) }
+  if c == 47
+    let next_byte = rs_byte(src, i + 1)
+    if next_byte == 47 { return rs_gap(src, rs_line_end(src, i + 2), line, max_lines) }
+    if next_byte == 42
+      let gap = rs_comment_end(src, i + 2, line, 1, max_lines)?
+      return rs_gap(src, gap.next, gap.line, max_lines)
+  Ok(RsGap { next: i, line: line })
+
+fn rs_string_end(src: Bytes, i: Int, line: Int) -> Result<Int, PortError>
+  let c = rs_byte(src, i)
+  if c == 34 { return Ok(i + 1) }
+  if c == -1 { return rs_error(line, "E_SYNTAX", "unclosed string literal") }
+  if c < 32 { return rs_error(line, "E_LITERAL", "expected a single-line string literal") }
+  if c == 92
+    let escape = rs_byte(src, i + 1)
+    if escape != 34 and escape != 92 and escape != 110 and escape != 114 and escape != 116 and escape != 48
+      return rs_error(line, "E_LITERAL", "unsupported string escape")
+    return rs_string_end(src, i + 2, line)
+  rs_string_end(src, i + 1, line)
+
+fn rs_symbol(src: Bytes, i: Int) -> String
+  let double = rs_slice(src, i, i + 2)
+  if ["::", "->", "=>", "..", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="].contains(double)
+    return double
+  rs_slice(src, i, i + 1)
+
+fn rs_token(src: Bytes, i: Int, line: Int) -> Result<RsToken, PortError>
+  let c = rs_byte(src, i)
+  var next = i + 1
+  var kind = "symbol"
+  if rs_letter(c)
+    next = rs_word_end(src, next)
+    kind = "word"
+  else if rs_digit(c)
+    next = rs_number_end(src, next)
+    kind = "number"
+  else if c == 34
+    next = rs_string_end(src, next, line)?
+    kind = "string"
+  else if c == 39
+    let end = rs_word_end(src, next)
+    if rs_letter(rs_byte(src, next)) and rs_byte(src, end) != 39
+      return rs_error(line, "E_LIFETIME", "explicit lifetimes and labels are outside the porting subset")
+    return rs_error(line, "E_LITERAL", "character literals are outside the porting subset")
+  else
+    let symbol = rs_symbol(src, i)
+    if symbol == "" or not "{}()[];:,.?+-*/%!=<>&|^#".contains(rs_slice(src, i, i + 1))
+      return rs_error(line, "E_SYNTAX", "unexpected byte outside a string (ASCII identifiers only)")
+    next = i + symbol.len()
+  Ok(RsToken { value: rs_slice(src, i, next), kind: kind, line: line, offset: i, end: next })
+
+fn rs_forbidden(tok: RsToken, previous: String) -> Result<Unit, PortError>
+  if tok.kind != "word" and tok.value != "#" { return Ok(()) }
+  match tok.value
+    "unsafe" => rs_error(tok.line, "E_UNSAFE", "unsafe Rust cannot be ported")
+    "const" if previous == "*" => rs_error(tok.line, "E_RAW_POINTER", "raw pointers cannot be ported")
+    "mut" if previous == "*" => rs_error(tok.line, "E_RAW_POINTER", "raw pointers cannot be ported")
+    "mut" if previous == "&" or previous == "&&" => rs_error(tok.line, "E_MUT_BORROW", "mutable borrows cannot be erased")
+    "trait" => rs_error(tok.line, "E_TRAIT", "traits cannot be ported")
+    "impl" => rs_error(tok.line, "E_TRAIT", "impl blocks and types cannot be ported")
+    "dyn" => rs_error(tok.line, "E_TRAIT", "dynamic dispatch cannot be ported")
+    "async" => rs_error(tok.line, "E_ASYNC", "async Rust cannot be ported")
+    "await" => rs_error(tok.line, "E_ASYNC", "await cannot be ported")
+    "for" => rs_error(tok.line, "E_LOOP", "for loops cannot be ported")
+    "while" => rs_error(tok.line, "E_LOOP", "while loops cannot be ported")
+    "loop" => rs_error(tok.line, "E_LOOP", "loop cannot be ported")
+    "where" => rs_error(tok.line, "E_GENERIC", "where clauses cannot be ported")
+    "extern" => rs_error(tok.line, "E_ITEM", "extern declarations cannot be ported")
+    "mod" => rs_error(tok.line, "E_ITEM", "modules cannot be ported")
+    "use" => rs_error(tok.line, "E_ITEM", "use declarations cannot be ported")
+    "#" => rs_error(tok.line, "E_ITEM", "attributes and raw identifiers cannot be ported")
+    _ => Ok(())
+
+struct RsOpen
+  close: String
+  index: Int
+  line: Int
+
+fn rs_scan(src: Bytes, limits: PortLimits, i: Int, line: Int, count: Int, previous: String, tokens: Map<Int, RsToken>, stack: List<RsOpen>, closes: Map<Int, Int>) -> Result<RsTokens, PortError>
+  let gap = rs_gap(src, i, line, limits.max_lines)?
+  if gap.next == src.len()
+    match stack.get(0)
+      Some(open) => return rs_error(open.line, "E_SYNTAX", "unclosed delimiter, expected " + open.close)
+      None => ()
+    let eof = RsToken { value: "", kind: "", line: gap.line, offset: gap.next, end: gap.next }
+    let indexed = List::build(count, |n| match tokens.get(n) { Some(t) => t, None => eof })
+    return Ok(RsTokens { tokens: indexed + [eof], closes: closes })
+  if count == 32768 { return rs_error(gap.line, "E_SIZE", "source exceeds the 32768-token limit") }
+  let t = rs_token(src, gap.next, gap.line)?
+  rs_forbidden(t, previous)?
+  if previous == "raw" and (t.value == "const" or t.value == "mut")
+    match tokens.get(count - 2)
+      Some(amp) if amp.value == "&" => return rs_error(t.line, "E_RAW_POINTER", "raw borrows cannot be ported")
+      _ => ()
+  let close = match t.value
+    "(" => ")"
+    "[" => "]"
+    "{" => "}"
+    _ => ""
+  var pending = stack
+  var pairs = closes
+  if close != ""
+    if stack.len() == limits.max_nesting { return rs_error(t.line, "E_NESTING", "delimiter nesting exceeds the limit") }
+    pending = [RsOpen { close: close, index: count, line: t.line }] + stack
+  else if t.value == ")" or t.value == "]" or t.value == "}"
+    match stack
+      [open, ..rest] if open.close == t.value =>
+        pending = rest
+        pairs = closes.insert(open.index, count)
+      _ => return rs_error(t.line, "E_SYNTAX", "unmatched " + t.value)
+  rs_scan(src, limits, t.end, t.line, count + 1, t.value, tokens.insert(count, t), pending, pairs)

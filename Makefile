@@ -49,7 +49,7 @@ test: all selfhost $(BENCH_RUNNER)
 	$(MAKE) -C runtime test
 	$(MAKE) bin/test-search
 	./bin/test-search
-	sh tests/check.sh
+	python3 tests/https_fixture.py sh tests/check.sh
 	sh tests/native_link.sh
 	sh tests/workspace.sh
 	python3 tests/world.py

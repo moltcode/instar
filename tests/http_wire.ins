@@ -271,3 +271,33 @@ test websocket_text_is_utf8
     None => panic("slice")
   assert(wire_failed(ws_receive("8181", half)))
   assert(ws_receive("8281", half) == Ok(WsBinary(half)))
+
+// make test supplies ephemeral loopback servers and an isolated CA bundle.
+test https_client_verifies_the_peer_and_keeps_deadlines
+  match env::get("INSTAR_TEST_HTTPS_PORT")
+    None => ()
+    Some(port) => {
+      let url = "https://localhost:{port}";
+      let payload = json::from({ "echo": "hello" });
+      let reply = wire_ok(http::post_json(url + "/echo", payload));
+      assert(reply.status == 200);
+      assert(http::resp_header(reply, "content-type") == Some("application/json"));
+      assert(http::resp_header(reply, "x-test-sni") == Some("localhost"));
+      assert(http::resp_header(reply, "x-test-tls") == Some("TLSv1.3"));
+      assert(wire_ok(json::decode(reply.body)) == payload);
+      let closed = wire_ok(http::get(url + "/close"));
+      assert(closed.body == "{\"ok\":true}");
+      assert(wire_failed(http::get(url + "/truncated")));
+      let no_headers: Map<String, String> = {};
+      let wrong = http::request("GET", "https://127.0.0.1:{port}/", { "Host": "localhost" }, "", 5000);
+      assert(wire_error(wrong).contains("IP address mismatch"));
+      let ip_port = env::get("INSTAR_TEST_HTTPS_IP_PORT").unwrap_or("");
+      let ip_reply = wire_ok(http::get("https://127.0.0.1:{ip_port}/"));
+      assert(http::resp_header(ip_reply, "x-test-tls") == Some("TLSv1.2"));
+      assert(wire_error(http::get("https://localhost:{ip_port}/")).contains("hostname mismatch"));
+      let untrusted = env::get("INSTAR_TEST_HTTPS_UNTRUSTED_PORT").unwrap_or("");
+      assert(wire_error(http::get("https://localhost:{untrusted}/")).contains("certificate verification failed"));
+      let stall = env::get("INSTAR_TEST_HTTPS_STALL_PORT").unwrap_or("");
+      assert(wire_error(http::request("GET", "https://localhost:{stall}/", no_headers, "", 250)) == "TLS handshake timeout");
+      assert(wire_error(http::request("GET", url + "/stall", no_headers, "", 250)) == "timeout");
+    }

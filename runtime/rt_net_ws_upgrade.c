@@ -126,7 +126,7 @@ static void ws_connect_worker(void *ud) {
         snprintf(j->err, sizeof(j->err), "csprng unavailable");
         return;
     }
-    int fd = net_connect_raw(j->host, j->port, j->timeout_ms, j->err, sizeof(j->err));
+    int fd = net_connect_raw(j->host, j->port, deadline, j->err, sizeof(j->err));
     if (fd < 0) return;
 
     char ws_key[32];

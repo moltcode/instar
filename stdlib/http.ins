@@ -88,6 +88,7 @@ fn http::sse_start(conn: TcpConn, extra_headers: String) -> Result<Unit, String>
 fn http::sse_send(conn: TcpConn, event: String, data: String) -> Result<Unit, String>
   instar_http_sse_send(conn.handle, event, data)
 
+// Client URLs use http:// or https://. HTTPS verifies the URL host using OpenSSL's CA store.
 fn http::request(
   method: String,
   url: String,

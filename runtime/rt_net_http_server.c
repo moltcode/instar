@@ -120,7 +120,7 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
     is_ws = is_ws && !http10 && method_len == 3 && memcmp(method, "GET", 3) == 0;
 
     if (chunked) {
-        if (!http_read_chunked(s, &body, deadline)) {
+        if (http_read_chunked(s, &body, deadline) != 1) {
             snprintf(j->err, sizeof(j->err), "failed reading chunked HTTP body");
             goto done;
         }

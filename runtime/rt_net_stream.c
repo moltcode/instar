@@ -9,6 +9,16 @@
 #include <string.h>
 #include <sys/socket.h>
 
+static ssize_t net_recv(RtNetSlot *s, uint8_t *dst, size_t len, int64_t deadline_ms) {
+    ssize_t n;
+    do {
+        int pr = net_poll_fd(s, s->fd, POLLIN, deadline_ms);
+        if (pr <= 0) return pr == 0 ? -2 : -1;
+        n = recv(s->fd, dst, len, MSG_DONTWAIT);
+    } while (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
+    return n;
+}
+
 // Buffered socket reader (caller holds s->read_mu).
 // Returns: >0 bytes read, 0 = EOF, -2 = timeout, -1 = error/closed.
 ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
@@ -16,14 +26,9 @@ ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
     uint8_t tmp[32768];
     size_t avail = RT_NET_MAX_FRAME_BYTES - s->rlen;
     size_t want = avail < sizeof(tmp) ? avail : sizeof(tmp);
-    ssize_t n;
-    do {
-        int pr = net_poll_fd(s, s->fd, POLLIN, deadline_ms);
-        if (pr <= 0) return pr == 0 ? -2 : -1;
-        n = recv(s->fd, tmp, want, MSG_DONTWAIT);
-    } while (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
-    if (n == 0) return 0;
-    if (n < 0) return -1;
+    ssize_t n = s->read_transport ? s->read_transport(s, tmp, want, deadline_ms)
+                                  : net_recv(s, tmp, want, deadline_ms);
+    if (n <= 0) return n;
 
     if (s->rlen + (size_t)n > s->rcap) {
         size_t ncap = s->rcap ? s->rcap * 2 : 4096;

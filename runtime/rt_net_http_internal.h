@@ -7,7 +7,8 @@ enum { RT_NET_MAX_HEADER_BYTES = 64 << 10 };
 
 ssize_t find_crlfcrlf(const uint8_t *buf, size_t len);
 bool http_token(const char *s, size_t len);
-bool http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms);
+// Returns 1 on success, -2 on timeout and -1 on other failures.
+int http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms);
 bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs_json,
                              int64_t *content_length, bool *chunked, bool *is_ws);
 bool parse_url_parts(V url_v, const char *expect_scheme, int default_port,

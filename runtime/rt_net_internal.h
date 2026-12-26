@@ -21,6 +21,10 @@ typedef struct RtNetSlot {
     uint16_t local_port;
     int wake_pipe[2]; // only created for listening sockets
 
+    // Optional reader for a private client connection. Shared slots read TCP directly.
+    ssize_t (*read_transport)(struct RtNetSlot *, uint8_t *, size_t, int64_t);
+    void *read_context;
+
     // Buffered read leftovers (protected by read_mu)
     uint8_t *rbuf;
     size_t rlen;
@@ -41,7 +45,7 @@ void net_release(RtNetSlot *s);
 int net_poll_fd(RtNetSlot *s, int fd, short events, int64_t deadline_ms);
 int64_t net_make_deadline(int64_t timeout_ms);
 int net_socket(int domain, int type, int protocol); // close-on-exec
-int net_connect_raw(const char *host, int port, int64_t timeout_ms, char *err, size_t err_cap);
+int net_connect_raw(const char *host, int port, int64_t deadline_ms, char *err, size_t err_cap);
 
 // Callers hold the corresponding read or write mutex on shared slots. No call blocks past its deadline.
 ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms);

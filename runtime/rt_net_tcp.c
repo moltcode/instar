@@ -172,7 +172,7 @@ static void net_accept_worker(void *ud) {
     j->ok = true;
 }
 
-int net_connect_raw(const char *host, int port, int64_t timeout_ms, char *err, size_t err_cap) {
+int net_connect_raw(const char *host, int port, int64_t deadline, char *err, size_t err_cap) {
     struct addrinfo hints, *res = NULL;
     memset(&hints, 0, sizeof(hints));
     hints.ai_family = AF_UNSPEC;
@@ -186,7 +186,6 @@ int net_connect_raw(const char *host, int port, int64_t timeout_ms, char *err, s
         return -1;
     }
 
-    int64_t deadline = net_make_deadline(timeout_ms);
     int fd = -1;
     int last_err = ECONNREFUSED;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
@@ -243,7 +242,7 @@ static void net_connect_cleanup(void *ud) {
 
 static void net_connect_worker(void *ud) {
     NetConnectJob *j = (NetConnectJob *)ud;
-    int fd = net_connect_raw(j->host, j->port, j->timeout_ms, j->err, sizeof(j->err));
+    int fd = net_connect_raw(j->host, j->port, net_make_deadline(j->timeout_ms), j->err, sizeof(j->err));
     if (fd < 0) return;
     int64_t h = net_alloc_slot(fd, false, false, 0, j->err, sizeof(j->err));
     if (h < 0) { close(fd); return; }

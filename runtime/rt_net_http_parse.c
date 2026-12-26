@@ -50,14 +50,16 @@ bool http_token(const char *s, size_t len) {
 }
 
 // Wait for one CRLF-terminated line at the start of rbuf (caller holds s->read_mu).
-// Returns its length and leaves it unread, or -1 when it exceeds `max` or the read fails.
+// Returns its length and leaves it unread, -2 on timeout or -1 on other failures.
 static ssize_t http_peek_line(RtNetSlot *s, size_t max, int64_t deadline_ms) {
     size_t i = 0;
     for (;;) {
         for (; i + 1 < s->rlen; i++) {
             if (s->rbuf[i] == '\r' && s->rbuf[i + 1] == '\n') return i <= max ? (ssize_t)i : -1;
         }
-        if (s->rlen > max + 2 || net_rbuf_fill(s, deadline_ms) <= 0) return -1;
+        if (s->rlen > max + 2) return -1;
+        ssize_t read = net_rbuf_fill(s, deadline_ms);
+        if (read <= 0) return read == 0 ? -1 : read;
     }
 }
 
@@ -91,11 +93,12 @@ static size_t http_field_name(const char *line, size_t len) {
 }
 
 // Read chunked transfer body into `body_out` (caller holds s->read_mu).
-bool http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
+int http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
     for (;;) {
         size_t chunk_sz = 0;
         ssize_t line = http_peek_line(s, 1024, deadline_ms);
-        if (line < 0 || !http_chunk_size(s->rbuf, (size_t)line, &chunk_sz)) return false;
+        if (line < 0) return (int)line;
+        if (!http_chunk_size(s->rbuf, (size_t)line, &chunk_sz)) return -1;
         net_rbuf_consume(s, (size_t)line + 2);
 
         if (chunk_sz == 0) {
@@ -104,24 +107,24 @@ bool http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
             while ((line = http_peek_line(s, RT_NET_MAX_HEADER_BYTES, deadline_ms)) > 0) {
                 trailers += (size_t)line + 2;
                 if (trailers > RT_NET_MAX_HEADER_BYTES ||
-                    http_field_name((const char *)s->rbuf, (size_t)line) == 0) return false;
+                    http_field_name((const char *)s->rbuf, (size_t)line) == 0) return -1;
                 net_rbuf_consume(s, (size_t)line + 2);
             }
-            if (line < 0) return false;
+            if (line < 0) return (int)line;
             net_rbuf_consume(s, 2);
-            return true;
+            return 1;
         }
-        if (body_out->len + chunk_sz > RT_NET_MAX_FRAME_BYTES) return false;
-        if (!nb_reserve(body_out, chunk_sz)) return false;
-        if (net_read_exact(s, body_out->data + body_out->len, chunk_sz, deadline_ms, false) != 1) {
-            return false;
-        }
+        if (body_out->len + chunk_sz > RT_NET_MAX_FRAME_BYTES) return -1;
+        if (!nb_reserve(body_out, chunk_sz)) return -1;
+        int read = net_read_exact(s, body_out->data + body_out->len, chunk_sz, deadline_ms, false);
+        if (read != 1) return read;
         body_out->len += chunk_sz;
         body_out->data[body_out->len] = '\0';
 
         uint8_t crlf2[2];
-        if (net_read_exact(s, crlf2, 2, deadline_ms, false) != 1) return false;
-        if (crlf2[0] != '\r' || crlf2[1] != '\n') return false;
+        read = net_read_exact(s, crlf2, 2, deadline_ms, false);
+        if (read != 1) return read;
+        if (crlf2[0] != '\r' || crlf2[1] != '\n') return -1;
     }
 }
 
@@ -399,4 +402,46 @@ char *headers_map_to_wire(V map, bool *own_host, char *err, size_t err_cap) {
         return NULL;
     }
     return (char *)b.data;
+}
+
+static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head, char *err, size_t err_cap) {
+    ssize_t end;
+    while ((end = find_crlfcrlf(s->rbuf, s->rlen)) < 0) {
+        ssize_t r = s->rlen >= RT_NET_MAX_HEADER_BYTES ? -3 : net_rbuf_fill(s, deadline);
+        if (r > 0) continue;
+        snprintf(err, err_cap, "%s", r == -3 ? "HTTP response headers exceed 64 KiB"
+                                     : r == -2 ? "timeout" : "HTTP response read failed");
+        return false;
+    }
+    const char *block = (const char *)s->rbuf;
+    size_t len = (size_t)end, first = http_line_len(block, len);
+    head->status = http_status_line(block, first);
+    if (head->status < 0) {
+        snprintf(err, err_cap, "invalid HTTP response status");
+        return false;
+    }
+    size_t skip = first < len ? first + 2 : len;
+    bool is_ws;
+    nb_init(&head->headers, RT_NET_MAX_HEADER_BYTES * 2);
+    if (!http_parse_headers_json(block + skip, len - skip, &head->headers, &head->content_length,
+                                 &head->chunked, &is_ws) ||
+        (head->chunked && block[7] == '0')) { // HTTP/1.0 has no chunks, see http_read_message
+        nb_free(&head->headers);
+        snprintf(err, err_cap, "failed parsing HTTP response headers");
+        return false;
+    }
+    net_rbuf_consume(s, len + 4);
+    return true;
+}
+
+// Read the head of the final response. Interim ones such as 103 Early Hints come before it and
+// have no body. 101 is final, because the connection then stops being HTTP.
+bool http_read_response_head(RtNetSlot *s, int64_t deadline, HttpHead *head, char *err, size_t err_cap) {
+    for (int interim = 0; interim < 16; interim++) {
+        if (!http_read_one_head(s, deadline, head, err, err_cap)) return false;
+        if (head->status >= 200 || head->status == 101) return true;
+        nb_free(&head->headers);
+    }
+    snprintf(err, err_cap, "too many interim HTTP responses");
+    return false;
 }

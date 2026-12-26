@@ -11,7 +11,7 @@ flowchart LR
 
 ## CLI and layout
 
-Use Make, a C11 compiler, POSIX threads and SQLite development headers and library. Run `make` from the checkout. The `./instar` wrapper bootstraps missing build artifacts.
+Use Make, a C11 compiler, POSIX threads and SQLite, libsodium and OpenSSL development packages. Run `make` from the checkout. The `./instar` wrapper bootstraps missing build artifacts.
 
 | Command | Effect |
 |---|---|
@@ -65,7 +65,7 @@ Use `import std::<module>` for the rows below except the prelude. Qualify each f
 | json, yaml | `json::decode` returns `Result<Json, String>`; `get`, `string`, `integer`, `bool` return Option. Use `json::from` to encode typed values into Json, `parse<T>` for text into T, `into<T>` for Json into T, and `encode` for Json into text. YAML has `parse` and `to_json`. |
 | fs, fs_watch, path, cli | `fs::read_bytes`, `write_atomic`, `glob`, `walk`, `stat`, `temp_dir`, `open_ro`, `close`. Watch via `fs_watch::start(path, owner)` and `close`. Path has `join`, `normalize`, `basename`, `dirname`. CLI has `read_stdin_text(max_bytes)`, `write_stdout_bytes`, `exit`. |
 | sql | `open`, `open_memory`, `close`, `exec`, `exec_batch`, `query_as<T>`, `query`, `transaction`. Bind parameters with `sql::i`, `s`, `b`, `f`, `null`. Use `exec_batch` for multiple statements. |
-| net, http, ws | TCP/Unix sockets via `net::listen`, `connect`, `accept`, `read`, `write_all`, `close`. HTTP has `serve`, `send_json`, `get`, `post_json`, `request` (client URLs use `http://`). WebSocket has `accept`, `connect`, `recv`, `send_text`, `send_binary`, `close`. |
+| net, http, ws | TCP/Unix sockets via `net::listen`, `connect`, `accept`, `read`, `write_all`, `close`. HTTP has `serve`, `send_json`, `get`, `post_json`, `request` (client URLs use `http://` or `https://`, with TLS 1.2+ and verified certificates). WebSocket has `accept`, `connect`, `recv`, `send_text`, `send_binary`, `close`. |
 | url, encoding, crypto | `url::parse`, `parse_query`, `encode_component`, `decode_component`. Encoding has `hex_encode`, `hex_decode`, `base64_encode`, `base64_decode` and Base64url variants. Crypto offers `random_bytes`, `sha256_hex`, `secure_eq` and signing/verification. |
 | process, pty, signal | `process::run`, `run_bytes`, `start`, `start_into`; `pty::open`, `resize`, `write`, `close`; `signal::trap_shutdown`, `shutdown_requested`, `wait_shutdown`. |
 | supervisor, task, pubsub | `supervisor::named`, `start`; `task::async`, `await`, `cancel`, `async_stream`, `parallel_map`; `pubsub::start`, `subscribe`, `broadcast`, `shutdown`. |

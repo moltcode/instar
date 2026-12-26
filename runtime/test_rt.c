@@ -1826,6 +1826,44 @@ extern V instar_net_read(int n, V *args);
 extern V instar_net_write(int n, V *args);
 extern V instar_net_close(int n, V *args);
 extern V instar_http_read_request(int n, V *args);
+extern V instar_http_client_request(int n, V *args);
+
+static V https_request(const char *host, const char *port_var, const char *path, int timeout) {
+    const char *port = getenv(port_var);
+    CHECK(port != NULL);
+    char url[256];
+    snprintf(url, sizeof(url), "https://%s:%s%s", host, port, path);
+    V args[] = {vs("GET"), vs(url), B_Map_new(), vs(""), vi(timeout)};
+    return instar_http_client_request(5, args);
+}
+
+static V main_test_https_client(V *env, V *args) {
+    (void)env; (void)args;
+    const char *trusted = "INSTAR_TEST_HTTPS_PORT";
+    V res = https_request("localhost", trusted, "/", 5000);
+    CHECK(is_tag(res, "Ok"));
+    V fields = at(at(res, 0), 0);
+    bool json_body = false;
+    for (int i = 0; i < size(fields); i += 2) {
+        if (strcmp(str(at(fields, i)), "body") == 0)
+            json_body = strcmp(str(at(at(fields, i + 1), 0)), "{\"ok\":true}") == 0;
+    }
+    CHECK(json_body);
+    res = https_request("127.0.0.1", trusted, "/", 5000);
+    CHECK(is_tag(res, "Err") && strstr(str(at(res, 0)), "IP address mismatch"));
+    res = https_request("127.0.0.1", "INSTAR_TEST_HTTPS_IP_PORT", "/", 5000);
+    CHECK(is_tag(res, "Ok"));
+    res = https_request("localhost", "INSTAR_TEST_HTTPS_IP_PORT", "/", 5000);
+    CHECK(is_tag(res, "Err") && strstr(str(at(res, 0)), "hostname mismatch"));
+    res = https_request("localhost", "INSTAR_TEST_HTTPS_UNTRUSTED_PORT", "/", 5000);
+    CHECK(is_tag(res, "Err") && strstr(str(at(res, 0)), "certificate verification failed"));
+    res = https_request("localhost", "INSTAR_TEST_HTTPS_STALL_PORT", "/", 250);
+    CHECK(is_tag(res, "Err") && strcmp(str(at(res, 0)), "TLS handshake timeout") == 0);
+    res = https_request("localhost", trusted, "/stall", 250);
+    CHECK(is_tag(res, "Err") && strcmp(str(at(res, 0)), "timeout") == 0);
+    return VUNIT;
+}
+
 extern V instar_ws_accept(int n, V *args);
 extern V instar_ws_connect(int n, V *args);
 extern V instar_ws_recv(int n, V *args);
@@ -4585,6 +4623,8 @@ int main(void) {
 #ifdef __linux__
     run_case("43 a unix socket is private before it listens, and a failed listen leaves no file", main_test_unix_listen_private, false, 2, 16);
 #endif
+    if (getenv("INSTAR_TEST_HTTPS_PORT"))
+        run_case("44 verified HTTPS, chunked JSON and TLS deadlines", main_test_https_client, false, 2, 16);
     printf("ALL %d RUNTIME ACCEPTANCE TESTS PASSED.\n", g_tests_passed);
     return 0;
 }

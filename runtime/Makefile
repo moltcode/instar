@@ -15,6 +15,8 @@ all: libinstarrt.a
 
 $(filter rt_crypto%.o,$(RT_OBJS)): rt_crypto_internal.h ../sodium-cc.sh
 $(filter rt_crypto%.o,$(RT_OBJS)): SODIUM_CC = sh ../sodium-cc.sh --compile
+rt_net_http_client.o: ../tls-cc.sh
+rt_net_http_client.o: TLS_CC = sh ../tls-cc.sh --compile
 rt_csprng.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_fs.o rt_sys_uuid.o: rt_csprng.h
 rt_os_builtin.o: capture.inc
 rt_fs_builtin.o rt_os_builtin.o rt_net_ws_frame.o rt_sql_query.o rt_value.o: ../utf8.h
@@ -33,7 +35,7 @@ rt_sys_encoding.o rt_sys_uuid.o: rt_sys_encoding_internal.h
 rt_sys_yaml.o rt_sys_yaml_scalar.o: rt_sys_yaml_internal.h
 
 %.o: %.c rt.h rt_internal.h ../value.h
-	$(SQLITE_CC) $(SODIUM_CC) $(CC) $(CFLAGS) -c $< -o $@
+	$(SQLITE_CC) $(SODIUM_CC) $(TLS_CC) $(CC) $(CFLAGS) -c $< -o $@
 
 %.o: %.S
 	$(CC) $(ASFLAGS) -c $< -o $@
@@ -46,11 +48,11 @@ libinstarrt.a: $(RT_OBJS) Makefile
 ../value.o: ../value.c ../value.h ../utf8.h rt.h $(wildcard ../value/*.inc ../stdlib/*.inc)
 	$(MAKE) -C .. value.o
 
-test_rt: test_rt.c rt_internal.h rt_csprng.h rt_net_internal.h libinstarrt.a $(VALUE) ../sqlite-cc.sh ../sodium-cc.sh
-	sh ../sqlite-cc.sh --link sh ../sodium-cc.sh --link $(CC) $(CFLAGS) test_rt.c $(VALUE) libinstarrt.a $(LIBS) -o test_rt
+test_rt: test_rt.c rt_internal.h rt_csprng.h rt_net_internal.h libinstarrt.a $(VALUE) ../sqlite-cc.sh ../sodium-cc.sh ../tls-cc.sh
+	sh ../sqlite-cc.sh --link sh ../sodium-cc.sh --link sh ../tls-cc.sh --link $(CC) $(CFLAGS) test_rt.c $(VALUE) libinstarrt.a $(LIBS) -o test_rt
 
 test: test_rt
-	./test_rt
+	python3 ../tests/https_fixture.py ./test_rt
 
 bench_rt: bench_rt.c libinstarrt.a $(VALUE) ../sqlite-cc.sh
 	sh ../sqlite-cc.sh --link $(CC) $(CFLAGS) bench_rt.c $(VALUE) libinstarrt.a $(LIBS) -o bench_rt

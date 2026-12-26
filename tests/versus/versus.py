@@ -23,6 +23,7 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import nullcontext, suppress
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -52,32 +53,53 @@ def guard(pgid, done, why):
         elif group_bytes(pgid) > MAX_BYTES:
             why.append(f"used more than {MAX_BYTES >> 20} MiB")
         if why:
-            os.killpg(pgid, signal.SIGKILL)
+            with suppress(ProcessLookupError):
+                os.killpg(pgid, signal.SIGKILL)
             return
 
 
 def run(command, cwd):
     """Run one command under the caps. Returns its output, wall ms, CPU ms and peak bytes."""
-    with tempfile.TemporaryFile() as out:
-        start = time.perf_counter()
-        child = subprocess.Popen(
-            [str(part) for part in command], cwd=cwd, stdout=out, stderr=out, start_new_session=True
-        )
-        done, why = threading.Event(), []
-        watcher = threading.Thread(target=guard, args=(child.pid, done, why))
-        watcher.start()
+    stats_file = tempfile.TemporaryFile() if sys.platform == "linux" else nullcontext()
+    with tempfile.TemporaryFile() as out, stats_file as stats:
+        argv = list(map(str, command))
+        pass_fds = ()
+        if stats is not None:
+            pass_fds = (stats.fileno(),)
+            argv = [str(INSTAR / "bin/versus-run"), str(stats.fileno()), *argv]
+        status, why, wall, usage = guarded_run(argv, cwd, out, pass_fds)
+        cpu = (usage.ru_utime + usage.ru_stime) * 1000
+        unit = 1 if sys.platform == "darwin" else 1024
+        peak = usage.ru_maxrss * unit
+        if stats is not None and not why and status == 0:
+            stats.seek(0)
+            raw_status, wall_ms, cpu_ms, peak_kib = stats.read().split()
+            status = os.waitstatus_to_exitcode(int(raw_status))
+            wall, cpu, peak = float(wall_ms), float(cpu_ms), int(peak_kib) * 1024
+        out.seek(0)
+        text = out.read().decode(errors="replace")
+    if why or status:
+        reason = why[0] if why else f"exit {status}"
+        raise Failed(f"{' '.join(map(str, command))}: {reason}\n{text[-2000:]}")
+    return text, wall, cpu, peak
+
+
+def guarded_run(argv, cwd, out, pass_fds):
+    start = time.perf_counter()
+    child = subprocess.Popen(
+        argv, cwd=cwd, stdout=out, stderr=out, start_new_session=True, pass_fds=pass_fds
+    )
+    done, why = threading.Event(), []
+    watcher = threading.Thread(target=guard, args=(child.pid, done, why))
+    watcher.start()
+    try:
         _, status, usage = os.wait4(child.pid, 0)
         wall = (time.perf_counter() - start) * 1000
         child.returncode = os.waitstatus_to_exitcode(status)
+    finally:
         done.set()
         watcher.join()
-        out.seek(0)
-        text = out.read().decode(errors="replace")
-    if why or child.returncode:
-        reason = why[0] if why else f"exit {child.returncode}"
-        raise Failed(f"{' '.join(map(str, command))}: {reason}\n{text[-2000:]}")
-    unit = 1 if sys.platform == "darwin" else 1024
-    return text, wall, (usage.ru_utime + usage.ru_stime) * 1000, usage.ru_maxrss * unit
+    return child.returncode, why, wall, usage
 
 
 def write_inputs(folder):

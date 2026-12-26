@@ -66,9 +66,11 @@ bench-gateway: all
 	    END { if (NR != 1000) { print "expected 1000 timings, got", NR; exit 1 } \
 	          printf "ETF projects:list (1 row) p50 %.3f ms | p95 %.3f ms | p99 %.3f ms\n", p50/1e6, p95/1e6, p99/1e6 }'
 # The same programs in Instar, Python, Go and Rust. ONLY="words life" runs just those.
-versus: all
+bin/versus-run: tests/versus/runner.c | bin
+	$(BUILD) $(CFLAGS) $< -o $@
+versus: all $(if $(filter Linux,$(shell uname -s)),bin/versus-run)
 	uv run -q --no-project --python 3.13 --with tiktoken==0.12.0 python tests/versus/versus.py $(ONLY)
 clean:
 	$(MAKE) -C runtime clean
-	rm -f bin/test-search bin/bench bin/bench-program bin/seed bin/seed.c bin/compiler.ins bin/tool.o $(DRIVER_OBJS) bin/stage1 bin/stage2.c bin/instarc bin/stage3.c
+	rm -f bin/test-search bin/bench bin/bench-program bin/versus-run bin/seed bin/seed.c bin/compiler.ins bin/tool.o $(DRIVER_OBJS) bin/stage1 bin/stage2.c bin/instarc bin/stage3.c
 	rm -rf bin/cache-run bin/cache-test bin/cache-ws-* bin/target-* bin/zig-cache bin/zig-local

@@ -82,7 +82,6 @@ V B_recover(V state, V output, V operation, V detail, V tail) {
     int checkpoint = at.undo->n;
     int tokens = obj(state)->n, written = obj(output)->n;
     recovery = &at;
-    V result = VUNIT;
     if (setjmp(at.jump)) {
         lm_top = &frame;
         for (int i = at.undo->n - 2; i >= checkpoint; i -= 2) {
@@ -94,10 +93,12 @@ V B_recover(V state, V output, V operation, V detail, V tail) {
         buffer_truncate(at.undo, checkpoint);
         buffer_truncate(obj(state), tokens);
         buffer_truncate(obj(output), written);
-    } else {
-        result = L_recovery_step(NULL, args);
-        if (!at.parent) buffer_truncate(at.undo, checkpoint);
+        recovery = at.parent;
+        lm_top = parent_frame;
+        return vs("");
     }
+    V result = L_recovery_step(NULL, args);
+    if (!at.parent) buffer_truncate(at.undo, checkpoint);
     recovery = at.parent;
     lm_top = parent_frame;
     return result.kind ? result : vs("");

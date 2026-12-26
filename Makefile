@@ -49,6 +49,7 @@ value.o: value.c value.h utf8.h runtime/rt.h $(VALUE_INCLUDES)
 	$(BUILD) $(CFLAGS) -c $< -o $@
 test: all selfhost $(BENCH_RUNNER)
 	sh tests/fmt.sh
+	sh tests/diagnostics_json.sh
 	$(MAKE) -C runtime test
 	$(MAKE) bin/test-search
 	./bin/test-search

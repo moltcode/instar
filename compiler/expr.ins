@@ -229,12 +229,12 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   };
   if digit(t) || char_at(t,0)=="\"" {
     let key=pos(s);
-    let start=token_at(s,key,2);
+    let start=byte_offset(s,key);
     source_position(token_at(s,key,0),token_at(s,key,1),start,start+len(t));
   };
   if digit(t) {return numeric(s,o,take(s));};
   if char_at(t,0)=="\"" {
-    return string_expr(s,o,take(s));
+    return string_expr(s,o,repaired_text(s,take(s)));
   };
   if eat(s,"true") || eat(s,"false") {return scalar_temp(s,o,"Bool",t);};
   if lookup(s,"guard")!="" && (!identifier(t) || local(s,t)=="") {bad(s,"guards allow only total scalar tests");};
@@ -286,7 +286,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     let at=pos(s);
     let n=value_name(s,declaration_path(s),at);
     need(s,"(");
-    return call_expr(s,o,n,"",t,false);
+    return call_expr(s,o,n,"",t,false,at);
   };
   if eat(s,"spawn_with") {
     need(s,"(");
@@ -295,7 +295,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     let at=pos(s);
     let target=value_name(s,declaration_path(s),at);
     need(s,"(");
-    let result=call_expr(s,o,target,"",opts,false);
+    let result=call_expr(s,o,target,"",opts,false,at);
     need(s,")");
     return result;
   };
@@ -314,6 +314,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   let name=path(s);
   let v=local(s,name);
   if v!="" {
+    if v=="__error" {poison();};
     capture_local(s,v);
     if lookup(s,"selector")!="" {return selector_operand(s,v);};
     if lookup(s,"var:"+v)!="" {return load(s,o,ty(s,v),v);};
@@ -326,12 +327,14 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     };
     return variant_expr(s,o,name,want,"",at);
   };
+  let spelling=pos(s)-1;
   let n=value_name(s,name,at);
+  if lookup(s,"broken:"+n)!="" {poison();};
   if has("json::parse json::into",n) && eat(s,"<") {return decode_as(s,o,n,"");};
   if has("fn extern",lookup(s,"kind:"+n)) && peek(s)=="<" {
-    return typed_call(s,o,n,"",tail,0);
+    return typed_call(s,o,n,"",tail,0,spelling);
   };
-  if eat(s,"("){return call_expr(s,o,n,"","",tail);};
+  if eat(s,"("){return call_expr(s,o,n,"","",tail,spelling);};
   if has("fn extern",lookup(s,"kind:"+n)) {
     require_preemptible(s,"function values");
     if lookup(s,"end:"+n)!="" && lookup(s,"built:"+n)!="done" {put(s,"pending:"+n,"yes");};
@@ -344,9 +347,12 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     let t=subst(s,combine("fn",join(params,",")),vars);
     return temp(s,o,t,"closure("+function_value(s,n,arity)+",0,NULL,"+text(arity)+")");
   };
-  var hint=import_hint(n);
-  if hint=="" && lookup(s,"in_text")!="" {hint=", write {{ and }} for braces in text";};
-  bad(s,"unknown name "+n+hint);
+  let home=library_home(n);
+  var msg="unknown name "+n;
+  if home=="" && lookup(s,"in_text")!="" {msg=msg+", write {{ and }} for braces in text";};
+  let names=function_spellings(s,spelling_prefix(name));
+  if spelling==at {local_spellings(s,names,false);};
+  missing_name(s,spelling,msg,home,closest(item(s,spelling),names));
   return "";
 }
 fn postfix(s: Buffer, o: Buffer, x: String) -> String {
@@ -373,12 +379,14 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
       let i=num(index);
       return load(s,o,item(fields,i),part_code(x,i));
     };
+    let at=pos(s);
     let n=read_name(s,false,true);
-    if eat(s,"(") {return call_expr(s,o,n,x,"",false);};
+    if eat(s,"(") {return call_expr(s,o,n,x,"",false,at);};
     if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
       let key=method(s,n,t,pos(s)-1);
+      if lookup(s,"ret:"+key)=="" {unknown_call(s,n,t,at);};
       let inferred=len(split(inner(lookup(s,"member:"+key))));
-      return typed_call(s,o,key,x,false,inferred);
+      return typed_call(s,o,key,x,false,inferred,at);
     };
     if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
     return field_value(s,o,x,n);
@@ -395,6 +403,7 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
 }
 fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> String {
   var x=atom(s,o,want,tail);
+  if x=="__error" {poison();};
   while has(". ? (",peek(s)) {x=postfix(s,o,x);};
   var compared=false;
   while precedence(peek(s))>=min {
@@ -502,6 +511,7 @@ fn tuple_binding(s: Buffer, o: Buffer) -> Unit {
   seek(s,end);
 }
 fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
+  let binding_at=pos(s)-1;
   if peek(s)=="(" {
     if mutable {bad(s,"use let for tuple destructuring");};
     tuple_binding(s,o);
@@ -527,6 +537,7 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
     bind(s,n,v);
     put(s,"var:"+v,"");
     if mutable {put(s,"var:"+v,"yes");} else {
+      put(s,"let:"+lookup(s,"scope")+":"+n,text(binding_at));
       if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,lookup(s,"overflow:"+x));};
     };
   };
@@ -540,73 +551,137 @@ fn block(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   need(s,"{");
   return block_rest(s,o,want,tail);
 }
+fn assignment_error(s: Buffer, at: Int, name: String) -> Unit {
+  let msg="assignment requires a local var";
+  let binding=lookup(s,"let:"+find_binding(s,name,true)+":"+name);
+  if binding!="" && lookup(s,"lambda")=="" {
+    let token=num(binding);
+    let off=token_at(s,token,2);
+    if off>=0 && item(s,token)=="let" {
+      fix_problem(s,at,"L003",msg,"Use var for a mutable binding",off,off+3,"var","Make the binding mutable",false);
+      return ();
+    };
+  };
+  problem(s,at,"L003",msg);
+}
+fn tail_semicolon(s: Buffer) -> Unit {
+  let msg="transition must be last, remove the semicolon";
+  let at=pos(s);
+  let off=token_at(s,at,2);
+  if peek(s)==";" && off>=0 && item(s,at+1)=="}" {
+    fix_problem(s,at,"L103",msg,"Remove the final semicolon",off,off+1,"","Remove the final semicolon",false);
+  } else {problem(s,at-1,"L103",msg);};
+}
+fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  var result="next";
+  let t=peek(s);
+  if eat(s,"let") || eat(s,"var") {binding(s,o,t=="var");} else {
+    if eat(s,"return") {
+      let x=expression(s,o,lookup(s,"result"),false);
+      end_statement(s);
+      line(o,return_code(s,x));
+      result=slot(s,"Never");
+      if peek(s)!="}" {bad(s,"unreachable statement after return");};
+    } else {
+      if eat(s,"while") {
+        // Only the compiler's own source, built by the C seed, still loops.
+        if mode()!="tool" {
+          problem(s,pos(s)-1,"L110","Instar has no loops: say what happens to each item with xs.each { }, xs.map { }, xs.keep { }, xs.find { } or n.times { }, or write a rule that calls itself on the rest");
+        };
+        let live=lookup(s,"live");
+        let parent_busy=lookup(s,"busy");
+        let parent_loop=lookup(s,"in_loop");
+        put(s,"busy","");
+        put(s,"in_loop","yes");
+        let code=buffer();
+        let c=expression(s,code,"Bool",false);
+        line(code,"if(!"+scalar_expr(s,c,"Bool")+")break;");
+        let step=block(s,code,"Unit",false);
+        put(s,"in_loop",parent_loop);
+        fit(s,"Unit",ty(s,step));
+        if lookup(s,"live")!=live {bad(s,"reply may not be spent in a loop");};
+        let busy=lookup(s,"busy")!="";
+        if !busy {put(s,"busy",parent_busy);};
+        var poll="";
+        var finish="";
+        if lookup(s,"nonpreemptive")=="" {
+          // A busy loop can produce garbage or run long on every iteration, so each one polls.
+          if busy {
+            poll="lm_poll();";
+          } else {
+            put(s,"polls","yes");
+            poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
+            finish="lm_loop_flush(&loop_budget);";
+          };
+        };
+        line(o,"for(;;){"+poll);
+        line(o,join(code,"")+"}"+finish);
+        end_statement(s);
+      } else {
+        if identifier(t) && item(s,pos(s)+1)=="=" {
+          let at=pos(s);
+          let name=take(s);
+          let v=local(s,name);
+          if v=="__error" {poison();};
+          if lookup(s,"var:"+v)=="" || lookup(s,"lambda")!="" {assignment_error(s,at,name);};
+          need(s,"=");
+          let x=expression(s,o,ty(s,v),false);
+          line(o,assign(s,v,x));
+          end_statement(s);
+        } else {
+          let x=parse_expr(s,o,1,want,tail);
+          if peek(s)=="}" {
+            result=x;
+          } else {
+            if ty(s,x)=="Never" && lookup(s,"actor")!="" {tail_semicolon(s);};
+            if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
+            end_statement(s);
+          };
+        };
+      };
+    };
+  };
+  return result;
+}
+// Start from the original statement, even if the parser stopped inside nested brackets.
+fn statement_end(s: Buffer, start: Int) -> Int {
+  var depth=0;
+  var i=start;
+  while item(s,i)!="" {
+    let t=item(s,i);
+    if depth==0 && t=="}" {return i;};
+    if depth==0 && t==";" {return i+1;};
+    if depth==0 && i>start && has("let var return",t) && !has(". ::",item(s,i-1)) {return i;};
+    if depth==0 && i>start && item(s,i-1)=="}" && identifier(t) && !has("else and or",t) {return i;};
+    if has("( [ {",t) {depth=depth+1;};
+    if has(") ] }",t) && depth>0 {depth=depth-1;};
+    i=i+1;
+  };
+  return i;
+}
+fn poison_binding(s: Buffer, start: Int) -> Unit {
+  if !has("let var",item(s,start)) {return ();};
+  var i=start+1;
+  while item(s,i)=="(" || item(s,i)=="," || item(s,i)==")" || identifier(item(s,i)) {
+    let n=item(s,i);
+    if identifier(n) && n!="_" && lookup(s,lookup(s,"scope")+":"+n)=="" {bind(s,n,"__error");};
+    if item(s,start+1)!="(" {return ();};
+    i=i+1;
+  };
+}
 fn block_rest(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   open_scope(s);
   var result="VUNIT";
   while !eat(s,"}") {
-    let t=peek(s);
-    if eat(s,"let") || eat(s,"var") {binding(s,o,t=="var");} else {
-      if eat(s,"return") {
-        let x=expression(s,o,lookup(s,"result"),false);
-        end_statement(s);
-        line(o,return_code(s,x));
-        result=slot(s,"Never");
-        if peek(s)!="}" {bad(s,"unreachable statement after return");};
-      } else {
-        if eat(s,"while") {
-          // Only the compiler's own source, built by the C seed, still loops.
-          if mode()!="tool" {
-            problem(s,pos(s)-1,"L110","Instar has no loops: say what happens to each item with xs.each { }, xs.map { }, xs.keep { }, xs.find { } or n.times { }, or write a rule that calls itself on the rest");
-          };
-          let live=lookup(s,"live");
-          let parent_busy=lookup(s,"busy");
-          let parent_loop=lookup(s,"in_loop");
-          put(s,"busy","");
-          put(s,"in_loop","yes");
-          let code=buffer();
-          let c=expression(s,code,"Bool",false);
-          line(code,"if(!"+scalar_expr(s,c,"Bool")+")break;");
-          let step=block(s,code,"Unit",false);
-          put(s,"in_loop",parent_loop);
-          fit(s,"Unit",ty(s,step));
-          if lookup(s,"live")!=live {bad(s,"reply may not be spent in a loop");};
-          let busy=lookup(s,"busy")!="";
-          if !busy {put(s,"busy",parent_busy);};
-          var poll="";
-          var finish="";
-          if lookup(s,"nonpreemptive")=="" {
-            // A busy loop can produce garbage or run long on every iteration, so each one polls.
-            if busy {
-              poll="lm_poll();";
-            } else {
-              put(s,"polls","yes");
-              poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
-              finish="lm_loop_flush(&loop_budget);";
-            };
-          };
-          line(o,"for(;;){"+poll);
-          line(o,join(code,"")+"}"+finish);
-          end_statement(s);
-        } else {
-          if identifier(t) && item(s,pos(s)+1)=="=" {
-            let v=local(s,take(s));
-            if lookup(s,"var:"+v)=="" || lookup(s,"lambda")!="" {bad(s,"assignment requires a local var");};
-            need(s,"=");
-            let x=expression(s,o,ty(s,v),false);
-            line(o,assign(s,v,x));
-            end_statement(s);
-          } else {
-            let x=parse_expr(s,o,1,want,tail);
-            if peek(s)=="}" {
-              result=x;
-            } else {
-              if ty(s,x)=="Never" && lookup(s,"actor")!="" {problem(s,pos(s)-1,"L103","transition must be last, remove the semicolon");};
-              if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
-              end_statement(s);
-            };
-          };
-        };
-      };
+    let start=pos(s);
+    if peek(s)=="" {bad(s,"unclosed block");};
+    let step=recover(s,o,"statement",want,tail);
+    if step=="" {
+      seek(s,statement_end(s,start));
+      poison_binding(s,start);
+      result="__error";
+    } else {
+      if step!="next" {result=step;};
     };
   };
   close_scope(s);

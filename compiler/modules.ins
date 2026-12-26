@@ -121,12 +121,6 @@ fn namespace_name(s: Buffer, space: String, n: String, at: Int) -> String {
   if lookup(s,"hidden:"+space+":"+n)!="" {private_access(s,at,n);};
   return n;
 }
-// Tell a writer which import a type or a function such as text::split lacks, if that is all.
-fn import_hint(n: String) -> String {
-  let home=library_home(n);
-  if home=="" {return "";};
-  return ", add import std::"+home;
-}
 // The module whose functions are the methods of a type.
 fn method_module(k: String) -> String {
   if k=="List" {return "list";};
@@ -238,5 +232,46 @@ fn signatures(s: Buffer) -> Unit {
       if visible && k!="test" {emit(join(a,"")+"\n");};
     };
     imports(s);
+  };
+}
+
+// Candidates must resolve in the same namespace as the misspelling.
+fn spelling_prefix(name: String) -> String {
+  return part(name,0,len(name)-len(bare(name)));
+}
+fn function_spellings(s: Buffer, prefix: String) -> Buffer {
+  let names=buffer();
+  let ds=subbuffer(s,"declarations");
+  var i=0;
+  while i<len(ds) {
+    let key=item(ds,i);
+    let name=bare(key);
+    let k=lookup(s,"kind:"+key);
+    if has("fn extern",k) && lookup(s,"broken:"+key)=="" {
+      if value_name(s,prefix+name,0-1)==key {push(names,name);};
+    };
+    i=i+1;
+  };
+  let builtins=subbuffer(s,"builtins");
+  i=0;
+  while i<len(builtins) {
+    let name=item(builtins,i);
+    if spelling_prefix(name)==prefix && lower(bare(name)) {push(names,bare(name));};
+    i=i+1;
+  };
+  return names;
+}
+fn local_spellings(s: Buffer, names: Buffer, callable: Bool) -> Unit {
+  var scope=lookup(s,"scope");
+  while scope!="" {
+    let locals=split(lookup(s,"bindings:"+scope));
+    var i=0;
+    while i<len(locals) {
+      let name=item(locals,i);
+      let v=local(s,name);
+      if v!="__error" && (!callable || outer(ty(s,v))=="fn") {push(names,name);};
+      i=i+1;
+    };
+    scope=lookup(s,"parent:"+scope);
   };
 }

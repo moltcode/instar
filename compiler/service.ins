@@ -14,7 +14,10 @@ fn splice(s: Buffer, source: String, origin: Int) -> Unit {
       let end=token_end(s,source,i,prev);
       if end<0 {problem(s,origin,"L003","unterminated string");};
       if len(s)>=1000000 {bad(s,"expansion exceeds token budget");};
-      mark_token(s,token_at(s,origin,0),token_at(s,origin,1),token_at(s,origin,2));
+      let offset=token_at(s,origin,2);
+      var synthetic=offset;
+      if offset>=0 {synthetic=0-1-offset;};
+      mark_token(s,token_at(s,origin,0),token_at(s,origin,1),synthetic);
       prev=part(source,i,end);
       push(s,prev);
       i=end;

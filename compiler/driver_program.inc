@@ -167,7 +167,12 @@ static void program(const char *file) {
     FILE *out = fopen(tmp, check ? "w" : "w+");
     if (!out)
         ioerr(tmp);
-    translate(file, input_stream, out);
+    if (!translate(file, input_stream, out)) {
+        fclose(out);
+        cleanup();
+        close(lock);
+        return;
+    }
     bool need_crypto = false, need_tls = false, need_zlib = false;
     if (!check) native_dependencies(out, &need_crypto, &need_tls, &need_zlib);
     if (fclose(out))

@@ -112,6 +112,10 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"source_module","","Int","String");
   api(s,"source_position","","Int,Int,Int,Int","Unit");
   api(s,"error_at","","String,String,Int,Int,Int,Int","Unit");
+  api(s,"error_fix","","String,String,Int,Int,Int,Int,String,Int,Int,String,String,Bool","Unit");
+  api(s,"recover","","Buffer,Buffer,String,String,Bool","String");
+  api(s,"poison","","","Never");
+  api(s,"edit_distance","","String,String","Int");
   api(s,"found","","String,String,Int,Int","Unit");
   api(s,"library_home","","String","String");
   api(s,"buffer","","","Buffer");
@@ -130,6 +134,7 @@ fn prelude(s: Buffer) -> Unit {
   if mode()=="tool" {
   api(s,"num","","String","Int");
   api(s,"unquote","","String","String");
+  api(s,"unquote_if_valid","","String","String");
   api(s,"quote","","String","String");
   api(s,"char_at","","String,Int","String");
   api(s,"part","","String,Int,Int","String");

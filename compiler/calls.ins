@@ -94,23 +94,36 @@ fn method(s: Buffer, n: String, t: String, at: Int) -> String {
   // A builtin of that name may be for another type: keys() of a Table, not of a Map.
   if ns!="" && lookup(s,"ret:"+n)!="" && lookup(s,"kind:"+n)=="" {
     let own=outer(item(split(lookup(s,"params:"+n)),0));
-    if own!=k && !named(lookup(s,"vars:"+n),own) && library_home(ns+"::"+n)!="" {unknown_call(s,n,t);};
+    if at>=0 && own!=k && !named(lookup(s,"vars:"+n),own) && library_home(ns+"::"+n)!="" {unknown_call(s,n,t,at);};
   };
   return namespace_name(s,"value",n,at);
 }
-fn unknown_call(s: Buffer, n: String, receiver: String) -> Unit {
+fn unknown_call(s: Buffer, n: String, receiver: String, at: Int) -> Unit {
   var full=n;
   let ns=method_module(outer(receiver));
   if ns!="" {full=ns+"::"+n;};
   var msg="unknown function or method "+n;
   if receiver!="" {msg="unknown method "+n+" on "+receiver;};
   if receiver=="Int" {msg=msg+"; Int supports times, map, keep, find, any, all, count and sum";};
-  bad(s,msg+import_hint(full));
+  let home=library_home(full);
+  var suggestion="";
+  if home=="" {
+    let written=item(s,at);
+    if receiver=="" {
+      let prefix=spelling_prefix(n);
+      let names=function_spellings(s,prefix);
+      if prefix=="" {local_spellings(s,names,true);};
+      suggestion=closest(written,names);
+    } else {
+      suggestion=closest(written,method_spellings(s,receiver));
+    };
+  };
+  missing_name(s,at,msg,home,suggestion);
 }
-fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool) -> String {
-  return invoke_call(s,o,n,receiver,spawning,tail,"");
+fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool, at: Int) -> String {
+  return invoke_call(s,o,n,receiver,spawning,tail,"",at);
 }
-fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inferred: Int) -> String {
+fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inferred: Int, at: Int) -> String {
   let ts=buffer();
   need(s,"<");
   while peek(s)!=">" && peek(s)!=">>" {
@@ -124,11 +137,12 @@ fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inf
   if len(ts)==0 || inferred+len(ts)!=len(split(lookup(s,"vars:"+n))) {
     bad(s,"wrong number of type arguments for "+n);
   };
-  return invoke_call(s,o,n,receiver,"",tail,join(ts,","));
+  return invoke_call(s,o,n,receiver,"",tail,join(ts,","),at);
 }
-fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String) -> String {
+fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String, at: Int) -> String {
   var key=name;
-  if receiver!="" && index_of(name,"::")<0 {key=method(s,name,ty(s,receiver),pos(s)-2);};
+  if receiver!="" && index_of(name,"::")<0 {key=method(s,name,ty(s,receiver),at);};
+  if lookup(s,"broken:"+key)!="" {poison();};
   var n=name;
   if lookup(s,"receiver:"+key)!="" {n=key;};
   let restricted=lookup(s,"nonpreemptive")!="";
@@ -160,7 +174,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if ret=="" {
     var on="";
     if receiver!="" {on=resolve(s,ty(s,receiver));};
-    unknown_call(s,n,on);
+    unknown_call(s,n,on,at);
   };
   let k=lookup(s,"kind:"+key);
   let vars=instantiate(s,lookup(s,"vars:"+key));
@@ -319,7 +333,11 @@ fn record_expr(s: Buffer, o: Buffer, name: String) -> String {
     };
     let k=read_name(s,false,true);
     let field=lookup(s,"field:"+n+"."+k);
-    if field=="" || lookup(names,k)!="" {bad(s,"unknown or duplicate field "+k);};
+    if field=="" || lookup(names,k)!="" {
+      let msg="unknown or duplicate field "+k;
+      if lookup(names,k)!="" {bad(s,msg);};
+      missing_name(s,pos(s)-1,msg,"",closest(k,unused_fields(s,n,names)));
+    };
     put(names,k,text(len(a)));push(names,k);
     need(s,":");
     let member=expression(s,o,subst(s,field,vars),false);
@@ -375,4 +393,39 @@ fn build_record(s: Buffer, o: Buffer, t: String, n: String, names: Buffer, a: Bu
     };
   };
   return out;
+}
+
+fn unused_fields(s: Buffer, owner: String, used: Buffer) -> Buffer {
+  let candidates=buffer();
+  let names=split(lookup(s,"names:"+owner));
+  var i=0;
+  while i<len(names) {
+    let name=item(names,i);
+    if lookup(used,name)=="" {push(candidates,name);};
+    i=i+1;
+  };
+  return candidates;
+}
+fn method_spellings(s: Buffer, receiver: String) -> Buffer {
+  let names=buffer();
+  let builtins=split("to_float,to_int,round,len,get,lookup,put,push,contains,find,filter,any,all");
+  var i=0;
+  while i<len(builtins) {
+    let name=item(builtins,i);
+    if lookup(s,"ret:"+method(s,name,receiver,0-1))!="" {push(names,name);};
+    i=i+1;
+  };
+  let ds=subbuffer(s,"declarations");
+  let ns=method_module(outer(receiver));
+  i=0;
+  while i<len(ds) {
+    let key=item(ds,i);
+    let name=bare(key);
+    let owner=outer(lookup(s,"receiver:"+key));
+    if owner==outer(receiver) || ns!="" && key==ns+"::"+name {
+      if method(s,name,receiver,0-1)==key && lookup(s,"broken:"+key)=="" {push(names,name);};
+    };
+    i=i+1;
+  };
+  return names;
 }

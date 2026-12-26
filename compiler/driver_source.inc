@@ -5,7 +5,7 @@ static char tool_module[MODULE_CAP];
 static struct Origin {
     char *file;
     const char *module;
-    int line, offset;
+    int line, offset, length;
     dev_t device;
     ino_t inode;
 } files[MAX_FILES];
@@ -26,17 +26,54 @@ const char *lm_source_module(int line) {
     return origin ? origin->module : tool_module;
 }
 
-_Noreturn void lm_error(const char *code, const char *msg, int line, int col, int start, int end) {
-    const struct Origin *origin = source_origin(line);
-    if (origin) {
-        lm_path = origin->file;
-        line -= origin->line;
-        start -= origin->offset;
-        end -= origin->offset;
-    }
-    lm_diagnostic(lm_path, lm_json, code, msg, line, col, start, end);
+extern _Noreturn void lm_abort_diagnostic(void);
+
+static _Noreturn void stop_diagnostics(void) {
     lm_cleanup();
     exit(1);
+}
+
+_Noreturn void lm_stop_input(void) {
+    if (lm_collect_diagnostics) longjmp(input_abort, 1);
+    stop_diagnostics();
+}
+
+static void report_diagnostic(const char *code, const char *msg, int line, int col, int start, int end,
+                              const char *hint, struct LmFix *fix) {
+    const struct Origin *origin = source_origin(line);
+    const char *file = lm_path;
+    int offset = 0;
+    if (origin) {
+        file = origin->file;
+        line -= origin->line;
+        offset = origin->offset;
+    }
+    if (fix) {
+        if (fix->start < 0) {
+            fix->start = fix->end = 0;
+        } else {
+            fix->start -= offset;
+            fix->end -= offset;
+            if (fix->start < 0 || fix->end < fix->start || (origin && fix->end > origin->length))
+                fix = NULL;
+        }
+    }
+    lm_diagnostic_with_fix(file, lm_json, code, msg, line, col, start - offset, end - offset, hint, fix);
+    if (++diagnostic_count == 32) stop_diagnostics();
+}
+
+_Noreturn void lm_error(const char *code, const char *msg, int line, int col, int start, int end) {
+    report_diagnostic(code, msg, line, col, start, end, "", NULL);
+    stop_diagnostics();
+}
+
+void lm_report(const char *code, const char *msg, int line, int col, int start, int end,
+               const char *hint, int from, int to, const char *replacement,
+               const char *description, bool resume) {
+    struct LmFix fix = {from, to, replacement, description};
+    report_diagnostic(code, msg, line, col, start, end, hint, *description ? &fix : NULL);
+    if (!lm_collect_diagnostics) stop_diagnostics();
+    if (!resume) lm_abort_diagnostic();
 }
 
 static void cleanup(void) {
@@ -138,6 +175,7 @@ static FILE *snapshot(const char *src, const char *dest) {
             if (fwrite(buf, 1, n, out) != n)
                 ioerr(file);
         }
+        files[i].length = (int)total - files[i].offset;
         if (i + 1 < file_count) {
             if (fputc('\n', out) == EOF)
                 ioerr(file);

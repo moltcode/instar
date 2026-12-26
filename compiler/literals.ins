@@ -5,6 +5,7 @@ fn pipe_expr(s: Buffer, o: Buffer, v: String, tail: Bool) -> String {
   if !identifier(peek(s)) {bad(s,"expected a pipe target");};
   let at=pos(s);
   let name=path(s);
+  let spelling=pos(s)-1;
   var x="";
   if upper(bare(name)) {
     x=variant_expr(s,o,name,"",v,at);
@@ -13,9 +14,9 @@ fn pipe_expr(s: Buffer, o: Buffer, v: String, tail: Bool) -> String {
     if has("json::parse json::into",n) && eat(s,"<") {
       x=decode_as(s,o,n,v);
     } else {
-      if peek(s)=="<" {x=typed_call(s,o,n,v,tail,0);} else {
+      if peek(s)=="<" {x=typed_call(s,o,n,v,tail,0,spelling);} else {
         need(s,"(");
-        x=call_expr(s,o,n,v,"",tail);
+        x=call_expr(s,o,n,v,"",tail,spelling);
       };
     };
   };
@@ -108,7 +109,7 @@ fn field_value(s: Buffer, o: Buffer, v: String, n: String) -> String {
     if t=="Int" && (peek(s)=="{" || peek(s)=="|") {
       bad(s,"unknown method "+n+" on Int; Int supports times, map, keep, find, any, all, count and sum");
     };
-    bad(s,"unknown field "+n+" on "+t);
+    missing_name(s,pos(s)-1,"unknown field "+n+" on "+t,"",closest(n,split(lookup(s,"names:"+owner))));
   };
   let vars=instantiate(s,lookup(s,"vars:"+outer(t)));
   fit(s,subst(s,combine(outer(t),lookup(s,"vars:"+outer(t))),vars),t);
@@ -192,7 +193,8 @@ fn typed_braces(token: String) -> String {
   return unquote(join(found,"."));
 }
 fn code_in_text(token: String) -> String {
-  let x=unquote(token);
+  let x=unquote_if_valid(token);
+  if x=="" {return "";};
   let typed=typed_braces(token);
   let found=buffer();
   var start=0;

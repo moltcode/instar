@@ -347,6 +347,7 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
       };
     };
     close_scope(s);
+    if inbox && peek(s)==";" && item(s,pos(s)+1)=="}" {tail_semicolon(s);};
     if peek(s)!="}" {need(s,",");};
   };
   if i==0 {bad(s,"expected at least one consuming arm");};

@@ -19,6 +19,7 @@ fn slot(s: Buffer, typ: String) -> String {
 }
 fn ty(s: Buffer, v: String) -> String {
   if v=="VUNIT" {return "Unit";};
+  if v=="__error" {return "#error";};
   return resolve(s,lookup(s,v));
 }
 fn scalar_box(t: String) -> String {
@@ -105,15 +106,23 @@ fn bind(s: Buffer, n: String, v: String) -> Unit {
   let key=lookup(s,"scope")+":"+n;
   if lookup(s,key)!="" {bad(s,"duplicate binding "+n);};
   put(s,key,v);
+  let names="bindings:"+lookup(s,"scope");
+  put(s,names,join_names(lookup(s,names),n));
 }
-fn local(s: Buffer, n: String) -> String {
+fn find_binding(s: Buffer, n: String, want_scope: Bool) -> String {
   var id=lookup(s,"scope");
   while id!="" {
     let v=lookup(s,id+":"+n);
-    if v!="" {return v;};
+    if v!="" {
+      if want_scope {return id;};
+      return v;
+    };
     id=lookup(s,"parent:"+id);
   };
   return "";
+}
+fn local(s: Buffer, n: String) -> String {
+  return find_binding(s,n,false);
 }
 fn values(a: Buffer) -> String {
   if len(a)==0 {return "NULL";};
@@ -162,6 +171,7 @@ fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
   let type_name=outer(resolve(s,want));
   let candidate=type_name+"::"+n;
   if lookup(s,"ret:"+candidate)!="" {
+    if lookup(s,"broken:"+type_name)!="" {poison();};
     check_owner(s,"type",type_name,at,n);
     return candidate;
   };
@@ -172,6 +182,7 @@ fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
     if lookup(s,"hidden:variant:"+n)!="" {private_access(s,at,n);};
     bad(s,"unknown variant "+n);
   };
+  if lookup(s,"broken:"+owner)!="" {poison();};
   return owner+"::"+n;
 }
 // The collector looks for heap values in linked frames. A function links one if it has heap values
@@ -300,10 +311,28 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
 }
 // The driver calls the compiler's own entry point. Everything else is private, see entry.h.
 fn linkage(n: String) -> String {
-  if mode()=="tool" && n=="compile" {return "";};
+  if mode()=="tool" && has("compile recovery_step",n) {return "";};
   return "LM_PRIVATE ";
 }
 fn compile_fn(s: Buffer, n: String) -> Unit {
+  if lookup(s,"broken:"+n)=="" {recover(s,buffer(),"body",n,false);};
+}
+fn recovery_step(s: Buffer, o: Buffer, task: String, detail: String, tail: Bool) -> String {
+  if task=="statement" {return statement(s,o,detail,tail);};
+  if task=="register" {register_head(s,num(detail));};
+  if task=="declaration" {declaration(s,o);};
+  if task=="verify" {
+    verify_data(s,detail);
+    if lookup(s,"kind:"+detail)=="extern" {external(s,detail);};
+  };
+  if task=="body" {
+    compile_body(s,detail);
+    if lookup(s,"pending:"+detail)!="" && lookup(s,"evidence:"+detail)!="" {bad(s,"cyclic generic JSON dependency");};
+  };
+  if task=="settle" {settle_one(s,detail);};
+  return "done";
+}
+fn compile_body(s: Buffer, n: String) -> Unit {
   put(s,"module",lookup(s,"module_of:"+n));
   let k=lookup(s,"kind:"+n);
   let is_actor=k=="actor";
@@ -375,13 +404,13 @@ fn compile_fn(s: Buffer, n: String) -> Unit {
   let body=join(o,"");
   let header=frame(s,cost==0 || lookup(s,"polls")!="",counted);
   if is_actor {
-    if ty(s,result)!="Never" {problem(s,pos(s)-1,"L103","expected actor tail transition, remove the final semicolon");};
+    if ty(s,result)!="Never" && ty(s,result)!="#error" {problem(s,pos(s)-1,"L103","expected actor tail transition, remove the final semicolon");};
     emit_body(s,"LM_PRIVATE void S_"+symbol(n)+"(State *st,V *a){(void)st;"+header+"\n");
     emit_scalars(s,0);
     emit_body(s,body+"(void)"+leave("VUNIT")+"}\n");
     emit_body(s,"LM_PRIVATE V "+id+"(V *env,V *a){(void)env;return launch(S_"+symbol(n)+","+text(len(params))+",a);}\n");
   } else {
-    fit(s,ret,ty(s,result));
+    if lookup(s,"missing_result:"+n)=="" {fit(s,ret,ty(s,result));};
     if cost>0 {
       put(s,"quiet:"+n,text(cost));
       put(s,"polls:"+n,lookup(s,"polls"));
@@ -396,7 +425,7 @@ fn compile_fn(s: Buffer, n: String) -> Unit {
 }
 fn compile() -> Unit {
   let s=buffer();
-  let ds=buffer();
+  let ds=subbuffer(s,"declarations");
   scan(s);
   layout(s);
   if mode()=="find" {search(s);return ();};
@@ -404,15 +433,17 @@ fn compile() -> Unit {
   if mode()=="api" {signatures(s);return ();};
   register_types(s,heads);
   imports(s);
+  put(s,"prelude_names","yes");
   prelude(s);
+  put(s,"prelude_names","");
   define_type(s,"Tuple","","primitive");
   declarations(s,ds);
-  emit("#include \"entry.h\"\n");
+  if mode()=="tool" {emit("#include \"entry.h\"\n");};
+  let scratch=buffer();
   var i=0;
   while i<len(ds) {
     let n=item(ds,i);
-    verify_data(s,n);
-    if lookup(s,"kind:"+n)=="extern" {external(s,n);};
+    if recover(s,scratch,"verify",n,false)=="" {put(s,"broken:"+n,"yes");};
     if lookup(s,"body:"+n)!="" {
       let id="L_"+symbol(n);
       emit_as(s,id,linkage(n)+"V "+id+"(V*,V*);\n");
@@ -453,6 +484,7 @@ fn compile() -> Unit {
     if lookup(s,"body:main")=="" {error_at("L003","missing main",1,1,0,0);};
     push(roots,"L_main");
   };
+  emit("#include \"entry.h\"\n");
   emit_live(s,roots);
   if mode()=="test" {
     emit("#include \"compiler/diagnostic.h\"\n");

@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <setjmp.h>
 #include <spawn.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -41,17 +42,30 @@ static char link_inputs[16][PATH_MAX];
 static int link_count;
 static const char *output = "a.out";
 static char **program_args;
+static int diagnostic_count;
+bool lm_collect_diagnostics;
+static jmp_buf input_abort;
 
-static void translate(const char *file, FILE *in, FILE *out) {
+static void compile_input(void) {
+    if (!lm_collect_diagnostics) {
+        L_compile(NULL, NULL);
+        return;
+    }
+    if (setjmp(input_abort) == 0) L_compile(NULL, NULL);
+}
+
+static bool translate(const char *file, FILE *in, FILE *out) {
     lm_path = file;
     lm_input = in ? in : fopen(file, "rb");
     if (!lm_input)
         ioerr(file);
     lm_output = out;
-    L_compile(NULL, NULL);
+    int before = diagnostic_count;
+    compile_input();
     lm_cleanup();
     if (fclose(lm_input) || fflush(out))
         ioerr(file);
+    return before == diagnostic_count;
 }
 #include "driver_source.inc"
 #include "driver_program.inc"
@@ -272,6 +286,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (check) {
+        lm_collect_diagnostics = lm_json;
         FILE *out = fopen("/dev/null", "w");
         if (!out)
             ioerr("/dev/null");
@@ -283,7 +298,7 @@ int main(int argc, char **argv) {
             free_targets(n);
         } while (i < argc);
         fclose(out);
-        return 0;
+        return diagnostic_count != 0;
     }
     const char *file = suite ? "." : argv[i++];
     int targets_n = workspace_targets(file, !deps && !test);

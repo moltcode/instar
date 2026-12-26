@@ -26,6 +26,83 @@ V B_join(V parts, V sep) { return join(parts, sep); }
 V B_panic(V reason) { lm_fail(str(reason)); }
 
 #ifdef INSTAR_TOOL
+#include <setjmp.h>
+
+extern bool lm_collect_diagnostics;
+extern _Noreturn void lm_stop_input(void);
+extern V L_recovery_step(V *, V *);
+extern void lm_report(const char *, const char *, int, int, int, int, const char *, int, int,
+                      const char *, const char *, bool);
+
+// The bootstrap subset has no function values. One compiler entry point dispatches the
+// recoverable operations. Undo writes to its shared map and keep old values rooted.
+static struct Recovery {
+    jmp_buf jump;
+    struct Recovery *parent;
+    Obj *state, *undo;
+} *recovery;
+
+_Noreturn void lm_abort_diagnostic(void) {
+    if (recovery) longjmp(recovery->jump, 1);
+    lm_stop_input();
+}
+
+V B_poison(void) { lm_abort_diagnostic(); }
+
+V B_edit_distance(V left, V right) {
+    int n = size(left), m = size(right);
+    if (n > 128 || m > 128 || abs(n - m) > 2) return vi(3);
+    const char *a = str(left), *b = str(right);
+    int row[129];
+    for (int j = 0; j <= m; j++) row[j] = j;
+    for (int i = 1; i <= n; i++) {
+        int diagonal = row[0];
+        row[0] = i;
+        for (int j = 1; j <= m; j++) {
+            int above = row[j];
+            int edit = (above < row[j - 1] ? above : row[j - 1]) + 1;
+            int replace = diagonal + (a[i - 1] != b[j - 1]);
+            row[j] = edit < replace ? edit : replace;
+            diagonal = above;
+        }
+    }
+    return vi(row[m]);
+}
+
+V B_recover(V state, V output, V operation, V detail, V tail) {
+    V args[] = {state, output, operation, detail, tail};
+    if (!lm_collect_diagnostics) return L_recovery_step(NULL, args);
+
+    struct Recovery at = {.parent = recovery, .state = obj(state)};
+    LmFrame *parent_frame = lm_top;
+    V undo = recovery ? (V){V_BUFFER, .ptr = recovery->undo} : buffer();
+    LmFrame frame = {parent_frame, &undo, 1};
+    lm_top = &frame;
+    at.undo = obj(undo);
+    int checkpoint = at.undo->n;
+    int tokens = obj(state)->n, written = obj(output)->n;
+    recovery = &at;
+    V result = VUNIT;
+    if (setjmp(at.jump)) {
+        lm_top = &frame;
+        for (int i = at.undo->n - 2; i >= checkpoint; i -= 2) {
+            V key = at.undo->buf->items[i], old = at.undo->buf->items[i + 1];
+            Entry *entry = bucket(at.state->buf, buffer_key(key));
+            lm_write_barrier(at.state, entry->val, old);
+            entry->val = old;
+        }
+        buffer_truncate(at.undo, checkpoint);
+        buffer_truncate(obj(state), tokens);
+        buffer_truncate(obj(output), written);
+    } else {
+        result = L_recovery_step(NULL, args);
+        if (!at.parent) buffer_truncate(at.undo, checkpoint);
+    }
+    recovery = at.parent;
+    lm_top = parent_frame;
+    return result.kind ? result : vs("");
+}
+
 // The compiler's own vocabulary: tokens, diagnostics and text it builds up in buffers.
 static const LmStaticString tool_empty = {"", 0};
 #define TOOL_BYTE(n) {(const char *)(const unsigned char[]){(n), 0}, 1}
@@ -79,7 +156,14 @@ V B_source_position(V line, V col, V start, V end) {
     return VUNIT;
 }
 V B_error_at(V code, V text, V line, V col, V start, V end) {
-    lm_error(str(code), str(text), line.i, col.i, start.i, end.i);
+    lm_report(str(code), str(text), line.i, col.i, start.i, end.i, "", 0, 0, "", "", false);
+    return VUNIT;
+}
+V B_error_fix(V code, V text, V line, V col, V start, V end, V hint,
+              V from, V to, V replacement, V description, V resume) {
+    lm_report(str(code), str(text), line.i, col.i, start.i, end.i, str(hint), from.i, to.i,
+              str(replacement), str(description), resume.i);
+    return VUNIT;
 }
 V B_found(V kind, V text, V line, V col) {
     lm_found(str(kind), str(text), line.i, col.i);
@@ -127,7 +211,13 @@ V B_push(V v, V x) {
 }
 V B_put(V v, V key, V x) {
     need_kind(v, V_BUFFER);
-    store(obj(v), key, x);
+    Obj *o = obj(v);
+    if (recovery && o == recovery->state) {
+        V old = o->buf->used ? bucket(o->buf, buffer_key(key))->val : VUNIT;
+        push(recovery->undo, key);
+        push(recovery->undo, old);
+    }
+    store(o, key, x);
     return VUNIT;
 }
 V B_lookup(V v, V key) {
@@ -160,6 +250,11 @@ V B_truncate(V v, V len) {
     buffer_truncate(obj(v), (int)len.i);
     return VUNIT;
 }
+static _Noreturn void bad_literal(const char *message) {
+    lm_report("L002", message, source_line, source_col, source_start, source_end,
+              "", 0, 0, "", "", false);
+    lm_abort_diagnostic();
+}
 V B_num(V text) {
     if (!size(text))
         return vi(0);
@@ -168,22 +263,30 @@ V B_num(V text) {
     errno = 0;
     int64_t x;
     if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
-        if (!s[2]) lm_fail("L002 invalid or out-of-range integer");
+        if (!s[2]) bad_literal("invalid or out-of-range integer");
         x = strtoll(s + 2, &end, 16);
     } else if (s[0] == '0' && (s[1] == 'o' || s[1] == 'O')) {
-        if (!s[2]) lm_fail("L002 invalid or out-of-range integer");
+        if (!s[2]) bad_literal("invalid or out-of-range integer");
         x = strtoll(s + 2, &end, 8);
     } else if (s[0] == '0' && (s[1] == 'b' || s[1] == 'B')) {
-        if (!s[2]) lm_fail("L002 invalid or out-of-range integer");
+        if (!s[2]) bad_literal("invalid or out-of-range integer");
         x = strtoll(s + 2, &end, 2);
     } else {
         x = strtoll(s, &end, 10);
     }
     if (errno || *end)
-        lm_fail("L002 invalid or out-of-range integer");
+        bad_literal("invalid or out-of-range integer");
     return vi(x);
 }
-V B_unquote(V text) { return unquote(text); }
+V B_unquote(V text) {
+    V decoded = try_unquote(text);
+    if (decoded.kind != V_STRING) bad_literal("invalid string escape or surrogate");
+    return decoded;
+}
+V B_unquote_if_valid(V text) {
+    V decoded = try_unquote(text);
+    return decoded.kind == V_STRING ? decoded : lm_static_string(&tool_empty);
+}
 V B_quote(V v) {
     int n = size(v), j = 0;
     const unsigned char *s = v_bytes_ptr(v);

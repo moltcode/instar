@@ -101,7 +101,7 @@ fn callees(s: Buffer, from: Int, end: Int) -> Buffer {
     if char_at(token,0)=="\"" && index_of(token,"{")>=0 {
       let off=token_at(s,i,2);
       source_position(token_at(s,i,0),token_at(s,i,1),off,off+len(token));
-      callees_in_text(s,names,code_in_text(token));
+      callees_in_text(s,names,code_in_text(repaired_text(s,token)));
     };
     i=i+1;
   };
@@ -148,7 +148,6 @@ fn generic_body(s: Buffer, n: String, depth: Int) -> Unit {
   var i=0;
   while i<len(names) {generic_body(s,item(names,i),depth+1);i=i+1;};
   compile_fn(s,n);
-  if lookup(s,"pending:"+n)!="" && lookup(s,"evidence:"+n)!="" {bad(s,"cyclic generic JSON dependency");};
   put(s,"built:"+n,"done");
 }
 // The other functions follow in the same order, so that a call knows whether its callee is quiet.
@@ -209,7 +208,9 @@ fn codec_env(s: Buffer, key: String, vars: Buffer) -> String {
 }
 fn decode_as(s: Buffer, o: Buffer, n: String, piped: String) -> String {
   require_preemptible(s,"JSON decoders");
-  if lookup(s,"kind:Json")!="type" {bad(s,"import std::json before decoding");};
+  if lookup(s,"kind:Json")!="type" {
+    fix_problem(s,pos(s),"L003","import std::json before decoding","Add import std::json",0-1,0-1,"import std::json\n","Add import std::json",false);
+  };
   if lookup(s,"guard")!="" {bad(s,"decoding in a guard");};
   let t=read_type(s);
   validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));

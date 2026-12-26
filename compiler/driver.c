@@ -4,6 +4,7 @@
 #include "value.h"
 #include "diagnostic.h"
 #include "driver_internal.h"
+#include "driver_fmt.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -177,7 +178,8 @@ static void list_modules(void) {
     }
 }
 static void usage(void) {
-    puts("instar check [--json] [INPUT...]\n"
+    puts("instar fmt [--check | -w | --write] [--stdin | FILE|DIRECTORY...]\n"
+         "instar check [--json] [INPUT...]\n"
          "instar find [--json] [--kind KIND] QUERY [FILE|DIRECTORY...]\n"
          "instar deps [INPUT]\ninstar api [PACKAGE|std::MODULE]\n"
          "instar emit INPUT\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE]\n"
@@ -190,6 +192,7 @@ int main(int argc, char **argv) {
         usage();
         return 0;
     }
+    if (!strcmp(argv[1], "fmt")) return instar_driver_fmt(argc - 2, argv + 2);
     lm_mode = argv[1];
     bool emit = !strcmp(lm_mode, "emit") || !strcmp(lm_mode, "tool");
     bool check = !strcmp(lm_mode, "check");

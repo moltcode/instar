@@ -1,0 +1,33 @@
+import   std :: list
+
+
+
+struct Box < T >
+     item : T
+
+fn wrapped <T>(x:T)->Box<T>
+     // comment at the start of the body
+     Box{item:x}
+
+fn main( )->Unit
+     let n:Int=0x01+2*3
+     let xs:List < Int >= [ 1,2,3 ]
+     let ys = [Some([1])]
+     let opt: List < Option < List < Int >>> = ys
+     let box=wrapped < Int >(n)
+     let check:fn(Int)->Bool=| x | x>=1
+     let empty:fn()->Int=|| 0
+     let s="https://test/{box.item + 2}/{{literal}}/{starts_with(\"x\", \"x\")}"  // keep { and //
+     let lines="first
+ padded   // inside the string
+
+last"
+     if check(n) and !false
+            let res=list::sum(xs)
+                  + (n >> 1)
+            assert (res>= - 3)
+            assert(opt==ys)
+            assert (empty()==0)
+     else
+            assert(false)
+     print(s+lines)

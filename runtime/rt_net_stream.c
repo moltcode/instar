@@ -67,7 +67,7 @@ int net_read_exact(RtNetSlot *s, uint8_t *dst, size_t need, int64_t deadline_ms,
 // Write all bytes to socket (caller holds s->write_mu).
 bool net_write_all(RtNetSlot *s, const uint8_t *data, size_t len, int64_t deadline_ms) {
     size_t off = 0;
-    // The socket blocks, so without MSG_DONTWAIT a peer that stops reading would hold this thread.
+    // Runtime sockets are O_NONBLOCK; MSG_DONTWAIT also guards any raw fd passed directly.
     int flags = MSG_DONTWAIT;
 #ifdef MSG_NOSIGNAL
     flags |= MSG_NOSIGNAL;

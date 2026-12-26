@@ -19,22 +19,27 @@
 
 int net_socket(int domain, int type, int protocol) {
 #ifdef __linux__
-    return socket(domain, type | SOCK_CLOEXEC, protocol);
+    return socket(domain, type | SOCK_CLOEXEC | SOCK_NONBLOCK, protocol);
 #else
     int fd = socket(domain, type, protocol);
-    if (fd >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (fd >= 0) {
+        (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    }
     return fd;
 #endif
 }
 
 static int net_accept_fd(int listener) {
 #ifdef __linux__
-    return accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+    return accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
 #else
     int fd = accept(listener, NULL, NULL);
     if (fd >= 0) {
         (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
-        (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK); // BSD copies the listener's flag
+        int fl = fcntl(fd, F_GETFL, 0);
+        if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
     }
     return fd;
 #endif
@@ -187,12 +192,9 @@ int net_connect_raw(const char *host, int port, int64_t timeout_ms, char *err, s
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
         int s = net_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s < 0) { last_err = errno; continue; }
-        int orig_flags = fcntl(s, F_GETFL, 0);
-        (void)fcntl(s, F_SETFL, orig_flags | O_NONBLOCK);
 
         int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
         if (rc == 0) {
-            (void)fcntl(s, F_SETFL, orig_flags);
             fd = s;
             break;
         }
@@ -202,7 +204,6 @@ int net_connect_raw(const char *host, int port, int64_t timeout_ms, char *err, s
                 int so_err = 0;
                 socklen_t elen = sizeof(so_err);
                 if (getsockopt(s, SOL_SOCKET, SO_ERROR, &so_err, &elen) == 0 && so_err == 0) {
-                    (void)fcntl(s, F_SETFL, orig_flags);
                     fd = s;
                     break;
                 }
@@ -449,8 +450,6 @@ static void net_unix_connect_worker(void *ud) {
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-    int orig_flags = fcntl(fd, F_GETFL, 0);
-    if (orig_flags >= 0) (void)fcntl(fd, F_SETFL, orig_flags | O_NONBLOCK);
     int rc = connect(fd, (struct sockaddr *)&su, sizeof(su));
     if (rc != 0) {
         if (errno != EINPROGRESS) {
@@ -473,7 +472,6 @@ static void net_unix_connect_worker(void *ud) {
             return;
         }
     }
-    if (orig_flags >= 0) (void)fcntl(fd, F_SETFL, orig_flags);
     int64_t h = net_alloc_slot(fd, false, false, 0, j->err, sizeof(j->err));
     if (h < 0) {
         close(fd);

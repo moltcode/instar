@@ -105,9 +105,11 @@ int64_t net_alloc_slot(int fd, bool is_listener, bool is_client_ws, uint16_t loc
             snprintf(err, err_cap, "pipe failed: %s", strerror(errno));
             return -1;
         }
-        // A client can leave between poll and accept, and accept must not wait for the next one.
-        (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     }
+    // Keep every runtime socket non-blocking: on macOS, send(..., MSG_DONTWAIT) on a
+    // blocking socket still sleeps in sosend() once a write exceeds the send buffer.
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
 
     pthread_mutex_lock(&g_net_mu);
     net_ensure_stop_pipe_locked();

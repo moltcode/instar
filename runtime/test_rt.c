@@ -4373,17 +4373,26 @@ static V main_test_net_deadlines(V *env, V *args) {
     CHECK(is_tag(got, "Ok") && equal(at(at(got, 0), 0), v_bytes((const uint8_t *)"abcd", 4)));
     net_test_done(h, peer);
 
-    // A listener never waits in accept(), and what it accepts still blocks.
+    // Listeners, connected sockets and accepted sockets are all non-blocking and close-on-exec,
+    // and TCP writes to a peer that stops reading still respect their deadline.
     V l = at(instar_net_listen(2, (V[]){vs("127.0.0.1"), vi(0)}), 0);
     V port = at(instar_net_local_port(1, &l), 0);
     CHECK(is_tag(at(instar_net_accept(2, (V[]){l, vi(10)}), 0), "None"));
     V c = at(instar_net_connect(3, (V[]){vs("127.0.0.1"), port, vi(5000)}), 0);
     V a = at(at(instar_net_accept(2, (V[]){l, vi(5000)}), 0), 0);
+    s = net_acquire(c.i);
+    CHECK(s != NULL);
+    big = (uint8_t *)calloc(1, BIG);
+    start = rt_now_ms();
+    CHECK(!net_write_all(s, big, BIG, net_make_deadline(100)));
+    CHECK(rt_now_ms() - start < 5000);
+    free(big);
+    net_release(s);
     V all[3] = {l, c, a};
     for (int i = 0; i < 3; i++) {
         s = net_acquire(all[i].i);
         CHECK(s != NULL);
-        CHECK(((fcntl(s->fd, F_GETFL) & O_NONBLOCK) != 0) == (i == 0));
+        CHECK((fcntl(s->fd, F_GETFL) & O_NONBLOCK) != 0);
         CHECK((fcntl(s->fd, F_GETFD) & FD_CLOEXEC) != 0);
         net_release(s);
         (void)instar_net_close(1, &all[i]);

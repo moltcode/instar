@@ -36,6 +36,6 @@ struct NativeBuild {
 
 const char *instar_driver_canonical_target(const char *target);
 void instar_driver_native(const struct NativeBuild *build, const char *cfile, const char *exe,
-                          bool need_sql, bool need_crypto, bool need_tls);
+                          bool need_sql, bool need_crypto, bool need_tls, bool need_zlib);
 
 #endif

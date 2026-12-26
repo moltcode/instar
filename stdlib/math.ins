@@ -12,3 +12,103 @@ fn math::gcd(a: Int, b: Int) -> Int
 extern fn instar_math_sqrt(number: Float) -> Float
 fn math::sqrt(number: Float) -> Float
   instar_math_sqrt(number)
+
+extern fn instar_math_abs_f(x: Float) -> Float
+fn math::abs_f(x: Float) -> Float
+  instar_math_abs_f(x)
+
+extern fn instar_math_floor(x: Float) -> Float
+fn math::floor(x: Float) -> Float
+  instar_math_floor(x)
+
+extern fn instar_math_ceil(x: Float) -> Float
+fn math::ceil(x: Float) -> Float
+  instar_math_ceil(x)
+
+extern fn instar_math_round(x: Float) -> Float
+fn math::round(x: Float) -> Float
+  instar_math_round(x)
+
+extern fn instar_math_trunc(x: Float) -> Float
+fn math::trunc(x: Float) -> Float
+  instar_math_trunc(x)
+
+extern fn instar_math_exp(x: Float) -> Float
+fn math::exp(x: Float) -> Float
+  instar_math_exp(x)
+
+extern fn instar_math_log(x: Float) -> Float
+fn math::log(x: Float) -> Float
+  instar_math_log(x)
+
+extern fn instar_math_log2(x: Float) -> Float
+fn math::log2(x: Float) -> Float
+  instar_math_log2(x)
+
+extern fn instar_math_log10(x: Float) -> Float
+fn math::log10(x: Float) -> Float
+  instar_math_log10(x)
+
+extern fn instar_math_sin(x: Float) -> Float
+fn math::sin(x: Float) -> Float
+  instar_math_sin(x)
+
+extern fn instar_math_cos(x: Float) -> Float
+fn math::cos(x: Float) -> Float
+  instar_math_cos(x)
+
+extern fn instar_math_tan(x: Float) -> Float
+fn math::tan(x: Float) -> Float
+  instar_math_tan(x)
+
+extern fn instar_math_asin(x: Float) -> Float
+fn math::asin(x: Float) -> Float
+  instar_math_asin(x)
+
+extern fn instar_math_acos(x: Float) -> Float
+fn math::acos(x: Float) -> Float
+  instar_math_acos(x)
+
+extern fn instar_math_atan(x: Float) -> Float
+fn math::atan(x: Float) -> Float
+  instar_math_atan(x)
+
+extern fn instar_math_min_f(x: Float, y: Float) -> Float
+fn math::min_f(x: Float, y: Float) -> Float
+  instar_math_min_f(x, y)
+
+extern fn instar_math_max_f(x: Float, y: Float) -> Float
+fn math::max_f(x: Float, y: Float) -> Float
+  instar_math_max_f(x, y)
+
+extern fn instar_math_pow(x: Float, y: Float) -> Float
+fn math::pow(x: Float, y: Float) -> Float
+  instar_math_pow(x, y)
+
+extern fn instar_math_atan2(x: Float, y: Float) -> Float
+fn math::atan2(x: Float, y: Float) -> Float
+  instar_math_atan2(x, y)
+
+extern fn instar_math_hypot(x: Float, y: Float) -> Float
+fn math::hypot(x: Float, y: Float) -> Float
+  instar_math_hypot(x, y)
+
+extern fn instar_math_is_nan(x: Float) -> Bool
+fn math::is_nan(x: Float) -> Bool
+  instar_math_is_nan(x)
+
+extern fn instar_math_is_inf(x: Float) -> Bool
+fn math::is_inf(x: Float) -> Bool
+  instar_math_is_inf(x)
+extern fn instar_math_lcm(a: Int, b: Int) -> Int
+fn math::lcm(a: Int, b: Int) -> Int
+  instar_math_lcm(a, b)
+
+fn math::clamp_f(x: Float, low: Float, high: Float) -> Float
+  assert(low <= high)
+  if x < low { low } else if x > high { high } else { x }
+
+fn math::pi() -> Float
+  3.141592653589793
+fn math::e() -> Float
+  2.718281828459045

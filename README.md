@@ -60,9 +60,9 @@ The [examples](examples/) and the [language tests](tests/natural.ins) are writte
 
 ## 1. Run a program
 
-Use Make and a C11 compiler with POSIX threads, SQLite development files, libsodium 1.0.18 or newer, and OpenSSL 1.1.1 or newer. On Debian or Ubuntu, install `libsodium-dev libssl-dev`. On macOS or Linux with Homebrew, run `brew install libsodium openssl@3`. The HTTPS tests use Python 3 and the `openssl` command to generate temporary loopback certificates. The runtime supports arm64 and x86-64.
+Use Make and a C11 compiler with POSIX threads, SQLite and zlib development files, libsodium 1.0.18 or newer, and OpenSSL 1.1.1 or newer. On Debian or Ubuntu, install `libsodium-dev libssl-dev zlib1g-dev`. On macOS or Linux with Homebrew, run `brew install libsodium openssl@3`. The HTTPS tests use Python 3 and the `openssl` command to generate temporary loopback certificates. The runtime supports arm64 and x86-64.
 
-Instar links libsodium into native programs that call `std::crypto`. UUIDs, filesystem operations and WebSockets use the OS random source directly. Instar links OpenSSL into native programs with reachable HTTP client calls. For cross-builds, install the corresponding target headers and libraries in the cross compiler's sysroot.
+Instar links libsodium for reachable `std::crypto` calls, OpenSSL for reachable HTTP client calls, and zlib for reachable `std::compress` calls. UUIDs, `std::rand`, filesystem operations and WebSockets use the OS random source directly. Cross-builds need the corresponding headers and libraries in the target sysroot.
 
 ```sh
 make -j3

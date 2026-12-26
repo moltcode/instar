@@ -16,3 +16,35 @@ fn time::now_iso() -> String
   instar_sys_time_format_iso(time_now_ms())
 fn time::parse_iso(iso: String) -> Option<Int>
   instar_sys_time_parse_iso(iso)
+
+// UTC Gregorian calendar values, years 0000 through 9999.
+struct DateTime
+  year: Int
+  month: Int
+  day: Int
+  hour: Int
+  minute: Int
+  second: Int
+  millisecond: Int
+
+extern fn instar_sys_time_to_utc(epoch_ms: Int) -> Result<DateTime, String>
+extern fn instar_sys_time_from_utc(date: DateTime) -> Result<Int, String>
+extern fn instar_sys_time_format(date: DateTime, layout: String) -> Result<String, String>
+extern fn instar_sys_time_sleep_ms(ms: Int) -> Unit
+
+fn time::to_utc(epoch_ms: Int) -> Result<DateTime, String>
+  instar_sys_time_to_utc(epoch_ms)
+fn time::from_utc(date: DateTime) -> Result<Int, String>
+  instar_sys_time_from_utc(date)
+// Locale-independent layout directives: %Y %m %d %H %M %S %f %F %T %z %Z %%.
+fn time::format(date: DateTime, layout: String) -> Result<String, String>
+  instar_sys_time_format(date, layout)
+fn time::add_days(date: DateTime, days: Int) -> Result<DateTime, String>
+  let ms = time::from_utc(date)?
+  if days < -3652425 or days > 3652425 { return Err("UTC date out of range") }
+  time::to_utc(ms + days * 86400000)
+fn time::diff_ms(later: Int, earlier: Int) -> Int
+  later - earlier
+fn time::sleep_ms(ms: Int) -> Unit
+  assert(ms >= 0)
+  instar_sys_time_sleep_ms(ms)

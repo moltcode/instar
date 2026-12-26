@@ -11,7 +11,7 @@ flowchart LR
 
 ## CLI and layout
 
-Use Make, a C11 compiler, POSIX threads and SQLite, libsodium and OpenSSL development packages. Run `make` from the checkout. The `./instar` wrapper bootstraps missing build artifacts.
+Use Make, a C11 compiler, POSIX threads, and SQLite, libsodium, OpenSSL and zlib development files. Run `make` from the checkout. The `./instar` wrapper bootstraps missing build artifacts.
 
 | Command | Effect |
 |---|---|
@@ -61,7 +61,12 @@ Use `import std::<module>` for the rows below except the prelude. Qualify each f
 | list, map, set | `list::range(start, end)` excludes end. `list::at` panics out of range. `fold`, `zip`, `indexed`, `flatten`, `unique`, `tally`. Map has `keys`, `values`, `entries`, `merge`. Set has `empty`, `from_list`, `add`, `has`, `union`, `intersect`, `diff`. |
 | option, result | `map`, `and_then`, `unwrap_or`. |
 | text, bytes | `text::trim`, `split`, `lines`, `words`, `join`, `replace`, `parse_int`, `parse_float`, `lower_ascii`, `upper`, `slice`, `at`. Bytes has `builder`, `push`, `finish`, `concat`, `take`, `drop`, `read_u32_be`. Prelude byte `slice` returns Option. |
-| math, time, uuid | Math has `min`, `max`, `abs`, `clamp` and `gcd` for Int, and `sqrt` for Float. `time::now_ms` is wall time, `mono_ms` and `mono_ns` are monotonic, `format_iso` and `parse_iso` use epoch milliseconds. UUID has `v4`, `v7`, `is_valid`. |
+| math | Int `min`, `max`, `abs`, `clamp`, `gcd`, `lcm`. Float `sqrt`, `abs_f`, `min_f`, `max_f`, `clamp_f`, rounding, powers, logs, trig, `hypot`, `is_nan`, `is_inf`, `pi()`, `e()`. |
+| rand | `int(low, high)` excludes high. `float()` gives [0, 1). `bool`, `bytes`, `choice`, `shuffle` also return Result. For reproducible tests, pass `seed(n)` to `next_int`, `next_float` or `next_bool` and reuse the draw's `state`. |
+| regex | `is_match`, `find`, `find_all`, `captures`, `replace`, `replace_all`, `split` take pattern first and return Result. Spans are half-open byte offsets. Captures include group 0 and use None for absent groups. Replacements use `$0`, `$1`, `$$`. Class shorthands use ASCII. Dot matches one non-newline scalar. |
+| compress | `gzip(bytes)`, `deflate(bytes)` (raw), `gunzip(bytes, max_output)`, `inflate(bytes, max_output)` return Result. The cap counts decoded bytes. |
+| time, uuid | Time has wall `now_ms`, monotonic `mono_ms` and `mono_ns`, `format_iso`, `parse_iso`. Use `to_utc(ms)` and `from_utc(DateTime)` for UTC calendar conversion, `format(date, "%FT%T.%fZ")`, `add_days(date, days)`, `diff_ms(later, earlier)`, `sleep_ms`. UUID has `v4`, `v7`, `is_valid`. |
+| args | `parse(command)` reads argv, `parse_from(command, argv)` takes the arguments after the executable. `args::Command` declares flags, options and subcommands. Handle `Ok(ArgsParsed(parsed))` or `Ok(ArgsHelp(text))`; `--` ends option parsing. |
 | json, yaml | `json::decode` returns `Result<Json, String>`; `get`, `string`, `integer`, `bool` return Option. Use `json::from` to encode typed values into Json, `parse<T>` for text into T, `into<T>` for Json into T, and `encode` for Json into text. YAML has `parse` and `to_json`. |
 | fs, fs_watch, path, cli | `fs::read_bytes`, `write_atomic`, `glob`, `walk`, `stat`, `temp_dir`, `open_ro`, `close`. Watch via `fs_watch::start(path, owner)` and `close`. Path has `join`, `normalize`, `basename`, `dirname`. CLI has `read_stdin_text(max_bytes)`, `write_stdout_bytes`, `exit`. |
 | sql | `open`, `open_memory`, `close`, `exec`, `exec_batch`, `query_as<T>`, `query`, `transaction`. Bind parameters with `sql::i`, `s`, `b`, `f`, `null`. Use `exec_batch` for multiple statements. |

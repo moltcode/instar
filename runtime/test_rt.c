@@ -4316,6 +4316,12 @@ ssize_t getrandom(void *buf, size_t len, unsigned flags) {
     return syscall(SYS_getrandom, buf, len, flags);
 }
 
+extern V instar_sys_rand_int(int n, V *args);
+extern V instar_sys_rand_float(int n, V *args);
+extern V instar_sys_rand_bool(int n, V *args);
+extern V instar_sys_rand_bytes(int n, V *args);
+extern V instar_sys_rand_shuffle(int n, V *args);
+
 static V main_test_randomness_fails_closed(V *env, V *args) {
     (void)env; (void)args;
     int peer;
@@ -4337,6 +4343,14 @@ static V main_test_randomness_fails_closed(V *env, V *args) {
     // A client with no OS randomness must send neither a frame nor a handshake.
     atomic_store(&g_getrandom_mode, 2);
     CHECK(!rt_csprng_fill(some, sizeof(some)));
+    V range[] = {vi(-5), vi(10)};
+    V count = vi(32);
+    V items = v_list(2, range);
+    CHECK(err_is(instar_sys_rand_int(2, range), "random source unavailable"));
+    CHECK(err_is(instar_sys_rand_float(0, NULL), "random source unavailable"));
+    CHECK(err_is(instar_sys_rand_bool(0, NULL), "random source unavailable"));
+    CHECK(err_is(instar_sys_rand_bytes(1, &count), "random source unavailable"));
+    CHECK(err_is(instar_sys_rand_shuffle(1, &items), "random source unavailable"));
     CHECK(err_is(instar_ws_send_text(2, send), "csprng unavailable"));
     CHECK(recv(peer, got, sizeof(got), MSG_DONTWAIT) < 0);
     V url[3] = {vs("ws://127.0.0.1:1/"), B_Map_new(), vi(1000)};

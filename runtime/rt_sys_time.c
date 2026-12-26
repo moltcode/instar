@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 
 #include "rt_internal.h"
+#include "rt_net_buffer.h"
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -14,13 +15,19 @@ V instar_sys_time_mono_ns(int n, V *args) {
     return vi((int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec);
 }
 
-V instar_sys_time_format_iso(int n, V *args) {
-    int64_t ms = (n >= 1) ? args[0].i : 0;
+static bool split_utc(int64_t ms, struct tm *g, int *fraction) {
     time_t sec = (time_t)(ms / 1000);
     int rem_ms = (int)(ms % 1000);
     if (rem_ms < 0) { sec -= 1; rem_ms += 1000; }
+    *fraction = rem_ms;
+    return gmtime_r(&sec, g) != NULL;
+}
+
+V instar_sys_time_format_iso(int n, V *args) {
+    int64_t ms = (n >= 1) ? args[0].i : 0;
     struct tm g;
-    if (!gmtime_r(&sec, &g)) return vs("");
+    int rem_ms;
+    if (!split_utc(ms, &g, &rem_ms)) return vs("");
     char buf[96];
     snprintf(buf, sizeof(buf), "%04lld-%02d-%02dT%02d:%02d:%02d.%03dZ",
              (long long)g.tm_year + 1900, g.tm_mon + 1, g.tm_mday,
@@ -95,4 +102,90 @@ V instar_sys_time_parse_iso(int n, V *args) {
 
     int64_t seconds = days_since_epoch(year, month, day) * 86400 + parts[3] * 3600 + parts[4] * 60 + parts[5];
     return rt_some(vi((seconds - offset) * 1000 + ms));
+}
+
+static const char *date_keys[] = {"year", "month", "day", "hour", "minute", "second", "millisecond"};
+
+static bool date_parts(V date, int parts[7]) {
+    static const int lower[] = {0, 1, 1, 0, 0, 0, 0};
+    static const int upper[] = {9999, 12, 31, 23, 59, 59, 999};
+    for (size_t i = 0; i < sizeof(date_keys) / sizeof(date_keys[0]); ++i) {
+        int64_t value = field(date, date_keys[i]).i;
+        if (value < lower[i] || value > upper[i]) return false;
+        parts[i] = (int)value;
+    }
+    return parts[2] <= days_in_month(parts[0], parts[1]);
+}
+
+V instar_sys_time_to_utc(int n, V *args) {
+    (void)n;
+    int64_t ms = args[0].i;
+    if (ms < days_since_epoch(0, 1, 1) * 86400000 ||
+        ms >= days_since_epoch(10000, 1, 1) * 86400000)
+        return rt_err(vs("UTC date out of range"));
+
+    struct tm g;
+    int fraction;
+    if (!split_utc(ms, &g, &fraction)) return rt_err(vs("UTC date out of range"));
+    V parts[] = {vi(g.tm_year + 1900), vi(g.tm_mon + 1), vi(g.tm_mday), vi(g.tm_hour),
+                 vi(g.tm_min), vi(g.tm_sec), vi(fraction)};
+    return rt_ok(record("DateTime", 7, date_keys, parts, VUNIT));
+}
+
+V instar_sys_time_from_utc(int n, V *args) {
+    (void)n;
+    int parts[7];
+    if (!date_parts(args[0], parts)) return rt_err(vs("invalid UTC date"));
+    int64_t days = days_since_epoch(parts[0], parts[1], parts[2]);
+    int64_t seconds = days * 86400 + parts[3] * 3600 + parts[4] * 60 + parts[5];
+    return rt_ok(vi(seconds * 1000 + parts[6]));
+}
+
+static bool format_field(NetBuf *output, char key, const char *iso) {
+    switch (key) {
+        case 'Y': return nb_append(output, iso, 4);
+        case 'm': return nb_append(output, iso + 5, 2);
+        case 'd': return nb_append(output, iso + 8, 2);
+        case 'H': return nb_append(output, iso + 11, 2);
+        case 'M': return nb_append(output, iso + 14, 2);
+        case 'S': return nb_append(output, iso + 17, 2);
+        case 'f': return nb_append(output, iso + 20, 3);
+        case 'F': return nb_append(output, iso, 10);
+        case 'T': return nb_append(output, iso + 11, 8);
+        case 'z': return nb_puts(output, "+0000");
+        case 'Z': return nb_puts(output, "UTC");
+        case '%': return nb_putc(output, '%');
+        default: return false;
+    }
+}
+
+V instar_sys_time_format(int n, V *args) {
+    (void)n;
+    int parts[7];
+    if (!date_parts(args[0], parts)) return rt_err(vs("invalid UTC date"));
+    char iso[96];
+    snprintf(iso, sizeof(iso), "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ",
+             parts[0], parts[1], parts[2], parts[3], parts[4], parts[5], parts[6]);
+    const char *layout = str(args[1]);
+    size_t len = (size_t)size(args[1]);
+    NetBuf output;
+    nb_init_held(&output, INT32_MAX - 1);
+    for (size_t i = 0; i < len; i++) {
+        bool ok = layout[i] == '%'
+            ? ++i < len && format_field(&output, layout[i], iso)
+            : nb_putc(&output, (uint8_t)layout[i]);
+        if (!ok) {
+            bool oom = output.oom;
+            rt_release();
+            return rt_err(vs(oom ? "UTC format output too large or unavailable" : "invalid UTC format directive"));
+        }
+    }
+    V result = rt_ok(literal(output.data ? (const char *)output.data : "", output.len));
+    rt_release();
+    return result;
+}
+
+V instar_sys_time_sleep_ms(int n, V *args) {
+    (void)n;
+    return rt_sleep(args[0].i);
 }

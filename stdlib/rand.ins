@@ -1,0 +1,40 @@
+// Secure draws fail closed. Integer bounds are [low, high), floats are [0, 1).
+extern fn instar_sys_rand_int(low: Int, high: Int) -> Result<Int, String>
+extern fn instar_sys_rand_float() -> Result<Float, String>
+extern fn instar_sys_rand_bool() -> Result<Bool, String>
+extern fn instar_sys_rand_bytes(count: Int) -> Result<Bytes, String>
+extern fn instar_sys_rand_shuffle<T>(items: List<T>) -> Result<List<T>, String>
+
+fn rand::int(low: Int, high: Int) -> Result<Int, String>
+  instar_sys_rand_int(low, high)
+fn rand::float() -> Result<Float, String>
+  instar_sys_rand_float()
+fn rand::bool() -> Result<Bool, String>
+  instar_sys_rand_bool()
+fn rand::bytes(count: Int) -> Result<Bytes, String>
+  instar_sys_rand_bytes(count)
+fn rand::choice<T>(items: List<T>) -> Result<T, String>
+  if items.len() == 0 { return Err("empty random choice") }
+  let index = rand::int(0, items.len())?
+  Ok(List::at(items, index))
+fn rand::shuffle<T>(items: List<T>) -> Result<List<T>, String>
+  instar_sys_rand_shuffle(items)
+
+// SplitMix64, for simulations and tests. Pass each draw's state to the next draw.
+struct rand::State
+  bits: Int
+struct rand::Draw<T>
+  state: rand::State
+  value: T
+extern fn instar_sys_rand_next_int(state: Int, low: Int, high: Int) -> Result<rand::Draw<Int>, String>
+extern fn instar_sys_rand_next_float(state: Int) -> rand::Draw<Float>
+extern fn instar_sys_rand_next_bool(state: Int) -> rand::Draw<Bool>
+
+fn rand::seed(value: Int) -> rand::State
+  rand::State { bits: value }
+fn rand::next_int(state: rand::State, low: Int, high: Int) -> Result<rand::Draw<Int>, String>
+  instar_sys_rand_next_int(state.bits, low, high)
+fn rand::next_float(state: rand::State) -> rand::Draw<Float>
+  instar_sys_rand_next_float(state.bits)
+fn rand::next_bool(state: rand::State) -> rand::Draw<Bool>
+  instar_sys_rand_next_bool(state.bits)

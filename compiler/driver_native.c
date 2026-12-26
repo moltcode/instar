@@ -137,12 +137,12 @@ static int setup_target_cc(const char *t, char **args, bool *is_darwin_out, bool
     }
     die("no cross-compiler found for --target (install zig, <arch>-linux-musl-gcc, or set INSTAR_TARGET_CC)");
 }
-static int collect_target_runtime(const char *root, const char *t, bool need_sql, bool need_crypto, bool need_tls,
+static int collect_target_runtime(const char *root, const char *t, bool need_sql, bool need_crypto, bool need_tls, bool need_zlib,
                                   char *val_obj, char out_objs[][PATH_MAX], int max_objs) {
     char tdir_rel[128], tdir[PATH_MAX], ready[PATH_MAX], stamp[PATH_MAX], rt_dir[PATH_MAX];
     // Give each dependency combination its own objects and readiness stamp.
-    snprintf(tdir_rel, sizeof tdir_rel, "bin/target-%s-%s%s%s", t,
-             need_sql ? "sql" : "core", need_crypto ? "-crypto" : "", need_tls ? "-tls" : "");
+    snprintf(tdir_rel, sizeof tdir_rel, "bin/target-%s-%s%s%s%s", t,
+             need_sql ? "sql" : "core", need_crypto ? "-crypto" : "", need_tls ? "-tls" : "", need_zlib ? "-zlib" : "");
     path(tdir, root, tdir_rel);
     if (mkdir(tdir, 0700) && errno != EEXIST) ioerr(tdir);
     int lock = open(tdir, O_RDONLY | O_CLOEXEC);
@@ -215,7 +215,8 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
         bool is_sql = !strncmp(nm, "rt_sql", 6);
         bool is_crypto = !strncmp(nm, "rt_crypto", 9);
         bool is_http_client = !strcmp(nm, "rt_net_http_client.c");
-        if ((is_sql && !need_sql) || (is_crypto && !need_crypto) || (is_http_client && !need_tls))
+        bool is_zlib = !strcmp(nm, "rt_sys_compress.c");
+        if ((is_sql && !need_sql) || (is_crypto && !need_crypto) || (is_http_client && !need_tls) || (is_zlib && !need_zlib))
             continue;
         if (obj_n >= max_objs) die("too many runtime objects");
         char csrc[PATH_MAX], oname[128];
@@ -232,6 +233,8 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
                 i = dependency_prefix(root, "sodium-cc.sh", script, "--compile", args);
             if (host && is_http_client)
                 i = dependency_prefix(root, "tls-cc.sh", script, "--compile", args);
+            if (host && is_zlib)
+                i = dependency_prefix(root, "zlib-cc.sh", script, "--compile", args);
             for (int k = 0; k < pfx; k++) args[i++] = cc_prefix[k];
             args[i++] = "-std=c11";
             args[i++] = "-Os";
@@ -261,7 +264,7 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
 }
 
 void instar_driver_native(const struct NativeBuild *build, const char *cfile, const char *exe,
-                          bool need_sql, bool need_crypto, bool need_tls) {
+                          bool need_sql, bool need_crypto, bool need_tls, bool need_zlib) {
     const char *root = build->root;
     char value[PATH_MAX], rt[PATH_MAX], dest[PATH_MAX];
     char target_objs[96][PATH_MAX];
@@ -271,7 +274,7 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         exe = dest;
     }
     char *args[160];
-    char sqlite_cc[PATH_MAX], sodium_cc[PATH_MAX], tls_cc[PATH_MAX];
+    char sqlite_cc[PATH_MAX], sodium_cc[PATH_MAX], tls_cc[PATH_MAX], zlib_cc[PATH_MAX];
     // Cross compilers resolve libraries in the target sysroot.
     bool host_link = !*build->target || host_target(build->target);
     int i = 0;
@@ -281,10 +284,12 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         i += dependency_prefix(root, "sodium-cc.sh", sodium_cc, "--link", args + i);
     if (host_link && need_tls)
         i += dependency_prefix(root, "tls-cc.sh", tls_cc, "--link", args + i);
+    if (host_link && need_zlib)
+        i += dependency_prefix(root, "zlib-cc.sh", zlib_cc, "--link", args + i);
     bool is_darwin = false;
     if (*build->target) {
         bool zig_ar = false;
-        target_obj_n = collect_target_runtime(root, build->target, need_sql, need_crypto, need_tls, value, target_objs, 96);
+        target_obj_n = collect_target_runtime(root, build->target, need_sql, need_crypto, need_tls, need_zlib, value, target_objs, 96);
         i += setup_target_cc(build->target, args + i, &is_darwin, &zig_ar);
     } else {
         path(value, root, "value.o");
@@ -334,6 +339,8 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         args[i++] = "-lssl";
         args[i++] = "-lcrypto";
     }
+    if (need_zlib && !host_link)
+        args[i++] = "-lz";
     if (!is_darwin) {
         args[i++] = "-lm";
         if (host_link)

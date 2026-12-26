@@ -1,0 +1,83 @@
+import std::text
+
+// Flag and option names include their leading dashes. Options take a separate
+// value or name=value. Repeated options keep their last value. A command's
+// options are recognized until a subcommand is selected or -- ends parsing.
+// positionals is the usage label; the parser collects positional values as a list.
+struct args::Command
+  name: String
+  summary: String
+  flags: List<String>
+  options: List<String>
+  positionals: String
+  commands: List<args::Command>
+
+struct args::Parsed
+  command: List<String>
+  flags: Map<String, Bool>
+  options: Map<String, String>
+  positionals: List<String>
+
+type ArgsOutcome
+  ArgsParsed(args::Parsed)
+  ArgsHelp(String)
+
+fn args::help(command: args::Command, path: List<String>) -> String
+  let commands = if command.commands.len() == 0 { "" } else { " <command>" }
+  let end = if command.positionals == "" { "" } else { " " + command.positionals }
+  var output = "Usage: " + text::join(path, " ") + " [options]" + commands + end + "\n"
+  if command.summary != "" { output = output + "\n" + command.summary + "\n" }
+  output = output + "\nOptions:\n  --help\n"
+  command.flags.each { output = output + "  " + it + "\n" }
+  command.options.each { output = output + "  " + it + " <value>\n" }
+  if command.commands.len() > 0
+    output = output + "\nCommands:\n"
+    command.commands.each { output = output + "  " + it.name + "  " + it.summary + "\n" }
+  output
+
+fn args_has_name(names: List<String>, name: String) -> Bool
+  names.each { if it == name { return true } }
+  false
+
+fn args_subcommand(commands: List<args::Command>, name: String) -> Option<args::Command>
+  commands.each { if it.name == name { return Some(it) } }
+  None
+
+fn args_token(argv: List<String>, i: Int, command: args::Command, parsed: args::Parsed) -> Result<ArgsOutcome, String>
+  if i >= argv.len() { return Ok(ArgsParsed(parsed)) }
+  let raw = List::at(argv, i)
+  if raw == "--help" or raw == "-h" { return Ok(ArgsHelp(args::help(command, parsed.command))) }
+  if raw == "--"
+    let tail = List::build(argv.len() - i - 1, |offset| List::at(argv, i + 1 + offset))
+    return Ok(ArgsParsed(args::Parsed { ..parsed, positionals: parsed.positionals + tail }))
+  if starts_with(raw, "-") and raw != "-"
+    let pieces = text::split(raw, "=")
+    let name = List::at(pieces, 0)
+    if args_has_name(command.flags, name)
+      if pieces.len() != 1 { return Err("flag takes no value: " + name) }
+      return args_token(argv, i + 1, command, args::Parsed { ..parsed, flags: parsed.flags.insert(name, true) })
+    if args_has_name(command.options, name)
+      if pieces.len() > 1
+        let rest = List::build(pieces.len() - 1, |offset| List::at(pieces, offset + 1))
+        let value = text::join(rest, "=")
+        return args_token(argv, i + 1, command, args::Parsed { ..parsed, options: parsed.options.insert(name, value) })
+      match argv.get(i + 1)
+        Some(value) =>
+          if starts_with(value, "--") or value == "-h" or args_has_name(command.flags, value) or args_has_name(command.options, value)
+            return Err("option needs a value: " + name)
+          return args_token(argv, i + 2, command, args::Parsed { ..parsed, options: parsed.options.insert(name, value) })
+        None => return Err("option needs a value: " + name)
+    return Err("unknown option: " + name)
+  if parsed.positionals.len() == 0
+    match args_subcommand(command.commands, raw)
+      Some(child) =>
+        return args_token(argv, i + 1, child, args::Parsed { ..parsed, command: parsed.command + [child.name] })
+      None => ()
+  args_token(argv, i + 1, command, args::Parsed { ..parsed, positionals: parsed.positionals + [raw] })
+
+// parse_from takes arguments after argv[0]. parse reads the process arguments.
+fn args::parse_from(command: args::Command, argv: List<String>) -> Result<ArgsOutcome, String>
+  args_token(argv, 0, command, args::Parsed { command: [command.name], flags: {}, options: {}, positionals: [] })
+
+fn args::parse(command: args::Command) -> Result<ArgsOutcome, String>
+  args_token(args(), 1, command, args::Parsed { command: [command.name], flags: {}, options: {}, positionals: [] })

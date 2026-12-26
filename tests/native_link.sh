@@ -12,8 +12,10 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT HUP INT TERM
 
 cat > "$work/core.ins" <<'INS'
+import std::compress
 import std::crypto
 import std::http
+import std::rand
 import std::uuid
 import std::ws
 
@@ -23,17 +25,21 @@ fn unused() -> String
 fn unused_http() -> Result<HttpResp, String>
   http::get("https://localhost/")
 
+fn unused_compression() -> Result<Bytes, String>
+  compress::gzip(bytes("unused"))
+
 fn main() -> Unit
   assert(uuid::is_valid(uuid::v4()))
   let headers: Map<String, String> = {}
   assert(ws::connect("invalid://localhost/", headers, 1000) == Err("URL must start with ws://"))
   assert(http::send_text(TcpConn { handle: 0 }, 200, "unused") == Err("invalid or closed socket handle"))
+  assert(rand::int(1, 2) == Ok(1))
 INS
 ./instar build "$work/core.ins" -o "$work/core"
 "$work/core"
 deps "$work/core" > "$work/core.deps"
-if grep -q 'libsodium' "$work/core.deps"; then
-    echo 'unexpected libsodium dependency for UUID and unused crypto' >&2
+if grep -Eq 'libsodium|libz\.' "$work/core.deps"; then
+    echo 'unexpected native dependency for unused crypto or compression' >&2
     exit 1
 fi
 if grep -Eq 'lib(ssl|crypto)[.]' "$work/core.deps"; then
@@ -65,3 +71,39 @@ deps "$work/http-client" > "$work/http-client.deps"
 grep -q 'libssl[.]' "$work/http-client.deps"
 grep -q 'libcrypto[.]' "$work/http-client.deps"
 echo 'PASS native binaries link OpenSSL only for reachable HTTP client calls'
+
+cat > "$work/compress.ins" <<'INS'
+import std::compress
+
+fn main() -> Unit
+  match compress::gzip(bytes("wave 1"))
+    Ok(data) => assert(compress::gunzip(data, 6) == Ok(bytes("wave 1")))
+    Err(error) => panic(error)
+INS
+./instar build "$work/compress.ins" -o "$work/compress"
+"$work/compress"
+deps "$work/compress" > "$work/compress.deps"
+grep -Eq 'libz\.' "$work/compress.deps"
+if grep -Eq 'libsodium|lib(ssl|crypto)[.]' "$work/compress.deps"; then
+    echo 'unexpected crypto or TLS dependency for compression' >&2
+    exit 1
+fi
+echo 'PASS native binaries link zlib only for reachable compression'
+
+cat > "$work/args.ins" <<'INS'
+import std::args
+
+fn main() -> Unit
+  let command = args::Command { name: "cli", summary: "", flags: ["--on"], options: [], positionals: "[args...]", commands: [] }
+  match args::parse(command)
+    Ok(ArgsParsed(parsed)) =>
+      assert(parsed.flags == {"--on": true})
+      assert(parsed.positionals == ["--help"])
+    Ok(ArgsHelp(help)) => print(help)
+    Err(error) => panic(error)
+INS
+./instar build "$work/args.ins" -o "$work/args"
+"$work/args" --on -- --help
+"$work/args" --help > "$work/args.help"
+grep -Fq 'Usage: cli [options] [args...]' "$work/args.help"
+echo 'PASS std::args reads native argv and generates help'

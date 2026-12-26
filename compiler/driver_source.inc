@@ -155,17 +155,19 @@ static bool uses_sql(const char *entry_file) {
 }
 
 // The emitter omits unused definitions, including their native declarations.
-static void native_dependencies(FILE *generated, bool *need_crypto, bool *need_tls) {
+static void native_dependencies(FILE *generated, bool *need_crypto, bool *need_tls, bool *need_zlib) {
     static const char crypto[] = "extern V instar_crypto_";
     static const char http_client[] = "extern V instar_http_client_request(";
+    static const char compress[] = "extern V instar_compress_";
     if (fseek(generated, 0, SEEK_SET)) ioerr("generated C");
     char *line = NULL;
     size_t cap = 0;
     while (getline(&line, &cap, generated) >= 0) {
         if (!strncmp(line, crypto, sizeof(crypto) - 1)) *need_crypto = true;
         if (!strncmp(line, http_client, sizeof(http_client) - 1)) *need_tls = true;
-        if (*need_crypto && *need_tls) break;
+        if (!strncmp(line, compress, sizeof(compress) - 1)) *need_zlib = true;
+        if (*need_crypto && *need_tls && *need_zlib) break;
     }
-    if (!(*need_crypto && *need_tls) && !feof(generated)) ioerr("generated C");
+    if (!(*need_crypto && *need_tls && *need_zlib) && !feof(generated)) ioerr("generated C");
     free(line);
 }

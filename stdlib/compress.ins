@@ -1,0 +1,15 @@
+// Gzip (RFC 1952) and raw DEFLATE (RFC 1951).
+// Decoding requires an output byte limit and rejects trailing data.
+extern fn instar_compress_gzip(data: Bytes) -> Result<Bytes, String>
+extern fn instar_compress_gunzip(data: Bytes, max_output: Int) -> Result<Bytes, String>
+extern fn instar_compress_deflate(data: Bytes) -> Result<Bytes, String>
+extern fn instar_compress_inflate(data: Bytes, max_output: Int) -> Result<Bytes, String>
+
+fn compress::gzip(data: Bytes) -> Result<Bytes, String>
+  instar_compress_gzip(data)
+fn compress::gunzip(data: Bytes, max_output: Int) -> Result<Bytes, String>
+  instar_compress_gunzip(data, max_output)
+fn compress::deflate(data: Bytes) -> Result<Bytes, String>
+  instar_compress_deflate(data)
+fn compress::inflate(data: Bytes, max_output: Int) -> Result<Bytes, String>
+  instar_compress_inflate(data, max_output)

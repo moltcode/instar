@@ -21,6 +21,7 @@ done
 ./instar build examples/mailbox.ins --release -o "$work/stand alone"
 "$work/stand alone"
 [ "$(./instar run examples/counter.ins)" = 'Ok(7)' ]
+./instar test tests/vec_text_builder.ins
 ./instar test
 # A different filter must use the very same compiled suite. Hold a link to
 # prevent inode reuse even if the driver unlinks and rebuilds the program.
@@ -265,6 +266,9 @@ reject L002 'fn main() -> Unit { print(9223372036854775808); }'
 reject L002 'fn main() -> Unit { print("\ud800"); }'
 reject L003 'type Bad { Undefined(Nonsense) }'
 reject L003 'struct Key { f: Float } fn x(m: Map<Key, Int>) -> Unit {}'
+says L003 'cannot compare or hash Buffer' 'import std::vec; fn main() -> Unit { let _ = {vec::from_list([1]): 2}; }'
+says L003 'cannot compare or hash Buffer' 'import std::text; struct Key { b: TextBuilder } fn main() -> Unit { let _ = {Key { b: text::builder() }: 2}; }'
+reject L100 'import std::vec; fn main() -> Unit { let v = vec::new<Int>(); v.push("wrong"); }'
 reject L003 'fn main() -> Unit { let v = 2; v = 3; }'
 reject L003 'fn main() -> Unit { let n = 1; let n = 2; }'
 reject L003 'fn main() -> Unit { assert(0 < 1 < 2); }'

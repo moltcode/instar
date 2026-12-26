@@ -19,8 +19,9 @@ fn method_module(k: String) -> String {
   if k=="Set" {return "set";};
   if k=="Option" {return "option";};
   if k=="Result" {return "result";};
-  if k=="String" {return "text";};
-  if k=="Bytes" {return "bytes";};
+  if k=="Vec" {return "vec";};
+  if k=="String" || k=="TextBuilder" {return "text";};
+  if k=="Bytes" || k=="BytesBuilder" {return "bytes";};
   if k=="Json" {return "json";};
   return "";
 }

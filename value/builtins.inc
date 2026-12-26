@@ -6,6 +6,18 @@ static void need_kind(V v, int kind) {
         lm_fail("builtin called on the wrong kind of value");
 }
 
+static void buffer_replace(Obj *o, int index, V value) {
+    V prev = o->buf->items[index];
+    o->buf->items[index] = value;
+    lm_write_barrier(o, prev, value);
+}
+
+static void buffer_truncate(Obj *o, int length) {
+    for (int i = length; i < o->n; i++)
+        buffer_replace(o, i, VUNIT);
+    o->n = length;
+}
+
 V B_text(V number) {
     char tmp[24];
     return literal(tmp, (size_t)snprintf(tmp, sizeof tmp, "%" PRId64, number.i));
@@ -133,23 +145,17 @@ V B_subbuffer(V v, V key) {
 V B_len(V v) { return vi(size(v)); }
 V B_item(V v, V i) { return i.i < 0 || i.i >= size(v) ? lm_static_string(&tool_empty) : at(v, i.i); }
 V B_set(V v, V i, V x) {
-    Buffer *buf = builder(v);
+    need_kind(v, V_BUFFER);
     if (i.i < 0 || i.i >= size(v))
         lm_fail("index out of range");
-    V prev = buf->items[i.i];
-    buf->items[i.i] = x;
-    lm_write_barrier(obj(v), prev, x);
+    buffer_replace(obj(v), (int)i.i, x);
     return VUNIT;
 }
 V B_truncate(V v, V len) {
-    Buffer *buf = builder(v);
+    need_kind(v, V_BUFFER);
     if (len.i < 0 || len.i > size(v))
         lm_fail("invalid length");
-    for (int i = (int)len.i; i < size(v); i++) {
-        lm_write_barrier(obj(v), buf->items[i], VUNIT);
-        buf->items[i] = VUNIT;
-    }
-    obj(v)->n = (int32_t)len.i;
+    buffer_truncate(obj(v), (int)len.i);
     return VUNIT;
 }
 V B_num(V text) {
@@ -364,6 +370,283 @@ V B_slice(V data, V from, V len) {
 V B_Bytes_get(V data, V i) { return B_List_get(data, i); }
 
 enum { INSTAR_MAX_BYTES_ALLOC = 64 * 1024 * 1024 };
+
+// Match push()'s capacity steps so a reservation can grow to the same limit.
+enum { VEC_MAX_ITEMS = 1 << 22 };
+
+static V vec_buffer(V v) {
+    V buf = field(v, "buf");
+    need_kind(buf, V_BUFFER);
+    return buf;
+}
+
+static V vec_buffer_new(int64_t capacity) {
+    if (capacity < 0 || capacity > VEC_MAX_ITEMS)
+        lm_fail("vec::with_capacity out of range");
+    V roots[] = {buffer()};
+    LmFrame f = {lm_top, roots, 1};
+    lm_top = &f;
+    if (capacity > 0) {
+        int cap = 16;
+        while (cap < capacity)
+            cap *= 2;
+        size_t bytes = (size_t)cap * sizeof(V);
+        Obj *o = obj(roots[0]);
+        grow(o, bytes);
+        o->buf->items = zalloc(bytes);
+        o->buf->cap = cap;
+    }
+    return lm_return(&f, roots[0]);
+}
+
+static void vec_append_items(Obj *dest, V items) {
+    int count = size(items);
+    if (count > VEC_MAX_ITEMS - dest->n)
+        lm_fail("vector item limit exceeded");
+    for (int i = 0; i < count; i++)
+        push(dest, at(items, i));
+}
+
+static V vec_copy_items(V items) {
+    V roots[] = {items, VUNIT};
+    LmFrame f = {lm_top, roots, 2};
+    lm_top = &f;
+    roots[1] = vec_buffer_new(size(roots[0]));
+    vec_append_items(obj(roots[1]), roots[0]);
+    return lm_return(&f, roots[1]);
+}
+
+static bool vec_has_index(V buf, int64_t index) {
+    return index >= 0 && index < size(buf);
+}
+
+static int vec_index(V buf, int64_t index) {
+    if (!vec_has_index(buf, index))
+        lm_fail("vector index out of range");
+    return (int)index;
+}
+
+V instar_vec_with_capacity(int n, V *args) {
+    (void)n;
+    return vec_buffer_new(args[0].i);
+}
+
+V instar_vec_from_list(int n, V *args) {
+    (void)n;
+    need_kind(args[0], V_LIST);
+    return vec_copy_items(args[0]);
+}
+
+V instar_vec_push(int n, V *args) {
+    (void)n;
+    push(obj(vec_buffer(args[0])), args[1]);
+    return VUNIT;
+}
+
+V instar_vec_pop(int n, V *args) {
+    (void)n;
+    V buf = vec_buffer(args[0]);
+    int length = size(buf);
+    if (!length)
+        return optional(false, VUNIT);
+    // Once the slot is cleared, the removed value needs its own root.
+    V roots[] = {at(buf, length - 1)};
+    LmFrame f = {lm_top, roots, 1};
+    lm_top = &f;
+    buffer_truncate(obj(buf), length - 1);
+    return lm_return(&f, optional(true, roots[0]));
+}
+
+V instar_vec_get(int n, V *args) {
+    (void)n;
+    V buf = vec_buffer(args[0]);
+    int64_t index = args[1].i;
+    bool found = vec_has_index(buf, index);
+    return optional(found, found ? at(buf, (int)index) : VUNIT);
+}
+
+V instar_vec_at(int n, V *args) {
+    (void)n;
+    V buf = vec_buffer(args[0]);
+    return at(buf, vec_index(buf, args[1].i));
+}
+
+V instar_vec_set(int n, V *args) {
+    (void)n;
+    V buf = vec_buffer(args[0]);
+    buffer_replace(obj(buf), vec_index(buf, args[1].i), args[2]);
+    return VUNIT;
+}
+
+V instar_vec_len(int n, V *args) {
+    (void)n;
+    return vi(size(vec_buffer(args[0])));
+}
+
+V instar_vec_truncate(int n, V *args) {
+    (void)n;
+    V buf = vec_buffer(args[0]);
+    int64_t length = args[1].i;
+    if (length < 0)
+        lm_fail("negative vector length");
+    if (length < size(buf))
+        buffer_truncate(obj(buf), (int)length);
+    return VUNIT;
+}
+
+static void vec_swap_items(Obj *o, int a, int b) {
+    V first = o->buf->items[a];
+    buffer_replace(o, a, o->buf->items[b]);
+    buffer_replace(o, b, first);
+}
+
+V instar_vec_swap(int n, V *args) {
+    (void)n;
+    V buf = vec_buffer(args[0]);
+    int a = vec_index(buf, args[1].i), b = vec_index(buf, args[2].i);
+    vec_swap_items(obj(buf), a, b);
+    return VUNIT;
+}
+
+V instar_vec_reverse(int n, V *args) {
+    (void)n;
+    Obj *o = obj(vec_buffer(args[0]));
+    for (int a = 0, b = o->n - 1; a < b; a++, b--)
+        vec_swap_items(o, a, b);
+    return VUNIT;
+}
+
+V instar_vec_extend(int n, V *args) {
+    (void)n;
+    need_kind(args[1], V_LIST);
+    vec_append_items(obj(vec_buffer(args[0])), args[1]);
+    return VUNIT;
+}
+
+V instar_vec_to_list(int n, V *args) {
+    (void)n;
+    V roots[] = {vec_buffer(args[0])};
+    LmFrame f = {lm_top, roots, 1};
+    lm_top = &f;
+    V list = sequence(size(roots[0]), NULL);
+    Obj *o = obj(roots[0]);
+    for (int i = 0; i < o->n; i++)
+        lm_init_slot(obj(list), i, o->buf->items[i]);
+    return lm_return(&f, list);
+}
+
+V instar_vec_clone(int n, V *args) {
+    (void)n;
+    return vec_copy_items(vec_buffer(args[0]));
+}
+
+// Item zero holds the byte length. The other items are String chunks. Keeping
+// both in the item array lets standard Buffer copying carry all the state.
+static size_t text_builder_length(Obj *o) {
+    if (o->n < 1 || o->buf->items[0].kind != V_INT)
+        lm_fail("invalid text builder");
+    uint64_t length = (uint64_t)o->buf->items[0].i;
+    if (length > INSTAR_MAX_BYTES_ALLOC)
+        lm_fail("text builder exceeds size limit");
+    return (size_t)length;
+}
+
+static Obj *text_builder_buffer(V buf) {
+    need_kind(buf, V_BUFFER);
+    return obj(buf);
+}
+
+V instar_text_builder_new(int n, V *args) {
+    (void)n;
+    (void)args;
+    V roots[] = {buffer()};
+    LmFrame f = {lm_top, roots, 1};
+    lm_top = &f;
+    push(obj(roots[0]), vi(0));
+    return lm_return(&f, roots[0]);
+}
+
+static V text_builder_append(V buf, V text, bool line) {
+    static const LmStaticString lf = {"\n", 1};
+    need_kind(text, V_STRING);
+    Obj *o = text_builder_buffer(buf);
+    size_t length = text_builder_length(o);
+    size_t added = (size_t)size(text) + (size_t)line;
+    if (added > INSTAR_MAX_BYTES_ALLOC - length)
+        lm_fail("text builder exceeds size limit");
+    if (size(text))
+        push(o, text);
+    if (line)
+        push(o, lm_static_string(&lf));
+    o->buf->items[0] = vi((int64_t)(length + added));
+    return VUNIT;
+}
+
+V instar_text_builder_push(int n, V *args) {
+    (void)n;
+    return text_builder_append(args[0], args[1], false);
+}
+
+V instar_text_builder_push_line(int n, V *args) {
+    (void)n;
+    return text_builder_append(args[0], args[1], true);
+}
+
+static V text_builder_push_number(V buf, V number) {
+    V roots[] = {buf, VUNIT};
+    LmFrame f = {lm_top, roots, 2};
+    lm_top = &f;
+    roots[1] = lm_display(number);
+    return lm_return(&f, text_builder_append(roots[0], roots[1], false));
+}
+
+V instar_text_builder_push_int(int n, V *args) {
+    (void)n;
+    return text_builder_push_number(args[0], args[1]);
+}
+
+V instar_text_builder_push_float(int n, V *args) {
+    (void)n;
+    return text_builder_push_number(args[0], args[1]);
+}
+
+V instar_text_builder_len(int n, V *args) {
+    (void)n;
+    return vi((int64_t)text_builder_length(text_builder_buffer(args[0])));
+}
+
+V instar_text_builder_clear(int n, V *args) {
+    (void)n;
+    Obj *o = text_builder_buffer(args[0]);
+    (void)text_builder_length(o);
+    buffer_truncate(o, 1);
+    o->buf->items[0] = vi(0);
+    return VUNIT;
+}
+
+V instar_text_builder_finish(int n, V *args) {
+    (void)n;
+    V roots[] = {args[0]};
+    LmFrame f = {lm_top, roots, 1};
+    lm_top = &f;
+    size_t length = text_builder_length(text_builder_buffer(roots[0]));
+    char *dst;
+    V out = lm_text_sized(length, &dst);
+    Obj *o = obj(roots[0]);
+    size_t written = 0;
+    for (int i = 1; i < o->n; i++) {
+        V part = o->buf->items[i];
+        need_kind(part, V_STRING);
+        size_t bytes = (size_t)size(part);
+        if (bytes > length - written)
+            lm_fail("invalid text builder length");
+        memcpy(dst + written, str(part), bytes);
+        written += bytes;
+    }
+    if (written != length)
+        lm_fail("invalid text builder length");
+    return lm_return(&f, out);
+}
 
 V instar_bytes_builder_new(int n, V *args) {
     (void)n; (void)args;

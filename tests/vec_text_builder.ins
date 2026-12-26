@@ -1,0 +1,149 @@
+import std::bytes
+import std::text
+import std::vec
+
+fn reserved_vector<T>(items: List<T>) -> Vec<T>
+  let v = vec::with_capacity<T>(17)
+  v.extend(items)
+  v
+
+test vec_mutation_and_snapshots
+  let v: Vec<Int> = vec::new()
+  assert(v.is_empty() and v.pop() == None)
+  v.reverse()
+  v.push(1)
+  let alias = v
+  alias.extend([2, 3, 4])
+  assert(v.len() == 4 and len(v) == 4)
+  assert(v.get(-1) == None and v.get(4294967296) == None and v.get(3) == Some(4))
+  let snapshot = v.to_list()
+  let copy = v.clone()
+  v.set(1, 20)
+  v.swap(0, 3)
+  v.swap(0, 0)
+  v.reverse()
+  assert(v.to_list() == [1, 3, 20, 4])
+  assert(v.pop() == Some(4))
+  v.truncate(1)
+  v.truncate(4294967296)
+  assert(v.at(0) == 1 and v.len() == 1)
+  v.clear()
+  v.push(8)
+  assert(alias.to_list() == [8])
+  assert(snapshot == [1, 2, 3, 4] and copy.to_list() == snapshot)
+  let words = reserved_vector(["a", "b"])
+  assert(words.at(1) == "b")
+  let units = vec::from_list([()])
+  assert(units.pop() == Some(()) and units.pop() == None)
+
+test vec_and_text_buffers_survive_gc_and_arena_escape
+  let v = vec::new<String>()
+  let b = text::builder()
+  Alloc::collect()
+  300.times { v.push("item-{it}"); b.push("é{it} ") }
+  Alloc::collect()
+  assert(v.get(299) == Some("item-299"))
+  assert(b.finish().ends_with("é299 "))
+  let arena_bytes = Alloc::stats().region_bytes
+  let escaped = with Arena
+    let local = reserved_vector(["local-{v.len()}"])
+    v.set(0, "inner-{v.len()}")
+    b.push("inner-{b.len()}")
+    local
+  assert(Alloc::stats().region_bytes == arena_bytes)
+  let _ = with Arena { "new-{escaped.len()}" }
+  Alloc::collect()
+  assert(escaped.to_list() == ["local-300"] and v.at(0) == "inner-300")
+  assert(b.finish().ends_with("inner-1690"))
+  let cached = v.pop()
+  v.clear()
+  Alloc::collect()
+  assert(cached == Some("item-299") and v.is_empty())
+
+test text_builder_utf8_and_reuse
+  let b = text::builder()
+  assert(b.is_empty() and b.finish() == "")
+  b.push("")
+  b.push("λ\u0000")
+  b.push_line("👋")
+  let first = b.finish()
+  assert(first == "λ\u0000👋\n" and b.len() == 8)
+  b.push_int(-9223372036854775807 - 1)
+  b.push_line("")
+  b.push_float(1.25)
+  assert(b.finish() == "λ\u0000👋\n-9223372036854775808\n1.25")
+  b.clear()
+  assert(b.is_empty() and b.finish() == "" and first == "λ\u0000👋\n")
+  b.push_float(-0.0)
+  assert(b.finish() == "-0")
+  let raw = bytes::builder()
+  raw.push_u8(65)
+  raw.push(bytes("BC"))
+  assert(raw.builder_len() == 3 and raw.finish() == bytes("ABC"))
+
+type BuilderCopyMsg
+  CopyBuilders(Vec<Vec<Int>>, TextBuilder)
+  ReadBuilderCopy(Reply<Bool>)
+
+actor builder_copy_reader() receives BuilderCopyMsg
+  receive
+    CopyBuilders(v, b) => check_builder_copies(v, b)
+    _ => defer
+
+actor check_builder_copies(v: Vec<Vec<Int>>, b: TextBuilder) receives BuilderCopyMsg
+  receive
+    ReadBuilderCopy(r) =>
+      let original = v.at(0).to_list() == [7] and b.finish() == "sent 👋"
+      v.at(0).push(8)
+      b.push_line(" received")
+      reply(r, original and v.at(1).to_list() == [7, 8] and b.finish() == "sent 👋 received\n")
+      stop
+    _ => defer
+
+test actor_send_copies_builder_buffers_and_preserves_receiver_aliases
+  let child = vec::from_list([7])
+  let outer = vec::from_list([child, child])
+  let b = text::builder()
+  b.push("sent 👋")
+  let p = spawn builder_copy_reader()
+  assert(send(p, CopyBuilders(outer, b)) == Ok(()))
+  child.set(0, 70)
+  outer.pop()
+  b.push(" sender")
+  assert(call(p, ReadBuilderCopy, 2s) == Ok(true))
+  assert(outer.len() == 1 and child.to_list() == [70] and b.finish() == "sent 👋 sender")
+
+type VecLimitMsg
+  ReserveLarge(Reply<Int>)
+  GrowLarge(Reply<Int>)
+  AtOutside(Reply<Int>)
+  FinishTooLong(Reply<Int>)
+
+actor vec_limit_worker() receives VecLimitMsg
+  receive
+    ReserveLarge(r) =>
+      let n = with Fixed(4096) { vec::with_capacity<Int>(1024).len() }
+      reply(r, n)
+      stop
+    GrowLarge(r) =>
+      let n = with Fixed(4096)
+        let v = vec::new<Int>()
+        1024.times { v.push(it) }
+        v.len()
+      reply(r, n)
+      stop
+    AtOutside(r) =>
+      reply(r, vec::from_list([1]).at(4294967296))
+      stop
+    FinishTooLong(r) =>
+      let chunk = "abcde".repeat_text(200000)
+      let b = text::builder()
+      68.times { b.push(chunk) }
+      reply(r, b.finish().len())
+      stop
+
+test builders_charge_capacity_and_check_bounds
+  assert(call(spawn vec_limit_worker(), ReserveLarge, 2s) == Err(Exited(OutOfMemory)))
+  assert(call(spawn vec_limit_worker(), GrowLarge, 2s) == Err(Exited(OutOfMemory)))
+  assert(call(spawn vec_limit_worker(), AtOutside, 2s) == Err(Exited(Panic("vector index out of range"))))
+  assert(call(spawn vec_limit_worker(), FinishTooLong, 2s) == Err(Exited(Panic("text builder exceeds size limit"))))

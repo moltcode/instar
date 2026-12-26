@@ -1,0 +1,72 @@
+// A mutable vector. Assigning a Vec aliases its buffer within the current actor.
+struct Vec<T>
+  buf: Buffer
+
+extern fn instar_vec_with_capacity(capacity: Int) -> Buffer
+extern fn instar_vec_from_list<T>(items: List<T>) -> Buffer
+extern fn instar_vec_push<T>(v: Vec<T>, item: T) -> Unit
+extern fn instar_vec_pop<T>(v: Vec<T>) -> Option<T>
+extern fn instar_vec_get<T>(v: Vec<T>, index: Int) -> Option<T>
+extern fn instar_vec_at<T>(v: Vec<T>, index: Int) -> T
+extern fn instar_vec_set<T>(v: Vec<T>, index: Int, item: T) -> Unit
+extern fn instar_vec_len<T>(v: Vec<T>) -> Int
+extern fn instar_vec_truncate<T>(v: Vec<T>, length: Int) -> Unit
+extern fn instar_vec_swap<T>(v: Vec<T>, a: Int, b: Int) -> Unit
+extern fn instar_vec_reverse<T>(v: Vec<T>) -> Unit
+extern fn instar_vec_extend<T>(v: Vec<T>, items: List<T>) -> Unit
+extern fn instar_vec_to_list<T>(v: Vec<T>) -> List<T>
+extern fn instar_vec_clone<T>(v: Vec<T>) -> Buffer
+
+fn vec::new<T>() -> Vec<T>
+  vec::with_capacity(0)
+
+fn vec::with_capacity<T>(capacity: Int) -> Vec<T>
+  Vec { buf: instar_vec_with_capacity(capacity) }
+
+fn vec::from_list<T>(items: List<T>) -> Vec<T>
+  Vec { buf: instar_vec_from_list(items) }
+
+fn vec::push<T>(v: Vec<T>, item: T) -> Unit
+  instar_vec_push(v, item)
+
+fn vec::pop<T>(v: Vec<T>) -> Option<T>
+  instar_vec_pop(v)
+
+fn vec::get<T>(v: Vec<T>, index: Int) -> Option<T>
+  instar_vec_get(v, index)
+
+// at, set and swap fail on an out-of-bounds index.
+fn vec::at<T>(v: Vec<T>, index: Int) -> T
+  instar_vec_at(v, index)
+
+fn vec::set<T>(v: Vec<T>, index: Int, item: T) -> Unit
+  instar_vec_set(v, index, item)
+
+fn vec::len<T>(v: Vec<T>) -> Int
+  instar_vec_len(v)
+
+fn vec::is_empty<T>(v: Vec<T>) -> Bool
+  vec::len(v) == 0
+
+fn vec::clear<T>(v: Vec<T>) -> Unit
+  vec::truncate(v, 0)
+
+// Truncating to a larger length leaves the vector as it was.
+fn vec::truncate<T>(v: Vec<T>, length: Int) -> Unit
+  instar_vec_truncate(v, length)
+
+fn vec::swap<T>(v: Vec<T>, a: Int, b: Int) -> Unit
+  instar_vec_swap(v, a, b)
+
+fn vec::reverse<T>(v: Vec<T>) -> Unit
+  instar_vec_reverse(v)
+
+fn vec::extend<T>(v: Vec<T>, items: List<T>) -> Unit
+  instar_vec_extend(v, items)
+
+// The result has its own slots. Elements are shared within the same actor.
+fn vec::to_list<T>(v: Vec<T>) -> List<T>
+  instar_vec_to_list(v)
+
+fn vec::clone<T>(v: Vec<T>) -> Vec<T>
+  Vec { buf: instar_vec_clone(v) }

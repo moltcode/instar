@@ -41,3 +41,44 @@ fn text::chars(s: String) -> List<String>
   instar_text_chars(s)
 fn text::pad_left(s: String, width: Int, fill: String) -> String
   instar_text_pad_left(s, width, fill)
+
+struct TextBuilder
+  buf: Buffer
+
+extern fn instar_text_builder_new() -> Buffer
+extern fn instar_text_builder_push(buf: Buffer, s: String) -> Unit
+extern fn instar_text_builder_push_line(buf: Buffer, s: String) -> Unit
+extern fn instar_text_builder_push_int(buf: Buffer, n: Int) -> Unit
+extern fn instar_text_builder_push_float(buf: Buffer, n: Float) -> Unit
+extern fn instar_text_builder_len(buf: Buffer) -> Int
+extern fn instar_text_builder_clear(buf: Buffer) -> Unit
+extern fn instar_text_builder_finish(buf: Buffer) -> String
+
+fn text::builder() -> TextBuilder
+  TextBuilder { buf: instar_text_builder_new() }
+
+fn text::push(b: TextBuilder, s: String) -> Unit
+  instar_text_builder_push(b.buf, s)
+
+fn text::push_line(b: TextBuilder, s: String) -> Unit
+  instar_text_builder_push_line(b.buf, s)
+
+fn text::push_int(b: TextBuilder, n: Int) -> Unit
+  instar_text_builder_push_int(b.buf, n)
+
+fn text::push_float(b: TextBuilder, n: Float) -> Unit
+  instar_text_builder_push_float(b.buf, n)
+
+// Length is measured in UTF-8 bytes.
+fn text::len(b: TextBuilder) -> Int
+  instar_text_builder_len(b.buf)
+
+fn text::is_empty(b: TextBuilder) -> Bool
+  text::len(b) == 0
+
+fn text::clear(b: TextBuilder) -> Unit
+  instar_text_builder_clear(b.buf)
+
+// Return a snapshot. The builder stays available for further appends.
+fn text::finish(b: TextBuilder) -> String
+  instar_text_builder_finish(b.buf)

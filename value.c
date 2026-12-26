@@ -630,6 +630,7 @@ static V optional(bool some, V v) { return some ? tag("Some", 1, &v) : lm_static
 #ifndef INSTAR_TOOL
 #include "value/map.inc"
 #include "stdlib/collections.inc"
+#include "stdlib/text.inc"
 #include "stdlib/json.inc"
 #include "stdlib/order.inc"
 #endif

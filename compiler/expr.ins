@@ -10,6 +10,7 @@ fn precedence(t: String) -> Int {
   if t=="<<" || t==">>" {return 9;};
   if t=="+" || t=="-" {return 10;};
   if has("* / %",t) {return 11;};
+  if t=="**" {return 12;};
   return 0;
 }
 fn plain_number(t: String) -> String {
@@ -116,6 +117,7 @@ fn scalar_op(s: Buffer, o: Buffer, op: String, x: String, y: String) -> String {
     return scalar_temp(s,o,t,"lm_int_divmod("+a+","+b+","+remainder+")");
   };
   var name="mul";
+  if op=="**" {name="pow";};
   if op=="+" {name="add";};
   if op=="-" {name="sub";};
   if op=="&" {name="band";};
@@ -148,12 +150,12 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     let v=parse_expr(s,o,1,want,tail);need(s,")");return v;
   };
   if eat(s,"!") || eat(s,"not") {
-    let x=parse_expr(s,o,12,"Bool",false);
+    let x=parse_expr(s,o,13,"Bool",false);
     fit(s,"Bool",ty(s,x));
     return scalar_temp(s,o,"Bool","!"+scalar_expr(s,x,"Bool"));
   };
   if eat(s,"~") {
-    let x=parse_expr(s,o,12,"Int",false);
+    let x=parse_expr(s,o,13,"Int",false);
     fit(s,"Int",ty(s,x));
     if lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
     return scalar_op(s,o,"~",x,"VUNIT");
@@ -164,7 +166,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
       return scalar_temp(s,o,"Int","INT64_MIN");
     };
     let literal=digit(peek(s));
-    let x=parse_expr(s,o,12,"",false);
+    let x=parse_expr(s,o,13,"",false);
     if !has("Int Float",ty(s,x)){bad(s,"expected number");};
     // Negating the smallest Int panics, and a receive guard must not.
     if ty(s,x)=="Int" && !literal && lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
@@ -264,7 +266,8 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     return typed_call(s,o,n,"",tail);
   };
   if upper(bare(n)) {
-    if lookup(s,"kind:"+n)=="struct" && eat(s,"{"){return record_expr(s,o,n);};
+    let r=struct_name(s,n);
+    if lookup(s,"kind:"+r)=="struct" && eat(s,"{"){return record_expr(s,o,r);};
     return make_variant(s,o,n,want);
   };
   if eat(s,"("){return call_expr(s,o,n,"","",tail);};
@@ -337,7 +340,9 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> Strin
         let condition=scalar_expr(s,x,"Bool");
         if p==1 {line(o,"if(!"+condition+"){");} else {line(o,"if("+condition+"){");};
       };
-      let y=parse_expr(s,o,p+1,left,false);
+      var right=p+1;
+      if op=="**" {right=p;};
+      let y=parse_expr(s,o,right,left,false);
       fit(s,left,ty(s,y));
       if p<=2 {
         if lookup(s,"live")!=live {problem(s,pos(s)-1,"L102","reply cannot be conditional on short circuit evaluation");};
@@ -351,7 +356,7 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> Strin
           typ="Bool";
         } else {
           if lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
-          if has("% & | ^ << >>",op) {
+          if has("% & | ^ << >> **",op) {
             fit(s,"Int",typ);
           } else {
             if !has("Int Float",typ) && !(op=="+" && (typ=="String" || outer(typ)=="List")) {bad(s,"expected numeric operands");};

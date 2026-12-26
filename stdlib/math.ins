@@ -9,3 +9,6 @@ fn math::clamp(n: Int, low: Int, high: Int) -> Int
   math::min(math::max(n, low), high)
 fn math::gcd(a: Int, b: Int) -> Int
   if b == 0 { math::abs(a) } else { math::gcd(b, a % b) }
+extern fn instar_math_sqrt(number: Float) -> Float
+fn math::sqrt(number: Float) -> Float
+  instar_math_sqrt(number)

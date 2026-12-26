@@ -51,6 +51,7 @@ The [examples](examples/) and the [language tests](tests/natural.ins) are writte
 | `n.times { }`, `n.map { }`, `n.sum { }` | An `Int` counts `it` from 0 up to `n - 1`. Counted verbs and list `each`, `sum`, `count`, `any` and `all` work inside `nonpreemptive`. |
 | `f(rest)` as the last expression of `f` | A direct self-call in tail position is a jump, so it never grows the stack. Use it to retry, wait, page or read until done. |
 | `and`, `or`, `not`, `else if` | Same as `&&`, `\|\|`, `!` and an `if` inside `else`. |
+| `base ** exponent` | Checked `Int` power. Unary operators bind first, then `**`, then `*`, `/` and `%`. `2 ** 3 ** 2` is `2 ** (3 ** 2)`. A negative exponent or overflow panics, and `0 ** 0` is 1. |
 | `a + b` on lists | Concatenation. |
 | `map.insert(k, v)`, `map.remove(k)` | A new map that shares most of the old one, so growing a map one key at a time is cheap. Keys are read in the order they were first added. |
 | `while` | Rejected with L110. Only the compiler's own bootstrap sources (`compiler/*.ins` and `stdlib/prelude.ins`), built by `compiler/seed.c`, use the small braced `while` subset. |
@@ -183,11 +184,11 @@ fn main() -> Unit
 
 | Source | Available operations |
 |---|---|
-| [Prelude](stdlib/prelude.ins) | Checked Int arithmetic, Option, Result, immutable List and Map, text and bytes, process calls, supervision, Registry, Table, files, environment and diagnostics. An `Ordered` Table and `range` sort lists item by item, records by their fields in declared order, and variants by name and then payload. A key that holds a map has no order and panics there. |
-| [list](stdlib/list.ins) | Range, map, fold, sum, reverse, take, drop, first and last. `xs.tally()` is a map from each item to how often it occurs, in the order they first appear. The prelude supplies find, filter, contains, any and all. |
-| [text](stdlib/text.ins) | Trim ASCII whitespace, split, replace, join, lines, words, ASCII lowercase, integer parsing. `split`, `lines` and `words` keep equal parts shorter than 64 bytes once, so a list of repeated words costs little more than 16 bytes each. `lines` drops a single trailing `\n` or `\r\n`, and `words` splits on runs of ASCII whitespace. Strings support `find` and `contains`. The first match in `"λa".find("a")` is `Some(2)` because offsets count UTF-8 bytes. |
+| [Prelude](stdlib/prelude.ins) | Checked Int arithmetic, Option, Result, immutable List and Map, text and bytes, process calls, supervision, Registry, Table, files, environment and diagnostics. `Int.to_float()` converts to binary64. `Float.to_int()` truncates toward zero and `Float.round()` rounds ties away from zero. Both return Int and panic on NaN, infinity or an out-of-range result. An `Ordered` Table and `range` sort lists item by item, records by their fields in declared order, and variants by name and then payload. A key that holds a map has no order and panics there. |
+| [list](stdlib/list.ins) | Range, map, fold, sum, reverse, take, drop, first and last. `min()` and `max()` require ordered elements and panic on an empty list. `unique()` and `tally()` require hashable elements and preserve first occurrence order. `zip(ys)` returns `Pair<A, B> { first, second }` entries through the shorter list. `indexed()` returns `Indexed<T> { index, value }` entries starting at zero. `flatten()` joins one level of nested lists. The prelude supplies find, filter, contains, any and all. |
+| [text](stdlib/text.ins) | Trim ASCII whitespace, split, replace, join, lines, words, ASCII lowercase, Unicode uppercase and numeric parsing. `parse_float()` returns `Option<Float>` and accepts signed decimal text with an optional exponent. Whitespace, junk and non-finite results yield `None`. `split`, `lines` and `words` keep equal parts shorter than 64 bytes once. `lines` drops a single trailing `\n` or `\r\n`, and `words` splits on runs of ASCII whitespace. `find` and `len` count UTF-8 bytes, so `"λa".find("a")` is `Some(2)`. |
+| [math](stdlib/math.ins) | Integer min, max, abs, clamp and gcd. `math::sqrt(x)` takes a Float and returns a Float. Negative inputs yield NaN. |
 | [bytes](stdlib/bytes.ins) | Safe slices and big-endian 16-bit reads. |
-| [math](stdlib/math.ins) | Integer min, max, absolute value, clamp and GCD. |
 | [option](stdlib/option.ins) and [result](stdlib/result.ins) | Map, chain with `and_then`, or supply an explicit fallback with `unwrap_or`. |
 | [json](stdlib/json.ins) | Decode into a closed union, distinguish missing from null, read fields and encode explicit wire records with `json::from`. The codec rejects duplicate keys and bounds messages to 4 MiB, 65,536 nodes and depth 128. |
 | [map](stdlib/map.ins) and [set](stdlib/set.ins) | Keys, values, entries, merges and set operations, as in `m.entries()` and `a.union(b)`. |
@@ -202,6 +203,10 @@ fn main() -> Unit
 
 The [network and storage tests](tests/stdlib_net_sql_crypto.ins) run a Phoenix-compatible server from Instar and exercise both wire formats. The [system tests](tests/sys_stdlib.ins) exercise child ownership, PTYs and watch events.
 
+With `std::text`, `slice(start, len)` and `at(i)` use zero-based Unicode scalar positions and panic on invalid ranges. `reverse()` and `chars()` also work one scalar at a time. `upper()` uses Unicode 16.0 default uppercase mappings, including expansions such as `"ß".upper() == "SS"`. `pad_left(width, fill)` repeats and truncates the fill at scalar boundaries and requires a nonempty fill when padding. Padding leaves strings already at least as wide as requested alone. `repeat_text(n)` requires a nonnegative count. Repetition and padding cap new strings at 32 MiB, and `chars()` caps its list at 4,194,304 elements.
+
+The list result types also have qualified names, `list::Pair` and `list::Indexed`. Use those names when your code declares its own `Pair` or `Indexed`.
+
 See [library tests](tests/library.ins) and [actor tests](tests/actors.ins) for executable examples. A request variant ends in one `Reply<T>`. Every normal handler path must reply exactly once before moving to the next state. A tail transition keeps the PID and mailbox. The compiler also accepts local `var`, assignment and early `return` in addition to immutable `let`.
 
 ### Non-preemptive computation
@@ -212,7 +217,7 @@ fn sum_to(count: Int) -> Int
     count.sum { it }
 ```
 
-`nonpreemptive { ... }` holds the actor's scheduler worker until the block exits. The compiler emits native scalar operations without scheduling or GC polls inside the block, keeps checked integer arithmetic, and polls at the outer boundary, including on `return` and `?`. Other workers continue independently. Keep the work bounded by choosing a small input or processing large inputs in batches outside the block.
+`nonpreemptive { ... }` holds the actor's scheduler worker until the block exits. The compiler emits native scalar operations without scheduling or GC polls inside the block, keeps checked integer arithmetic including `**`, and polls at the outer boundary, including on `return` and `?`. Other workers continue independently. Keep the work bounded by choosing a small input or processing large inputs in batches outside the block.
 
 The block supports local bindings, counted verbs, branches, scalar operators, reads of existing record fields, `len` on existing strings, bytes, lists and maps, and `assert`. Heap allocations, user and foreign function calls, and actor operations are compile errors inside the block. Use `--release` to let the native compiler optimize the loop.
 

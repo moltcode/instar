@@ -126,6 +126,21 @@ fn close_angle(s: Buffer) -> Bool {
   if peek(s)==">>" {set(s,pos(s),">");return true;};
   return false;
 }
+fn nominal_name(s: Buffer) -> String {
+  if lower(peek(s)) && item(s,pos(s)+1)=="::" {
+    let ns=ident(s,false);
+    need(s,"::");
+    return ns+"::"+ident(s,true);
+  };
+  return ident(s,true);
+}
+// A qualified struct can be named by its short name if no declaration takes it.
+fn struct_name(s: Buffer, n: String) -> String {
+  if lookup(s,"declared:"+n)!="" || lookup(s,"arity:"+n)!="" {return n;};
+  let alias=lookup(s,"struct_alias:"+n);
+  if alias=="" || alias=="!" {return n;};
+  return alias;
+}
 fn read_type(s: Buffer) -> String {
   let a=buffer();
   if eat(s,"fn") {
@@ -136,8 +151,8 @@ fn read_type(s: Buffer) -> String {
     };
     return function_type(s,a);
   };
-  var n=ident(s,true);
-  if named(lookup(s,"generics"),n+"'") {n=n+"'";};
+  var n=nominal_name(s);
+  if named(lookup(s,"generics"),n+"'") {n=n+"'";} else {n=struct_name(s,n);};
   if eat(s,"<") {
     push(a,read_type(s));
     while eat(s,",") && peek(s)!=">" && peek(s)!=">>" {push(a,read_type(s));};
@@ -164,7 +179,7 @@ fn named(names: String, n: String) -> Bool {return index_of(","+names+",",","+n+
 // same name, the parameter is called T' internally, so neither can stand in for the other.
 fn type_parameter(s: Buffer) -> String {
   let n=ident(s,true);
-  if lookup(s,"declared:"+n)!="" {return n+"'";};
+  if lookup(s,"declared:"+n)!="" || lookup(s,"struct_alias:"+n)!="" {return n+"'";};
   return n;
 }
 fn list_names(s: Buffer) -> String {
@@ -256,7 +271,14 @@ fn need_result(s: Buffer, n: String) -> Unit {
 fn declarations(s: Buffer, ds: Buffer) -> Unit {
   var i=0;
   while i<len(s) {
-    if has("type struct",item(s,i)) && upper(item(s,i+1)) {put(s,"declared:"+item(s,i+1),"yes");};
+    let kind=item(s,i);
+    let name=item(s,i+1);
+    if has("type struct",kind) && upper(name) {put(s,"declared:"+name,"yes");};
+    if kind=="struct" && lower(name) && item(s,i+2)=="::" && upper(item(s,i+3)) {
+      let short=item(s,i+3);
+      let alias="struct_alias:"+short;
+      if lookup(s,alias)=="" {put(s,alias,name+"::"+short);} else {put(s,alias,"!");};
+    };
     if item(s,i)=="service" {put(s,"declared:"+capitalized(item(s,i+1))+"Msg","yes");};
     i=i+1;
   };
@@ -266,7 +288,8 @@ fn declarations(s: Buffer, ds: Buffer) -> Unit {
     if k=="service" {expand_service(s);} else {
       if k=="extern" {need(s,"fn");};
       if !has("type struct actor fn extern test",k) {bad(s,"expected a declaration, found "+k);};
-      var n=ident(s,k=="type" || k=="struct");
+      var n="";
+      if k=="struct" {n=nominal_name(s);} else {n=ident(s,k=="type");};
       if has("fn extern",k) && eat(s,"::") {n=n+"::"+ident(s,false);};
       put(s,"decl:"+n,text(pos(s)-1));
       let vars=list_names(s);

@@ -51,7 +51,7 @@ static void next(void) {
             tok[n++] = fgetc(in);
         }
     } else if ((strchr("!=<>", c) && peek() == '=') || (c == '-' && peek() == '>') ||
-               ((c == '|' || c == '&') && peek() == c))
+               ((c == '|' || c == '&' || c == '*') && peek() == c))
         tok[n++] = fgetc(in);
     tok[n] = 0;
 }
@@ -109,6 +109,8 @@ static int prec(void) {
         return 4;
     if (*tok == '+' || *tok == '-')
         return 5;
+    if (!strcmp(tok, "**"))
+        return 7;
     if (*tok == '*' || *tok == '/' || *tok == '%')
         return 6;
     return 0;
@@ -182,7 +184,7 @@ static int more(int a, int min) {
         next();
         if (p < 3)
             out("v[%d]=v[%d]; if(%sv[%d].i){\n", t, a, p == 1 ? "!" : "", a);
-        int b = expr(p + 1);
+        int b = expr(p + (strcmp(op, "**") != 0));
         if (p < 3)
             out("v[%d]=v[%d];}\n", t, b);
         else

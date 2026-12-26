@@ -41,6 +41,24 @@
   print(1 << 10)
 ### int_pow | Integers | 1024
   print(2 ** 10)
+### int_pow_associativity | Integers | 1536
+  let power = 3 * 2 **
+    3 ** 2
+  print(power)
+### int_pow_limits | Integers | -9223372036854775808 1 1 -1
+  print("{(-2) ** 63} {0 ** 0} {(-9223372036854775808) ** 0} {(-1) ** 9223372036854775807}")
+### int_pow_nonpreemptive | Integers | 81
+  let power = nonpreemptive { 3 ** 4 }
+  print(power)
+### int_pow_negative | Integers | PANIC
+  print(1 ** -1)
+### int_pow_overflow | Integers | PANIC
+  let power = nonpreemptive { 2 ** 63 }
+  print(power)
+### int_pow_non_integer | Integers | NOCOMPILE
+  print(2.0 ** 3.0)
+### int_pow_mixed | Integers | NOCOMPILE
+  print(2 ** 3.0)
 ### int_factorial_20 | Integers | 2432902008176640000
   print(fact(20))
 ---
@@ -82,6 +100,34 @@ fn fact(n: Int) -> Int { if n < 2 { 1 } else { n * fact(n - 1) } }
   print(2.5.round())
 ### float_parse | Floats | 3.14
   print("3.14".parse_float().unwrap_or(0.0))
+### float_trunc_and_round | Floats | -3 -3 -2 2 3
+  print("{(-3.9).to_int()} {(-2.5).round()} {(-2.49).round()} {2.49.round()} {2.51.round()}")
+### float_to_int_limits | Floats | -9223372036854775808 9223372036854774784
+  print("{(-9223372036854775808.0).to_int()} {9223372036854774784.0.round()}")
+### float_to_int_nan | Floats | PANIC
+  print((0.0 / 0.0).to_int())
+### float_to_int_inf | Floats | PANIC
+  print((1.0 / 0.0).to_int())
+### float_to_int_over | Floats | PANIC
+  print(9223372036854775808.0.to_int())
+### float_round_nan | Floats | PANIC
+  print(math::sqrt(-1.0).round())
+### float_round_inf | Floats | PANIC
+  print((-1.0 / 0.0).round())
+### float_round_under | Floats | PANIC
+  print((-9223372036854777856.0).round())
+### float_parse_decimal | Floats | -12.5 0.5 2 -0
+  let a = text::parse_float("-1.25e1").unwrap_or(0.0)
+  let b = "+.5".parse_float().unwrap_or(0.0)
+  let c = "2.".parse_float().unwrap_or(0.0)
+  let d = "-0".parse_float().unwrap_or(1.0)
+  print("{a} {b} {c} {d}")
+### float_parse_rejects_junk | Floats | true
+  print(["", " ", " 3", "3 ", "3x", "3\u00004", "3_0", "0x1p2", "+", ".", "3e+", "nan", "-inf", "1e309"].all { it.parse_float() == None })
+### float_sqrt_requires_float | Floats | NOCOMPILE
+  print(math::sqrt(4))
+### float_round_requires_float | Floats | NOCOMPILE
+  print(4.round())
 ### float_compare | Floats | true
   print(0.1 + 0.2 > 0.3)
 ### text_len_bytes | Text | 6
@@ -126,6 +172,39 @@ fn fact(n: Int) -> Int { if n < 2 { 1 } else { n * fact(n - 1) } }
   print("{[1, 2, 3].len()} items")
 ### text_pad | Text | 007
   print("7".pad_left(3, "0"))
+### text_upper_unicode | Text | CAFÉ STRASSE ΣΣ 𐐀
+  print("café straße σς 𐐨".upper())
+### text_scalar_operations | Text | é🐝e|🐝|́e🐝éa|a,é,🐝,e,́
+  let s = "aé🐝e\u0301"
+  print("{s.slice(1, 3)}|{s.at(2)}|{s.reverse()}|{s.chars().join(\",\")}")
+### text_empty_and_repeat | Text | 0|é🐝é🐝|0|0|0
+  let tail = "🐝".slice(1, 0)
+  let repeated = "é🐝".repeat_text(2)
+  let empty = "".repeat_text(9223372036854775807)
+  let zero = "a".repeat_text(0)
+  let chars = "".chars()
+  print("{tail.len()}|{repeated}|{empty.len()}|{zero.len()}|{chars.len()}")
+### text_repeat_negative | Text | PANIC
+  print("".repeat_text(-1))
+### text_repeat_cap | Text | PANIC
+  print("é".repeat_text(9223372036854775807))
+### text_slice_negative | Text | PANIC
+  print("é".slice(0, -1))
+### text_slice_overrun | Text | PANIC
+  print("a🐝".slice(1, 9223372036854775807))
+### text_at_end | Text | PANIC
+  print("🐝".at(1))
+### text_at_negative | Text | PANIC
+  print("🐝".at(-1))
+### text_pad_unicode | Text | é🐝é界|界|界
+  let padded = "界".pad_left(4, "é🐝")
+  let same = "界".pad_left(1, "")
+  let negative = "界".pad_left(-1, "")
+  print("{padded}|{same}|{negative}")
+### text_pad_empty_fill | Text | PANIC
+  print("é".pad_left(2, ""))
+### text_pad_cap | Text | PANIC
+  print("é".pad_left(9223372036854775807, "🐝"))
 ### text_lines_trailing | Text | 2
   print("a\nb\n".lines().len())
 ### text_lines_crlf | Text | a|b
@@ -212,6 +291,27 @@ fn fact(n: Int) -> Int { if n < 2 { 1 } else { n * fact(n - 1) } }
   print(["a", "b"].indexed().map { "{it.index}{it.value}" }.join(","))
 ### list_flatten | Lists | 3
   print([[1], [2, 3]].flatten().len())
+### list_order_structural | Lists | a z nan
+  print("{[Some(\"z\"), Some(\"a\")].min().unwrap_or(\"?\")} {list::max([\"a\", \"z\"])} {[1.0, 0.0 / 0.0].max()}")
+### list_min_empty | Lists | PANIC
+  let xs: List<String> = []
+  print(xs.min())
+### list_max_empty | Lists | PANIC
+  let xs: List<String> = []
+  print(xs.max())
+### list_min_map_no_order | Lists | NOCOMPILE
+  print(list::min([{"a": 1}]))
+### list_max_nested_no_order | Lists | NOCOMPILE
+  print([Some({"a": 1})].max())
+### list_unique_unhashable | Lists | NOCOMPILE
+  print([[1.0]].unique())
+### list_ordered_results | Lists | b,a,c|1a,2b|0é,1🐝|a,b|0
+  let zs: List<Pair<Int, String>> = [1, 2, 3].zip(["a", "b"])
+  let indices: List<Indexed<String>> = ["é", "🐝"].indexed()
+  let empty: List<List<String>> = []
+  let zipped = zs.map { "{it.first}{it.second}" }.join(",")
+  let indexed = indices.map { "{it.index}{it.value}" }.join(",")
+  print("{[\"b\", \"a\", \"b\", \"c\", \"a\"].unique().join(\",\")}|{zipped}|{indexed}|{[[], [\"a\"], [], [\"b\"]].flatten().join(\",\")}|{empty.flatten().len()}")
 ### list_range | Lists | 10
   print(list::range(0, 5).sum())
 ### list_range_backwards | Lists | 0
@@ -483,7 +583,8 @@ fn odd(n: Int) -> Bool { if n == 0 { false } else { even(n - 1) } }
   print(match "--x" { "--" + name => "name=" + name, _ => "plain" })
 ### type_tuple_like | Types | 3
   let p = Pair { a: 1, b: 2 }
-  print(p.a + p.b)
+  let zs: List<list::Pair<Int, Int>> = [p.a].zip([p.b])
+  print(zs.at(0).first + zs.at(0).second)
 ---
 struct Pair
   a: Int

@@ -189,6 +189,8 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"eprint","T","T","Unit");
   api(s,"List::build","T","Int,fn<Int,T>","List<T>");
   api(s,"List::at","T","List<T>,Int","T");
+  api(s,"List::extreme","T","List<T>,Bool","T");
+  api(s,"List::unique","T","List<T>","List<T>");
   api(s,"join","","List<String>,String","String");
   if mode()=="tool" {api(s,"join","","Buffer,String","String");};
   api(s,"split_on","","String,String","List<String>");

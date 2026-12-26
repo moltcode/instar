@@ -60,6 +60,8 @@ fn method(s: Buffer, n: String, t: String) -> String {
   let key="@"+n+":"+t;
   let x=arg(t,0);
   let y=arg(t,1);
+  if n=="to_float" && k=="Int" {api(s,key,"","Int","Float");};
+  if has("to_int round",n) && k=="Float" {api(s,key,"","Float","Int");};
   if n=="len" && has("List Map Table Bytes String Buffer",k) {api(s,key,"",t,"Int");};
   if n=="get" {
     if k=="List" {api(s,key,"",t+",Int","Option<"+x+">");};
@@ -177,6 +179,8 @@ fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: Stri
   // Every map, table and registry starts at a builtin, so its key type is checked there.
   if k=="" && has("Map Table Registry",outer(t)) {comparable(s,arg(t,0),"hash",buffer());};
   if n=="contains" && char_at(key,0)=="@" && outer(item(ps,0))=="List" {comparable(s,item(ps,1),"eq",buffer());};
+  if key=="List::extreme" {comparable(s,arg(ty(s,item(a,0)),0),"order",buffer());};
+  if key=="List::unique" {comparable(s,arg(ty(s,item(a,0)),0),"hash",buffer());};
   let args=text(len(a))+","+values(a);
   if key=="List::at" {return load(s,o,t,"lm_list_at("+item(a,0)+","+scalar_expr(s,item(a,1),"Int")+")");};
   if has("kill link unlink is_alive exit monitor sys::info",n) && !has("Pid AnyPid",outer(ty(s,item(a,0)))) {bad(s,"expected a process ID");};

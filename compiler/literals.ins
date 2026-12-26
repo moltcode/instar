@@ -49,7 +49,7 @@ fn record_layout(s: Buffer, n: String) -> String {
   let key="layout:"+n;
   let previous=lookup(s,key);
   if previous!="" {return previous;};
-  let id="layout_"+n;
+  let id="layout_"+symbol(n);
   let fields=split(lookup(s,"names:"+n));
   let labels=buffer();
   var i=0;

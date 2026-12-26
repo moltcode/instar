@@ -72,6 +72,25 @@ V lm_list_sort(V xs, V keys) {
     return lm_return(&f, sorted);
 }
 
+V B_List_extreme(V xs, V maximum) {
+    int n = size(xs);
+    if (!n)
+        lm_fail("empty list has no minimum or maximum");
+    Progress progress = PROGRESS_START;
+    const V *items = obj(xs)->data;
+    V best = items[0];
+    for (int i = 1; i < n; i++) {
+        bool ok;
+        int cmp = cmp_walk(items[i], best, &ok, &progress.walk);
+        if (!ok)
+            lm_fail("list item has no order");
+        if (maximum.i ? cmp > 0 : cmp < 0)
+            best = items[i];
+        order_progress(&progress);
+    }
+    return best;
+}
+
 typedef struct {
     uint64_t hash;
     V pair[2];
@@ -86,16 +105,16 @@ static int *tally_slot(int *table, int slots, const Tally *seen, V x, uint64_t h
     return &table[at];
 }
 
-// Each distinct item of a list and how often it occurs, in the order they first appear.
-V instar_list_tally(int argc, V *args) {
-    (void)argc;
-    V xs = args[0];
+// Scan once for distinct items in first-seen order, optionally returning their counts.
+static V list_distinct(V xs, bool tally) {
     int n = size(xs), count = 0, cap = 16;
     Progress progress = PROGRESS_START;
     // The list roots every key in `seen`, and the counts there are numbers.
-    V roots[] = {xs, v_bytes(NULL, (size_t)cap * sizeof(Tally)), v_bytes(NULL, (size_t)cap * 2 * sizeof(int))};
+    V roots[] = {xs, VUNIT, VUNIT};
     LmFrame f = {lm_top, roots, 3};
     lm_top = &f;
+    roots[1] = v_bytes(NULL, (size_t)cap * sizeof(Tally));
+    roots[2] = v_bytes(NULL, (size_t)cap * 2 * sizeof(int));
     Tally *seen = (Tally *)raw_str(roots[1]);
     int *table = (int *)raw_str(roots[2]);
     for (int i = 0; i < n; i++) {
@@ -104,7 +123,8 @@ V instar_list_tally(int argc, V *args) {
         int *slot = tally_slot(table, cap * 2, seen, x, hash, &progress.walk);
         order_progress(&progress);
         if (*slot) {
-            seen[*slot - 1].pair[1].i++;
+            if (tally)
+                seen[*slot - 1].pair[1].i++;
             continue;
         }
         if (count == cap) {
@@ -115,15 +135,32 @@ V instar_list_tally(int argc, V *args) {
             cap *= 2;
             roots[2] = v_bytes(NULL, (size_t)cap * 2 * sizeof(int));
             table = (int *)raw_str(roots[2]);
-            for (int k = 0; k < count; k++)
+            for (int k = 0; k < count; k++) {
                 *tally_slot(table, cap * 2, seen, seen[k].pair[0], seen[k].hash, &progress.walk) = k + 1;
+                order_progress(&progress);
+            }
             slot = tally_slot(table, cap * 2, seen, x, hash, &progress.walk);
         }
         seen[count] = (Tally){hash, {x, vi(1)}};
         *slot = ++count;
     }
+    if (!tally) {
+        V unique = roots[2] = sequence(count, NULL);
+        for (int i = 0; i < count; i++) {
+            lm_init_slot(obj(unique), i, seen[i].pair[0]);
+            order_progress(&progress);
+        }
+        return lm_return(&f, unique);
+    }
     MapItem *items = map_scratch((size_t)count * 2, sizeof *items);
     for (int i = 0; i < count; i++)
         items[i] = (MapItem){seen[i].hash, seen[i].pair, i};
     return lm_return(&f, map_from_items(items, count));
+}
+
+V B_List_unique(V xs) { return list_distinct(xs, false); }
+
+V instar_list_tally(int argc, V *args) {
+    (void)argc;
+    return list_distinct(args[0], true);
 }

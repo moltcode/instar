@@ -425,6 +425,11 @@ V op(const char *s, V a, V b) {
         return vi(lm_int_shl(a.i, b.i));
     if (!strcmp(s, ">>"))
         return vi(lm_int_shr(a.i, b.i));
+    if (!strcmp(s, "**")) {
+        if (a.kind != V_INT || b.kind != V_INT)
+            lm_fail("integer power requires Int operands");
+        return vi(lm_int_pow(a.i, b.i));
+    }
     if (*s == '<' || *s == '>') {
         if (a.kind == V_FLOAT && (isnan(a.f) || isnan(b.f)))
             return vb(false);

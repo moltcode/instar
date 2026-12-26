@@ -1,3 +1,11 @@
+struct list::Pair<A, B>
+  first: A
+  second: B
+
+struct list::Indexed<T>
+  index: Int
+  value: T
+
 fn list::first<T>(xs: List<T>) -> Option<T>
   xs.get(0)
 fn list::last<T>(xs: List<T>) -> Option<T>
@@ -26,3 +34,18 @@ extern fn instar_list_tally<T>(xs: List<T>) -> Map<T, Int>
 // How often each item occurs, in the order the items first appear.
 fn list::tally<T>(xs: List<T>) -> Map<T, Int>
   instar_list_tally(xs)
+
+fn list::min<T>(xs: List<T>) -> T
+  List::extreme(xs, false)
+fn list::max<T>(xs: List<T>) -> T
+  List::extreme(xs, true)
+fn list::unique<T>(xs: List<T>) -> List<T>
+  List::unique(xs)
+fn list::zip<A, B>(xs: List<A>, ys: List<B>) -> List<list::Pair<A, B>>
+  let n = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+  n.map { |i| list::Pair { first: xs.at(i), second: ys.at(i) } }
+fn list::indexed<T>(xs: List<T>) -> List<list::Indexed<T>>
+  xs.len().map { |i| list::Indexed { index: i, value: xs.at(i) } }
+extern fn instar_list_flatten<T>(xs: List<List<T>>) -> List<T>
+fn list::flatten<T>(xs: List<List<T>>) -> List<T>
+  instar_list_flatten(xs)

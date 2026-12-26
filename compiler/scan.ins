@@ -141,7 +141,7 @@ fn token_end(s: Buffer, line: String, start: Int) -> Int {
     };
     return -1;
   };
-  if has("=> -> == != >= <= && || :: .. |> << >>",c+char_at(line,i)) {return i+1;};
+  if has("=> -> == != >= <= && || :: .. |> << >> **",c+char_at(line,i)) {return i+1;};
   if index_of("(){}[].,:;?+-*/%|&^~!<>=",c)<0 { bad(s,"invalid character"); };
   return i;
 }
@@ -388,8 +388,8 @@ fn layout_mark(s: Buffer, toks: Buffer, marks: Buffer, t: String, prior: Int) ->
 // an operator or an open bracket. A line ending in > closes a type, as in
 // -> Result<T, E>, so it can open a body.
 fn continues(prev: String, next: String) -> Bool {
-  if has("( [ { , . + - * / % & ^ << ~ == != < <= >= && || |> and or not :: -> :",prev) {return true;};
-  return has(". |> + * / % & | ^ << >> == != < <= > >= && || and or =>",next);
+  if has("( [ { , . + - * ** / % & ^ << ~ == != < <= >= && || |> and or not :: -> :",prev) {return true;};
+  return has(". |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>",next);
 }
 // Rules, fields and variants are separated by commas, statements by semicolons
 // and service methods by nothing.

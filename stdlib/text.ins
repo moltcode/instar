@@ -16,3 +16,28 @@ fn text::parse_int(s: String) -> Option<Int>
   parse_decimal(s)
 fn text::blank(s: String) -> Bool
   trim_space(s).len() == 0
+
+extern fn instar_text_parse_float(s: String) -> Option<Float>
+extern fn instar_text_upper(s: String) -> String
+extern fn instar_text_repeat(s: String, n: Int) -> String
+extern fn instar_text_slice(s: String, start: Int, len: Int) -> String
+extern fn instar_text_reverse(s: String) -> String
+extern fn instar_text_chars(s: String) -> List<String>
+extern fn instar_text_pad_left(s: String, width: Int, fill: String) -> String
+
+fn text::parse_float(s: String) -> Option<Float>
+  instar_text_parse_float(s)
+fn text::upper(s: String) -> String
+  instar_text_upper(s)
+fn text::repeat_text(s: String, n: Int) -> String
+  instar_text_repeat(s, n)
+fn text::slice(s: String, start: Int, len: Int) -> String
+  instar_text_slice(s, start, len)
+fn text::at(s: String, index: Int) -> String
+  text::slice(s, index, 1)
+fn text::reverse(s: String) -> String
+  instar_text_reverse(s)
+fn text::chars(s: String) -> List<String>
+  instar_text_chars(s)
+fn text::pad_left(s: String, width: Int, fill: String) -> String
+  instar_text_pad_left(s, width, fill)

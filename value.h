@@ -259,6 +259,20 @@ static inline int64_t lm_int_mul(int64_t a, int64_t b) {
     return result;
 }
 
+static inline int64_t lm_int_pow(int64_t base, int64_t exponent) {
+    if (exponent < 0)
+        lm_fail("negative integer exponent");
+    int64_t result = 1;
+    while (exponent) {
+        if (exponent & 1)
+            result = lm_int_mul(result, base);
+        exponent >>= 1;
+        if (exponent)
+            base = lm_int_mul(base, base);
+    }
+    return result;
+}
+
 static inline int64_t lm_int_divmod(int64_t a, int64_t b, bool remainder) {
     if (b == 0) lm_fail("division by zero");
     if (a == INT64_MIN && b == -1) {
@@ -420,6 +434,11 @@ V B_split_words(V text);
 V B_replace_all(V text, V old, V new);
 V B_trim_space(V text);
 V B_ascii_lower(V text);
+V B_Int_to_float(V number);
+V B_Float_to_int(V number);
+V B_Float_round(V number);
+V B_List_extreme(V list, V maximum);
+V B_List_unique(V list);
 V B_parse_decimal(V text);
 V B_String_contains(V text, V needle);
 V B_String_find(V text, V needle);

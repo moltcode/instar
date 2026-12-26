@@ -181,6 +181,22 @@ V B_print(V v) {
     putchar('\n');
     return VUNIT;
 }
+V B_Int_to_float(V number) { return vf((double)number.i); }
+
+static V float_to_checked_int(double n) {
+    // INT64_MAX rounds up as a double. The upper endpoint must be exclusive.
+    if (!(n >= -0x1p63 && n < 0x1p63))
+        lm_fail("Float out of Int range");
+    return vi((int64_t)n);
+}
+V B_Float_to_int(V number) { return float_to_checked_int(number.f); }
+V B_Float_round(V number) { return float_to_checked_int(round(number.f)); }
+
+V instar_math_sqrt(int argc, V *args) {
+    (void)argc;
+    return vf(sqrt(args[0].f));
+}
+
 V B_Json_decode(V text) { return lm_json_decode(text); }
 V B_Json_encode(V json) { return lm_json_encode(json); }
 

@@ -17,6 +17,32 @@ static V build_list(int64_t n, V fn) {
     }
     return lm_return(&f, roots[0]);
 }
+
+V instar_list_flatten(int argc, V *args) {
+    (void)argc;
+    V xs = args[0];
+    int64_t total = 0;
+    int progress = 32768;
+    const V *lists = obj(xs)->data;
+    for (int i = 0; i < size(xs); i++) {
+        total += size(lists[i]);
+        search_progress(&progress);
+    }
+    V roots[] = {xs, lm_list_sized(total)};
+    LmFrame f = {lm_top, roots, 2};
+    lm_top = &f;
+    int out = 0;
+    for (int i = 0; i < size(xs); i++) {
+        int n = size(lists[i]);
+        const V *items = obj(lists[i])->data;
+        for (int j = 0; j < n; j++) {
+            lm_init_slot(obj(roots[1]), out++, items[j]);
+            search_progress(&progress);
+        }
+        search_progress(&progress);
+    }
+    return lm_return(&f, roots[1]);
+}
 // The next place of `part` after `from`, or -1. A search that finds its text soon charges nothing by
 // itself, so what was read adds up in `owed`, and enough of it is taken off the turn. Preparing the
 // search for a long part reads that part a few times. The caller roots both texts.

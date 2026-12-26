@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Cross-language 190-case golden suite for Instar (from tests/world_cases.txt)."""
+"""Cross-language golden suite for Instar (from tests/world_cases.txt)."""
 import os
 import re
 import subprocess
@@ -39,27 +39,6 @@ STACK_LIMIT = {
     "rec_deep_non_tail",
     "rec_mutual_100k",
     "rec_mutual_1m",
-}
-# Tracked unimplemented language/stdlib features: must reject cleanly at compile time.
-KNOWN_MISSING = {
-    "int_pow",
-    "float_to_int",
-    "float_from_int",
-    "float_sqrt",
-    "float_round",
-    "float_parse",
-    "text_upper",
-    "text_repeat",
-    "text_substring",
-    "text_char_at",
-    "text_reverse",
-    "text_chars",
-    "text_pad",
-    "list_min_max",
-    "list_unique",
-    "list_zip",
-    "list_index_each",
-    "list_flatten",
 }
 
 
@@ -135,7 +114,7 @@ def run_single(c, work):
     with open(path, "w", encoding="utf-8") as fh:
         fh.write(src)
 
-    if c["exp"] == "NOCOMPILE" or name in DESIGN_NOCOMPILE or name in KNOWN_MISSING:
+    if c["exp"] == "NOCOMPILE" or name in DESIGN_NOCOMPILE:
         p = subprocess.run([INSTAR, "check", path], capture_output=True, timeout=60)
         err = p.stderr.decode("utf-8", "replace").strip()
         if p.returncode < 0 or p.returncode >= 128:
@@ -178,7 +157,7 @@ def run_single(c, work):
 
 def main():
     cases = load_cases()
-    assert len(cases) == 190, f"expected 190 cases, got {len(cases)}"
+    assert len(cases) == 228, f"expected 228 cases, got {len(cases)}"
     batchable = []
     singles = []
     for c in cases:
@@ -188,7 +167,6 @@ def main():
             and c["exp"] not in ("PANIC", "NOCOMPILE")
             and name not in DESIGN_NOCOMPILE
             and name not in STACK_LIMIT
-            and name not in KNOWN_MISSING
         ):
             batchable.append(c)
         else:
@@ -208,11 +186,11 @@ def main():
             print(f"FAIL {name}: {why}", file=sys.stderr)
         sys.exit(1)
 
-    same = len(cases) - len(DESIGN_OUT) - len(DESIGN_NOCOMPILE) - len(STACK_LIMIT) - len(KNOWN_MISSING)
+    same = len(cases) - len(DESIGN_OUT) - len(DESIGN_NOCOMPILE) - len(STACK_LIMIT)
     design = len(DESIGN_OUT) + len(DESIGN_NOCOMPILE)
     print(
         f"PASS {len(cases)} world cases "
-        f"({same} same, {design} by design, {len(STACK_LIMIT)} stack-too-deep, {len(KNOWN_MISSING)} known missing, 0 crashes)"
+        f"({same} same, {design} by design, {len(STACK_LIMIT)} stack-too-deep, 0 crashes)"
     )
 
 

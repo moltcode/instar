@@ -283,7 +283,8 @@ test https_client_verifies_the_peer_and_keeps_deadlines
       assert(reply.status == 200);
       assert(http::resp_header(reply, "content-type") == Some("application/json"));
       assert(http::resp_header(reply, "x-test-sni") == Some("localhost"));
-      assert(http::resp_header(reply, "x-test-tls") == Some("TLSv1.3"));
+      let want_tls = env::get("INSTAR_TEST_HTTPS_TLS").unwrap_or("TLSv1.3");
+      assert(http::resp_header(reply, "x-test-tls") == Some(want_tls));
       assert(wire_ok(json::decode(reply.body)) == payload);
       let closed = wire_ok(http::get(url + "/close"));
       assert(closed.body == "{\"ok\":true}");

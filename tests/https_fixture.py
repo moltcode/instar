@@ -100,7 +100,7 @@ def serve(directory, certificate=None):
         key = "untrusted.key" if certificate == "untrusted" else "server.key"
         tls.load_cert_chain(directory / f"{certificate}.pem", directory / key)
         if certificate == "server":
-            tls.minimum_version = ssl.TLSVersion.TLSv1_3
+            tls.minimum_version = ssl.TLSVersion.TLSv1_3 if ssl.HAS_TLSv1_3 else ssl.TLSVersion.TLSv1_2
         elif certificate == "server_ip":
             tls.maximum_version = ssl.TLSVersion.TLSv1_2
 
@@ -130,6 +130,7 @@ def main(command):
             SSL_CERT_FILE=str(directory / "ca.pem"),
             SSL_CERT_DIR=str(empty_ca_dir),
             INSTAR_TEST_HTTPS_PORT=stack.enter_context(serve(directory, "server")),
+            INSTAR_TEST_HTTPS_TLS="TLSv1.3" if ssl.HAS_TLSv1_3 else "TLSv1.2",
             INSTAR_TEST_HTTPS_IP_PORT=stack.enter_context(serve(directory, "server_ip")),
             INSTAR_TEST_HTTPS_UNTRUSTED_PORT=stack.enter_context(serve(directory, "untrusted")),
             INSTAR_TEST_HTTPS_STALL_PORT=stack.enter_context(serve(directory)),

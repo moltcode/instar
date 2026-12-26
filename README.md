@@ -4,6 +4,8 @@ Instar compiles typed actors and services to native executables. Its parser, typ
 
 Start with [a named service](examples/service.ins), [typed RPC dispatch](tests/router.ins) or [an app with three packages](examples/workspace_gateway/).
 
+See [LLM.md](LLM.md) for the coding-agent reference. Instar is licensed under the [MIT License](LICENSE).
+
 ```text
 compiler/*.ins + stdlib/prelude.ins
      │

@@ -604,7 +604,14 @@ static void rt_tbl_after_unlock(V *keep_val, size_t caller_charged, uint64_t own
         if (delta > 0 && owner_max > 0 && (owner_over || cur_bytes > owner_max)) {
             rt_notify_limit_pid(owner_pid);
             if (cur_bytes > owner_max) {
-                (void)rt_yield_cooperative_clean();
+                if (rt_pid_home_worker(owner_pid) != rt_sched->worker_id &&
+                    rt_engine && !rt_engine->use_vclock) {
+                    // Let the remote worker drain ENV_CHECK_LIMIT and close or transfer the table
+                    // instead of letting a foreign writer flood past owner_max in microseconds.
+                    (void)rt_sleep(1);
+                } else {
+                    (void)rt_yield_cooperative_clean();
+                }
                 rt_check_pending_exit();
             }
         }

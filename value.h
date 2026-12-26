@@ -30,7 +30,8 @@ enum {
     V_REPLY,
     V_RESOURCE,
     V_BUFFER,
-    V_MAP
+    V_MAP,
+    V_TUPLE
 };
 typedef V (*InstarFn)(V *, V *);
 #define VUNIT ((V){0})
@@ -72,6 +73,7 @@ static inline bool lm_is_managed(V v) {
 V lm_interpolate(int, const V *);
 const char *str(V);
 V tag(const char *, int, V *);
+V lm_tuple(int, V *);
 const char *name(V);
 V at(V, int);
 int lm_map_len(V);
@@ -213,9 +215,9 @@ static inline bool is_tag(V v, const char *s) {
     const char *name = lm_tag_name(v);
     return name == s || (*name == *s && !strcmp(name, s));
 }
-// A field of a variant or an item of a list whose shape a pattern has just tested.
+// A field of a tuple or a part of a variant or list after a shape test.
 static inline V lm_part(V v, int i) {
-    if ((v.kind != V_TAG && v.kind != V_LIST) || !lm_is_managed(v) || !v.ptr || i < 0
+    if ((v.kind != V_TAG && v.kind != V_LIST && v.kind != V_TUPLE) || !lm_is_managed(v) || !v.ptr || i < 0
         || i >= ((const LmItems *)v.ptr)->n)
         lm_fail("index out of range");
     return ((const LmItems *)v.ptr)->items[i];

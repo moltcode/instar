@@ -37,6 +37,11 @@ fn schema(s: Buffer, owner: String, t: String, depth: Int) -> String {
     put(vars,item(params,i),arg(t,i));
     i=i+1;
   };
+  if n=="Tuple" {
+    schema_children(s,id,refs,inner(t),vars,depth);
+    schema_emit(s,id,n,t,names,refs,"NULL");
+    return id;
+  };
   var k=n;
   var layout="NULL";
   if has("Option List Map",n) {

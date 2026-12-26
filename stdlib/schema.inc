@@ -33,20 +33,22 @@ static V read_as(V j, const LmSchema *s, DecodeState *state, int depth, const ch
 
 static V read_container(V j, const LmSchema *s, DecodeState *state, int depth) {
     bool row = shape(s, "struct"), map = shape(s, "Map"), sum = shape(s, "case");
+    bool tuple = shape(s, "Tuple");
     V source = map ? lm_map_pairs(at(j, 0)) : at(j, 0);
     int n = row ? s->count : size(source);
     if ((map ? n / 2 : n) > JSON_NODES - state->nodes || size(source) > 2 * JSON_NODES) {
         strcpy(state->error, "JSON projection limit exceeded");
         return VUNIT;
     }
+    int kind = row ? V_RECORD : sum ? V_TAG : tuple ? V_TUPLE : map ? map_draft_kind(n) : V_LIST;
     V dst = row && s->layout ? lm_record_new(s->layout, NULL)
-        : group(row ? V_RECORD : sum ? V_TAG : map ? map_draft_kind(n) : V_LIST,
+        : group(kind,
                 row || sum ? s->name : NULL, n, NULL, row ? n * sizeof(char *) : 0);
     V slots[] = {dst, source};
     LmFrame f = {lm_top, slots, 2};
     lm_top = &f;
     for (int i = 0; i < n && !*state->error; i++) {
-        const LmSchema *child = s->children[row || sum ? i : 0];
+        const LmSchema *child = s->children[row || sum || tuple ? i : 0];
         if (map) {
             lm_init_slot(obj(dst), i, at(source, i));
             i++;
@@ -78,7 +80,9 @@ static V read_as(V j, const LmSchema *s, DecodeState *state, int depth, const ch
         (shape(s, "Float") && is_tag(j, "Decimal"))) return at(j, 0);
     if (shape(s, "Float") && is_tag(j, "Integer")) return vf((double)at(j, 0).i);
     if (((shape(s, "struct") || shape(s, "Map")) && is_tag(j, "Object")) ||
-        (shape(s, "List") && is_tag(j, "Array"))) return read_container(j, s, state, depth);
+        (is_tag(j, "Array") && (shape(s, "List") ||
+         (shape(s, "Tuple") && size(at(j, 0)) == s->count))))
+        return read_container(j, s, state, depth);
     if (shape(s, "type")) {
         V label = member(j, "tag"), fields = member(j, "fields");
         if (is_tag(label, "Text") && is_tag(fields, "Array")) {

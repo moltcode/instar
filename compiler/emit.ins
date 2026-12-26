@@ -1,4 +1,5 @@
 // Emit ordered statements. Heap values stay in explicit root slots.
+fn part_code(x: String, i: Int) -> String {return "lm_part("+x+","+text(i)+")";}
 fn line(o: Buffer, code: String) -> Unit {push(o,code+"\n");}
 fn check_slots(s: Buffer) -> Unit {
   if num(lookup(s,"slots"))+num(lookup(s,"scalars"))>=2048 {
@@ -288,7 +289,9 @@ fn compile_fn(s: Buffer, n: String) -> Unit {
   seek(s,num(lookup(s,"body:"+n)));
   if len(params)>128 {bad(s,"too many parameters");};
   if n=="main" && (ret!="Unit" || len(params)!=0 || k!="fn" || vars!="") {bad(s,"expected fn main() -> Unit");};
-  if is_actor && (lookup(s,"kind:"+outer(ret))!="type" || vars!="") {bad(s,"actor requires a closed union mailbox");};
+  if is_actor && (lookup(s,"kind:"+outer(ret))!="type" && outer(ret)!="Tuple" || vars!="") {
+    bad(s,"actor requires a closed union or tuple mailbox");
+  };
   put(s,"fn",n);
   let id="L_"+symbol(n);
   put(s,"c_function",id);
@@ -374,6 +377,7 @@ fn compile() -> Unit {
   if mode()=="api" {signatures(s);return ();};
   imports(s);
   prelude(s);
+  define_type(s,"Tuple","","primitive");
   declarations(s,ds);
   emit("#include \"entry.h\"\n");
   var i=0;

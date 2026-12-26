@@ -1,0 +1,152 @@
+import std::json
+import std::list
+import std::map
+
+type TupleChoice<T>
+  Present(T)
+  Absent
+
+fn tuples::swap<A, B>(t: (A, B)) -> Tuple<B, A,>
+  let (left, right,) = t
+  (right, left,)
+
+fn tuple_inference() -> (Map<String, Int>, (Option<Int>, Bool), fn(Int, Int) -> Int)
+  ({}, (None, true), |a, b| a + b)
+
+fn tuple_product(t: (Option<Bool>, (Bool, Unit))) -> Int match t
+  (None, (_, ())) => 0
+  (Some(false), _) => 1
+  (Some(true), (false, _)) => 2
+  (Some(true), (true, _)) => 3
+
+fn nested_tuple_product(t: TupleChoice<(Bool, List<Bool>)>) -> Int match t
+  Absent => 0
+  Present((_, [])) => 1
+  Present((true, [_, ..])) => 2
+  Present((false, [true, ..])) => 3
+  Present((false, [false, ..])) => 4
+
+fn cross_tuple_product(t: (Bool, Bool)) -> Int match t
+  (_, true) => 1
+  (true, _) => 2
+  (false, false) => 3
+
+test tuple_literals_indices_and_destructuring
+  let swap = 7
+  let pair = tuples::swap<Int, String>((swap, "seven"))
+  let grouped = (tuples::swap<Int, String>((swap, "seven")))
+  let add: fn(Int, Int) -> Int = (|_left, _right| _left + _right)
+  assert(add(2, 3) == 5)
+  let single: (Int) = (7)
+  let unit: () = ()
+  assert(pair == grouped and single == 7 and unit == ())
+  let nested = ((pair.0, (pair.1, 2.5)), false)
+  assert(nested . 0.1.0 == 7)
+  assert(nested.0.1.1 == 2.5)
+  let ((word, (_, fraction)), flag,) = nested
+  assert(word == "seven" and fraction == 2.5 and not flag)
+  let (x, _): (Int, Bool) = (9, true)
+  let tight: Tuple<Int, Bool,>=(8, false)
+  assert(x == 9 and tight.0 == 8)
+  let (_, (missing, ok), f) = tuple_inference()
+  assert(missing == None and ok and f(2, 3) == 5)
+  let wide = (0, 1, 2, 3, 4, 5, 6, 7)
+  assert(wide.7 == 7)
+
+test tuple_matches_cover_products
+  assert(tuple_product((None, (true, ()))) == 0)
+  assert(tuple_product((Some(false), (true, ()))) == 1)
+  assert(tuple_product((Some(true), (false, ()))) == 2)
+  assert(tuple_product((Some(true), (true, ()))) == 3)
+  assert(nested_tuple_product(Absent) == 0)
+  assert(nested_tuple_product(Present((true, []))) == 1)
+  assert(nested_tuple_product(Present((true, [false]))) == 2)
+  assert(nested_tuple_product(Present((false, [true, false]))) == 3)
+  assert(nested_tuple_product(Present((false, [false]))) == 4)
+  assert(cross_tuple_product((false, true)) == 1)
+  assert(cross_tuple_product((true, false)) == 2)
+  assert(cross_tuple_product((false, false)) == 3)
+
+test tuple_hash_order_and_json
+  let small: Map<(Int, Int), String> = {(1, 2): "one", (2, 1): "two"}
+  assert(small.get((1, 2)) == Some("one"))
+  assert(small.get((1, 1)) == None)
+  var large: Map<(Int, Int), Int> = {}
+  40.times |i|
+    large = large.insert((i, i + 1), i * 3)
+  assert(large.get((31, 32)) == Some(93))
+  assert(large.get((32, 31)) == None)
+  let sorted = [(2, "a"), (1, "b"), (1, "a")].sort { it }
+  assert(sorted == [(1, "a"), (1, "b"), (2, "a")])
+  let data = (42, (Some("ok"), [true, false]), ())
+  let json = json::from(data)
+  let encoded = json::encode(json)
+  assert(encoded == "[42,[\"ok\",[true,false]],null]")
+  assert(json::into<(Int, (Option<String>, List<Bool>), ())>(json) == Ok(data))
+  assert(json::parse<(Int, (Option<String>, List<Bool>), ())>(encoded) == Ok(data))
+  assert(json::parse<(Int, String)>("[1]") != Ok((1, "")))
+  assert(json::parse<(Int, String)>("[1,\"two\",3]") != Ok((1, "")))
+  assert(json::parse<(Int, String)>("[1,2]") != Ok((1, "")))
+
+fn tuple_children(n: Int) -> (String, (List<String>, Int))
+  ("outer-{n}", (["inner-{n}"], n))
+
+test tuple_children_survive_collection
+  let heap = tuple_children(1)
+  let arena = with Arena { tuple_children(2) }
+  Alloc::collect()
+  assert(heap == ("outer-1", (["inner-1"], 1)))
+  assert(arena == ("outer-2", (["inner-2"], 2)))
+
+type TupleCheck
+  Check((Bool, (String, List<Int>)), Reply<(String, List<Int>)>)
+
+actor tuple_check() receives TupleCheck
+  receive
+    Check((true, (label, values)), r) if values.len() > 0 =>
+      reply(r, (label, values))
+      tuple_check()
+    Check((true, _), r) =>
+      reply(r, ("empty", []))
+      tuple_check()
+    Check((false, payload), r) =>
+      reply(r, payload)
+      stop
+
+type TupleAck
+  Accepted((String, List<Int>))
+  WaitForTuple(Reply<(String, List<Int>)>)
+
+actor tuple_mailbox(owner: Pid<TupleAck>) receives (Bool, (String, List<Int>))
+  receive
+    (true, payload) =>
+      assert(send(owner, Accepted(payload)) == Ok(()))
+      stop
+    (false, _) => tuple_mailbox(owner)
+
+actor tuple_copy() receives TupleAck
+  let target = spawn tuple_mailbox(self())
+  let data = with Arena
+    let i = 7
+    ("dynamic-{i}", [i, i + 1])
+  assert(send(target, (false, data)) == Ok(()))
+  assert(send(target, (true, data)) == Ok(()))
+  receive
+    Accepted(payload) => tuple_reply(payload)
+    _ => defer
+
+actor tuple_reply(payload: (String, List<Int>)) receives TupleAck
+  receive
+    WaitForTuple(r) =>
+      reply(r, payload)
+      stop
+    Accepted(_) => tuple_reply(payload)
+
+test tuple_receives_and_actor_copy
+  let p = spawn tuple_check()
+  assert(call(p, |r| Check((true, ("empty", [])), r), 2s) == Ok(("empty", [])))
+  assert(call(p, |r| Check((true, ("guard", [1])), r), 2s) == Ok(("guard", [1])))
+  let n = 32
+  let received = call(p, |r| Check((false, ("copy-{n}", [n, 2])), r), 2s)
+  assert(received == Ok(("copy-32", [32, 2])))
+  assert(call(spawn tuple_copy(), WaitForTuple, 2s) == Ok(("dynamic-7", [7, 8])))

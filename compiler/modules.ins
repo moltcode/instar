@@ -81,7 +81,9 @@ fn signatures(s: Buffer) -> Unit {
           if !data && t=="{" {skip_block(s);done=true;} else {
             if t==";" {take(s);done=true;} else {
               let prev=item(s,pos(s)-1);
-              if !has("( ) , . : :: < > >> }",t) && !has("( . :: <",prev) {push(a," ");};
+              if t=="(" && has(": -> , receives",prev) || !has("( ) , . : :: < > >> }",t) && !has("( . :: <",prev) {
+                push(a," ");
+              };
               push(a,take(s));
               if t=="{" {depth=depth+1;};
               if t=="}" {depth=depth-1;if depth==0 {done=true;};};

@@ -124,7 +124,9 @@ fn qualifier_next(s: Buffer, from: Int) -> Int {
   if i>=0 && item(s,i)=="::" && identifier(item(s,i+1)) {return i+1;};
   return 0;
 }
-fn token_end(s: Buffer, line: String, start: Int) -> Int {
+// After a member dot the digit run is an index. The next dot starts
+// another member, even when it is immediately followed by a digit.
+fn token_end(s: Buffer, line: String, start: Int, prev: String) -> Int {
   let c = char_at(line,start);
   var i = start+1;
   if identifier(c) {
@@ -132,6 +134,10 @@ fn token_end(s: Buffer, line: String, start: Int) -> Int {
     return i;
   };
   if digit(c) {
+    if prev=="." {
+      while digit(char_at(line,i)) {i=i+1;};
+      return i;
+    };
     if c=="0" && (char_at(line,i)=="x" || char_at(line,i)=="X" || char_at(line,i)=="o" || char_at(line,i)=="O" || char_at(line,i)=="b" || char_at(line,i)=="B") {
       let tag = char_at(line,i);
       var base = 2;
@@ -202,7 +208,7 @@ fn scan(s: Buffer) -> Unit {
         if index_of(" \r\t\n",c)>=0 { i=i+1; } else {
           locate_token(s,n,i+1,off+i);
           if len(s)>=1000000 || off+i>=33554432 { bad(s,"source exceeds 32 MiB or 1000000 tokens"); };
-          var end=token_end(s,line,i);
+          var end=token_end(s,line,i,item(s,len(s)-1));
           if end<0 {
             let chunks=buffer();
             while end<0 {
@@ -213,7 +219,7 @@ fn scan(s: Buffer) -> Unit {
               line=read_line();
               if line=="" {bad(s,"unterminated string");};
               i=0;
-              end=token_end(s,line,-1);
+              end=token_end(s,line,-1,"");
             };
             push(chunks,part(line,0,end));
             push(s,join(chunks,""));

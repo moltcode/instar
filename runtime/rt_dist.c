@@ -553,7 +553,8 @@ static bool dist_payload_is_sendable(V v) {
             sendable = false;
             break;
         }
-        if (v.kind == V_TAG || v.kind == V_LIST || v.kind == V_RECORD || v.kind == V_MAP) {
+        if (v.kind == V_TAG || v.kind == V_LIST || v.kind == V_TUPLE ||
+            v.kind == V_RECORD || v.kind == V_MAP) {
             if (n == cap) {
                 Frame *grown = (Frame *)malloc((size_t)cap * 2 * sizeof(Frame));
                 if (grown) memcpy(grown, frames, (size_t)n * sizeof(Frame));

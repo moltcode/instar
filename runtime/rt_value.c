@@ -104,7 +104,8 @@ static bool rt_equal_chunked_rec(V a, V b, int32_t *chunk_bytes) {
         }
         return true;
     }
-    case V_LIST: {
+    case V_LIST:
+    case V_TUPLE: {
         int n = size(a);
         if (n != size(b)) return false;
         for (int i = 0; i < n; i++) {

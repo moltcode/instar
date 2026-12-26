@@ -351,16 +351,17 @@ static V project_json(V v, int depth, int *nodes, const LmSchema *schema, bool o
             return project_json(at(v, 0), depth + 1, nodes, schema ? schema->children[0] : NULL, omit_none);
         break;
     case V_LIST:
+    case V_TUPLE:
     case V_RECORD:
     case V_MAP: {
-        bool list = v.kind == V_LIST, map = v.kind == V_MAP;
+        bool array = v.kind == V_LIST || v.kind == V_TUPLE, map = v.kind == V_MAP;
         if (map)
             v = lm_map_pairs(v);
         int n = size(v);
         if (n > 2 * JSON_NODES)
             lm_fail("oversized JSON collection");
         int room = v.kind == V_RECORD ? n * 2 : n;
-        V slots[] = {group(list ? V_LIST : map_draft_kind(room), NULL, room, NULL, 0), v};
+        V slots[] = {group(array ? V_LIST : map_draft_kind(room), NULL, room, NULL, 0), v};
         V *dst = &slots[0];
         LmFrame f = {lm_top, slots, 2};
         lm_top = &f;
@@ -382,7 +383,7 @@ static V project_json(V v, int depth, int *nodes, const LmSchema *schema, bool o
                         continue;
                 }
                 lm_init_slot(obj(*dst), j++, vs(key));
-            } else if (schema) child = schema->children[0];
+            } else if (schema) child = schema->children[v.kind == V_TUPLE ? i : 0];
             if (map) {
                 V k = at(v, i++);
                 offset = i;
@@ -394,9 +395,9 @@ static V project_json(V v, int depth, int *nodes, const LmSchema *schema, bool o
             lm_init_slot(obj(*dst), j++, pv);
         }
         obj(*dst)->n = j;
-        if (!list)
+        if (!array)
             *dst = lm_map_from(*dst);
-        return lm_return(&f, tag(list ? "Array" : "Object", 1, dst));
+        return lm_return(&f, tag(array ? "Array" : "Object", 1, dst));
     }
     }
     lm_fail("expected plain JSON-compatible data");

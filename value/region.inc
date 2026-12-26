@@ -568,6 +568,7 @@ static V evacuate_obj(LmHeap *h, uint16_t exp_id, V v) {
         break;
     case V_TAG:
     case V_LIST:
+    case V_TUPLE:
     case V_RECORD:
     case V_FN:
     case V_MAP: {
@@ -661,7 +662,7 @@ static void evacuate_outer_container(LmHeap *h, uint16_t exp_id, Obj *c) {
                 if (nv.ptr != ov.ptr) { b->bins[i].val = nv; lm_write_barrier(c, ov, nv); }
             }
         }
-    } else if ((c->kind >= V_TAG && c->kind <= V_FN) || c->kind == V_MAP) {
+    } else if (obj_can_have_children(c)) {
         for (int i = 0; i < c->n; i++) {
             V old_v = c->data[i];
             V new_v = evacuate_val(h, exp_id, old_v);

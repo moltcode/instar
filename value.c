@@ -429,6 +429,11 @@ static V group(int kind, const char *label, int n, V *a, size_t extra) {
 }
 
 V sequence(int n, V *a) { return group(V_LIST, NULL, n, a, 0); }
+V lm_tuple(int n, V *a) {
+    if (n < 2 || n > 8)
+        lm_fail("tuples need 2 to 8 elements");
+    return group(V_TUPLE, NULL, n, a, 0);
+}
 V lm_list_sized(int64_t n) {
     if (n > INT_MAX)
         lm_fail("value too large");

@@ -109,6 +109,7 @@ static struct Token *scan(const char *source, size_t *count) {
     struct Token *tokens = grow(NULL, &cap, 1, sizeof *tokens);
     const char *line = source;
     const char *p = source;
+    bool member = false;
     tokens[0] = (struct Token){.text = ""};
     *count = 1;
     while (*p) {
@@ -126,7 +127,11 @@ static struct Token *scan(const char *source, size_t *count) {
             do p++; while (name_start(*p) || digit(*p));
         } else if (digit(*p)) {
             tok.kind = NUMBER;
-            p = number_end(p);
+            if (member) {
+                do p++; while (digit(*p));
+            } else {
+                p = number_end(p);
+            }
         } else if (*p == '"') {
             tok.kind = STRING;
             p = string_end(p);
@@ -143,6 +148,8 @@ static struct Token *scan(const char *source, size_t *count) {
             p += p[1] && pair(p) ? 2 : 1;
         }
         tok.len = (size_t)(p - tok.text);
+        if (tok.kind != COMMENT)
+            member = tok.kind == PUNCT && tok.len == 1 && tok.text[0] == '.';
         tokens = grow(tokens, &cap, *count + 1, sizeof *tokens);
         tokens[(*count)++] = tok;
     }
@@ -185,22 +192,24 @@ static bool read_fmt_type(struct TypeCursor *c, unsigned depth);
 static bool read_type_args(struct TypeCursor *c, unsigned depth) {
     do {
         if (!read_fmt_type(c, depth)) return false;
-    } while (type_eat(c, ",") && !is(c->tok, ">") && !is(c->tok, ">>"));
+    } while (type_eat(c, ",") && !one_of(c->tok, "> >> >="));
     return type_angle_end(c);
+}
+
+static bool read_paren_types(struct TypeCursor *c, unsigned depth) {
+    if (type_eat(c, ")")) return true;
+    do {
+        if (!read_fmt_type(c, depth)) return false;
+    } while (type_eat(c, ",") && !is(c->tok, ")"));
+    return type_eat(c, ")");
 }
 
 static bool read_fmt_type(struct TypeCursor *c, unsigned depth) {
     if (depth == 128 || c->remaining) return false;
-    if (type_eat(c, "fn")) {
-        if (!type_eat(c, "(")) return false;
-        if (!type_eat(c, ")")) {
-            do {
-                if (!read_fmt_type(c, depth + 1)) return false;
-            } while (type_eat(c, ",") && !is(c->tok, ")"));
-            if (!type_eat(c, ")")) return false;
-        }
-        return type_eat(c, "->") && read_fmt_type(c, depth + 1);
-    }
+    if (type_eat(c, "fn"))
+        return type_eat(c, "(") && read_paren_types(c, depth + 1) &&
+               type_eat(c, "->") && read_fmt_type(c, depth + 1);
+    if (type_eat(c, "(")) return read_paren_types(c, depth + 1);
     if (c->tok->kind != WORD) return false;
     if (!upper(c->tok->text[0])) {
         c->tok++;
@@ -361,10 +370,10 @@ static bool space_between(const struct Token *left, const struct Token *right) {
     if (is(right, "}") && is(left, "{")) return false;
     if (one_of(left, "( [ . ::") || left->style == PREFIX ||
         left->style == ANGLE_OPEN || left->style == BAR_OPEN)
-        return is(left, ".") && right->kind == NUMBER;
+        return false;
     if (is(right, "(") && (left->style == ANGLE_CLOSE || one_of(left, ") ] ?"))) return false;
     if (is(right, "(") && left->kind == WORD)
-        return starts_operand(left) || one_of(left, "receives defer");
+        return starts_operand(left) || one_of(left, "let receives defer");
     return true;
 }
 

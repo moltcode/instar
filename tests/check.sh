@@ -23,6 +23,17 @@ done
 [ "$(./instar run examples/counter.ins)" = 'Ok(7)' ]
 ./instar test tests/vec_text_builder.ins
 ./instar test tests/methods.ins
+./instar test tests/tuples.ins
+./instar fmt tests/tuples.ins > "$work/tuples.ins"
+./instar fmt --check "$work/tuples.ins"
+grep -qF 'assert(nested.0.1.0 == 7)' "$work/tuples.ins"
+grep -qF 'let ((word, (_, fraction)), flag,) = nested' "$work/tuples.ins"
+grep -qF 'let small: Map<(Int, Int), String>' "$work/tuples.ins"
+./instar test "$work/tuples.ins"
+./instar api "$work/tuples.ins" > "$work/tuples.api"
+grep -qF 'actor tuple_mailbox(owner: Pid<TupleAck>) receives (Bool, (String, List<Int>))' "$work/tuples.api"
+printf '%s\n' 'fn main() -> Unit { print((1, (true, "pair"))) }' > "$work/tuple-display.ins"
+[ "$(./instar run "$work/tuple-display.ins")" = '(1, (true, pair))' ]
 ./instar fmt tests/methods.ins > "$work/methods.ins"
 ./instar fmt --check "$work/methods.ins"
 ./instar test "$work/methods.ins"
@@ -234,6 +245,27 @@ reject() {
     fi
 }
 reject L001 'fn main() -> Unit { let p = spawn(a()); }'
+reject L003 'fn bad() -> (Int,) { (1,) }'
+reject L003 'fn main() -> Unit { let _ = (1,) }'
+reject L003 'fn main() -> Unit { let _ = (1, 2, 3, 4, 5, 6, 7, 8, 9) }'
+reject L003 'fn bad(t: Tuple<Int>) -> Int { 1 }'
+reject L003 'fn bad(t: (Int, Bool)) -> Int { t.2 }'
+reject L003 'fn bad(t: (Int, Bool)) -> Int { t.01 }'
+reject L003 'fn bad(t: (Int, Bool)) -> Int { t.0.0 }'
+reject L003 'fn bad(t: List<Int>) -> Int { t.0 }'
+reject L003 'fn main() -> Unit { let (x, _) = 1 }'
+reject L003 'fn main() -> Unit { let (x, x) = (1, 2) }'
+reject L003 'fn main() -> Unit { let (x, (_, _)) = (1, 2) }'
+reject L003 'fn main() -> Unit { let (x, _, _) = (1, 2) }'
+reject L100 'fn bad() -> (Int, Bool) { (1, "wrong") }'
+reject L104 'fn bad(t: (Bool, Bool)) -> Int match t {(false, _) => 1, (_, false) => 2}'
+reject L104 'fn bad(t: (Bool, Bool)) -> Int match t {(false, _) => 1, (true, _) if true => 2}'
+reject L104 'actor bad() receives (Bool, Int) { receive { (true, _) => stop } }'
+reject L102 'type Req { Read((Bool, Int), Reply<Int>) } actor bad() receives Req { receive { Read((true, _), r) => { reply(r, 1); stop }, _ => stop } }'
+reject L003 'fn bad(t: (Int, Int)) -> Int match t {(x, _, _) => x}'
+reject L003 'fn bad(t: (Int, Int)) -> Int match t {(x,) => x}'
+reject L003 'fn bad(t: Map<(Float, Int), String>) -> Int { 0 }'
+
 # An error uses the words of the source. In indented code nobody typed a brace or a semicolon.
 says() { # CODE MESSAGE SOURCE: the source is refused with exactly this message
     reject "$1" "$3"

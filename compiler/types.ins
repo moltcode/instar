@@ -141,7 +141,30 @@ fn struct_name(s: Buffer, n: String) -> String {
   if alias=="" || alias=="!" {return n;};
   return alias;
 }
+fn tuple_arity(s: Buffer, n: Int) -> Unit {
+  if n<2 || n>8 {bad(s,"tuples need 2 to 8 elements");};
+}
+fn tuple_fields(s: Buffer, t: String) -> Buffer {
+  let typ=resolve(s,t);
+  if outer(typ)!="Tuple" {bad(s,"expected a tuple, found "+typ);};
+  return split(inner(typ));
+}
+fn paren_type(s: Buffer) -> String {
+  if eat(s,")") {return "Unit";};
+  let first=read_type(s);
+  if eat(s,")") {return first;};
+  need(s,",");
+  let a=buffer();
+  push(a,first);
+  while !eat(s,")") {
+    push(a,read_type(s));
+    if peek(s)!=")" {need(s,",");};
+  };
+  tuple_arity(s,len(a));
+  return combine("Tuple",join(a,","));
+}
 fn read_type(s: Buffer) -> String {
+  if eat(s,"(") {return paren_type(s);};
   let a=buffer();
   if eat(s,"fn") {
     need(s,"(");
@@ -155,7 +178,7 @@ fn read_type(s: Buffer) -> String {
   if named(lookup(s,"generics"),n+"'") {n=n+"'";} else {n=struct_name(s,n);};
   if eat(s,"<") {
     push(a,read_type(s));
-    while eat(s,",") && peek(s)!=">" && peek(s)!=">>" {push(a,read_type(s));};
+    while eat(s,",") && !has("> >> >=",peek(s)) {push(a,read_type(s));};
     if !close_angle(s){bad(s,"expected '>'");};
   };
   return combine(n,join(a,","));
@@ -168,7 +191,9 @@ fn validate(s: Buffer, t: String, vars: String) -> Unit {
   let a=split(inner(t));
   let k=lookup(s,"arity:"+n);
   if k=="" && n!="fn" && !named(vars,n) {bad(s,"unknown type "+n+import_hint(n));};
-  if n!="fn" && num(k)!=len(a) {bad(s,"wrong number of type arguments for "+n);};
+  if n=="Tuple" {tuple_arity(s,len(a));} else {
+    if n!="fn" && num(k)!=len(a) {bad(s,"wrong number of type arguments for "+n);};
+  };
   if has("Map Table Registry",n) {comparable(s,item(a,0),"hash",buffer());};
   if n=="Reply" {bad(s,"Reply belongs only in the last field of a request");};
   var i=0;

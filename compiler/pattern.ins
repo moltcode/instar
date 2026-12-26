@@ -1,8 +1,9 @@
 // A pattern produces a pure test and bindings evaluated only after it succeeds.
 // The receive selector can therefore scan without executing a handler. Bindings that copy go to
 // `rests`: a receive makes them once an arm is chosen, so messages that wait cost no memory.
-fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests: Buffer, x: String, t: String, inbox: Bool) -> String {
+fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests: Buffer, x: String, t: String, inbox: Bool, coverage: Buffer) -> String {
   let n=peek(s);
+  let id=text(pos(s));
   if outer(t)=="Reply" {
     if !inbox || !lower(n) || lookup(s,"live")!="" {problem(s,pos(s),"L102","bind the final reply token by name");};
     let r=load(s,bindings,t,x);
@@ -11,9 +12,11 @@ fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests:
     return "_";
   };
   if eat(s,"_") {return "_";};
-  if n=="[" {return list_pattern(s,constants,tests,bindings,rests,x,t,inbox);};
+  if n=="[" {return list_pattern(s,constants,tests,bindings,rests,x,t,inbox,coverage);};
+  if n=="(" && item(s,pos(s)+1)!=")" {
+    return tuple_pattern(s,constants,tests,bindings,rests,x,t,inbox,coverage);
+  };
   if n=="true" || n=="false" || digit(n) || char_at(n,0)=="\"" || n=="-" || n=="(" {
-    if n=="(" && item(s,pos(s)+1)!=")" {bad(s,"expected unit pattern");};
     if n=="-" && !digit(item(s,pos(s)+1)) {bad(s,"expected negative integer pattern");};
     let v=atom(s,constants,t,false);
     fit(s,t,ty(s,v));
@@ -28,6 +31,7 @@ fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests:
       return "^"+fresh(s);
     };
     push(tests,"equal("+x+","+v+")");
+    coverage_node(coverage,id,n,"");
     if n=="-" {return "-"+item(s,pos(s)-1);};
     return n;
   };
@@ -43,6 +47,7 @@ fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests:
   let label=bare(key);
   push(tests,"is_tag("+x+","+quote(label)+")");
   let fields=buffer();
+  let nodes=buffer();
   var simple=true;
   if len(ps)>0 {
     need(s,"(");
@@ -50,15 +55,42 @@ fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests:
     while i<len(ps) {
       if i>0 {need(s,",");};
       let typ=subst(s,item(ps,i),vars);
-      let p=pattern(s,constants,tests,bindings,rests,"lm_part("+x+","+text(i)+")",typ,inbox);
+      let at=text(pos(s));
+      let p=pattern(s,constants,tests,bindings,rests,part_code(x,i),typ,inbox,coverage);
+      coverage_field(nodes,at,p);
       if p!="_" {simple=false;};
       push(fields,p);
       i=i+1;
     };
     eat(s,",");need(s,")");
   };
+  coverage_node(coverage,id,label,join(nodes,","));
   if simple {return label;};
   return label+"("+join(fields,",")+")";
+}
+fn tuple_pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests: Buffer, x: String, t: String, inbox: Bool, coverage: Buffer) -> String {
+  let id=text(pos(s));
+  need(s,"(");
+  let types=tuple_fields(s,t);
+  let labels=buffer();
+  let nodes=buffer();
+  var i=0;
+  var simple=true;
+  while !eat(s,")") {
+    if i>=len(types) {bad(s,"too many elements in tuple pattern");};
+    let at=text(pos(s));
+    let label=pattern(s,constants,tests,bindings,rests,part_code(x,i),item(types,i),inbox,coverage);
+    coverage_field(nodes,at,label);
+    push(labels,label);
+    if label!="_" {simple=false;};
+    i=i+1;
+    if peek(s)!=")" {need(s,",");};
+  };
+  if i!=len(types) {bad(s,"expected "+text(len(types))+" elements in tuple pattern");};
+  put(coverage,"tuple","yes");
+  if simple {return "_";};
+  coverage_node(coverage,id,"tuple",join(nodes,","));
+  return "("+join(labels,",")+")";
 }
 // Until the arm is chosen, a receive guard sees the rest as `place`: the whole value and where
 // the rest of it starts.
@@ -80,13 +112,15 @@ fn rest_compare(s: Buffer, op: String, x: String, y: String) -> String {
 }
 // [] matches an empty list, [a, b] exactly two items, and [first, ..rest]
 // one or more. The length test runs first, so item tests never go past the end.
-fn list_pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests: Buffer, x: String, t: String, inbox: Bool) -> String {
+fn list_pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests: Buffer, x: String, t: String, inbox: Bool, coverage: Buffer) -> String {
+  let id=text(pos(s));
   need(s,"[");
   let lt=resolve(s,t);
   if outer(lt)!="List" {bad(s,"a list pattern needs a List, found "+lt);};
   let elem=arg(lt,0);
   let length_test=len(tests);
   push(tests,"");
+  let nodes=buffer();
   var count=0;
   var rest=false;
   var simple=true;
@@ -102,7 +136,9 @@ fn list_pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, r
       eat(s,",");
       if peek(s)!="]" {bad(s,"put ..rest last in a list pattern");};
     } else {
-      let p=pattern(s,constants,tests,bindings,rests,"lm_part("+x+","+text(count)+")",elem,inbox);
+      let at=text(pos(s));
+      let p=pattern(s,constants,tests,bindings,rests,part_code(x,count),elem,inbox,coverage);
+      coverage_field(nodes,at,p);
       if p!="_" {simple=false;};
       count=count+1;
       if peek(s)!="]" {need(s,",");};
@@ -112,6 +148,7 @@ fn list_pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, r
   if rest {compare=">=";};
   set(tests,length_test,"size("+x+")"+compare+text(count));
   if rest && count==0 {return "_";};
+  coverage_list(coverage,id,nodes,rest);
   // Patterns that only name their items cover a length: [=2] exactly two,
   // [>=1] one or more. Patterns with literal items cover nothing.
   if simple {
@@ -206,6 +243,8 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
   let arms=buffer();
   let results=buffer();
   let seen=buffer();
+  let coverage=buffer();
+  let rows=buffer();
   let live=lookup(s,"live");
   var x="";
   if inbox {
@@ -245,7 +284,8 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
     } else {
       if last {bad(s,"place defer last");};
       put(s,"guard","pattern");
-      let label=pattern(s,o,tests,bindings,rests,x,t,inbox);
+      let at=text(pos(s));
+      let label=pattern(s,o,tests,bindings,rests,x,t,inbox,coverage);
       put(s,"guard","");
       if covered(seen,label) {bad(s,"unreachable pattern "+label);};
       let guarded=eat(s,"if");
@@ -264,10 +304,11 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
       need(s,"=>");
       if inbox && !guarded && label=="_" && len(bindings)+len(rests)==0 && eat(s,"defer") {last=true;} else {
         if inbox && label=="_" {
-          if !requests_bound(s,seen,t) {
+          if !requests_bound(s,seen,t,coverage,rows) {
             problem(s,pos(s)-1,"L102","wildcard would drop a reply, bind each request or defer");
           };
         };
+        if !guarded {coverage_field(rows,at,label);};
         var condition="1";
         if len(tests)>0 {condition=join(tests,"&&");};
         var select=chosen+"="+index+";";
@@ -316,6 +357,7 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
     var missing=remaining(s,seen,options);
     if options=="" {missing="_";};
     if outer(t)=="List" {missing=list_missing(seen);};
+    if missing!="" && lookup(coverage,"tuple")!="" && matrix_complete(s,coverage,rows,t) {missing="";};
     if missing!="" {problem(s,pos(s)-1,"L104","missing "+missing+" arm, handle it explicitly");};
   };
   put(s,"live",final_live);
@@ -341,10 +383,142 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
   line(o,"switch("+chosen+"){\n"+join(arms,"")+"default:lm_fail(\"no matching arm\");}");
   return out;
 }
-fn requests_bound(s: Buffer, seen: Buffer, t: String) -> Bool {
+fn requests_bound(s: Buffer, seen: Buffer, t: String, coverage: Buffer, rows: Buffer) -> Bool {
   let wildcard=lookup(seen,"_");
   put(seen,"_","");
   let missing=remaining(s,seen,lookup(s,"requests:"+outer(t)));
   put(seen,"_",wildcard);
-  return missing=="";
+  if missing=="" || lookup(coverage,"tuple")=="" {return missing=="";};
+  let variants=split(lookup(s,"variants:"+outer(t)));
+  var i=0;
+  while i<len(variants) {
+    let label=item(variants,i);
+    if lookup(s,"reply:"+outer(t)+"::"+label)!="" {
+      let fields=coverage_types(s,t,label);
+      let selected=specialize_rows(coverage,rows,label,len(split(fields)));
+      if !matrix_complete(s,coverage,selected,fields) {return false;};
+    };
+    i=i+1;
+  };
+  return true;
+}
+
+// A matrix row contains one pattern per column, identified by its source
+// position. A wildcard ignores its column. Constructor fields add columns.
+fn coverage_node(tree: Buffer, id: String, head: String, fields: String) -> Unit {
+  put(tree,"head:"+id,head);
+  put(tree,"fields:"+id,fields);
+}
+fn coverage_field(row: Buffer, id: String, label: String) -> Unit {
+  if label=="_" {push(row,"_");} else {push(row,id);};
+}
+fn coverage_list(tree: Buffer, id: String, fields: Buffer, rest: Bool) -> Unit {
+  let n=len(fields);
+  if !rest {
+    var end=id;
+    if n>0 {end=id+":"+text(n);};
+    coverage_node(tree,end,"nil","");
+  };
+  var i=0;
+  while i<n {
+    var cons=id;
+    if i>0 {cons=id+":"+text(i);};
+    var tail=id+":"+text(i+1);
+    if rest && i+1==n {tail="_";};
+    coverage_node(tree,cons,"cons",item(fields,i)+","+tail);
+    i=i+1;
+  };
+}
+fn coverage_heads(s: Buffer, t: String) -> String {
+  let n=outer(t);
+  if n=="Tuple" {return "tuple";};
+  if n=="List" {return "nil,cons";};
+  if n=="Unit" {return "(";};
+  if n=="Bool" {return "true,false";};
+  return lookup(s,"variants:"+n);
+}
+fn coverage_types(s: Buffer, t: String, head: String) -> String {
+  let n=outer(t);
+  if n=="Tuple" {return inner(t);};
+  if n=="List" && head=="cons" {return arg(t,0)+","+t;};
+  let fields=split(lookup(s,"params:"+n+"::"+head));
+  if len(fields)==0 {return "";};
+  let params=split(lookup(s,"vars:"+n));
+  let args=split(inner(t));
+  let vars=buffer();
+  var i=0;
+  while i<len(params) {
+    put(vars,item(params,i),item(args,i));
+    i=i+1;
+  };
+  i=0;
+  while i<len(fields) {
+    set(fields,i,subst(s,item(fields,i),vars));
+    i=i+1;
+  };
+  return join(fields,",");
+}
+// Select rows that can match a constructor and replace their first column
+// with the constructor's fields. With no constructor, keep only wildcards.
+fn specialize_rows(tree: Buffer, rows: Buffer, head: String, arity: Int) -> Buffer {
+  let out=buffer();
+  let wild=buffer();
+  var i=0;
+  while i<arity {push(wild,"_");i=i+1;};
+  let fillers=join(wild,",");
+  i=0;
+  while i<len(rows) {
+    let row=item(rows,i);
+    let comma_at=index_of(row,",");
+    var first=row;
+    var next="";
+    if comma_at>=0 {
+      first=part(row,0,comma_at);
+      next=part(row,comma_at+1,len(row));
+    };
+    if first=="_" {push(out,join_names(fillers,next));} else {
+      if head!="" && lookup(tree,"head:"+first)==head {
+        push(out,join_names(lookup(tree,"fields:"+first),next));
+      };
+    };
+    i=i+1;
+  };
+  return out;
+}
+fn matrix_complete(s: Buffer, tree: Buffer, rows: Buffer, types: String) -> Bool {
+  if len(rows)==0 {return false;};
+  if types=="" {return true;};
+  let columns=split(types);
+  let first_type=item(columns,0);
+  let t=resolve(s,first_type);
+  var tail="";
+  if len(columns)>1 {tail=part(types,len(first_type)+1,len(types));};
+  let heads=split(coverage_heads(s,t));
+  let present=buffer();
+  var i=0;
+  while i<len(rows) {
+    let row=item(rows,i);
+    let at=index_of(row,",");
+    var first=row;
+    if at>=0 {first=part(row,0,at);};
+    let head=lookup(tree,"head:"+first);
+    if head!="" {put(present,head,"yes");};
+    i=i+1;
+  };
+  // An unmentioned constructor can only match a wildcard. This also
+  // handles open domains like Int without enumerating their constants.
+  i=0;
+  while i<len(heads) && lookup(present,item(heads,i))!="" {i=i+1;};
+  if len(heads)==0 || i<len(heads) {
+    return matrix_complete(s,tree,specialize_rows(tree,rows,"",0),tail);
+  };
+  i=0;
+  while i<len(heads) {
+    let head=item(heads,i);
+    let fields=coverage_types(s,t,head);
+    let selected=specialize_rows(tree,rows,head,len(split(fields)));
+    if !matrix_complete(s,tree,selected,join_names(fields,tail)) {return false;};
+    i=i+1;
+  };
+  return true;
 }

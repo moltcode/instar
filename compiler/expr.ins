@@ -148,11 +148,60 @@ fn map_ahead(s: Buffer) -> Bool {
   };
   return false;
 }
+// Find the outer comma before passing a wanted type to the first element.
+// Calls, collections, blocks and typed calls can contain their own commas.
+fn tuple_ahead(s: Buffer) -> Bool {
+  var i=pos(s);
+  var depth=0;
+  while i<len(s) {
+    let t=item(s,i);
+    if depth==0 {
+      if t=="," {return true;};
+      if t==")" {return false;};
+      if t=="|" && (i==pos(s) || precedence(item(s,i-1))>0) && identifier(item(s,i+1)) {
+        var end=i+2;
+        while item(s,end)=="," && identifier(item(s,end+1)) {end=end+2;};
+        if item(s,end)=="|" {i=end;};
+      };
+      if t=="<" && identifier(item(s,i-1)) {
+        let qualified=has(". ::",item(s,i-2));
+        if qualified || local(s,item(s,i-1))=="" {
+          let end=after_angles(s,i);
+          if end>=0 && has("( ::",item(s,end)) {i=end-1;};
+        };
+      };
+    };
+    if has("( [ {",t) {depth=depth+1;};
+    if has(") ] }",t) {depth=depth-1;};
+    i=i+1;
+  };
+  return false;
+}
+fn tuple_expr(s: Buffer, o: Buffer, want: String) -> String {
+  require_preemptible(s,"tuple literals");
+  if lookup(s,"guard")!="" {bad(s,"tuple literals are not allowed in a receive guard");};
+  let typ=resolve(s,want);
+  let expected=split(inner(typ));
+  let a=buffer();
+  let ts=buffer();
+  while !eat(s,")") {
+    var elem="";
+    if outer(typ)=="Tuple" {elem=item(expected,len(a));};
+    let value=expression(s,o,elem,false);
+    push(a,value);
+    push(ts,ty(s,value));
+    if len(a)>8 {tuple_arity(s,len(a));};
+    if peek(s)!=")" {need(s,",");};
+  };
+  tuple_arity(s,len(a));
+  return temp(s,o,combine("Tuple",join(ts,",")),"lm_tuple("+text(len(a))+","+values(a)+")");
+}
 fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   let t=peek(s);
   if t=="" {bad(s,"expected expression");};
   if eat(s,"(") {
     if eat(s,")"){return "VUNIT";};
+    if tuple_ahead(s) {return tuple_expr(s,o,want);};
     let v=parse_expr(s,o,1,want,tail);need(s,")");return v;
   };
   if eat(s,"!") || eat(s,"not") {
@@ -311,6 +360,13 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
     return load(s,o,arg(t,0),"lm_part("+x+",0)");
   };
   if eat(s,".") {
+    if digit(peek(s)) {
+      let fields=tuple_fields(s,t);
+      let index=take(s);
+      if len(index)!=1 || num(index)>=len(fields) {bad(s,"tuple index out of range: "+index);};
+      let i=num(index);
+      return load(s,o,item(fields,i),part_code(x,i));
+    };
     let n=read_name(s,false,true);
     if eat(s,"(") {return call_expr(s,o,n,x,"",false);};
     if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
@@ -396,7 +452,55 @@ fn expression(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   fit(s,want,ty(s,v));
   return v;
 }
+fn bind_tuple(s: Buffer, o: Buffer, x: String, t: String) -> Unit {
+  need(s,"(");
+  let fields=tuple_fields(s,t);
+  var i=0;
+  while !eat(s,")") {
+    if i>=len(fields) {bad(s,"too many elements in tuple binding");};
+    let field=item(fields,i);
+    let code=part_code(x,i);
+    if peek(s)=="(" {
+      bind_tuple(s,o,code,field);
+    } else {
+      if !eat(s,"_") {
+        let name=ident(s,false);
+        bind(s,name,load(s,o,field,code));
+      };
+    };
+    i=i+1;
+    if peek(s)!=")" {need(s,",");};
+  };
+  if i!=len(fields) {bad(s,"expected "+text(len(fields))+" elements in tuple binding");};
+}
+fn tuple_binding(s: Buffer, o: Buffer) -> Unit {
+  let start=pos(s);
+  var depth=1;
+  need(s,"(");
+  while depth>0 {
+    let tok=take(s);
+    if tok=="" {bad(s,"expected ')' in tuple binding");};
+    if tok=="(" {depth=depth+1;};
+    if tok==")" {depth=depth-1;};
+  };
+  var want="";
+  if eat(s,":") {want=read_type(s);validate(s,want,lookup(s,"vars:"+lookup(s,"fn")));};
+  need(s,"=");
+  let x=expression(s,o,want,false);
+  let t=ty(s,x);
+  if index_of(t,"?")>=0 {still_open(s,t);};
+  end_statement(s);
+  let end=pos(s);
+  seek(s,start);
+  bind_tuple(s,o,x,t);
+  seek(s,end);
+}
 fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
+  if peek(s)=="(" {
+    if mutable {bad(s,"use let for tuple destructuring");};
+    tuple_binding(s,o);
+    return ();
+  };
   let n=peek(s);
   let service=n=="instar__result" && lookup(s,"service_result:"+text(pos(s)))!="";
   if !eat(s,"_") {ident(s,false);};

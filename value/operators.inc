@@ -86,6 +86,7 @@ static Equality equal_shallow(V a, V b, Walk *w) {
         return EQ_NEVER;
     case V_TAG:
     case V_LIST:
+    case V_TUPLE:
     case V_RECORD:
     case V_MAP:
         if (size(a) != size(b) || strcmp(name(a), name(b)))
@@ -166,7 +167,8 @@ static uint64_t hash_bytes(const void *s, size_t n) {
     return h;
 }
 static bool nested(V v) {
-    return v.kind == V_LIST || v.kind == V_TAG || v.kind == V_RECORD || v.kind == V_MAP;
+    return v.kind == V_LIST || v.kind == V_TUPLE || v.kind == V_TAG ||
+           v.kind == V_RECORD || v.kind == V_MAP;
 }
 // `key` holds a flat map key's hash until its value has been hashed too.
 typedef struct {
@@ -197,7 +199,8 @@ static uint64_t hash_walk(V v, bool *ok, Walk *w) {
         w->bytes += WALK_STEP;
         if (nested(v)) {
             frames = walk_room(frames, first, n, &cap, sizeof *frames);
-            frames[n++] = (HashFrame){v, hash_bytes(name(v), strlen(name(v))), 0, 0};
+            const char *label = v.kind == V_TUPLE ? "Tuple" : name(v);
+            frames[n++] = (HashFrame){v, hash_bytes(label, strlen(label)), 0, 0};
         } else {
             *ok = v.kind != V_FLOAT && v.kind != V_FN && v.kind != V_REPLY &&
                   v.kind != V_RESOURCE && v.kind != V_BUFFER;
@@ -256,6 +259,7 @@ static int cmp_shallow(V a, V b, bool *ok, Walk *w) {
         return c ? c : (x > y) - (x < y);
     }
     case V_LIST:
+    case V_TUPLE:
         return 0;
     case V_TAG:
     case V_RECORD:
@@ -269,7 +273,7 @@ typedef struct {
     V a, b;
     int i;
 } CmpFrame;
-// Lists compare item by item, records field by field in the order their type declares, and
+// Lists and tuples compare item by item, records in declared field order, and
 // variants by name before payload. Maps, functions and handles have no order.
 static int cmp_walk(V a, V b, bool *ok, Walk *w) {
     int c = cmp_shallow(a, b, ok, w);
@@ -360,8 +364,9 @@ void show(FILE *f, V v) {
         if (nested(v)) {
             fputs(name(v), f);
             if (v.kind != V_TAG || size(v)) {
-                fputc(v.kind == V_LIST ? '[' : v.kind == V_TAG ? '(' : '{', f);
-                char close = v.kind == V_LIST ? ']' : v.kind == V_TAG ? ')' : '}';
+                bool parens = v.kind == V_TAG || v.kind == V_TUPLE;
+                fputc(v.kind == V_LIST ? '[' : parens ? '(' : '{', f);
+                char close = v.kind == V_LIST ? ']' : parens ? ')' : '}';
                 if (v.kind == V_MAP)
                     v = lm_map_pairs(v);
                 frames = walk_room(frames, first, n, &cap, sizeof *frames);

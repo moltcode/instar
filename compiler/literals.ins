@@ -3,13 +3,15 @@
 fn pipe_expr(s: Buffer, o: Buffer, v: String, tail: Bool) -> String {
   require_preemptible(s,"pipes");
   if !identifier(peek(s)) {bad(s,"expected a pipe target");};
-  let n=path(s);
+  let at=pos(s);
+  let name=path(s);
   var x="";
-  if has("json::parse json::into",n) && eat(s,"<") {
-    x=decode_as(s,o,n,v);
+  if upper(bare(name)) {
+    x=variant_expr(s,o,name,"",v,at);
   } else {
-    if upper(bare(n)) {
-      x=variant_expr(s,o,n,"",v);
+    let n=value_name(s,name,at);
+    if has("json::parse json::into",n) && eat(s,"<") {
+      x=decode_as(s,o,n,v);
     } else {
       if peek(s)=="<" {x=typed_call(s,o,n,v,tail,0);} else {
         need(s,"(");

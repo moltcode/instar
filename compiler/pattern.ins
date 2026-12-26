@@ -40,7 +40,8 @@ fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests:
     bind(s,label,load(s,bindings,t,x));
     return "_";
   };
-  let key=constructor(s,path(s),t);
+  let at=pos(s);
+  let key=constructor(s,path(s),t,at);
   let vars=instantiate(s,lookup(s,"vars:"+key));
   fit(s,t,subst(s,lookup(s,"ret:"+key),vars));
   let ps=split(lookup(s,"params:"+key));

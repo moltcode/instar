@@ -45,6 +45,7 @@ static const LmStaticString tool_bytes[256] = {
 
 extern void lm_found(const char *, const char *, int, int);
 extern const char *lm_library_home(const char *);
+extern const char *lm_source_module(int);
 V B_read_line(void) {
     char line[65538];
     int n = 0;
@@ -69,6 +70,7 @@ V B_emit(V text) {
         lm_fail("write failed");
     return VUNIT;
 }
+V B_source_module(V line) { return vs(lm_source_module(line.i)); }
 V B_source_position(V line, V col, V start, V end) {
     source_line = line.i;
     source_col = col.i;

@@ -272,11 +272,28 @@ fn classify(s: Buffer, i: Int, blocks: Buffer, calls: Buffer, fn_at: Int) -> Str
   if prev=="." || next==":" {return "field";};
   return "ref";
 }
+fn public_search_heads(s: Buffer) -> Buffer {
+  let heads=module_heads(s);
+  let names=buffer();
+  var i=0;
+  while i<len(heads) {
+    let at=num(item(heads,i));
+    if public_head(s,at) {
+      var kind=item(s,at+1);
+      var name_at=at+2;
+      if kind=="extern" {kind="fn";name_at=name_at+1;};
+      put(names,text(name_at),kind);
+    };
+    i=i+1;
+  };
+  return names;
+}
 fn search(s: Buffer) -> Unit {
   let blocks=buffer();
   let calls=buffer();
   var context="";
   let qualified=index_of(query(),"::")>=0;
+  let public=public_search_heads(s);
   var fn_at=0-1;
   var i=0;
   while i<len(s) {
@@ -285,8 +302,9 @@ fn search(s: Buffer) -> Unit {
       fn_at=i+1;
       while qualifier_next(s,fn_at)>0 {fn_at=qualifier_next(s,fn_at);};
     };
+    let kind=lookup(public,text(i));
     if qualified {
-      if identifier(t) && item(s,i-1)!="::" && qualifier_next(s,i)>0 {
+      if kind!="" || identifier(t) && item(s,i-1)!="::" && qualifier_next(s,i)>0 {
         var end=i;
         var key=t;
         var next=qualifier_next(s,end);
@@ -295,12 +313,26 @@ fn search(s: Buffer) -> Unit {
           key=key+"::"+item(s,end);
           next=qualifier_next(s,end);
         };
+        var category=classify(s,end,blocks,calls,fn_at);
+        if kind!="" {
+          category=kind;
+          let home=module_at(s,i);
+          let full=exported_name(home,key);
+          let short=qualify(bare(home),relative_name(home,key));
+          if index_of(full,query())>=0 {key=full;} else {
+            if index_of(short,query())>=0 {key=short;};
+          };
+        };
         if index_of(key,query())>=0 {
-          found(classify(s,end,blocks,calls,fn_at),key,token_at(s,i,0),token_at(s,i,1));
+          found(category,key,token_at(s,i,0),token_at(s,i,1));
         };
       };
     } else {
-      if identifier(t) && index_of(t,query())>=0 {report(s,i,classify(s,i,blocks,calls,fn_at));};
+      if identifier(t) && index_of(t,query())>=0 {
+        var category=classify(s,i,blocks,calls,fn_at);
+        if kind!="" && qualifier_next(s,i)==0 {category=kind;};
+        report(s,i,category);
+      };
     };
     if has("type actor fn struct match receive",t) && item(s,i-1)!="." && item(s,i+1)!=":" {context=t;};
     if t=="{" {push(blocks,context);context="";};
@@ -366,7 +398,8 @@ fn layout(s: Buffer) -> Unit {
         var last=prev;
         var sep=";";
         if len(seps)>0 {sep=item(seps,len(seps)-1);} else {
-          if !has("import extern",item(s,head)) {sep="";};
+          let first=declaration_kind(s,head);
+          if !has("import extern",first) {sep="";};
         };
         while col<top {
           layout_mark(s,toks,marks,"}",i-1);
@@ -438,7 +471,7 @@ fn continues(prev: String, next: String) -> Bool {
 // Rules, fields and variants are separated by commas, statements by semicolons
 // and service methods by nothing.
 fn block_separator(s: Buffer, head: Int, end: Int) -> String {
-  let first=item(s,head);
+  let first=declaration_kind(s,head);
   if first=="struct" || first=="type" {return ",";};
   if first=="service" {return "";};
   var depth=0;
@@ -451,4 +484,9 @@ fn block_separator(s: Buffer, head: Int, end: Int) -> String {
     i=i+1;
   };
   return ";";
+}
+
+fn declaration_kind(s: Buffer, i: Int) -> String {
+  if public_head(s,i) {return item(s,i+1);};
+  return item(s,i);
 }

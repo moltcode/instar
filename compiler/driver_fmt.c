@@ -211,11 +211,12 @@ static bool read_fmt_type(struct TypeCursor *c, unsigned depth) {
                type_eat(c, "->") && read_fmt_type(c, depth + 1);
     if (type_eat(c, "(")) return read_paren_types(c, depth + 1);
     if (c->tok->kind != WORD) return false;
-    if (!upper(c->tok->text[0])) {
+    while (c->tok->kind == WORD && !upper(c->tok->text[0])) {
         c->tok++;
         skip_type_comments(c);
-        if (!type_eat(c, "::") || !upper(c->tok->text[0])) return false;
+        if (!type_eat(c, "::")) return false;
     }
+    if (c->tok->kind != WORD) return false;
     c->tok++;
     skip_type_comments(c);
     return !type_eat(c, "<") || read_type_args(c, depth + 1);

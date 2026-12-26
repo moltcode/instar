@@ -4,9 +4,9 @@
 #define INSTAR_WORKSPACE_H
 #include <ctype.h>
 
-enum { MAX_MODULES = 512, MAX_DEPTH = 64, NAME_CAP = 65 };
+enum { MAX_MODULES = 512, MAX_DEPTH = 64 };
 typedef struct {
-    char name[NAME_CAP * 2 + 2];
+    char name[MODULE_CAP];
     bool active;
 } Module;
 static Module modules[MAX_MODULES];
@@ -54,6 +54,59 @@ static bool part_name(const char *name) {
            strspn(name, "abcdefghijklmnopqrstuvwxyz_0123456789") == strlen(name);
 }
 
+static bool qualified_query(const char *query, const char *prefix) {
+    size_t n = strlen(prefix);
+    return !strncmp(query, prefix, n) && !strncmp(query + n, "::", 2);
+}
+
+// API and find also accept paths, without following imports. Recover the
+// package prefix from the workspace layout.
+static void module_from_path(const char *input, char *key, const char *query) {
+    char full[PATH_MAX], lib[PATH_MAX];
+    key[0] = 0;
+    if (!realpath(input, full)) ioerr(input);
+    path(lib, root, "stdlib");
+    const char *file = leaf(full);
+    size_t lib_len = strlen(lib);
+    if (!strncmp(full, lib, lib_len) && full[lib_len] == '/' &&
+        file == full + lib_len + 1 && ends(file, ".ins")) {
+        size_t n = strlen(file) - 4;
+        if (n < NAME_CAP) snprintf(key, MODULE_CAP, "std::%.*s", (int)n, file);
+        return;
+    }
+    char stem[NAME_CAP] = "";
+    if (!directory(full)) {
+        if (*query && ends(file, ".ins") && strlen(file) - 4 < sizeof stem)
+            memcpy(stem, file, strlen(file) - 4);
+        parent(full);
+    }
+    char pkg[PATH_MAX];
+    strcpy(pkg, full);
+    while (strcmp(pkg, "/")) {
+        char base[PATH_MAX];
+        strcpy(base, pkg);
+        parent(base);
+        if (!strcmp(leaf(base), "apps") || !strcmp(leaf(base), "packages")) {
+            const char *name = leaf(pkg);
+            if (!part_name(name)) return;
+            const char *sub = full + strlen(pkg);
+            if (!strncmp(sub, "/src/", 5)) sub += 4;
+            if (*sub && part_name(sub + 1) && strcmp(sub, "/src") && strcmp(sub, "/tests"))
+                snprintf(key, MODULE_CAP, "%s::%s", name, sub + 1);
+            else {
+                strcpy(key, name);
+                if (part_name(stem) && (!*sub || !strcmp(sub, "/src"))) {
+                    char candidate[MODULE_CAP];
+                    snprintf(candidate, sizeof candidate, "%s::%s", name, stem);
+                    if (qualified_query(query, candidate) || qualified_query(query, stem))
+                        strcpy(key, candidate);
+                }
+            }
+            return;
+        }
+        parent(pkg);
+    }
+}
 static bool package_path(char *dest, const char *base, const char *name) {
     const char *folders[] = {"", "apps", "packages"};
     bool got = false;
@@ -177,7 +230,7 @@ static void edge(int owner, const char *key) {
 }
 static void dependency(int owner, const char *file, int line, const char *name, const char *sub,
                        int depth) {
-    char key[NAME_CAP * 2 + 2];
+    char key[MODULE_CAP];
     snprintf(key, sizeof key, "%s%s%s", name, *sub ? "::" : "", sub);
     for (int i = 0; i < modules_n; i++) {
         if (strcmp(key, modules[i].name)) continue;
@@ -195,8 +248,16 @@ static void dependency(int owner, const char *file, int line, const char *name, 
     int first = file_count;
     if (directory(source)) {
         if (!collect(source)) import_error(file, line, "empty package", key);
-    } else add_file(source);
+    } else {
+        int i = add_file(source);
+        // A package glob can already contain an explicitly imported submodule.
+        // Give that file the more specific owner regardless of import order.
+        bool same_package = !strcmp(files[i].module, name) ||
+                            (!*files[i].module && !strcmp(modules[0].name, name));
+        if (*sub && same_package) files[i].module = modules[id].name;
+    }
     qsort(files + first, file_count - first, sizeof *files, by_name);
+    for (int i = first; i < file_count; i++) files[i].module = modules[id].name;
     visit_module(id, first, file_count, depth + 1);
 }
 static void visit_module(int id, int begin, int end, int depth) {

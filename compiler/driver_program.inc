@@ -20,6 +20,24 @@ static bool same(FILE *src, const char *prior) {
     return ok;
 }
 
+// The same bytes can be loaded under different module names or boundaries.
+static bool cache_origins(FILE *flags, bool write) {
+    const char *previous = "";
+    for (int i = 0; i < file_count; i++) {
+        const struct Origin *origin = &files[i];
+        if (!strcmp(previous, origin->module)) continue;
+        char entry[MODULE_CAP + 16], saved[sizeof entry];
+        int len = snprintf(entry, sizeof entry, "%d:%s\n", origin->line, origin->module);
+        if (write) {
+            if (fwrite(entry, 1, len, flags) != (size_t)len) return false;
+        } else if (fread(saved, 1, len, flags) != (size_t)len || memcmp(saved, entry, len)) {
+            return false;
+        }
+        previous = origin->module;
+    }
+    return write || (getc(flags) == EOF && !ferror(flags));
+}
+
 // The program unlocks the cache itself, once it has started. macOS checks the file while
 // it starts the program and kills it if another run has replaced that file.
 static _Noreturn void run(char *binary, const char *file, int lock) {
@@ -109,6 +127,7 @@ static void program(const char *file) {
         if (n >= (int)sizeof key)
             die("flags too long");
     }
+    key[n++] = '\n';
     if (build) {
         struct stat input, prior;
         if (!stat(output, &prior)) {
@@ -127,9 +146,10 @@ static void program(const char *file) {
         FILE *f = fopen(flags, "rb");
         if (f) {
             char buf[4096];
-            size_t k = fread(buf, 1, sizeof buf, f);
+            bool matches = fread(buf, 1, n, f) == (size_t)n && !memcmp(key, buf, n) &&
+                           cache_origins(f, false);
             fclose(f);
-            if (!link_count && k == (size_t)n && !memcmp(key, buf, k) &&
+            if (!link_count && matches &&
                 (check || !access(exe, X_OK)) && same(input_stream, src)) {
                 fclose(input_stream);
                 cleanup();
@@ -163,16 +183,16 @@ static void program(const char *file) {
         };
         instar_driver_native(&native, tmp, build && !cached_build ? output : exe, need_sql, need_crypto, need_tls, need_zlib);
     }
+    if (!link_count && (!build || cached_build)) {
+        FILE *f = fopen(flags, "wb");
+        if (!f || fwrite(key, 1, n, f) != (size_t)n || !cache_origins(f, true) || fclose(f))
+            ioerr(flags);
+    }
     cleanup();
-    tmp[0] = 0;
     if (build && !cached_build) {
         close(lock);
         return;
     }
-    if (link_count) run(exe, file, lock);
-    FILE *f = fopen(flags, "wb");
-    if (!f || fwrite(key, 1, n, f) != (size_t)n || fclose(f))
-        ioerr(flags);
     if (!build && !check) run(exe, file, lock);
     if (build) copy_build(exe);
     close(lock);

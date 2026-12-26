@@ -283,7 +283,8 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   };
   if eat(s,"spawn") || eat(s,"spawn_link") {
     if peek(s)=="(" {problem(s,pos(s),"L001","expected actor name, write spawn counter(0)");};
-    let n=ident(s,false);
+    let at=pos(s);
+    let n=value_name(s,declaration_path(s),at);
     need(s,"(");
     return call_expr(s,o,n,"",t,false);
   };
@@ -291,7 +292,8 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     need(s,"(");
     let opts=expression(s,o,"SpawnOpts",false);
     need(s,",");
-    let target=ident(s,false);
+    let at=pos(s);
+    let target=value_name(s,declaration_path(s),at);
     need(s,"(");
     let result=call_expr(s,o,target,"",opts,false);
     need(s,")");
@@ -308,22 +310,26 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     return slot(s,"Never");
   };
   if !identifier(t) {bad(s,"expected expression, found "+shown(s,pos(s)));};
-  let n=path(s);
-  if has("json::parse json::into",n) && eat(s,"<") {return decode_as(s,o,n,"");};
-  let v=local(s,n);
+  let at=pos(s);
+  let name=path(s);
+  let v=local(s,name);
   if v!="" {
     capture_local(s,v);
     if lookup(s,"selector")!="" {return selector_operand(s,v);};
     if lookup(s,"var:"+v)!="" {return load(s,o,ty(s,v),v);};
     return v;
   };
+  if upper(bare(name)) {
+    if peek(s)=="{" {
+      let r=struct_name(s,name,at);
+      if lookup(s,"kind:"+r)=="struct" {take(s);return record_expr(s,o,r);};
+    };
+    return variant_expr(s,o,name,want,"",at);
+  };
+  let n=value_name(s,name,at);
+  if has("json::parse json::into",n) && eat(s,"<") {return decode_as(s,o,n,"");};
   if has("fn extern",lookup(s,"kind:"+n)) && peek(s)=="<" {
     return typed_call(s,o,n,"",tail,0);
-  };
-  if upper(bare(n)) {
-    let r=struct_name(s,n);
-    if lookup(s,"kind:"+r)=="struct" && eat(s,"{"){return record_expr(s,o,r);};
-    return make_variant(s,o,n,want);
   };
   if eat(s,"("){return call_expr(s,o,n,"","",tail);};
   if has("fn extern",lookup(s,"kind:"+n)) {
@@ -370,7 +376,7 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
     let n=read_name(s,false,true);
     if eat(s,"(") {return call_expr(s,o,n,x,"",false);};
     if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
-      let key=method(s,n,t);
+      let key=method(s,n,t,pos(s)-1);
       let inferred=len(split(inner(lookup(s,"member:"+key))));
       return typed_call(s,o,key,x,false,inferred);
     };

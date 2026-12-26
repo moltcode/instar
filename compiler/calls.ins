@@ -15,7 +15,8 @@ fn request(s: Buffer, o: Buffer) -> String {
   need(s,",");
   var token="";
   if eat(s,"|") {token=ident(s,false);need(s,"|");};
-  let n=constructor(s,path(s),msg);
+  let at=pos(s);
+  let n=constructor(s,path(s),msg,at);
   let vars=instantiate(s,lookup(s,"vars:"+n));
   fit(s,msg,subst(s,lookup(s,"ret:"+n),vars));
   if lookup(s,"reply:"+n)=="" {bad(s,n+" is an event, use send");};
@@ -55,10 +56,13 @@ fn answer(s: Buffer, o: Buffer) -> String {
   eat(s,",");need(s,")");
   return temp(s,o,"Unit","rt_reply("+r+","+payload+")");
 }
-fn method(s: Buffer, n: String, t: String) -> String {
+fn method(s: Buffer, n: String, t: String, at: Int) -> String {
   let k=outer(t);
-  let member=k+"::"+n;
-  if lookup(s,"receiver:"+member)!="" {return member;};
+  let member=namespace_name(s,"member",k+"::"+n,at);
+  if lookup(s,"receiver:"+member)!="" {
+    check_owner(s,"type",k,at,n);
+    return member;
+  };
   let key="@"+n+":"+t;
   let x=arg(t,0);
   let y=arg(t,1);
@@ -92,7 +96,7 @@ fn method(s: Buffer, n: String, t: String) -> String {
     let own=outer(item(split(lookup(s,"params:"+n)),0));
     if own!=k && !named(lookup(s,"vars:"+n),own) && library_home(ns+"::"+n)!="" {unknown_call(s,n,t);};
   };
-  return n;
+  return namespace_name(s,"value",n,at);
 }
 fn unknown_call(s: Buffer, n: String, receiver: String) -> Unit {
   var full=n;
@@ -124,7 +128,7 @@ fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inf
 }
 fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String) -> String {
   var key=name;
-  if receiver!="" && index_of(name,"::")<0 {key=method(s,name,ty(s,receiver));};
+  if receiver!="" && index_of(name,"::")<0 {key=method(s,name,ty(s,receiver),pos(s)-2);};
   var n=name;
   if lookup(s,"receiver:"+key)!="" {n=key;};
   let restricted=lookup(s,"nonpreemptive")!="";
@@ -149,7 +153,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   };
   if n=="len" && receiver=="" {
     let x=expression(s,o,"",false);
-    key=method(s,n,ty(s,x));
+    key=method(s,n,ty(s,x),pos(s)-1);
     push(a,x);
   };
   let ret=lookup(s,"ret:"+key);
@@ -259,12 +263,9 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if char_at(key,0)=="@" {target=outer(item(ps,0))+"_"+n;};
   return temp(s,o,t,"B_"+target+"("+join(a,",")+")");
 }
-fn make_variant(s: Buffer, o: Buffer, n: String, want: String) -> String {
-  return variant_expr(s,o,n,want,"");
-}
-fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String) -> String {
+fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String, at: Int) -> String {
   require_preemptible(s,"variant constructors");
-  let key=constructor(s,n,want);
+  let key=constructor(s,n,want,at);
   if lookup(s,"reply:"+key)!="" {
     problem(s,pos(s)-1,"L101",bare(n)+" requires a reply, use call(p, "+bare(n)+", 1s)");
   };

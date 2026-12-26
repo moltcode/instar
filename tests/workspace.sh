@@ -174,3 +174,163 @@ ln -s helper "$work/flat/linked"
 echo 'import linked; fn g() -> Int { helper::value() }' > "$work/flat/calc/linked.ins"
 "$tool" check "$work/flat/calc"
 echo 'PASS flat sibling import, symlink deduplication and 302 source files'
+
+root="$work/visibility"
+app="$root/apps/use_api"
+alpha="$root/packages/alpha"
+beta="$root/packages/beta"
+mkdir -p "$app" "$alpha/src/extra" "$beta"
+cat > "$alpha/src/api.ins" <<'INSTAR'
+pub struct Score<T>
+  pub: T
+  spare: Int
+
+pub fn Score<T>::value(self) -> T { self.pub }
+fn Score<T>::bonus(self) -> Int { self.spare }
+pub fn make(pub: Int) -> Score<Int> {
+  var result = Score { pub: pub, spare: 2 };
+  result
+}
+pub fn alpha::answer() -> Int {
+  let pub = helper() + make(0).bonus();
+  match Err::HiddenErr(pub) { HiddenErr(n) => n }
+}
+pub type Signal { Done }
+pub actor worker() receives Signal { stop }
+actor internal() receives Signal { stop }
+pub service counter(pub: Int)
+  call read() -> Int
+    pub
+
+pub extern fn native_sum() -> Int
+INSTAR
+cat > "$alpha/src/private.ins" <<'INSTAR'
+struct State { value: Int }
+type Err { HiddenErr(Int) }
+fn State::get(self) -> Int { self.value }
+extern fn delta() -> Int
+fn helper() -> Int { State { value: delta() }.get() }
+INSTAR
+cat > "$beta/lib.ins" <<'INSTAR'
+struct State { value: Int }
+type Err { HiddenErr(Int) }
+fn State::get(self) -> Int { self.value }
+extern fn delta() -> Int
+fn helper() -> Int { State { value: delta() }.get() }
+pub fn answer() -> Int { match HiddenErr(helper()) { HiddenErr(n) => n } }
+INSTAR
+cat > "$alpha/src/extra/api.ins" <<'INSTAR'
+fn helper() -> Int { 6 }
+pub struct Row<T> { value: T }
+pub fn Row<T>::get(self) -> T { self.value }
+pub fn extra::get() -> Int { Row { value: helper() }.get() }
+pub fn alpha::extra::id(x: alpha::extra::Row<Int>) -> Int { x.get() }
+INSTAR
+cat > "$app/main.ins" <<'INSTAR'
+import alpha
+import alpha::extra
+import beta
+fn main() -> Unit {
+  let x: alpha::Score<Int> = alpha::make(1);
+  let row: extra::Row<Int> = alpha::extra::Row { value: 3 };
+  let f: fn() -> Int = alpha::answer;
+  let _ = spawn alpha::worker();
+  let p = alpha::counter::start(4);
+  assert(alpha::counter::read(p) == Ok(4));
+  print(x.value() + f() + beta::answer() + alpha::extra::get() + extra::id(row) + alpha::native_sum())
+}
+INSTAR
+cat > "$work/scoped_native.c" <<'C'
+#include "value.h"
+V alpha_delta(int n, V *args) { (void)n; (void)args; return vi(7); }
+V beta_delta(int n, V *args) { (void)n; (void)args; return vi(8); }
+V alpha_native_sum(int n, V *args) { (void)n; (void)args; return vi(9); }
+C
+"$tool" check "$root"
+[ "$("$tool" run "$app" --link "$work/scoped_native.c")" = 36 ]
+
+(cd "$root" && "$tool" api alpha) > "$work/api"
+grep -Fq 'fn alpha::answer() -> Int' "$work/api"
+grep -Fq 'struct alpha::Score<T>' "$work/api"
+grep -Fq 'fn alpha::Score<T>::value' "$work/api"
+grep -Fq 'actor alpha::worker() receives Signal' "$work/api"
+grep -Fq 'fn alpha::counter::read' "$work/api"
+grep -Fq 'extern fn alpha::native_sum() -> Int' "$work/api"
+if grep -Eq '(helper|State|bonus|HiddenErr|delta)' "$work/api"; then exit 1; fi
+(cd "$root" && "$tool" api alpha::extra) > "$work/api"
+grep -Fq 'fn alpha::extra::get() -> Int' "$work/api"
+grep -Fq 'fn alpha::extra::id(' "$work/api"
+"$tool" find --kind fn alpha::make "$alpha" | grep -Fq 'fn alpha::make'
+"$tool" find --kind struct alpha::extra::Row "$alpha" | grep -Fq 'struct alpha::extra::Row'
+"$tool" find --kind fn helper "$alpha" | grep -Fq 'fn helper'
+"$tool" fmt --write "$alpha" "$app"
+"$tool" fmt --check "$alpha" "$app"
+"$tool" check "$root"
+[ "$("$tool" run "$app" --link "$work/scoped_native.c")" = 36 ]
+
+probe="$app/probe.ins"
+private() {
+    printf '%s\n' 'import alpha' 'import alpha::extra' "$1" > "$probe"
+    reject '"code":"L201"' check --json "$probe"
+}
+private 'fn f() -> Int { alpha::helper() }'
+private 'fn f() -> Int { helper() }'
+private 'fn f() -> fn() -> Int { alpha::helper }'
+private 'fn f() -> alpha::State { alpha::State { value: 0 } }'
+private 'fn f() -> Unit { let _ = alpha::Err::HiddenErr(0); }'
+private 'fn f() -> Int { alpha::make(0).bonus() }'
+private 'fn f() -> Int { alpha::Score::bonus(alpha::make(0)) }'
+private 'fn f() -> Int { extra::helper() }'
+private 'fn f() -> Int { alpha::delta() }'
+private 'fn f() -> Unit { let _ = spawn alpha::internal(); }'
+rm "$probe"
+cat > "$work/root-private.ins" <<'INSTAR'
+pub fn visible() -> Int { pub(1) }
+fn pub(n: Int) -> Int {
+  var pub = n;
+  pub = pub + 1;
+  pub
+}
+fn main() -> Unit { print(visible()); }
+INSTAR
+[ "$("$tool" run "$work/root-private.ins")" = 2 ]
+[ "$("$tool" api "$work/root-private.ins")" = 'fn visible() -> Int' ]
+
+# A direct submodule file belongs to that submodule when its package glob
+# also reaches the file, regardless of which import is written first.
+cat > "$alpha/src/single.ins" <<'INSTAR'
+pub fn single_value() -> Int { single_helper() }
+fn single_helper() -> Int { 5 }
+INSTAR
+(cd "$root" && "$tool" api alpha::single) | grep -Fxq 'fn alpha::single::single_value() -> Int'
+"$tool" find --kind fn alpha::single::single_value "$alpha" | grep -Fq 'fn alpha::single::single_value'
+for imports in 'alpha alpha::single' 'alpha::single alpha'; do
+    set -- $imports
+    printf 'import %s\n' "$@" > "$probe"
+    printf '%s\n' 'fn f() -> Int { alpha::single::single_value() + single::single_value() }' >> "$probe"
+    "$tool" check "$probe"
+done
+printf '%s\n' 'import alpha' 'import alpha::single' 'fn f() -> Int { alpha::single::single_helper() }' > "$probe"
+reject '"code":"L201"' check --json "$probe"
+rm "$probe"
+
+# Check JSON spans in a dependency, after UTF-8 text and a snapshot separator.
+cat > "$beta/bad.ins" <<'INSTAR'
+import alpha
+fn hidden() -> Int { let _ = "é"; alpha::helper() }
+INSTAR
+reject '"code":"L201"' check --json "$app"
+python3 - "$beta/bad.ins" "$work/err" <<'PYTEST'
+import json
+from pathlib import Path
+import sys
+
+source, diagnostic = map(Path, sys.argv[1:])
+data = json.loads(diagnostic.read_text())
+offset = source.read_bytes().index(b"alpha::helper")
+assert Path(data["file"]).resolve() == source.resolve(), data
+assert data["line"] == 2, data
+assert data["column"] == len(source.read_bytes()[:offset].splitlines()[-1]) + 1, data
+assert data["start"] == offset and data["end"] == offset + len(b"alpha"), data
+PYTEST
+echo 'PASS module visibility, private collisions, diagnostic spans, API, find and fmt'

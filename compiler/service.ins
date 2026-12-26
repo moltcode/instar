@@ -135,7 +135,9 @@ fn service_arm(s: Buffer, state: Buffer, actions: Buffer, at: Int, transition: S
   if call {splice(s,"reply(instar__r,instar__result);",at);};
   splice(s,transition+"},",at);
 }
-fn expand_service(s: Buffer) -> Unit {
+fn expand_service(s: Buffer, public: Bool) -> Unit {
+  var export="";
+  if public {export="pub ";};
   let at=pos(s);
   let n=ident(s,false);
   if !lower(n) {bad(s,"service names start with a lowercase letter");};
@@ -154,13 +156,13 @@ fn expand_service(s: Buffer) -> Unit {
   let actions=buffer();
   need(s,"{");
   let last=len(s);
-  splice(s,"type "+protocol+" {",at);
+  splice(s,export+"type "+protocol+" {",at);
   while !eat(s,"}") {
     if pos(s)>=last {bad(s,"unclosed service");};
     service_action(s,n,state,protocol,actions);
   };
   if len(actions)==0 {bad(s,"empty service");};
-  splice(s,"} actor "+n+"("+args+") receives "+protocol+" ",at);
+  splice(s,"} "+export+"actor "+n+"("+args+") receives "+protocol+" ",at);
   if pstart<pend {service_copy(s,pstart,pend);};
   splice(s,"{receive {",at);
   var i=0;
@@ -169,12 +171,12 @@ fn expand_service(s: Buffer) -> Unit {
     i=i+1;
   };
   splice(s,"}}",at);
-  splice(s,"fn "+n+"::start("+args+")->Pid<"+protocol+">{spawn "+transition+"}",at);
-  splice(s,"fn "+n+"::child("+args+")->ChildSpec{ChildSpec::permanent("+quote(n)+",|| (spawn_link "+transition+").any())}",at);
+  splice(s,export+"fn "+n+"::start("+args+")->Pid<"+protocol+">{spawn "+transition+"}",at);
+  splice(s,export+"fn "+n+"::child("+args+")->ChildSpec{ChildSpec::permanent("+quote(n)+",|| (spawn_link "+transition+").any())}",at);
   i=0;
   while i<len(actions) {
     let label=lookup(actions,"label:"+item(actions,i));
-    splice(s,lookup(actions,"client:"+label),num(item(actions,i)));
+    splice(s,export+lookup(actions,"client:"+label),num(item(actions,i)));
     i=i+1;
   };
   mark_token(s,token_at(s,at,0),token_at(s,at,1),token_at(s,at,2));

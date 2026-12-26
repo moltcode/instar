@@ -1,23 +1,39 @@
 // Source collection and snapshots share the origin table used by diagnostics.
-// One module per input. Keep original file positions for errors.
-enum { MAX_FILES = 4096 };
+// Keep original file positions and module ownership without modifying source bytes.
+enum { MAX_FILES = 4096, NAME_CAP = 65, MODULE_CAP = NAME_CAP * 2 + 2 };
+static char tool_module[MODULE_CAP];
 static struct Origin {
     char *file;
+    const char *module;
     int line, offset;
     dev_t device;
     ino_t inode;
 } files[MAX_FILES];
 static int file_count;
 static off_t source_bytes;
+static const struct Origin *source_origin(int line) {
+    int lo = 0, hi = file_count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (line > files[mid].line) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo ? &files[lo - 1] : NULL;
+}
+
+const char *lm_source_module(int line) {
+    const struct Origin *origin = source_origin(line);
+    return origin ? origin->module : tool_module;
+}
+
 _Noreturn void lm_error(const char *code, const char *msg, int line, int col, int start, int end) {
-    for (int i = file_count - 1; i >= 0; i--)
-        if (line > files[i].line) {
-            lm_path = files[i].file;
-            line -= files[i].line;
-            start -= files[i].offset;
-            end -= files[i].offset;
-            break;
-        }
+    const struct Origin *origin = source_origin(line);
+    if (origin) {
+        lm_path = origin->file;
+        line -= origin->line;
+        start -= origin->offset;
+        end -= origin->offset;
+    }
     lm_diagnostic(lm_path, lm_json, code, msg, line, col, start, end);
     lm_cleanup();
     exit(1);
@@ -36,20 +52,21 @@ static void cleanup(void) {
 static int by_name(const void *a, const void *b) {
     return strcmp(((const struct Origin *)a)->file, ((const struct Origin *)b)->file);
 }
-static void add_file(const char *path) {
-    if (file_count == MAX_FILES) die("more than 4096 source files");
+static int add_file(const char *path) {
     struct stat st;
     if (stat(path, &st)) ioerr(path);
     if (!S_ISREG(st.st_mode)) die("expected regular source file");
     if (st.st_size > 33554432) die("program exceeds 32 MiB");
     // Different import paths may refer to the same source in a diamond.
     for (int i = 0; i < file_count; i++)
-        if (files[i].device == st.st_dev && files[i].inode == st.st_ino) return;
+        if (files[i].device == st.st_dev && files[i].inode == st.st_ino) return i;
+    if (file_count == MAX_FILES) die("more than 4096 source files");
     source_bytes += st.st_size;
     if (source_bytes > 33554432) die("program exceeds 32 MiB");
     char *name = strdup(path);
     if (!name) ioerr("strdup");
-    files[file_count++] = (struct Origin){.file=name, .device=st.st_dev, .inode=st.st_ino};
+    files[file_count] = (struct Origin){.file=name, .module="", .device=st.st_dev, .inode=st.st_ino};
+    return file_count++;
 }
 static bool collect(const char *directory) {
     bool present = false;

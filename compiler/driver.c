@@ -53,6 +53,9 @@ static void translate(const char *file, FILE *in, FILE *out) {
     if (fclose(lm_input) || fflush(out))
         ioerr(file);
 }
+#include "driver_source.inc"
+#include "driver_program.inc"
+
 static void walk(const char *file, int depth) {
     if (depth > 64)
         die("directory nesting exceeds 64");
@@ -60,8 +63,10 @@ static void walk(const char *file, int depth) {
     if (depth ? lstat(file, &st) : stat(file, &st))
         ioerr(file);
     if (S_ISREG(st.st_mode)) {
-        if (depth == 0 || ends(file, ".ins"))
+        if (depth == 0 || ends(file, ".ins")) {
+            module_from_path(file, tool_module, lm_query);
             translate(file, NULL, stdout);
+        }
         return;
     }
     if (!S_ISDIR(st.st_mode))
@@ -79,9 +84,6 @@ static void walk(const char *file, int depth) {
     }
     closedir(dir);
 }
-
-#include "driver_source.inc"
-#include "driver_program.inc"
 
 static bool declares(const char *module, const char *name) {
     char file[PATH_MAX], line[1024];
@@ -246,13 +248,18 @@ int main(int argc, char **argv) {
         char target[PATH_MAX];
         if (!access(arg, F_OK)) {
             if (!realpath(arg, target)) ioerr(arg);
+            module_from_path(target, tool_module, "");
+            if (!*tool_module && part_name(arg) && directory(target))
+                strcpy(tool_module, arg);
         } else {
             workspace_of(".");
             char *sub = strstr(arg, "::");
             if (sub) { *sub = 0; sub += 2; }
             source_path(target, arg, sub ? sub : "", ".", 1);
+            snprintf(tool_module, sizeof tool_module, "%s%s%s", arg, sub ? "::" : "", sub ? sub : "");
         }
         discover(target);
+        for (int k = 0; k < file_count; k++) files[k].module = tool_module;
         translate(target, snapshot(target, NULL), stdout);
         return 0;
     }

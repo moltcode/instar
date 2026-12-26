@@ -127,19 +127,15 @@ fn close_angle(s: Buffer) -> Bool {
   return false;
 }
 fn nominal_name(s: Buffer) -> String {
-  if lower(peek(s)) && item(s,pos(s)+1)=="::" {
-    let ns=ident(s,false);
+  var prefix="";
+  while !upper(peek(s)) {
+    prefix=prefix+ident(s,false)+"::";
     need(s,"::");
-    return ns+"::"+ident(s,true);
   };
-  return ident(s,true);
+  return prefix+ident(s,true);
 }
-// A qualified data type can use its short name if no declaration takes it.
-fn struct_name(s: Buffer, n: String) -> String {
-  if lookup(s,"declared:"+n)!="" || lookup(s,"arity:"+n)!="" {return n;};
-  let alias=lookup(s,"struct_alias:"+n);
-  if alias=="" || alias=="!" {return n;};
-  return alias;
+fn struct_name(s: Buffer, n: String, at: Int) -> String {
+  return namespace_name(s,"type",n,at);
 }
 fn tuple_arity(s: Buffer, n: Int) -> Unit {
   if n<2 || n>8 {bad(s,"tuples need 2 to 8 elements");};
@@ -174,8 +170,12 @@ fn read_type(s: Buffer) -> String {
     };
     return function_type(s,a);
   };
+  let at=pos(s);
   var n=nominal_name(s);
-  if named(lookup(s,"generics"),n+"'") {n=n+"'";} else {n=struct_name(s,n);};
+  let vars=lookup(s,"generics");
+  if named(vars,n+"'") {n=n+"'";} else {
+    if !named(vars,n) {n=struct_name(s,n,at);};
+  };
   if eat(s,"<") {
     push(a,read_type(s));
     while eat(s,",") && !has("> >> >=",peek(s)) {push(a,read_type(s));};
@@ -204,7 +204,8 @@ fn named(names: String, n: String) -> Bool {return index_of(","+names+",",","+n+
 // same name, the parameter is called T' internally, so neither can stand in for the other.
 fn type_parameter(s: Buffer) -> String {
   let n=ident(s,true);
-  if lookup(s,"declared:"+n)!="" || lookup(s,"struct_alias:"+n)!="" {return n+"'";};
+  if lookup(s,"declared:"+n)!="" || lookup(s,"struct_alias:"+n)!="" ||
+     lookup(s,local_key("type",lookup(s,"module"),n))!="" {return n+"'";};
   return n;
 }
 fn list_names(s: Buffer) -> String {
@@ -229,8 +230,14 @@ fn variant(s: Buffer, owner: String, n: String, ps: String) -> Unit {
   let key=owner+"::"+n;
   if lookup(s,"ret:"+key)!="" {bad(s,"duplicate variant "+key);};
   let vars=lookup(s,"vars:"+owner);
-  let old=lookup(s,"owner:"+n);
-  if old=="" {put(s,"owner:"+n,owner);} else {put(s,"owner:"+n,"!");};
+  let private=lookup(s,"private:type:"+owner);
+  var group="owner:";
+  if private!="" {
+    group=group+private+":";
+    put(s,"hidden:variant:"+n,owner);
+  };
+  let old=lookup(s,group+n);
+  if old=="" {put(s,group+n,owner);} else {put(s,group+n,"!");};
   var labels=lookup(s,"variants:"+owner);
   if labels!="" {labels=labels+",";};
   put(s,"variants:"+owner,labels+n);
@@ -305,17 +312,30 @@ fn skip_block(s: Buffer) -> Unit {
 fn need_result(s: Buffer, n: String) -> Unit {
   if !eat(s,"->") {bad(s,n+" needs a return type, such as -> Unit, found "+shown(s,pos(s)));};
 }
-fn function_head(s: Buffer, k: String) -> String {
-  if k=="fn" && (upper(peek(s)) || item(s,pos(s)+1)=="::" && upper(item(s,pos(s)+2))) {
-    let owner=struct_name(s,nominal_name(s));
+fn method_head(s: Buffer, i: Int) -> Bool {
+  var j=i;
+  while !upper(item(s,j)) && item(s,j+1)=="::" {j=j+2;};
+  return upper(item(s,j));
+}
+fn function_head(s: Buffer, k: String, public: Bool) -> String {
+  let at=pos(s);
+  if k=="fn" && method_head(s,at) {
+    let owner=struct_name(s,nominal_name(s),at);
     let owner_vars=list_names(s);
     need(s,"::");
-    let n=owner+"::"+ident(s,false);
+    let name=owner+"::"+ident(s,false);
+    let n=declare_name(s,"member",name,public);
     put(s,"member:"+n,combine(owner,owner_vars));
     return n;
   };
-  let n=ident(s,false);
-  if eat(s,"::") {return n+"::"+ident(s,false);};
+  let name=declaration_path(s);
+  let n=declare_name(s,"value",name,public);
+  if k=="extern" {
+    let home=lookup(s,"module");
+    var native=name;
+    if lookup(s,"explicit:"+home)!="" {native=exported_name(home,name);};
+    put(s,"native_name:"+n,native);
+  };
   return n;
 }
 fn join_names(first: String, last: String) -> String {
@@ -323,32 +343,52 @@ fn join_names(first: String, last: String) -> String {
   if last=="" {return first;};
   return first+","+last;
 }
-fn declarations(s: Buffer, ds: Buffer) -> Unit {
+fn register_type(s: Buffer, name: String, public: Bool) -> Unit {
+  let n=declare_name(s,"type",name,public);
+  put(s,"declared:"+n,"yes");
+  if lookup(s,"explicit:"+lookup(s,"module"))=="" && index_of(n,"::")>=0 {
+    let alias="struct_alias:"+bare(n);
+    if lookup(s,alias)=="" {put(s,alias,n);} else {put(s,alias,"!");};
+  };
+}
+fn register_types(s: Buffer, heads: Buffer) -> Unit {
   var i=0;
-  while i<len(s) {
-    let kind=item(s,i);
-    let name=item(s,i+1);
-    if has("type struct",kind) && upper(name) {put(s,"declared:"+name,"yes");};
-    if has("type struct",kind) && lower(name) && item(s,i+2)=="::" && upper(item(s,i+3)) {
-      let short=item(s,i+3);
-      let alias="struct_alias:"+short;
-      let full=name+"::"+short;
-      put(s,"declared:"+full,"yes");
-      if lookup(s,alias)=="" {put(s,alias,full);} else {put(s,alias,"!");};
-    };
-    if item(s,i)=="service" {put(s,"declared:"+capitalized(item(s,i+1))+"Msg","yes");};
+  while i<len(heads) {
+    let at=num(item(heads,i));
+    seek(s,at);
+    put(s,"module",module_at(s,at));
+    let public=public_head(s,at);
+    if public {take(s);};
+    let kind=take(s);
+    if has("type struct",kind) {register_type(s,nominal_name(s),public);};
+    if kind=="service" {register_type(s,capitalized(peek(s))+"Msg",public);};
     i=i+1;
   };
+  seek(s,0);
+}
+fn declarations(s: Buffer, ds: Buffer) -> Unit {
   while peek(s)!="" {
     put(s,"generics","");
-    var k=take(s);
-    if k=="service" {expand_service(s);} else {
+    let at=pos(s);
+    let home=module_at(s,at);
+    put(s,"module",home);
+    let public=public_head(s,at);
+    if public {take(s);};
+    let k=take(s);
+    if k=="service" {expand_service(s,public);} else {
       if k=="extern" {need(s,"fn");};
       if !has("type struct actor fn extern test",k) {bad(s,"expected a declaration, found "+k);};
       var n="";
-      if has("type struct",k) {n=nominal_name(s);} else {
-        if has("fn extern",k) {n=function_head(s,k);} else {n=ident(s,false);};
+      let name_at=pos(s);
+      if has("type struct",k) {
+        n=nominal_name(s);
+        if lookup(s,"explicit:"+home)!="" {n=struct_name(s,n,name_at);};
+      } else {
+        if has("fn extern",k) {n=function_head(s,k,public);} else {
+          if k=="actor" {n=declare_name(s,"value",declaration_path(s),public);} else {n=ident(s,false);};
+        };
       };
+      put(s,"module_of:"+n,home);
       put(s,"decl:"+n,text(pos(s)-1));
       let own_vars=inner(lookup(s,"member:"+n));
       let method_vars=list_names(s);
@@ -389,6 +429,7 @@ fn declarations(s: Buffer, ds: Buffer) -> Unit {
 
 fn verify_data(s: Buffer, n: String) -> Unit {
   seek(s,num(lookup(s,"decl:"+n)));
+  put(s,"module",lookup(s,"module_of:"+n));
   let vars=lookup(s,"vars:"+n);
   let names=split(vars);
   var i=0;

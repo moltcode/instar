@@ -6,6 +6,121 @@ fn imports(s: Buffer) -> Unit {
     need(s,";");
   };
 }
+// "pub" is a modifier only at a top-level declaration head.
+fn public_head(s: Buffer, i: Int) -> Bool {
+  return item(s,i)=="pub" && has("fn struct type actor service extern",item(s,i+1));
+}
+fn module_at(s: Buffer, i: Int) -> String {
+  return source_module(token_at(s,i,0));
+}
+fn module_heads(s: Buffer) -> Buffer {
+  let heads=buffer();
+  var depth=0;
+  var head=true;
+  var i=0;
+  while i<len(s) {
+    let t=item(s,i);
+    if depth==0 && head {
+      push(heads,text(i));
+      if public_head(s,i) {
+        put(s,"explicit:"+module_at(s,i),"yes");
+        put(s,"namespaces","yes");
+        i=i+1;
+      };
+      head=false;
+    };
+    if has("( [ {",t) {depth=depth+1;};
+    if has(") ] }",t) {depth=depth-1;};
+    if depth==0 && has("} ;",t) {head=true;};
+    i=i+1;
+  };
+  return heads;
+}
+fn unprefix(n: String, prefix: String) -> String {
+  if prefix!="" && index_of(n,prefix+"::")==0 {return part(n,len(prefix)+2,len(n));};
+  return n;
+}
+fn relative_name(home: String, n: String) -> String {
+  let short=unprefix(n,home);
+  if short!=n {return short;};
+  return unprefix(n,bare(home));
+}
+fn qualify(home: String, n: String) -> String {
+  if home=="" {return n;};
+  return home+"::"+n;
+}
+fn exported_name(home: String, n: String) -> String {
+  return qualify(home,relative_name(home,n));
+}
+fn local_key(space: String, home: String, n: String) -> String {
+  return "local:"+space+":"+home+":"+relative_name(home,n);
+}
+fn private_access(s: Buffer, at: Int, n: String) -> Unit {
+  if at>=0 {problem(s,at,"L201","cannot access private declaration "+n);};
+}
+fn check_owner(s: Buffer, space: String, key: String, at: Int, name: String) -> Unit {
+  let owner=lookup(s,"private:"+space+":"+key);
+  if owner!="" && owner!="@"+lookup(s,"module") {private_access(s,at,name);};
+}
+fn declare_name(s: Buffer, space: String, n: String, public: Bool) -> String {
+  let home=lookup(s,"module");
+  if lookup(s,"explicit:"+home)=="" {return n;};
+  var full=exported_name(home,n);
+  if space=="member" {full=n;};
+  var key=full;
+  let short=qualify(bare(home),relative_name(home,n));
+  if !public {
+    if space=="member" {key="0::"+qualify(home,n);} else {key="0::"+full;};
+    if home=="" && space=="value" && n=="main" {key=n;};
+    put(s,"private:"+space+":"+key,"@"+home);
+    put(s,"hidden:"+space+":"+full,key);
+    put(s,"hidden:"+space+":"+n,key);
+    if space!="member" {
+      put(s,"hidden:"+space+":"+short,key);
+      put(s,"hidden:"+space+":"+relative_name(home,n),key);
+    };
+  } else {
+    if space!="member" && short!=full {
+      let alias="alias:"+space+":"+short;
+      if lookup(s,alias)!="" && lookup(s,alias)!=full {put(s,alias,"!");} else {put(s,alias,full);};
+    };
+  };
+  let local=local_key(space,home,n);
+  if lookup(s,local)!="" {bad(s,"duplicate declaration "+n);};
+  put(s,local,key);
+  return key;
+}
+fn type_exists(s: Buffer, n: String) -> Bool {
+  return lookup(s,"declared:"+n)!="" || lookup(s,"arity:"+n)!="";
+}
+fn legacy_alias(s: Buffer, n: String) -> String {
+  let alias=lookup(s,"struct_alias:"+n);
+  if alias=="" || alias=="!" {return n;};
+  return alias;
+}
+// Prefer a declaration in this module, then an exact exported name, then a
+// short module alias. Hidden names only supply a diagnostic on lookup failure.
+fn namespace_name(s: Buffer, space: String, n: String, at: Int) -> String {
+  if lookup(s,"namespaces")=="" {
+    if space=="type" && !type_exists(s,n) {return legacy_alias(s,n);};
+    return n;
+  };
+  let local=lookup(s,local_key(space,lookup(s,"module"),n));
+  if local!="" {return local;};
+  let known=space=="type" && type_exists(s,n);
+  if known || space!="type" && lookup(s,"ret:"+n)!="" {
+    check_owner(s,space,n,at,n);
+    return n;
+  };
+  let alias=lookup(s,"alias:"+space+":"+n);
+  if alias!="" && alias!="!" {return alias;};
+  if space=="type" {
+    let data=legacy_alias(s,n);
+    if data!=n {return data;};
+  };
+  if lookup(s,"hidden:"+space+":"+n)!="" {private_access(s,at,n);};
+  return n;
+}
 // Tell a writer which import a type or a function such as text::split lacks, if that is all.
 fn import_hint(n: String) -> String {
   let home=library_home(n);
@@ -37,7 +152,7 @@ fn symbol(n: String) -> String {
 fn native_name(n: String) -> String {
   let i=index_of(n,"::");
   if i<0 {return n;};
-  return part(n,0,i)+"_"+bare(n);
+  return part(n,0,i)+"_"+native_name(part(n,i+2,len(n)));
 }
 fn external(s: Buffer, n: String) -> Unit {
   let args=split(lookup(s,"params:"+n));
@@ -45,7 +160,7 @@ fn external(s: Buffer, n: String) -> Unit {
   var i=0;
   while i<len(args) {validate(s,item(args,i),vars);i=i+1;};
   validate(s,lookup(s,"ret:"+n),vars);
-  let sym=native_name(n);
+  let sym=native_name(lookup(s,"native_name:"+n));
   if lookup(s,"native:"+sym)!="" {bad(s,"duplicate native symbol "+sym);};
   put(s,"native:"+sym,n);
   let id="L_"+symbol(n);
@@ -53,21 +168,50 @@ fn external(s: Buffer, n: String) -> Unit {
   emit_as(s,id,"static V "+id+"(V *env,V *a){(void)env;return "+sym+"("+text(len(args))+",a);}\n");
 }
 
-// Emit one compact declaration per line. Bodies and private test data
-// never enter the public signature view.
+// Print a public name exactly as callers qualify it. Leave receiver
+// parameters in the token stream so method signatures retain their syntax.
+fn signature_prefix(s: Buffer, home: String) -> String {
+  if home=="" {return "";};
+  let parts=split_module(home);
+  var i=0;
+  while i<len(parts) && item(s,pos(s)+i*2)==item(parts,i) && item(s,pos(s)+i*2+1)=="::" {i=i+1;};
+  if i==len(parts) {seek(s,pos(s)+i*2);} else {
+    if peek(s)==bare(home) && item(s,pos(s)+1)=="::" {seek(s,pos(s)+2);};
+  };
+  return home+"::";
+}
+fn split_module(home: String) -> Buffer {
+  let a=buffer();
+  let i=index_of(home,"::");
+  if i>=0 {push(a,part(home,0,i));};
+  push(a,bare(home));
+  return a;
+}
+// Emit one compact declaration per line, with bodies omitted.
 fn signatures(s: Buffer) -> Unit {
   imports(s);
   while peek(s)!="" {
+    let at=pos(s);
+    let home=module_at(s,at);
+    let public=public_head(s,at);
+    if public {take(s);};
     let k=take(s);
-    if k=="service" {expand_service(s);} else {
-      if k=="type" && peek(s)=="Json" {
+    if k=="service" {expand_service(s,public);} else {
+      let explicit=lookup(s,"explicit:"+home)!="";
+      if !explicit && k=="type" && peek(s)=="Json" {
         emit("fn json::parse<T>(input: String) -> Result<T, String>\n");
         emit("fn json::into<T>(input: Json) -> Result<T, String>\n");
       };
       let data=has("type struct",k);
-      let visible=query()=="" || data || k=="fn" && peek(s)==query() && item(s,pos(s)+1)=="::";
+      var visible=query()=="" || data || k=="fn" && peek(s)==query() && item(s,pos(s)+1)=="::";
+      if explicit {visible=public;};
       let a=buffer();
       push(a,k);
+      if public {
+        if k=="extern" {need(s,"fn");push(a," fn");};
+        let prefix=signature_prefix(s,home);
+        push(a," "+prefix+take(s));
+      };
       var depth=0;
       var done=false;
       while !done {

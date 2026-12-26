@@ -125,28 +125,53 @@ fn path(s: Buffer) -> String {
     if eat(s,"stop") {return n+"::stop";};
     n=n+"::"+ident(s,upper(peek(s)));
   };
-  return expand_type_qualifier(s,n);
+  return n;
 }
-fn expand_type_qualifier(s: Buffer, n: String) -> String {
-  let i=index_of(n,"::");
-  if i<0 || !upper(n) {return n;};
-  return struct_name(s,part(n,0,i))+part(n,i,len(n));
+fn declaration_path(s: Buffer) -> String {
+  var n=ident(s,false);
+  while eat(s,"::") {n=n+"::"+ident(s,false);};
+  return n;
+}
+// A nominal qualifier may have a package path before its first uppercase
+// segment. Keep the suffix for a variant or associated function.
+fn value_name(s: Buffer, n: String, at: Int) -> String {
+  var start=0;
+  var i=index_of(n,"::");
+  while i>=0 {
+    let end=start+i;
+    if upper(part(n,start,end)) {
+      let owner=struct_name(s,part(n,0,end),at);
+      return namespace_name(s,"member",owner+part(n,end,len(n)),at);
+    };
+    start=end+2;
+    i=index_of(part(n,start,len(n)),"::");
+  };
+  return namespace_name(s,"value",n,at);
 }
 fn bare(n: String) -> String {
   let i=index_of(n,"::");
   if i<0 {return n;};
   return bare(part(n,i+2,len(n)));
 }
-fn constructor(s: Buffer, n: String, want: String) -> String {
+fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
   if index_of(n,"::")>=0 {
-    if lookup(s,"ret:"+n)=="" {bad(s,"unknown constructor "+n);};
-    return n;
+    let key=value_name(s,n,at);
+    if lookup(s,"ret:"+key)=="" {bad(s,"unknown constructor "+n);};
+    return key;
   };
-  let candidate=outer(resolve(s,want))+"::"+n;
-  if lookup(s,"ret:"+candidate)!="" {return candidate;};
-  let owner=lookup(s,"owner:"+n);
+  let type_name=outer(resolve(s,want));
+  let candidate=type_name+"::"+n;
+  if lookup(s,"ret:"+candidate)!="" {
+    check_owner(s,"type",type_name,at,n);
+    return candidate;
+  };
+  var owner=lookup(s,"owner:@"+lookup(s,"module")+":"+n);
+  if owner=="" {owner=lookup(s,"owner:"+n);};
   if owner=="!" {bad(s,"ambiguous "+n+", qualify it with Type::");};
-  if owner=="" {bad(s,"unknown variant "+n);};
+  if owner=="" {
+    if lookup(s,"hidden:variant:"+n)!="" {private_access(s,at,n);};
+    bad(s,"unknown variant "+n);
+  };
   return owner+"::"+n;
 }
 // The collector looks for heap values in linked frames. A function links one if it has heap values
@@ -279,6 +304,7 @@ fn linkage(n: String) -> String {
   return "LM_PRIVATE ";
 }
 fn compile_fn(s: Buffer, n: String) -> Unit {
+  put(s,"module",lookup(s,"module_of:"+n));
   let k=lookup(s,"kind:"+n);
   let is_actor=k=="actor";
   let o=buffer();
@@ -374,7 +400,9 @@ fn compile() -> Unit {
   scan(s);
   layout(s);
   if mode()=="find" {search(s);return ();};
+  let heads=module_heads(s);
   if mode()=="api" {signatures(s);return ();};
+  register_types(s,heads);
   imports(s);
   prelude(s);
   define_type(s,"Tuple","","primitive");

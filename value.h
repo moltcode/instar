@@ -395,6 +395,7 @@ V B_read_line(void);
 V B_mode(void);
 V B_query(void);
 V B_emit(V text);
+V B_source_module(V line);
 V B_source_position(V line, V col, V start, V end);
 V B_error_at(V code, V text, V line, V col, V start, V end);
 V B_found(V kind, V text, V line, V col);

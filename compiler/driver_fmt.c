@@ -291,7 +291,7 @@ static bool closes(const struct Token *tok) { return one_of(tok, ") ] }"); }
 // uses the raw tokens here, even when an angle or bar has a different role.
 static bool continues(const struct Token *prev, const struct Token *next) {
     return one_of(prev, "( [ { , . + - * ** / % & ^ << ~ == != < <= >= && || |> and or not :: -> :") ||
-           one_of(next, ". |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>");
+           one_of(next, ". :: |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>");
 }
 
 static void indent_tokens(struct Token *tokens, size_t count) {

@@ -22,6 +22,13 @@ done
 "$work/stand alone"
 [ "$(./instar run examples/counter.ins)" = 'Ok(7)' ]
 ./instar test tests/vec_text_builder.ins
+./instar test tests/methods.ins
+./instar fmt tests/methods.ins > "$work/methods.ins"
+./instar fmt --check "$work/methods.ins"
+./instar test "$work/methods.ins"
+./instar api "$work/methods.ins" > "$work/methods.api"
+grep -qF 'fn shapes::Corner<T>::decode<U>(self: shapes::Corner<T>) -> Result<U, String>' "$work/methods.api"
+[ "$(./instar find --kind fn 'shapes::Corner::decode' "$work/methods.ins" | wc -l | tr -d ' ')" = 1 ]
 ./instar test
 # A different filter must use the very same compiled suite. Hold a link to
 # prevent inode reuse even if the driver unlinks and rebuilds the program.
@@ -249,6 +256,12 @@ says L003 'unknown name text::trim, add import std::text' "import std::list$nl${
 says L003 'unknown type Json, add import std::json' "fn f(j: Json) -> Int$nl  1"
 says L003 'unknown method splat on String' "$main print(\"a\".splat())"
 if ./instar check "$work/bad.ins" 2>&1 | grep -q import; then echo 'no import has splat' >&2; exit 1; fi
+says L003 'unknown struct or union Missing' 'fn Missing::get(self) -> Int { 0 }'
+says L003 'self must have receiver type Point' 'struct Point { x: Int } fn Point::area(self: Int) -> Int { self }'
+says L003 'duplicate type name T' 'struct Box<T> { x: T } fn Box<T>::get<T>(self) -> T { self.x }'
+says L003 'wrong number of type arguments for Box' 'struct Box<T> { x: T } fn Box::get(self) -> Int { 0 }'
+says L003 'wrong number of type arguments for Box::map' 'struct Box<T> { x: T } fn Box<T>::map<U>(self, x: U) -> U { x } fn main() -> Unit { let b = Box { x: 0 }; print(b.map<Int, String>(1)); }'
+says L003 'unknown method origin on Point' 'struct Point { x: Int } fn Point::origin() -> Point { Point { x: 0 } } fn main() -> Unit { Point::origin().origin(); }'
 # Braces in text hold code. Anything else in them is refused and never printed.
 says L003 '{x: 3} is not one expression, write {{ and }} for braces in text' "$main let x = 1$nl  print(\"{x: 3}\")"
 says L003 '{x:.1f} is not one expression' "$main let x = 1.5$nl  print(\"{x:.1f}\")"

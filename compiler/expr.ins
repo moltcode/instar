@@ -269,7 +269,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     return v;
   };
   if has("fn extern",lookup(s,"kind:"+n)) && peek(s)=="<" {
-    return typed_call(s,o,n,"",tail);
+    return typed_call(s,o,n,"",tail,0);
   };
   if upper(bare(n)) {
     let r=struct_name(s,n);
@@ -313,6 +313,11 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
   if eat(s,".") {
     let n=read_name(s,false,true);
     if eat(s,"(") {return call_expr(s,o,n,x,"",false);};
+    if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
+      let key=method(s,n,t);
+      let inferred=len(split(inner(lookup(s,"member:"+key))));
+      return typed_call(s,o,key,x,false,inferred);
+    };
     if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
     return field_value(s,o,x,n);
   };

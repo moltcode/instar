@@ -25,12 +25,12 @@ fn method_module(k: String) -> String {
   if k=="Json" {return "json";};
   return "";
 }
-// The length keeps a_b::c apart from a::b_c. A plain name never starts with a digit, so it
-// can't match a qualified one either.
+// Prefix every qualifier with its length. The final identifier never starts
+// with a digit, so an extra qualifier cannot be mistaken for part of it.
 fn symbol(n: String) -> String {
   let i=index_of(n,"::");
   if i<0 {return n;};
-  return text(i)+part(n,0,i)+"_"+bare(n);
+  return text(i)+part(n,0,i)+"_"+symbol(part(n,i+2,len(n)));
 }
 
 // The native adapter sees one vector of immutable, caller-rooted Instar values.
@@ -81,7 +81,7 @@ fn signatures(s: Buffer) -> Unit {
           if !data && t=="{" {skip_block(s);done=true;} else {
             if t==";" {take(s);done=true;} else {
               let prev=item(s,pos(s)-1);
-              if !has("( ) , . : :: < > }",t) && !has("( . :: <",prev) {push(a," ");};
+              if !has("( ) , . : :: < > >> }",t) && !has("( . :: <",prev) {push(a," ");};
               push(a,take(s));
               if t=="{" {depth=depth+1;};
               if t=="}" {depth=depth-1;if depth==0 {done=true;};};

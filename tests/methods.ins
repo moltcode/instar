@@ -1,0 +1,106 @@
+import std::json
+import std::text
+
+fn MethodPoint::origin() -> MethodPoint { MethodPoint { x: 0, y: 0 } }
+fn MethodPoint::measure(self) -> Int { self.x * self.y }
+fn MethodPoint::move_x(self: MethodPoint, dx: Int) -> MethodPoint
+  MethodPoint { x: self.x + dx, y: self.y }
+fn MethodPoint::len(self) -> Int { self.x + self.y }
+fn MethodPoint::self(self) -> MethodPoint { self }
+fn measure(p: MethodPoint) -> Int { p.x + p.y }
+fn fallback(p: MethodPoint) -> Int { p.y }
+
+struct MethodPoint { x: Int, y: Int }
+
+type MethodShape { Tile(Int), Dot }
+fn MethodShape::measure(self) -> Int match self
+  Tile(n) => n * n
+  Dot => 0
+fn MethodShape::unit() -> MethodShape { Tile(1) }
+
+struct MethodBox<T> { value: T }
+fn MethodBox<T>::get(self) -> T { self.value }
+fn MethodBox::peek<T>(self: MethodBox<T>) -> T { self.value }
+fn MethodBox<T>::map<U>(self, f: fn(T) -> U) -> MethodBox<U>
+  MethodBox { value: f(self.value) }
+fn MethodBox::wrap<T>(v: T) -> MethodBox<T> { MethodBox { value: v } }
+
+type MaybeValue<T> { Present(T), Missing }
+fn MaybeValue<T>::or_default(self, fallback_value: T) -> T match self
+  Present(value) => value
+  Missing => fallback_value
+
+struct shapes::Corner_right { x: Int }
+struct shapes::Corner<T> { value: T }
+struct other::Corner { x: Int }
+type shapes::Marker { Mark(Int), Unmarked }
+fn shapes::Corner_right::measure(self) -> Int { self.x }
+fn shapes::Corner::right_area<T>(self: shapes::Corner<T>) -> T { self.value }
+fn other::Corner::measure(self) -> Int { self.x * 2 }
+fn shapes::Marker::position(self) -> Int match self
+  shapes::Marker::Mark(x) => x
+  shapes::Marker::Unmarked => 0
+
+// A generic caller may need a codec descriptor from a later method's body.
+fn decode_box<T>(source: shapes::Corner<String>) -> Result<T, String>
+  source.decode<T>()
+fn shapes::Corner<T>
+  ::decode<U>(self: shapes::Corner<T>) -> Result<U, String>
+  json::into<U>(json::from(self.value))
+
+type MethodMsg { CheckSelf(Reply<Bool>) }
+actor method_actor() receives MethodMsg
+  receive
+    CheckSelf(r) =>
+      let pid: Pid<MethodMsg> = self()
+      let point = MethodPoint::origin().move_x(1)
+      reply(r, is_alive(pid) and point.self().x == 1)
+      stop
+
+test nominal_method_dispatch
+  let p = MethodPoint { x: 3, y: 4 }
+  assert(p.measure() == 12)
+  assert(measure(p) == 7)
+  assert(p.fallback() == 4)
+  assert(p.len() == 7)
+  assert(p.self() == p)
+  assert(p.x < p.y)
+  assert(MethodPoint::origin().move_x(2).x == 2)
+  let f: fn(MethodPoint) -> Int = MethodPoint::measure
+  assert(f(p) == 12)
+  assert(MethodPoint::measure(p) == 12)
+  let shape = MethodShape::Tile(5)
+  assert(shape.measure() == 25)
+  assert(MethodShape::unit().measure() == 1)
+
+test generic_method_dispatch
+  let boxed = MethodBox::wrap<Int>(42)
+  assert(boxed.get() == 42 and boxed.peek() == 42)
+  let get: fn(MethodBox<Int>) -> Int = MethodBox::get
+  assert(get(boxed) == 42)
+  assert(boxed.map(|n| n + 1).get() == 43)
+  assert(boxed.map<String>(|n| "{n}").get() == "42")
+  assert(MethodBox::map<Int, String>(boxed, |n| "{n}").get() == "42")
+  assert(boxed.map<List<Int>>(|n| [n]).get() == [42])
+  let present: MaybeValue<String> = Present("value")
+  assert(present.or_default("fallback") == "value")
+  assert(MaybeValue::Missing.or_default(9) == 9)
+  assert("abc".len() == 3 and " abc ".trim() == "abc")
+
+test qualified_method_dispatch
+  let a = shapes::Corner_right { x: 5 }
+  let b = shapes::Corner { value: "six" }
+  let c = other::Corner { x: 6 }
+  assert(a.measure() == 5 and c.measure() == 12)
+  assert(b.right_area() == "six")
+  assert(shapes::Corner::right_area(b) == "six")
+  let f: fn(other::Corner) -> Int = other::Corner::measure
+  assert(f(c) == 12)
+  assert(shapes::Marker::Mark(2).position() == 2)
+  assert(Marker::position(Marker::Mark(3)) == 3)
+  let decoded = decode_box<String>(b)
+  assert(decoded == Ok("six"))
+
+test actor_self_and_method_self
+  let p = spawn method_actor()
+  assert(call(p, CheckSelf, 1s) == Ok(true))

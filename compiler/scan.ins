@@ -99,6 +99,31 @@ fn read_name(s: Buffer, up: Bool, field: Bool) -> String {
   return take(s);
 }
 fn ident(s: Buffer, up: Bool) -> String { return read_name(s,up,false); }
+// Look ahead without splitting scanner tokens or changing the parser cursor.
+fn after_angles(s: Buffer, from: Int) -> Int {
+  var i=from+1;
+  var depth=1;
+  while i<len(s) {
+    let t=item(s,i);
+    if has("{ } ; =",t) {return -1;};
+    if t=="<" {depth=depth+1;};
+    if t==">" {depth=depth-1;};
+    if t==">>" {depth=depth-2;};
+    if depth<=0 {
+      if depth==0 {return i+1;};
+      return -1;
+    };
+    i=i+1;
+  };
+  return -1;
+}
+// The member after a qualifier may follow receiver type parameters.
+fn qualifier_next(s: Buffer, from: Int) -> Int {
+  var i=from+1;
+  if item(s,i)=="<" && upper(item(s,from)) {i=after_angles(s,i);};
+  if i>=0 && item(s,i)=="::" && identifier(item(s,i+1)) {return i+1;};
+  return 0;
+}
 fn token_end(s: Buffer, line: String, start: Int) -> Int {
   let c = char_at(line,start);
   var i = start+1;
@@ -221,11 +246,11 @@ fn report(s: Buffer, i: Int, category: String) -> Unit {
 }
 // Search stays useful in a half-written file. Use the lexical context, without
 // requiring a successful type check and without indexing comments or strings.
-fn classify(s: Buffer, i: Int, blocks: Buffer, calls: Buffer) -> String {
+fn classify(s: Buffer, i: Int, blocks: Buffer, calls: Buffer, fn_at: Int) -> String {
   let t=item(s,i);
   let prev=item(s,i-1);
   let next=item(s,i+1);
-  if prev=="::" && item(s,i-3)=="fn" {return "fn";};
+  if i==fn_at {return "fn";};
   if prev=="import" || prev=="::" && item(s,i-3)=="import" {return "import";};
   if has("fn actor type struct test let var service call cast",prev) {return prev;};
   if has("spawn spawn_link",prev) {return "spawn";};
@@ -237,7 +262,7 @@ fn classify(s: Buffer, i: Int, blocks: Buffer, calls: Buffer) -> String {
     if has("send call",using) {return using;};
     if next=="(" || next=="{" {return "construct";};
   };
-  if next=="(" || next=="<" && lower(t) && upper(item(s,i+2)) {return "call";};
+  if next=="(" || next=="<" && lower(t) && item(s,after_angles(s,i+1))=="(" {return "call";};
   if prev=="." || next==":" {return "field";};
   return "ref";
 }
@@ -246,18 +271,30 @@ fn search(s: Buffer) -> Unit {
   let calls=buffer();
   var context="";
   let qualified=index_of(query(),"::")>=0;
+  var fn_at=0-1;
   var i=0;
   while i<len(s) {
     let t=item(s,i);
+    if t=="fn" && identifier(item(s,i+1)) {
+      fn_at=i+1;
+      while qualifier_next(s,fn_at)>0 {fn_at=qualifier_next(s,fn_at);};
+    };
     if qualified {
-      if identifier(t) && item(s,i+1)=="::" && identifier(item(s,i+2)) {
-        let key=t+"::"+item(s,i+2);
+      if identifier(t) && item(s,i-1)!="::" && qualifier_next(s,i)>0 {
+        var end=i;
+        var key=t;
+        var next=qualifier_next(s,end);
+        while next>0 {
+          end=next;
+          key=key+"::"+item(s,end);
+          next=qualifier_next(s,end);
+        };
         if index_of(key,query())>=0 {
-          found(classify(s,i+2,blocks,calls),key,token_at(s,i,0),token_at(s,i,1));
+          found(classify(s,end,blocks,calls,fn_at),key,token_at(s,i,0),token_at(s,i,1));
         };
       };
     } else {
-      if identifier(t) && index_of(t,query())>=0 {report(s,i,classify(s,i,blocks,calls));};
+      if identifier(t) && index_of(t,query())>=0 {report(s,i,classify(s,i,blocks,calls,fn_at));};
     };
     if has("type actor fn struct match receive",t) && item(s,i-1)!="." && item(s,i+1)!=":" {context=t;};
     if t=="{" {push(blocks,context);context="";};
@@ -390,7 +427,7 @@ fn layout_mark(s: Buffer, toks: Buffer, marks: Buffer, t: String, prior: Int) ->
 // -> Result<T, E>, so it can open a body.
 fn continues(prev: String, next: String) -> Bool {
   if has("( [ { , . + - * ** / % & ^ << ~ == != < <= >= && || |> and or not :: -> :",prev) {return true;};
-  return has(". |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>",next);
+  return has(". :: |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>",next);
 }
 // Rules, fields and variants are separated by commas, statements by semicolons
 // and service methods by nothing.

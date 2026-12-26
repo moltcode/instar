@@ -119,14 +119,22 @@ fn values(a: Buffer) -> String {
   return "(V[]){"+join(a,",")+"}";
 }
 fn path(s: Buffer) -> String {
-  let n=take(s);
-  if eat(s,"::") {if eat(s,"stop"){return n+"::stop";};return n+"::"+ident(s,upper(peek(s)));};
-  return n;
+  var n=take(s);
+  while eat(s,"::") {
+    if eat(s,"stop") {return n+"::stop";};
+    n=n+"::"+ident(s,upper(peek(s)));
+  };
+  return expand_type_qualifier(s,n);
+}
+fn expand_type_qualifier(s: Buffer, n: String) -> String {
+  let i=index_of(n,"::");
+  if i<0 || !upper(n) {return n;};
+  return struct_name(s,part(n,0,i))+part(n,i,len(n));
 }
 fn bare(n: String) -> String {
   let i=index_of(n,"::");
   if i<0 {return n;};
-  return part(n,i+2,len(n));
+  return bare(part(n,i+2,len(n)));
 }
 fn constructor(s: Buffer, n: String, want: String) -> String {
   if index_of(n,"::")>=0 {

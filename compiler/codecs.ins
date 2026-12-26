@@ -85,30 +85,35 @@ fn callees(s: Buffer, from: Int, end: Int) -> Buffer {
     let token=item(s,i);
     if identifier(token) {
       let next=item(s,i+1);
-      if next=="::" {push(names,token+"::"+item(s,i+2));} else {
-        push(names,token);
-        if next=="(" && item(s,i-1)=="." {push_methods(names,token);};
+      var name=token;
+      while item(s,i+1)=="::" && identifier(item(s,i+2)) {
+        name=name+"::"+item(s,i+2);
+        i=i+2;
       };
+      push(names,expand_type_qualifier(s,name));
+      if has("( <",next) && item(s,i-1)=="." {push_methods(s,names,token);};
     };
     if char_at(token,0)=="\"" && index_of(token,"{")>=0 {
       let off=token_at(s,i,2);
       source_position(token_at(s,i,0),token_at(s,i,1),off,off+len(token));
-      callees_in_text(names,code_in_text(token));
+      callees_in_text(s,names,code_in_text(token));
     };
     i=i+1;
   };
   return names;
 }
-fn callees_in_text(names: Buffer, code: String) -> Unit {
+fn callees_in_text(s: Buffer, names: Buffer, code: String) -> Unit {
   var i=0;
   while i<len(code) {
     let start=i;
     i=word_end(code,i);
-    if char_at(code,i)==":" && char_at(code,i+1)==":" {i=word_end(code,i+2);};
+    while char_at(code,i)==":" && char_at(code,i+1)==":" && identifier(char_at(code,i+2)) {
+      i=word_end(code,i+2);
+    };
     if i>start {
       let name=part(code,start,i);
-      push(names,name);
-      if char_at(code,start-1)=="." {push_methods(names,name);};
+      push(names,expand_type_qualifier(s,name));
+      if char_at(code,start-1)=="." {push_methods(s,names,name);};
     } else {i=i+1;};
   };
 }
@@ -118,10 +123,13 @@ fn word_end(code: String, from: Int) -> Int {
   return i;
 }
 // The type before the dot is not known yet, so x.at(0) could call any of these.
-fn push_methods(names: Buffer, n: String) -> Unit {
+fn push_methods(s: Buffer, names: Buffer, n: String) -> Unit {
   let modules=split("list,map,set,option,result,text,bytes,json");
   var i=0;
   while i<len(modules) {push(names,item(modules,i)+"::"+n);i=i+1;};
+  let members=split(lookup(s,"methods:"+n));
+  i=0;
+  while i<len(members) {push(names,item(members,i));i=i+1;};
 }
 // Generic functions share one implementation. Carry only the static
 // descriptors they actually use, including those required by callees.

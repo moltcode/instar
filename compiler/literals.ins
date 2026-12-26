@@ -11,7 +11,7 @@ fn pipe_expr(s: Buffer, o: Buffer, v: String, tail: Bool) -> String {
     if upper(bare(n)) {
       x=variant_expr(s,o,n,"",v);
     } else {
-      if peek(s)=="<" {x=typed_call(s,o,n,v,tail);} else {
+      if peek(s)=="<" {x=typed_call(s,o,n,v,tail,0);} else {
         need(s,"(");
         x=call_expr(s,o,n,v,"",tail);
       };

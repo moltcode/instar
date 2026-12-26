@@ -57,6 +57,8 @@ fn answer(s: Buffer, o: Buffer) -> String {
 }
 fn method(s: Buffer, n: String, t: String) -> String {
   let k=outer(t);
+  let member=k+"::"+n;
+  if lookup(s,"receiver:"+member)!="" {return member;};
   let key="@"+n+":"+t;
   let x=arg(t,0);
   let y=arg(t,1);
@@ -104,7 +106,7 @@ fn unknown_call(s: Buffer, n: String, receiver: String) -> Unit {
 fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool) -> String {
   return invoke_call(s,o,n,receiver,spawning,tail,"");
 }
-fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool) -> String {
+fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inferred: Int) -> String {
   let ts=buffer();
   need(s,"<");
   while peek(s)!=">" && peek(s)!=">>" {
@@ -115,10 +117,16 @@ fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool) -> 
   };
   if !close_angle(s) {bad(s,"expected '>'");};
   need(s,"(");
-  if len(ts)==0 || len(ts)!=len(split(lookup(s,"vars:"+n))) {bad(s,"wrong number of type arguments for "+n);};
+  if len(ts)==0 || inferred+len(ts)!=len(split(lookup(s,"vars:"+n))) {
+    bad(s,"wrong number of type arguments for "+n);
+  };
   return invoke_call(s,o,n,receiver,"",tail,join(ts,","));
 }
-fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool, types: String) -> String {
+fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String) -> String {
+  var key=name;
+  if receiver!="" && index_of(name,"::")<0 {key=method(s,name,ty(s,receiver));};
+  var n=name;
+  if lookup(s,"receiver:"+key)!="" {n=key;};
   let restricted=lookup(s,"nonpreemptive")!="";
   if restricted && (spawning!="" || n!="assert" && n!="len") {
     require_preemptible(s,"calls to "+n);
@@ -131,11 +139,7 @@ fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: Stri
   if n=="call" {return request(s,o);};
   if n=="reply" {return answer(s,o);};
   let a=buffer();
-  var key=n;
-  if receiver!="" {
-    push(a,receiver);
-    key=method(s,n,ty(s,receiver));
-  };
+  if receiver!="" {push(a,receiver);};
   let is_actor=lookup(s,"actor");
   if n=="self" || n=="monitor" || n=="trap_exit" {
     if is_actor=="" {bad(s,n+" requires an actor");};
@@ -159,8 +163,9 @@ fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: Stri
   if types!="" {
     let names=split(lookup(s,"vars:"+key));
     let args=split(types);
+    let first=len(names)-len(args);
     var i=0;
-    while i<len(names) {put(vars,item(names,i),item(args,i));i=i+1;};
+    while i<len(args) {put(vars,item(names,first+i),item(args,i));i=i+1;};
   };
   let ps=split(lookup(s,"params:"+key));
   if receiver!="" {fit(s,subst(s,item(ps,0),vars),ty(s,receiver));};

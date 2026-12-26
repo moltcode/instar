@@ -134,7 +134,7 @@ fn nominal_name(s: Buffer) -> String {
   };
   return ident(s,true);
 }
-// A qualified struct can be named by its short name if no declaration takes it.
+// A qualified data type can use its short name if no declaration takes it.
 fn struct_name(s: Buffer, n: String) -> String {
   if lookup(s,"declared:"+n)!="" || lookup(s,"arity:"+n)!="" {return n;};
   let alias=lookup(s,"struct_alias:"+n);
@@ -242,12 +242,24 @@ fn union_type(s: Buffer, n: String, vars: String) -> Unit {
 fn named_fields(s: Buffer, n: String, end: String) -> Unit {
   let names=buffer();
   let types=buffer();
+  let receiver=lookup(s,"member:"+n);
   while !eat(s,end) {
     let label=read_name(s,false,end=="}");
     if lookup(names,label)!="" {bad(s,"duplicate field "+label);};
     put(names,label,"yes");
-    need(s,":");
-    let t=read_type(s);
+    var t=receiver;
+    if receiver!="" && len(names)==0 && label=="self" {
+      if eat(s,":") {t=read_type(s);};
+      if outer(t)!=outer(receiver) || inner(receiver)!="" && t!=receiver {
+        bad(s,"self must have receiver type "+receiver);
+      };
+      put(s,"receiver:"+n,t);
+      let key="methods:"+bare(n);
+      put(s,key,join_names(lookup(s,key),n));
+    } else {
+      need(s,":");
+      t=read_type(s);
+    };
     push(names,label);push(types,t);
     put(s,"field:"+n+"."+label,t);
     if peek(s)!=end {need(s,",");};
@@ -268,16 +280,36 @@ fn skip_block(s: Buffer) -> Unit {
 fn need_result(s: Buffer, n: String) -> Unit {
   if !eat(s,"->") {bad(s,n+" needs a return type, such as -> Unit, found "+shown(s,pos(s)));};
 }
+fn function_head(s: Buffer, k: String) -> String {
+  if k=="fn" && (upper(peek(s)) || item(s,pos(s)+1)=="::" && upper(item(s,pos(s)+2))) {
+    let owner=struct_name(s,nominal_name(s));
+    let owner_vars=list_names(s);
+    need(s,"::");
+    let n=owner+"::"+ident(s,false);
+    put(s,"member:"+n,combine(owner,owner_vars));
+    return n;
+  };
+  let n=ident(s,false);
+  if eat(s,"::") {return n+"::"+ident(s,false);};
+  return n;
+}
+fn join_names(first: String, last: String) -> String {
+  if first=="" {return last;};
+  if last=="" {return first;};
+  return first+","+last;
+}
 fn declarations(s: Buffer, ds: Buffer) -> Unit {
   var i=0;
   while i<len(s) {
     let kind=item(s,i);
     let name=item(s,i+1);
     if has("type struct",kind) && upper(name) {put(s,"declared:"+name,"yes");};
-    if kind=="struct" && lower(name) && item(s,i+2)=="::" && upper(item(s,i+3)) {
+    if has("type struct",kind) && lower(name) && item(s,i+2)=="::" && upper(item(s,i+3)) {
       let short=item(s,i+3);
       let alias="struct_alias:"+short;
-      if lookup(s,alias)=="" {put(s,alias,name+"::"+short);} else {put(s,alias,"!");};
+      let full=name+"::"+short;
+      put(s,"declared:"+full,"yes");
+      if lookup(s,alias)=="" {put(s,alias,full);} else {put(s,alias,"!");};
     };
     if item(s,i)=="service" {put(s,"declared:"+capitalized(item(s,i+1))+"Msg","yes");};
     i=i+1;
@@ -289,10 +321,13 @@ fn declarations(s: Buffer, ds: Buffer) -> Unit {
       if k=="extern" {need(s,"fn");};
       if !has("type struct actor fn extern test",k) {bad(s,"expected a declaration, found "+k);};
       var n="";
-      if k=="struct" {n=nominal_name(s);} else {n=ident(s,k=="type");};
-      if has("fn extern",k) && eat(s,"::") {n=n+"::"+ident(s,false);};
+      if has("type struct",k) {n=nominal_name(s);} else {
+        if has("fn extern",k) {n=function_head(s,k);} else {n=ident(s,false);};
+      };
       put(s,"decl:"+n,text(pos(s)-1));
-      let vars=list_names(s);
+      let own_vars=inner(lookup(s,"member:"+n));
+      let method_vars=list_names(s);
+      let vars=join_names(own_vars,method_vars);
       put(s,"generics",vars);
       push(ds,n);
       if k=="type" {union_type(s,n,vars);} else {
@@ -337,6 +372,12 @@ fn verify_data(s: Buffer, n: String) -> Unit {
     if lookup(s,"arity:"+v)!="" || lookup(names,v)!="" {bad(s,"duplicate type name "+v);};
     put(names,v,"yes");
     i=i+1;
+  };
+  let receiver=lookup(s,"member:"+n);
+  if receiver!="" {
+    let owner=outer(receiver);
+    if !has("type struct",lookup(s,"kind:"+owner)) {bad(s,"unknown struct or union "+owner);};
+    if inner(receiver)!="" {validate(s,receiver,vars);};
   };
   if lookup(s,"kind:"+n)=="type" {
     let cases=split(lookup(s,"variants:"+n));

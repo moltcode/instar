@@ -1,0 +1,63 @@
+import std::json
+import std::list
+import std::text
+import std::time
+
+struct BenchStats
+  name: String
+  samples: Int
+  batch: Int
+  min_ns: Float
+  median_ns: Float
+  p95_ns: Float
+  p99_ns: Float
+  ops_per_second: Float
+
+// Warmup counts calls. Each timed sample measures batch calls with a monotonic clock.
+fn benchkit::run(name: String, warmup: Int, samples: Int, batch: Int, work: fn() -> Unit) -> Result<BenchStats, String>
+  if warmup < 0 or samples < 1 or batch < 1
+    return Err("expected nonnegative warmup and positive sample and batch counts")
+  warmup.times { work() }
+  let elapsed = samples.map |sample|
+    let start = time::mono_ns()
+    batch.times { work() }
+    time::mono_ns() - start
+  benchkit::summarize(name, elapsed, batch)
+
+// Times are per call. Percentiles use nearest rank and throughput uses all timed calls.
+fn benchkit::summarize(name: String, elapsed_ns: List<Int>, batch: Int) -> Result<BenchStats, String>
+  let n = elapsed_ns.len()
+  if n == 0 or batch < 1 or elapsed_ns.any { it < 0 }
+    return Err("expected nonnegative sample times and a positive batch size")
+  let total = elapsed_ns.fold(0.0, |sum, ns| sum + ns.to_float())
+  if total == 0.0 { return Err("clock did not advance; increase the batch size") }
+  let sorted = elapsed_ns.sort { it }
+  let calls = batch.to_float()
+  let middle = (sorted.at((n - 1) / 2).to_float() + sorted.at(n / 2).to_float()) / 2.0
+  Ok(BenchStats {
+    name: name, samples: n, batch: batch, min_ns: sorted.at(0).to_float() / calls,
+    median_ns: middle / calls, p95_ns: bench_percentile(sorted, 95) / calls,
+    p99_ns: bench_percentile(sorted, 99) / calls, ops_per_second: n.to_float() * calls * 1000000000.0 / total
+  })
+
+fn bench_percentile(sorted: List<Int>, centile: Int) -> Float
+  let n = sorted.len()
+  sorted.at(n - n * (100 - centile) / 100 - 1).to_float()
+
+fn benchkit::json(stats: BenchStats) -> String
+  json::encode(json::from(stats))
+
+fn benchkit::table(rows: List<BenchStats>) -> String
+  let width = rows.fold(12, |w, row| if row.name.len() > w { row.name.len() } else { w })
+  let header = bench_label("benchmark", width) + bench_columns(["min ns", "median ns", "p95 ns", "p99 ns", "ops/s"])
+  join([header] + rows.map { bench_row(it, width) }, "\n")
+
+fn bench_row(row: BenchStats, width: Int) -> String
+  let nums = [row.min_ns, row.median_ns, row.p95_ns, row.p99_ns, row.ops_per_second]
+  bench_label(row.name, width) + bench_columns(nums.map { if it < 9000000000000000000.0 { "{it.round()}" } else { "{it}" } })
+
+fn bench_label(name: String, width: Int) -> String
+  name + text::repeat_text(" ", width - name.len())
+
+fn bench_columns(cells: List<String>) -> String
+  join(cells.map { text::pad_left(it, 12, " ") }, " ")

@@ -1,0 +1,16 @@
+import csvstat
+import std::cli
+
+fn main() -> Unit
+  let summary = match args()
+    [_, path] => summarize_file(path)
+    _ => Err("usage: csvstat FILE")
+  match summary
+    Ok(result) => print(csvstat::json(result))
+    Err(reason) =>
+      eprint(reason)
+      cli::exit(1)
+
+fn summarize_file(path: String) -> Result<CsvSummary, String>
+  let input = fs::read_file(path)?
+  csvstat::summarize(input, 0, 1, 5, |row| true)

@@ -128,9 +128,27 @@ The [language tests](tests/language.ins) cover nested data, optional fields and 
 | `make test` | Check self-hosting, the runtime, compiled examples, debug and release tests, diagnostics, search, world suite and cache invalidation. |
 | `make bench` | Report first calls and nine timed samples for the developer loop, then run the gateway benchmark. Each build sample invokes the native compiler. |
 | `make versus` | Compare Instar with Python, Go and Rust on the same [small programs](tests/versus/): tokens, compile time, run time and peak memory. Takes about a minute. Needs `uv`, Go and Rust, and downloads the pinned tokenizer once. |
+| `make bench-libs` | Measure library throughput, source size, fresh check and release build time, native run time and peak RSS. Rust and tokenizer tooling are optional. |
 | `make bench-gateway` | Measure 1,000 sequential `projects:list` calls after 50 warmups in the release build. Report median, p95 and p99. |
 
 The [gateway test](examples/workspace_gateway/apps/gateway/tests/e2e.ins) runs two Instar clients and the server in one process. One client writes a project and renames it. The other receives both invalidations. Each timed call encodes the request, crosses a loopback ETF WebSocket, reads one row from SQLite, decodes the typed reply and checks its contents. This measures a warm local read with one request in flight.
+
+### Benchmark a library
+
+`make bench-libs` runs the Rust tree and subset fixtures through [rs2ins](libraries/packages/rs2ins/), then checks, builds and runs the ports. It also measures rejection of the bank and primes fixtures and runs [csvstat](libraries/packages/csvstat/) on a 20,000-row log. The scorecard reports bytes and lines, plus native comparisons when `rustc` is available. Set `RUSTC` to a compiler path if needed. To include `o200k_base` token counts, run `make bench-libs BENCH_PYTHON='uv run --no-project --with tiktoken==0.12.0 python'`.
+
+From a workspace that contains [benchkit](libraries/packages/benchkit/), pass a callback to `benchkit::run` with the number of warmup calls, timed samples and calls per sample.
+
+```instar
+import benchkit
+
+fn report(work: fn() -> Unit) -> Unit
+  match benchkit::run("my workload", 10, 100, 5, work)
+    Ok(stats) => print(benchkit::table([stats]))
+    Err(reason) => eprint(reason)
+```
+
+Use `benchkit::json(stats)` for machine-readable results. Run `./instar run libraries/apps/csvstat_cli -- events.csv` for a JSON summary of headerless `key,integer` records. The library accepts quoted fields on one physical line, tracks invalid and filtered records separately, and ranks the top groups by sum.
 
 ### Split a service across files
 

@@ -1,0 +1,64 @@
+import std::json
+import std::map
+import std::option
+import std::text
+
+struct CsvRow
+  key: String
+  amount: Int
+  fields: List<String>
+
+struct CsvGroup
+  key: String
+  sum: Int
+  count: Int
+
+struct CsvSummary
+  rows: Int
+  bad_rows: Int
+  filtered_rows: Int
+  groups: Int
+  top: List<CsvGroup>
+
+// Headerless input. Columns are zero-based. Invalid records count as bad before filtering.
+// Groups rank by descending sum then ascending key, with explicit errors on sum overflow.
+fn csvstat::summarize(input: String, key_column: Int, amount_column: Int, limit: Int, keep: fn(CsvRow) -> Bool) -> Result<CsvSummary, String>
+  if key_column < 0 or amount_column < 0 or limit < 0
+    return Err("expected nonnegative column indexes and top limit")
+  var groups: Map<String, CsvGroup> = Map::new()
+  var bad = 0
+  var filtered = 0
+  let lines = input.lines()
+  lines.each |line|
+    match csv_row(line, key_column, amount_column)
+      None =>
+        bad = bad + 1
+      Some(row) =>
+        if keep(row)
+          let group = groups.get(row.key).unwrap_or(CsvGroup { key: row.key, sum: 0, count: 0 })
+          let sum = csv_add(group.sum, row.amount)?
+          groups = groups.insert(row.key, { ..group, sum: sum, count: group.count + 1 })
+        else
+          filtered = filtered + 1
+  // -1 - sum reverses order over the entire signed Int range.
+  let top = if limit == 0 { [] } else { groups.values().sort { it.key }.sort { -1 - it.sum }.take(limit) }
+  Ok(CsvSummary { rows: lines.len(), bad_rows: bad, filtered_rows: filtered, groups: groups.len(), top: top })
+
+fn csv_row(line: String, key_column: Int, amount_column: Int) -> Option<CsvRow> match csvstat::parse(line)
+  Err(_) => None
+  Ok(fields) => match fields.get(key_column)
+    Some(key) if key.len() > 0 => match fields.get(amount_column)
+      Some(value) => match value.parse_int()
+        Some(amount) => Some(CsvRow { key: key, amount: amount, fields: fields })
+        None => None
+      None => None
+    _ => None
+
+fn csv_add(a: Int, b: Int) -> Result<Int, String>
+  if (b > 0 and a > 9223372036854775807 - b) or (b < 0 and a < -9223372036854775808 - b)
+    Err("CSV group sum exceeds the Int range")
+  else
+    Ok(a + b)
+
+fn csvstat::json(summary: CsvSummary) -> String
+  json::encode(json::from(summary))

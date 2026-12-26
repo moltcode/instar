@@ -1,0 +1,31 @@
+import std::map
+import std::option
+import std::text
+
+// Parse one UTF-8 CSV record. Log records are single-line, with CSV quoting and doubled quotes.
+fn csvstat::parse(line: String) -> Result<List<String>, String>
+  if line.contains("\r") or line.contains("\n") { return Err("expected one CSV line") }
+  if not line.contains("\"") { return Ok(line.split(",")) }
+  csv_fields(bytes(line), 0, Map::new())
+
+fn csv_fields(src: Bytes, start: Int, fields: Map<Int, String>) -> Result<List<String>, String>
+  let quoted = src.get(start) == Some(34)
+  let content = if quoted { start + 1 } else { start }
+  let end = csv_field_end(src, content, quoted)?
+  let value = src.slice(content, end - content).unwrap_or(bytes(""))
+  let text = utf8(value).unwrap_or("")
+  let field = if quoted { text.replace("\"\"", "\"") } else { text }
+  let next = if quoted { end + 1 } else { end }
+  let updated = fields.insert(fields.len(), field)
+  match src.get(next)
+    None => Ok(updated.values())
+    Some(44) => csv_fields(src, next + 1, updated)
+    _ => Err("expected a comma after the closing quote")
+
+fn csv_field_end(src: Bytes, i: Int, quoted: Bool) -> Result<Int, String> match src.get(i)
+  None => if quoted { Err("unclosed quoted field") } else { Ok(i) }
+  Some(34) =>
+    if not quoted { return Err("quote inside an unquoted field") }
+    if src.get(i + 1) == Some(34) { csv_field_end(src, i + 2, true) } else { Ok(i) }
+  Some(44) if not quoted => Ok(i)
+  _ => csv_field_end(src, i + 1, quoted)

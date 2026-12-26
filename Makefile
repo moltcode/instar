@@ -5,13 +5,15 @@ SYSROOT := $(if $(SDK),-isysroot $(SDK))
 LIBS := -lpthread $(if $(filter Linux,$(shell uname -s)),-lm -lutil)
 WARN := -Wall -Wextra -Werror
 CFLAGS ?= -O2
+BENCH_PYTHON ?= python3
+BENCH_RUNNER := $(if $(filter Linux,$(shell uname -s)),bin/versus-run)
 BUILD = $(CC) $(SYSROOT) -std=c11 -I. $(WARN)
 TOOL = $(BUILD) -DINSTAR_TOOL
 SRC := $(sort $(wildcard compiler/*.ins)) stdlib/prelude.ins
 DRIVER_OBJS := bin/driver.o bin/driver_native.o
 VALUE_INCLUDES := $(wildcard value/*.inc stdlib/*.inc)
 .DELETE_ON_ERROR:
-.PHONY: all selfhost runtime test clean bench bench-gateway versus
+.PHONY: all selfhost runtime test clean bench bench-gateway bench-libs versus
 
 all: bin/instarc value.o runtime
 runtime:
@@ -43,7 +45,7 @@ selfhost: bin/stage3.c
 	@echo "PASS self-hosted compiler reproduced its C output"
 value.o: value.c value.h utf8.h runtime/rt.h $(VALUE_INCLUDES)
 	$(BUILD) $(CFLAGS) -c $< -o $@
-test: all selfhost
+test: all selfhost $(BENCH_RUNNER)
 	$(MAKE) -C runtime test
 	$(MAKE) bin/test-search
 	./bin/test-search
@@ -54,6 +56,7 @@ test: all selfhost
 	./instar test examples/workspace_gateway
 	./instar check libraries
 	./instar test libraries
+	python3 libraries/apps/bench_libs/scorecard.py --smoke
 bin/test-search: tests/search.c value.o runtime/libinstarrt.a value.h sqlite-cc.sh | bin
 	sh sqlite-cc.sh --link $(BUILD) $(CFLAGS) $< value.o runtime/libinstarrt.a $(LIBS) -o $@
 bin/bench: tests/bench.c | bin
@@ -70,7 +73,9 @@ bench-gateway: all
 # The same programs in Instar, Python, Go and Rust. ONLY="words life" runs just those.
 bin/versus-run: tests/versus/runner.c | bin
 	$(BUILD) $(CFLAGS) $< -o $@
-versus: all $(if $(filter Linux,$(shell uname -s)),bin/versus-run)
+bench-libs: all $(BENCH_RUNNER)
+	$(BENCH_PYTHON) libraries/apps/bench_libs/scorecard.py
+versus: all $(BENCH_RUNNER)
 	uv run -q --no-project --python 3.13 --with tiktoken==0.12.0 python tests/versus/versus.py $(ONLY)
 clean:
 	$(MAKE) -C runtime clean

@@ -1,0 +1,31 @@
+import std::json
+
+test parses_one_csv_record
+  assert(csvstat::parse("plain,7,") == Ok(["plain", "7", ""]))
+  assert(csvstat::parse("\"a,λ\",\"a\"\"b\",\"\"") == Ok(["a,λ", "a\"b", ""]))
+  assert(csvstat::parse("\"a\"\"\",") == Ok(["a\"", ""]))
+  assert(csvstat::parse("") == Ok([""]))
+  assert(csvstat::parse("\"abc") == Err("unclosed quoted field"))
+  assert(csvstat::parse("a\"b,1") == Err("quote inside an unquoted field"))
+  assert(csvstat::parse("\"a\"b,1") == Err("expected a comma after the closing quote"))
+  assert(csvstat::parse("\"a\nb\",1") == Err("expected one CSV line"))
+
+test groups_filters_and_counts_bad_rows
+  let input = "ok,z,4\r\nok,\"a,λ\",7\r\nok,z,3\r\nok,b,3\r\nignore,z,99\r\nok,z,nope\r\nok,z\r\nok,,1\r\n\r\n"
+  let summary = CsvSummary { rows: 9, bad_rows: 4, filtered_rows: 1, groups: 3, top: [
+    CsvGroup { key: "a,λ", sum: 7, count: 1 }, CsvGroup { key: "z", sum: 7, count: 2 }
+  ] }
+  assert(csvstat::summarize(input, 1, 2, 2, |row| row.fields.at(0) == "ok") == Ok(summary))
+  assert(json::parse<CsvSummary>(csvstat::json(summary)) == Ok(summary))
+
+test empty_and_integer_boundaries
+  let empty = CsvSummary { rows: 0, bad_rows: 0, filtered_rows: 0, groups: 0, top: [] }
+  assert(csvstat::summarize("", 0, 1, 5, |row| true) == Ok(empty))
+  assert(csvstat::summarize("a,1", 0, 1, 0, |row| true) == Ok({ ..empty, rows: 1, groups: 1 }))
+  assert(csvstat::summarize("a,1", -1, 1, 0, |row| true) == Err("expected nonnegative column indexes and top limit"))
+  let lo = CsvGroup { key: "a", sum: -9223372036854775808, count: 1 }
+  let hi = CsvGroup { key: "b", sum: 9223372036854775807, count: 1 }
+  assert(csvstat::summarize("a,-9223372036854775808\nb,9223372036854775807", 0, 1, 2, |row| true) ==
+    Ok({ ..empty, rows: 2, groups: 2, top: [hi, lo] }))
+  assert(csvstat::summarize("a,9223372036854775807\na,1", 0, 1, 1, |row| true) == Err("CSV group sum exceeds the Int range"))
+  assert(csvstat::summarize("a,-9223372036854775808\na,-1", 0, 1, 1, |row| true) == Err("CSV group sum exceeds the Int range"))

@@ -1,0 +1,64 @@
+import benchkit
+import csvstat
+import rs2ins
+import std::cli
+
+struct BenchSettings
+  root: String
+  output: String
+  samples: Int
+  warmup: Int
+
+fn main() -> Unit
+  let result = match args()
+    [_, csv, output] => benchmark_libraries(csv, output, 21, 8)
+    [_, csv, output, "--smoke"] => benchmark_libraries(csv, output, 3, 1)
+    _ => Err("usage: bench_libs CSV OUTPUT_DIR [--smoke]")
+  match result
+    Ok(rows) => print(benchkit::table(rows))
+    Err(reason) =>
+      eprint(reason)
+      cli::exit(1)
+
+fn benchmark_libraries(csv: String, output: String, samples: Int, warmup: Int) -> Result<List<BenchStats>, String>
+  let root = match env::get("INSTAR_HOME")
+    Some(path) => path
+    None => os::cwd()
+  let settings = BenchSettings { root: root, output: output, samples: samples, warmup: warmup }
+  let trees = bench_port(settings, "trees", "tests/versus/trees/trees.rs")?
+  let subset = bench_port(settings, "subset", "libraries/packages/rs2ins/tests/subset.rs")?
+  let bank = bench_reject(settings, "bank", "E_ITEM")?
+  let primes = bench_reject(settings, "primes", "E_LOOP")?
+  let text = fs::read_file(csv)?
+  let rows = split_lines(text).len()
+  let stats = benchkit::run("csvstat ({rows} rows)", warmup, samples, 1, || {
+    match csvstat::summarize(text, 0, 1, 5, |row| true) {
+      Ok(summary) => assert(summary.rows == rows),
+      Err(reason) => panic(reason)
+    }
+  })?
+  let row_rate = stats.ops_per_second * rows.to_float()
+  print("csvstat throughput: {row_rate.round()} rows/s")
+  Ok([trees, subset, bank, primes, stats])
+
+fn bench_port(settings: BenchSettings, name: String, path: String) -> Result<BenchStats, String>
+  let source = fs::read_file(settings.root + "/" + path)?
+  let port = match rs2ins::port(source)
+    Ok(result) => result
+    Err(error) => return Err("{name}: {error.code} at line {error.line}: {error.reason}")
+  fs::write_file(settings.output + "/" + name + ".ins", port.source)?
+  benchkit::run("port " + name, settings.warmup, settings.samples, 8, || {
+    match rs2ins::port(source) {
+      Ok(result) => assert(result.functions == port.functions),
+      Err(error) => panic(error.reason)
+    }
+  })
+
+fn bench_reject(settings: BenchSettings, name: String, code: String) -> Result<BenchStats, String>
+  let source = fs::read_file(settings.root + "/tests/versus/" + name + "/" + name + ".rs")?
+  benchkit::run("reject " + name, settings.warmup, settings.samples, 16, || {
+    match rs2ins::port(source) {
+      Err(error) => assert(error.code == code),
+      Ok(_) => panic("expected rejection for " + name)
+    }
+  })

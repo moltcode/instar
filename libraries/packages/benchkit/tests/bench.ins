@@ -1,0 +1,41 @@
+import std::fs
+import std::json
+import std::result
+
+test summarizes_batches_and_nearest_rank
+  let elapsed = 100.map { (100 - it) * 10 }
+  let stats = benchkit::summarize("demo", elapsed, 2).unwrap_or(BenchStats {
+    name: "", samples: 0, batch: 0, min_ns: 0.0, median_ns: 0.0,
+    p95_ns: 0.0, p99_ns: 0.0, ops_per_second: 0.0
+  })
+  assert(stats.name == "demo" and stats.samples == 100 and stats.batch == 2)
+  assert(stats.min_ns == 5.0 and stats.median_ns == 252.5)
+  assert(stats.p95_ns == 475.0 and stats.p99_ns == 495.0)
+  assert(stats.ops_per_second == 200.0 * 1000000000.0 / 50500.0)
+  assert(json::parse<BenchStats>(benchkit::json(stats)) == Ok(stats))
+  let table = benchkit::table([stats])
+  assert(table.contains("median ns") and table.contains("demo") and table.contains("475"))
+
+test invalid_samples
+  assert(benchkit::run("bad", -1, 1, 1, || panic("unexpected call")) ==
+    Err("expected nonnegative warmup and positive sample and batch counts"))
+  assert(benchkit::summarize("empty", [], 1) == Err("expected nonnegative sample times and a positive batch size"))
+  assert(benchkit::summarize("negative", [1, -1], 1) == Err("expected nonnegative sample times and a positive batch size"))
+  assert(benchkit::summarize("zero", [0], 1) == Err("clock did not advance; increase the batch size"))
+
+test samples_with_warmup
+  let dir = match fs::temp_dir("benchkit-")
+    Ok(path) => path
+    Err(reason) => panic(reason)
+  let path = dir + "/calls"
+  let result = benchkit::run("calls", 2, 3, 4, || {
+    assert(fs::append(path, "x") == Ok(()))
+  })
+  let calls = fs::read_file(path)
+  assert(fs::remove_all(dir) == Ok(()))
+  assert(calls == Ok("xxxxxxxxxxxxxx"))
+  match result
+    Ok(stats) =>
+      assert(stats.samples == 3 and stats.batch == 4)
+      assert(stats.min_ns <= stats.median_ns and stats.median_ns <= stats.p95_ns and stats.p95_ns <= stats.p99_ns)
+    Err(reason) => panic(reason)

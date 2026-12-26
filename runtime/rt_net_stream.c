@@ -13,17 +13,15 @@
 // Returns: >0 bytes read, 0 = EOF, -2 = timeout, -1 = error/closed.
 ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
     if (s->rlen >= RT_NET_MAX_FRAME_BYTES) return -1;
-    int pr = net_poll_fd(s, s->fd, POLLIN, deadline_ms);
-    if (pr == 0) return -2;
-    if (pr < 0) return -1;
-
     uint8_t tmp[32768];
     size_t avail = RT_NET_MAX_FRAME_BYTES - s->rlen;
     size_t want = avail < sizeof(tmp) ? avail : sizeof(tmp);
     ssize_t n;
     do {
-        n = recv(s->fd, tmp, want, 0);
-    } while (n < 0 && errno == EINTR);
+        int pr = net_poll_fd(s, s->fd, POLLIN, deadline_ms);
+        if (pr <= 0) return pr == 0 ? -2 : -1;
+        n = recv(s->fd, tmp, want, MSG_DONTWAIT);
+    } while (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK));
     if (n == 0) return 0;
     if (n < 0) return -1;
 
@@ -56,40 +54,29 @@ void net_rbuf_consume(RtNetSlot *s, size_t n) {
 // Returns: 1 = ok, 0 = clean EOF before any byte (when allow_eof_at_zero), -2 = timeout, -1 = error.
 int net_read_exact(RtNetSlot *s, uint8_t *dst, size_t need, int64_t deadline_ms,
                           bool allow_eof_at_zero) {
-    size_t got = 0;
-    while (got < need) {
-        if (s->rlen > 0) {
-            size_t take = s->rlen < (need - got) ? s->rlen : (need - got);
-            memcpy(dst + got, s->rbuf, take);
-            net_rbuf_consume(s, take);
-            got += take;
-            continue;
-        }
+    while (s->rlen < need) {
         ssize_t r = net_rbuf_fill(s, deadline_ms);
-        if (r == 0) {
-            if (got == 0 && allow_eof_at_zero) return 0;
-            return -1;
-        }
-        if (r == -2) return -2;
-        if (r < 0) return -1;
+        if (r == 0) return s->rlen == 0 && allow_eof_at_zero ? 0 : -1;
+        if (r < 0) return (int)r;
     }
+    if (need > 0) memcpy(dst, s->rbuf, need);
+    net_rbuf_consume(s, need);
     return 1;
 }
 
 // Write all bytes to socket (caller holds s->write_mu).
 bool net_write_all(RtNetSlot *s, const uint8_t *data, size_t len, int64_t deadline_ms) {
     size_t off = 0;
-    int flags = 0;
+    // The socket blocks, so without MSG_DONTWAIT a peer that stops reading would hold this thread.
+    int flags = MSG_DONTWAIT;
 #ifdef MSG_NOSIGNAL
-    flags = MSG_NOSIGNAL;
+    flags |= MSG_NOSIGNAL;
 #endif
     while (off < len) {
         int pr = net_poll_fd(s, s->fd, POLLOUT, deadline_ms);
         if (pr <= 0) return false;
-        ssize_t n;
-        do {
-            n = send(s->fd, data + off, len - off, flags);
-        } while (n < 0 && errno == EINTR);
+        ssize_t n = send(s->fd, data + off, len - off, flags);
+        if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return false;
         off += (size_t)n;
     }
@@ -167,6 +154,8 @@ void net_write_worker(void *ud) {
     RtNetSlot *s = j->slot;
     pthread_mutex_lock(&s->write_mu);
     bool ok = net_write_all(s, j->data, j->len, net_make_deadline(30000));
+    // Part of a message may be out. The peer would read the next one as the rest of it.
+    if (!ok) (void)shutdown(s->fd, SHUT_WR);
     pthread_mutex_unlock(&s->write_mu);
     if (!ok) snprintf(j->err, sizeof(j->err), "socket write failed");
     j->ok = ok;

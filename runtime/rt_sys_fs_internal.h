@@ -12,7 +12,6 @@ static inline int64_t sys_stat_mtime_ns(const struct stat *st) {
 #endif
 }
 
-bool sys_random_bytes(uint8_t *out, size_t len);
 char *sys_join2_heap(const char *a, const char *b);
 
 #endif

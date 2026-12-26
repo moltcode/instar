@@ -4,12 +4,15 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #define RT_CRYPTO_MAX_BYTES   (16U * 1024U * 1024U)
 
+// The barrier makes the compiler assume that the zeros are read, so it can't drop the memset.
 static inline void secure_zero(void *p, size_t n) {
-    volatile uint8_t *v = (volatile uint8_t *)p;
-    while (n--) *v++ = 0;
+    if (n == 0) return;
+    memset(p, 0, n);
+    __asm__ __volatile__("" : : "r"(p) : "memory");
 }
 
 typedef struct {
@@ -20,7 +23,7 @@ typedef struct {
 } Sha512Ctx;
 
 bool rt_crypto_ct_memeq(const uint8_t *a, size_t la, const uint8_t *b, size_t lb);
-bool rt_crypto_csprng_fill(uint8_t *out, size_t n);
+bool rt_crypto_csprng_fill(uint8_t *out, size_t n); // false leaves `out` unusable: stop there
 void rt_crypto_sha256_oneshot(const uint8_t *data, size_t n, uint8_t out[32]);
 void rt_crypto_hmac_sha256_raw(const uint8_t *key, size_t klen,
                             const uint8_t *data, size_t dlen, uint8_t out[32]);

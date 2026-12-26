@@ -53,7 +53,8 @@ static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head, c
     bool is_ws;
     nb_init(&head->headers, RT_NET_MAX_HEADER_BYTES * 2);
     if (!http_parse_headers_json(block + skip, len - skip, &head->headers, &head->content_length,
-                                 &head->chunked, &is_ws)) {
+                                 &head->chunked, &is_ws) ||
+        (head->chunked && block[7] == '0')) { // HTTP/1.0 has no chunks, see http_read_message
         nb_free(&head->headers);
         snprintf(err, err_cap, "failed parsing HTTP response headers");
         return false;

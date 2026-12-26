@@ -39,6 +39,19 @@ fn parsed_body(wire: String) -> String match parse_request(wire)
   Ok(None) => panic("connection closed")
   Err(e) => panic(e)
 
+// Send two requests on one connection, then report what the server made of the second.
+fn second_request(first: String, second: String) -> Result<Option<HttpReq>, String>
+  let srv = wire_ok(net::listen("127.0.0.1", 0))
+  let client = wire_ok(net::connect("127.0.0.1", srv.port, 5000))
+  let _ = wire_ok(net::write_text(client, first + second))
+  let conn = accept_one(srv)
+  let _ = http::read_request(conn, 5000)
+  let got = http::read_request(conn, 5000)
+  let _ = net::close(client)
+  let _ = net::close(conn)
+  let _ = net::close_listener(srv)
+  got
+
 // Answer one GET with raw response bytes, then report what the client parsed.
 fn parse_response(wire: String) -> Result<HttpResp, String>
   let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| { let _ = net::write_text(conn, wire) }))
@@ -127,6 +140,55 @@ test http_client_sends_one_length_and_long_urls
   let _ = net::close_listener(srv)
   assert(got.body == "instar.test|hi")
 
+test http_trailers_and_versions_are_strict
+  let head = "Host: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+  let post = "POST / HTTP/1.1\r\n" + head
+  assert(parsed_body(post + "2\r\nhi\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n") == "hi")
+  // A peer that takes a lone LF for the end of a line sees a second request in here.
+  assert(wire_failed(parse_request(post + "0\r\nX-A: 1\n\nGET /evil HTTP/1.1\r\n\r\n")))
+  assert(wire_failed(parse_request(post + "0\r\nX-A: 1\rX-B: 2\r\n\r\n")))
+  assert(wire_failed(parse_request(post + "0\r\nGET /evil HTTP/1.1\r\n\r\n")))
+  // HTTP/1.0 has no chunks.
+  assert(wire_failed(parse_request("POST / HTTP/1.0\r\n" + head + "2\r\nhi\r\n0\r\n\r\n")))
+  assert(parsed_body("POST / HTTP/1.0\r\nContent-Length: 2\r\n\r\nhi") == "hi")
+  assert(wire_failed(parse_response("HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n")))
+  assert(wire_failed(parse_request("GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n")))
+
+test http_nothing_is_read_after_a_refused_request
+  let next = "GET /next HTTP/1.1\r\nHost: a\r\n\r\n"
+  let post = "POST / HTTP/1.1\r\nHost: a\r\n"
+  match second_request(post + "Content-Length: 2\r\n\r\nhi", next)
+    Ok(Some(req)) => assert(req.path == "/next")
+    _ => panic("a valid request ended the connection")
+  // The rest is still the body of the first request.
+  let refused = [
+    post + "Content-Length: 5000000\r\n\r\n",
+    post + "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n",
+    post + "Transfer-Encoding: chunked\r\n\r\nzz\r\n",
+    "GET /a b HTTP/1.1\r\nHost: a\r\n\r\n"
+  ]
+  assert(refused.all { wire_error(second_request(it, next)) == "an earlier message on this connection was invalid or cut off" })
+
+test http_responses_without_a_body_stay_empty
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| {
+    let refused = wire_failed(http::send(conn, 204, "", "x")) and wire_failed(http::send(conn, 304, "", "x"));
+    let _ = http::send(conn, if refused { 204 } else { 500 }, "", "");
+  }))
+  let got = wire_ok(http::get("http://127.0.0.1:{srv.port}/"))
+  let _ = net::close_listener(srv)
+  assert(got.status == 204 and http::resp_header(got, "content-length") == None)
+
+test http_connection_header_is_found_by_name
+  let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| {
+    let extra = if req.path == "/own" { "X-A: 1\r\nConnection: keep-alive" } else { "X-Note: connection: maybe" };
+    let _ = http::send_with_headers(conn, 200, "text/plain", extra, "");
+  }))
+  let own = wire_ok(http::get("http://127.0.0.1:{srv.port}/own"))
+  let other = wire_ok(http::get("http://127.0.0.1:{srv.port}/other"))
+  let _ = net::close_listener(srv)
+  assert(http::resp_header(own, "connection") == Some("keep-alive"))
+  assert(http::resp_header(other, "connection") == Some("close"))
+
 test extra_headers_never_end_the_head
   // An empty line would push the rest of the head into the body.
   let bad = ["X-A: 1\r\n\r\n", "X-A: 1\r\n\r\nX-B: 2", "\r\n", "\r\nX-A: 1", "X-A: 1\r\n\r\n\r\n"]
@@ -149,6 +211,27 @@ test sse_fields_stay_on_their_line
   let _ = net::close_listener(srv)
   assert(got.body.contains("event: rejected\ndata: yes\n\n"))
   assert(got.body.contains("event: lines\ndata: one\ndata: two\ndata: three\n\n"))
+
+fn is_upgrade(wire: String) -> Bool match wire_ok(parse_request(wire + "\r\n"))
+  Some(req) => req.is_ws_upgrade
+  None => panic("connection closed")
+
+test websocket_upgrades_need_every_header
+  let get = "GET / HTTP/1.1\r\nHost: a\r\n"
+  let up = "Upgrade: websocket\r\n"
+  let conn = "Connection: keep-alive, Upgrade\r\n"
+  let version = "Sec-WebSocket-Version: 13\r\n"
+  let key = "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+  assert(is_upgrade(get + up + conn + version + key))
+  assert(not is_upgrade(get + conn + version + key))
+  assert(not is_upgrade(get + up + version + key))
+  assert(not is_upgrade(get + up + "Connection: not-upgrade\r\n" + version + key))
+  assert(not is_upgrade(get + up + conn + key))
+  assert(not is_upgrade(get + up + conn + "Sec-WebSocket-Version: 8\r\n" + key))
+  assert(not is_upgrade(get + up + conn + version))
+  assert(not is_upgrade(get + up + conn + version + "Sec-WebSocket-Key: short\r\n"))
+  assert(not is_upgrade("POST / HTTP/1.1\r\nHost: a\r\n" + up + conn + version + key))
+  assert(not is_upgrade("GET / HTTP/1.0\r\nHost: a\r\n" + up + conn + version + key))
 
 // Upgrade a new connection by hand and pass both ends to `use`.
 fn ws_pair<T>(use: fn(TcpConn, WsConn) -> T) -> T

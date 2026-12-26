@@ -1,6 +1,6 @@
 // Self-contained C11 cryptography runtime for Instar std::crypto.
 // Zero external dependencies (libSystem / standard C11 only):
-//   - CSPRNG (arc4random_buf / /dev/urandom)
+//   - CSPRNG (arc4random_buf / getrandom / /dev/urandom)
 //   - Constant-time equality & secure buffer wiping
 //   - Hex & Base64URL codecs
 //   - SHA-256, SHA-512 (RFC 6234), HMAC-SHA256 (RFC 2104), HKDF-SHA256 (RFC 5869)
@@ -113,11 +113,32 @@ static void run_crypto_job(void *ud) {
     }
 }
 
-static uint8_t *copy_input(V bytes, size_t *len) {
-    *len = v_bytes_len(bytes);
-    uint8_t *copy = (uint8_t *)malloc(*len > 0 ? *len : 1);
-    if (*len > 0) memcpy(copy, v_bytes_ptr(bytes), *len);
-    return copy;
+// The actor holds the job from here on, so a panic wipes and frees it too.
+static CryptoJob *new_crypto_job(int op) {
+    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
+    if (!j) rt_panic("out of memory");
+    j->op = op;
+    rt_hold(cleanup_crypto_job, j);
+    return j;
+}
+
+static uint8_t *job_alloc(size_t len) {
+    uint8_t *p = (uint8_t *)malloc(len > 0 ? len : 1);
+    if (!p) rt_panic("out of memory");
+    return p;
+}
+
+// `*len` is set last: cleanup wipes that many bytes.
+static void job_copy(uint8_t **to, size_t *len, V bytes) {
+    size_t n = v_bytes_len(bytes);
+    *to = job_alloc(n);
+    if (n > 0) memcpy(*to, v_bytes_ptr(bytes), n);
+    *len = n;
+}
+
+static void job_output(CryptoJob *j, size_t len) {
+    j->out = job_alloc(len);
+    j->out_len = len;
 }
 
 static bool exec_crypto_job(CryptoJob *j, bool offload) {
@@ -125,7 +146,6 @@ static bool exec_crypto_job(CryptoJob *j, bool offload) {
         return rt_dirty_submit_owned(run_crypto_job, cleanup_crypto_job, j);
     }
     run_crypto_job(j);
-    rt_hold(cleanup_crypto_job, j);
     return true;
 }
 
@@ -143,12 +163,9 @@ V instar_crypto_sha256(int n, V *args) {
         rt_crypto_sha256_oneshot(in, len, d);
         return v_bytes(d, 32);
     }
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 1;
-    j->in_len = len;
-    j->in = (uint8_t *)malloc(len);
-    j->out = (uint8_t *)malloc(32);
-    memcpy(j->in, in, len);
+    CryptoJob *j = new_crypto_job(1);
+    job_copy(&j->in, &j->in_len, args[0]);
+    job_output(j, 32);
     if (!exec_crypto_job(j, true)) { rt_panic("dirty pool overloaded"); }
     V res = v_bytes(j->out, 32);
     rt_release();
@@ -168,12 +185,9 @@ V instar_crypto_sha512(int n, V *args) {
         rt_crypto_sha512_final(&c, d);
         return v_bytes(d, 64);
     }
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 2;
-    j->in_len = len;
-    j->in = (uint8_t *)malloc(len);
-    j->out = (uint8_t *)malloc(64);
-    memcpy(j->in, in, len);
+    CryptoJob *j = new_crypto_job(2);
+    job_copy(&j->in, &j->in_len, args[0]);
+    job_output(j, 64);
     if (!exec_crypto_job(j, true)) { rt_panic("dirty pool overloaded"); }
     V res = v_bytes(j->out, 64);
     rt_release();
@@ -192,11 +206,10 @@ V instar_crypto_hmac_sha256(int n, V *args) {
         rt_crypto_hmac_sha256_raw(key, klen, in, len, d);
         return v_bytes(d, 32);
     }
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 3;
-    j->mac_key = copy_input(args[0], &j->mac_key_len);
-    j->in = copy_input(args[1], &j->in_len);
-    j->out = (uint8_t *)malloc(32);
+    CryptoJob *j = new_crypto_job(3);
+    job_copy(&j->mac_key, &j->mac_key_len, args[0]);
+    job_copy(&j->in, &j->in_len, args[1]);
+    job_output(j, 32);
     if (!exec_crypto_job(j, true)) { rt_panic("dirty pool overloaded"); }
     V res = v_bytes(j->out, 32);
     rt_release();
@@ -210,13 +223,11 @@ V instar_crypto_hkdf_sha256(int n, V *args) {
     for (int i = 0; i < 3; i++)
         if (v_bytes_len(args[i]) > RT_CRYPTO_MAX_BYTES) return rt_err(vs("hkdf input too large"));
 
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 9;
-    j->in = copy_input(args[0], &j->in_len);
-    j->mac_key = copy_input(args[1], &j->mac_key_len);
-    j->aad = copy_input(args[2], &j->aad_len);
-    j->out_len = (size_t)olen;
-    j->out = (uint8_t *)malloc(olen > 0 ? (size_t)olen : 1);
+    CryptoJob *j = new_crypto_job(9);
+    job_copy(&j->in, &j->in_len, args[0]);
+    job_copy(&j->mac_key, &j->mac_key_len, args[1]);
+    job_copy(&j->aad, &j->aad_len, args[2]);
+    job_output(j, (size_t)olen);
 
     // Every 32 bytes of output read all of info again.
     size_t rounds = ((size_t)olen + 31) / 32;
@@ -235,16 +246,12 @@ V instar_crypto_aead_seal(int n, V *args) {
     size_t plen = v_bytes_len(args[3]);
     if (alen > RT_CRYPTO_MAX_BYTES || plen > RT_CRYPTO_MAX_BYTES) return rt_err(vs("aead input too large"));
 
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 4;
+    CryptoJob *j = new_crypto_job(4);
     memcpy(j->key, v_bytes_ptr(args[0]), 32);
     memcpy(j->nonce, v_bytes_ptr(args[1]), 12);
-    j->aad_len = alen;
-    if (alen > 0) { j->aad = (uint8_t *)malloc(alen); memcpy(j->aad, v_bytes_ptr(args[2]), alen); }
-    j->in_len = plen;
-    if (plen > 0) { j->in = (uint8_t *)malloc(plen); memcpy(j->in, v_bytes_ptr(args[3]), plen); }
-    j->out_len = plen + 16;
-    j->out = (uint8_t *)malloc(j->out_len);
+    job_copy(&j->aad, &j->aad_len, args[2]);
+    job_copy(&j->in, &j->in_len, args[3]);
+    job_output(j, plen + 16);
 
     if (!exec_crypto_job(j, alen + plen > RT_CRYPTO_DIRTY_BYTES)) {
         rt_release();
@@ -264,17 +271,12 @@ V instar_crypto_aead_open(int n, V *args) {
     if (clen < 16) return rt_err(vs("ciphertext truncated"));
     if (alen > RT_CRYPTO_MAX_BYTES || clen > RT_CRYPTO_MAX_BYTES + 16) return rt_err(vs("aead input too large"));
 
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 5;
+    CryptoJob *j = new_crypto_job(5);
     memcpy(j->key, v_bytes_ptr(args[0]), 32);
     memcpy(j->nonce, v_bytes_ptr(args[1]), 12);
-    j->aad_len = alen;
-    if (alen > 0) { j->aad = (uint8_t *)malloc(alen); memcpy(j->aad, v_bytes_ptr(args[2]), alen); }
-    j->in_len = clen;
-    j->in = (uint8_t *)malloc(clen);
-    memcpy(j->in, v_bytes_ptr(args[3]), clen);
-    j->out_len = clen - 16;
-    j->out = (uint8_t *)malloc(j->out_len > 0 ? j->out_len : 1);
+    job_copy(&j->aad, &j->aad_len, args[2]);
+    job_copy(&j->in, &j->in_len, args[3]);
+    job_output(j, clen - 16);
 
     if (!exec_crypto_job(j, alen + clen > RT_CRYPTO_DIRTY_BYTES)) {
         rt_release();
@@ -315,14 +317,10 @@ V instar_crypto_x25519_public(int n, V *args) {
 V instar_crypto_x25519_shared(int n, V *args) {
     if (n < 2) return rt_err(vs("x25519_shared requires secret_key and peer_public"));
     if (v_bytes_len(args[0]) != 32 || v_bytes_len(args[1]) != 32) return rt_err(vs("keys must be 32 bytes"));
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 6;
+    CryptoJob *j = new_crypto_job(6);
     memcpy(j->key, v_bytes_ptr(args[0]), 32);
-    j->in_len = 32;
-    j->in = (uint8_t *)malloc(32);
-    memcpy(j->in, v_bytes_ptr(args[1]), 32);
-    j->out = (uint8_t *)malloc(32);
-    j->out_len = 32;
+    job_copy(&j->in, &j->in_len, args[1]);
+    job_output(j, 32);
     if (!exec_crypto_job(j, true)) { return rt_err(vs("dirty pool overloaded")); }
     if (!j->ok) { rt_release(); return rt_err(vs("low-order public key")); }
     V res = rt_ok(v_bytes(j->out, 32));
@@ -364,18 +362,15 @@ V instar_crypto_ed25519_sign(int n, V *args) {
     size_t mlen = v_bytes_len(args[1]);
     if (mlen > RT_CRYPTO_MAX_BYTES) return rt_err(vs("message too large"));
 
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 7;
+    CryptoJob *j = new_crypto_job(7);
     if (sklen == 32) {
         uint8_t pk[32];
         rt_crypto_ed25519_from_seed_raw(v_bytes_ptr(args[0]), pk, j->key);
     } else {
         memcpy(j->key, v_bytes_ptr(args[0]), 64);
     }
-    j->in_len = mlen;
-    if (mlen > 0) { j->in = (uint8_t *)malloc(mlen); memcpy(j->in, v_bytes_ptr(args[1]), mlen); }
-    j->out = (uint8_t *)malloc(64);
-    j->out_len = 64;
+    job_copy(&j->in, &j->in_len, args[1]);
+    job_output(j, 64);
 
     if (!exec_crypto_job(j, true)) { return rt_err(vs("dirty pool overloaded")); }
     V res = rt_ok(v_bytes(j->out, 64));
@@ -389,12 +384,10 @@ V instar_crypto_ed25519_verify(int n, V *args) {
     size_t mlen = v_bytes_len(args[1]);
     if (mlen > RT_CRYPTO_MAX_BYTES) return vb(false);
 
-    CryptoJob *j = (CryptoJob *)calloc(1, sizeof(CryptoJob));
-    j->op = 8;
+    CryptoJob *j = new_crypto_job(8);
     memcpy(j->key, v_bytes_ptr(args[0]), 32);
     memcpy(j->sig, v_bytes_ptr(args[2]), 64);
-    j->in_len = mlen;
-    if (mlen > 0) { j->in = (uint8_t *)malloc(mlen); memcpy(j->in, v_bytes_ptr(args[1]), mlen); }
+    job_copy(&j->in, &j->in_len, args[1]);
     if (!exec_crypto_job(j, true)) { return vb(false); }
     bool ok = j->ok;
     rt_release();

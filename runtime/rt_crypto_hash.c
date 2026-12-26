@@ -50,6 +50,7 @@ static void sha256_block(Sha256Ctx *c, const uint8_t blk[64]) {
     }
     c->s[0] += a; c->s[1] += b; c->s[2] += cc; c->s[3] += d;
     c->s[4] += e; c->s[5] += f; c->s[6] += g; c->s[7] += h;
+    secure_zero(w, sizeof(w)); // the block may hold a key
 }
 
 static void sha256_init(Sha256Ctx *c) {
@@ -229,6 +230,7 @@ static void sha512_block(Sha512Ctx *c, const uint8_t blk[128]) {
     }
     c->s[0] += a; c->s[1] += b; c->s[2] += cc; c->s[3] += d;
     c->s[4] += e; c->s[5] += f; c->s[6] += g; c->s[7] += h;
+    secure_zero(w, sizeof(w)); // the block may hold a key
 }
 
 void rt_crypto_sha512_init(Sha512Ctx *c) {

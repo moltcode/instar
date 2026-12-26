@@ -69,6 +69,8 @@ static void pack25519(uint8_t o[32], const gf n) {
         o[2 * i] = (uint8_t)(t[i] & 0xff);
         o[2 * i + 1] = (uint8_t)(t[i] >> 8);
     }
+    secure_zero(t, sizeof(t)); // for x25519 this is the shared secret
+    secure_zero(m, sizeof(m));
 }
 
 static int neq25519(const gf a, const gf b) {
@@ -115,6 +117,7 @@ static void inv25519(gf o, const gf i) {
         if (a != 2 && a != 4) M25519(c, c, i);
     }
     for (int a = 0; a < 16; a++) o[a] = c[a];
+    secure_zero(c, sizeof(c));
 }
 
 static void pow2523(gf o, const gf i) {
@@ -175,6 +178,13 @@ void rt_crypto_x25519_scalarmult(uint8_t q[32], const uint8_t n[32], const uint8
     M25519(x + 16, x + 16, x + 32);
     pack25519(q, x + 16);
     secure_zero(z, sizeof(z));
+    secure_zero(x, sizeof(x));
+    secure_zero(a, sizeof(a));
+    secure_zero(b, sizeof(b));
+    secure_zero(c, sizeof(c));
+    secure_zero(d, sizeof(d));
+    secure_zero(e, sizeof(e));
+    secure_zero(f, sizeof(f));
 }
 
 static void ed_add(gf p[4], gf q[4]) {
@@ -210,6 +220,8 @@ static void ed_pack(uint8_t r[32], gf p[4]) {
     M25519(ty, p[1], zi);
     pack25519(r, ty);
     r[31] ^= (uint8_t)(par25519(tx) << 7);
+    secure_zero(tx, sizeof(tx));
+    secure_zero(zi, sizeof(zi));
 }
 
 static void ed_scalarmult(gf p[4], gf q[4], const uint8_t s[32]) {
@@ -233,6 +245,7 @@ static void ed_scalarbase(gf p[4], const uint8_t s[32]) {
     memcpy(q[2], gf1, sizeof(gf));
     M25519(q[3], X_BASE, Y_BASE);
     ed_scalarmult(p, q, s);
+    secure_zero(q, sizeof(q));
 }
 
 // Fails unless `p` is the one encoding of a point: y below the field prime, no sign on x = 0.
@@ -312,6 +325,7 @@ static void reduce_scalar(uint8_t r[64]) {
     for (int i = 0; i < 64; i++) x[i] = (int64_t)r[i];
     for (int i = 0; i < 64; i++) r[i] = 0;
     modL(r, x);
+    secure_zero(x, sizeof(x)); // the nonce of a signature
 }
 
 void rt_crypto_ed25519_from_seed_raw(const uint8_t seed[32], uint8_t pk[32], uint8_t sk[64]) {
@@ -329,6 +343,7 @@ void rt_crypto_ed25519_from_seed_raw(const uint8_t seed[32], uint8_t pk[32], uin
     memcpy(sk, seed, 32);
     memcpy(sk + 32, pk, 32);
     secure_zero(d, sizeof(d));
+    secure_zero(p, sizeof(p));
 }
 
 void rt_crypto_ed25519_sign_raw(const uint8_t sk[64], const uint8_t *msg, size_t mlen, uint8_t sig[64]) {
@@ -369,6 +384,7 @@ void rt_crypto_ed25519_sign_raw(const uint8_t sk[64], const uint8_t *msg, size_t
     secure_zero(r, sizeof(r));
     secure_zero(hram, sizeof(hram));
     secure_zero(x, sizeof(x));
+    secure_zero(p, sizeof(p)); // the coordinates before division tell something about the nonce
 }
 
 static bool ed25519_scalar_canonical(const uint8_t s[32]) {

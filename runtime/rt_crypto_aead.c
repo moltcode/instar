@@ -42,6 +42,8 @@ static void chacha20_block(const uint8_t key[32], uint32_t counter, const uint8_
         CHACHA_QR(x[3], x[4], x[9],  x[14]);
     }
     for (int i = 0; i < 16; i++) store32_le(out + i * 4, x[i] + st[i]);
+    secure_zero(st, sizeof(st)); // holds the key
+    secure_zero(x, sizeof(x));
     secure_zero(st, sizeof(st));
     secure_zero(x, sizeof(x));
 }

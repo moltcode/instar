@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 
 #include "rt_net_http_internal.h"
+#include "rt_net_ws_internal.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -26,18 +27,15 @@ static bool ascii_ieq(const char *a, size_t alen, const char *b) {
     return true;
 }
 
-bool ascii_icontains(const char *hay, size_t hlen, const char *needle) {
-    size_t nlen = strlen(needle);
-    if (nlen == 0 || hlen < nlen) return false;
-    for (size_t i = 0; i + nlen <= hlen; i++) {
-        bool m = true;
-        for (size_t j = 0; j < nlen; j++) {
-            if (tolower((unsigned char)hay[i + j]) != tolower((unsigned char)needle[j])) {
-                m = false;
-                break;
-            }
-        }
-        if (m) return true;
+// Whether a comma-separated header value names `token`.
+static bool http_list_has(const char *val, size_t len, const char *token) {
+    for (size_t start = 0, i = 0; i <= len; i++) {
+        if (i < len && val[i] != ',') continue;
+        size_t from = start, to = i;
+        while (from < to && (val[from] == ' ' || val[from] == '\t')) from++;
+        while (to > from && (val[to - 1] == ' ' || val[to - 1] == '\t')) to--;
+        if (ascii_ieq(val + from, to - from, token)) return true;
+        start = i + 1;
     }
     return false;
 }
@@ -82,6 +80,16 @@ static bool http_chunk_size(const uint8_t *line, size_t len, size_t *out) {
     return true;
 }
 
+// "name: value" with nothing in it that another peer would take for the end of the line.
+// Returns the length of the name, or 0 when the line is malformed.
+static size_t http_field_name(const char *line, size_t len) {
+    const char *colon = (const char *)memchr(line, ':', len);
+    size_t klen = colon ? (size_t)(colon - line) : 0;
+    if (!http_token(line, klen) || memchr(line, '\r', len) || memchr(line, '\n', len) || memchr(line, '\0', len))
+        return 0;
+    return klen;
+}
+
 // Read chunked transfer body into `body_out` (caller holds s->read_mu).
 bool http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
     for (;;) {
@@ -95,7 +103,8 @@ bool http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
             size_t trailers = 0;
             while ((line = http_peek_line(s, RT_NET_MAX_HEADER_BYTES, deadline_ms)) > 0) {
                 trailers += (size_t)line + 2;
-                if (trailers > RT_NET_MAX_HEADER_BYTES) return false;
+                if (trailers > RT_NET_MAX_HEADER_BYTES ||
+                    http_field_name((const char *)s->rbuf, (size_t)line) == 0) return false;
                 net_rbuf_consume(s, (size_t)line + 2);
             }
             if (line < 0) return false;
@@ -158,6 +167,8 @@ size_t http_line_len(const char *block, size_t len) {
 
 // Parse HTTP header block into JSON object of lowercased header keys -> values. A repeated
 // name keeps its first value. Also extracts content_length, chunked, and is_ws_upgrade flags.
+// is_ws takes all that RFC 6455 asks of the headers, because a proxy that asks for more than we
+// do would go on reading HTTP on a connection that has become a WebSocket.
 // False means the block is malformed or its body has no single, certain length.
 bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs_json,
                                     int64_t *content_length, bool *chunked, bool *is_ws) {
@@ -165,8 +176,7 @@ bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs
     *content_length = -1;
     *chunked = false;
     *is_ws = false;
-    bool has_upgrade_ws = false;
-    bool has_ws_key = false;
+    bool has_upgrade_ws = false, has_conn_upgrade = false, has_ws_key = false, has_ws_13 = false;
 
     if (!nb_putc(hdrs_json, '{')) return false;
     // lm_json_decode rejects duplicate object keys, so remember every name already written.
@@ -182,16 +192,14 @@ bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs
         size_t line_len = http_line_len(line, hdr_len - pos);
         pos = pos + line_len < hdr_len ? pos + line_len + 2 : hdr_len;
 
-        const char *colon = (const char *)memchr(line, ':', line_len);
-        size_t klen = colon ? (size_t)(colon - line) : 0;
-        if (!http_token(line, klen) || memchr(line, '\r', line_len) || memchr(line, '\n', line_len) ||
-            memchr(line, '\0', line_len)) {
+        size_t klen = http_field_name(line, line_len);
+        if (klen == 0) {
             ok = false;
             break;
         }
         if (klen > 128) continue;
 
-        const char *val = colon + 1;
+        const char *val = line + klen + 1;
         size_t vlen = line_len - (size_t)(val - line);
         while (vlen > 0 && (*val == ' ' || *val == '\t')) { val++; vlen--; }
         while (vlen > 0 && (val[vlen - 1] == ' ' || val[vlen - 1] == '\t')) vlen--;
@@ -209,12 +217,18 @@ bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs
         } else if (strcmp(lkey, "upgrade") == 0) {
             if (ascii_ieq(val, vlen, "websocket")) has_upgrade_ws = true;
         } else if (strcmp(lkey, "sec-websocket-key") == 0) {
-            if (vlen > 0) has_ws_key = true;
+            if (ws_key_ok(val, vlen)) has_ws_key = true;
+        } else if (strcmp(lkey, "sec-websocket-version") == 0) {
+            if (ascii_ieq(val, vlen, "13")) has_ws_13 = true;
+        } else if (strcmp(lkey, "connection") == 0) {
+            if (http_list_has(val, vlen, "upgrade")) has_conn_upgrade = true;
         }
         if (!ok) break;
 
         bool dup = false;
         for (int i = 0; i < seen_n && !dup; i++) dup = strcmp(seen[i], lkey) == 0;
+        // Two hosts are two answers to where the request goes.
+        if (dup && strcmp(lkey, "host") == 0) ok = false;
         if (dup) continue;
         ok = seen_n < MAX_FIELDS && (seen[seen_n] = strdup(lkey)) != NULL &&
              (seen_n == 0 || nb_putc(hdrs_json, ',')) &&
@@ -224,10 +238,22 @@ bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs
     }
     for (int i = 0; i < seen_n; i++) free(seen[i]);
     free(seen);
-    *is_ws = has_upgrade_ws && has_ws_key;
+    *is_ws = has_upgrade_ws && has_conn_upgrade && has_ws_key && has_ws_13;
     // With both, a peer that trusts the other one sees a different end of the message.
     if (*chunked && *content_length >= 0) ok = false;
     return ok && nb_putc(hdrs_json, '}');
+}
+
+// Whether a header block that http_extra_headers_ok accepted has a line for `name`.
+bool http_has_field(const char *block, size_t len, const char *name) {
+    while (len > 0) {
+        size_t line = http_line_len(block, len);
+        if (ascii_ieq(block, http_field_name(block, line), name)) return true;
+        size_t skip = line < len ? line + 2 : len;
+        block += skip;
+        len -= skip;
+    }
+    return false;
 }
 
 // Header lines that a program adds to a message. They must be whole lines, and the body

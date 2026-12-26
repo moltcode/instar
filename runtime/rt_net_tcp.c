@@ -17,13 +17,35 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+int net_socket(int domain, int type, int protocol) {
+#ifdef __linux__
+    return socket(domain, type | SOCK_CLOEXEC, protocol);
+#else
+    int fd = socket(domain, type, protocol);
+    if (fd >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    return fd;
+#endif
+}
+
+static int net_accept_fd(int listener) {
+#ifdef __linux__
+    return accept4(listener, NULL, NULL, SOCK_CLOEXEC);
+#else
+    int fd = accept(listener, NULL, NULL);
+    if (fd >= 0) {
+        (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+        (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) & ~O_NONBLOCK); // BSD copies the listener's flag
+    }
+    return fd;
+#endif
+}
+
 static void net_tune_socket(int fd) {
     int one = 1;
     (void)setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
 #ifdef SO_NOSIGPIPE
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
 #endif
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 }
 
 typedef struct NetListenJob {
@@ -59,11 +81,10 @@ static void net_listen_worker(void *ud) {
     int fd = -1;
     int last_err = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        int s = net_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s < 0) { last_err = errno; continue; }
         int one = 1;
         (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
-        (void)fcntl(s, F_SETFD, FD_CLOEXEC);
         if (bind(s, ai->ai_addr, ai->ai_addrlen) == 0 && listen(s, 128) == 0) {
             fd = s;
             break;
@@ -120,27 +141,20 @@ static void net_accept_worker(void *ud) {
     int64_t deadline = net_make_deadline(j->timeout_ms);
 
     pthread_mutex_lock(&s->read_mu);
-    int pr = net_poll_fd(s, s->fd, POLLIN, deadline);
-    if (pr == 0) {
-        j->timed_out = true;
-        j->ok = true;
-        pthread_mutex_unlock(&s->read_mu);
-        return;
+    int pr, cfd = -1, accept_err = 0;
+    while ((pr = net_poll_fd(s, s->fd, POLLIN, deadline)) == 1) {
+        cfd = net_accept_fd(s->fd);
+        accept_err = cfd < 0 ? errno : 0;
+        // The client that woke us may be gone again.
+        if (accept_err != EINTR && accept_err != EAGAIN && accept_err != EWOULDBLOCK &&
+            accept_err != ECONNABORTED) break;
     }
-    if (pr < 0) {
-        snprintf(j->err, sizeof(j->err), "listener closed");
-        pthread_mutex_unlock(&s->read_mu);
-        return;
-    }
-
-    int cfd;
-    do {
-        cfd = accept(s->fd, NULL, NULL);
-    } while (cfd < 0 && errno == EINTR);
     pthread_mutex_unlock(&s->read_mu);
 
     if (cfd < 0) {
-        snprintf(j->err, sizeof(j->err), "accept failed: %s", strerror(errno));
+        if (pr == 0) j->timed_out = j->ok = true;
+        else if (pr < 0) snprintf(j->err, sizeof(j->err), "listener closed");
+        else snprintf(j->err, sizeof(j->err), "accept failed: %s", strerror(accept_err));
         return;
     }
     net_tune_socket(cfd);
@@ -171,11 +185,10 @@ int net_connect_raw(const char *host, int port, int64_t timeout_ms, char *err, s
     int fd = -1;
     int last_err = ECONNREFUSED;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
-        int s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
+        int s = net_socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s < 0) { last_err = errno; continue; }
         int orig_flags = fcntl(s, F_GETFL, 0);
         (void)fcntl(s, F_SETFL, orig_flags | O_NONBLOCK);
-        (void)fcntl(s, F_SETFD, FD_CLOEXEC);
 
         int rc = connect(s, ai->ai_addr, ai->ai_addrlen);
         if (rc == 0) {
@@ -344,12 +357,11 @@ static void net_unix_listen_worker(void *ud) {
         }
     }
 
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = net_socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
         snprintf(j->err, sizeof(j->err), "unix socket failed: %s", strerror(errno));
         return;
     }
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 #ifdef SO_NOSIGPIPE
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -428,12 +440,11 @@ static void net_unix_connect_worker(void *ud) {
     }
     memcpy(su.sun_path, j->path, plen);
 
-    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    int fd = net_socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
         snprintf(j->err, sizeof(j->err), "unix socket failed: %s", strerror(errno));
         return;
     }
-    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
 #ifdef SO_NOSIGPIPE
     int one = 1;
     (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));

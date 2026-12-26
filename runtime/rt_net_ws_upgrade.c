@@ -1,49 +1,30 @@
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
 
+#include "rt_crypto_internal.h"
 #include "rt_net_http_internal.h"
 #include "rt_net_ws_internal.h"
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
-
-void net_random_bytes(uint8_t *out, size_t n) {
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-    arc4random_buf(out, n);
-#else
-    int fd = open("/dev/urandom", O_RDONLY);
-    size_t got = 0;
-    if (fd >= 0) {
-        while (got < n) {
-            ssize_t r = read(fd, out + got, n - got);
-            if (r <= 0) break;
-            got += (size_t)r;
-        }
-        close(fd);
-    }
-    while (got < n) out[got++] = 0;
-#endif
-}
 
 // ---------------------------------------------------------------------------
 // SHA-1 + Base64 for RFC 6455 Sec-WebSocket-Accept
 // ---------------------------------------------------------------------------
 static uint32_t sha1_rol(uint32_t v, int bits) { return (v << bits) | (v >> (32 - bits)); }
 
-static void net_sha1(const uint8_t *data, size_t len, uint8_t out[20]) {
+enum { WS_KEY_LEN = 24, WS_ACCEPT_INPUT = WS_KEY_LEN + 36 }; // key | GUID
+static void ws_sha1(const uint8_t data[WS_ACCEPT_INPUT], uint8_t out[20]) {
     uint32_t h0 = 0x67452301U, h1 = 0xEFCDAB89U, h2 = 0x98BADCFEU,
              h3 = 0x10325476U, h4 = 0xC3D2E1F0U;
-    uint64_t bit_len = (uint64_t)len * 8ULL;
-    size_t total = ((len + 9 + 63) / 64) * 64;
-    uint8_t *buf = (uint8_t *)calloc(1, total);
-    if (!buf) { memset(out, 0, 20); return; }
-    if (len > 0) memcpy(buf, data, len);
-    buf[len] = 0x80;
-    for (int i = 0; i < 8; i++) buf[total - 1 - i] = (uint8_t)((bit_len >> (i * 8)) & 0xFF);
+    uint8_t buf[128] = {0};
+    memcpy(buf, data, WS_ACCEPT_INPUT);
+    buf[WS_ACCEPT_INPUT] = 0x80;
+    buf[126] = (WS_ACCEPT_INPUT * 8) >> 8;
+    buf[127] = (WS_ACCEPT_INPUT * 8) & 0xFF;
 
-    for (size_t off = 0; off < total; off += 64) {
+    for (size_t off = 0; off < sizeof(buf); off += 64) {
         uint32_t w[80];
         for (int i = 0; i < 16; i++) {
             size_t j = off + (size_t)i * 4;
@@ -65,7 +46,6 @@ static void net_sha1(const uint8_t *data, size_t len, uint8_t out[20]) {
         }
         h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
     }
-    free(buf);
     uint32_t hs[5] = {h0, h1, h2, h3, h4};
     for (int i = 0; i < 5; i++) {
         out[i * 4 + 0] = (uint8_t)(hs[i] >> 24);
@@ -98,15 +78,22 @@ static size_t net_b64_encode(const uint8_t *in, size_t len, char *out) {
     return o;
 }
 
-static void ws_compute_accept(const char *client_key, char out[32]) {
-    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
-    size_t klen = strlen(client_key);
-    if (klen > 128) klen = 128;
-    char combined[128 + sizeof(guid)];
-    memcpy(combined, client_key, klen);
-    memcpy(combined + klen, guid, sizeof(guid) - 1);
+bool ws_key_ok(const char *key, size_t len) {
+    if (len != WS_KEY_LEN || key[22] != '=' || key[23] != '=') return false;
+    for (int i = 0; i < 22; i++) {
+        char c = key[i];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/'))
+            return false;
+    }
+    return true;
+}
+
+static void ws_compute_accept(const char client_key[WS_KEY_LEN], char out[32]) {
+    uint8_t combined[WS_ACCEPT_INPUT];
+    memcpy(combined, client_key, WS_KEY_LEN);
+    memcpy(combined + WS_KEY_LEN, "258EAFA5-E914-47DA-95CA-C5AB0DC85B11", WS_ACCEPT_INPUT - WS_KEY_LEN);
     uint8_t sha[20];
-    net_sha1((const uint8_t *)combined, klen + sizeof(guid) - 1, sha);
+    ws_sha1(combined, sha);
     net_b64_encode(sha, 20, out);
 }
 
@@ -134,11 +121,14 @@ static void ws_connect_cleanup(void *ud) {
 static void ws_connect_worker(void *ud) {
     WsConnectJob *j = (WsConnectJob *)ud;
     int64_t deadline = net_make_deadline(j->timeout_ms);
+    uint8_t nonce[16];
+    if (!rt_crypto_csprng_fill(nonce, sizeof(nonce))) {
+        snprintf(j->err, sizeof(j->err), "csprng unavailable");
+        return;
+    }
     int fd = net_connect_raw(j->host, j->port, j->timeout_ms, j->err, sizeof(j->err));
     if (fd < 0) return;
 
-    uint8_t nonce[16];
-    net_random_bytes(nonce, 16);
     char ws_key[32];
     net_b64_encode(nonce, 16, ws_key);
     char expected_accept[32];
@@ -207,6 +197,8 @@ V instar_ws_accept(int n, V *args) {
     if (n < 2 || args[0].kind != V_INT || args[1].kind != V_STRING) {
         return rt_err(vs("ws::accept expects (handle, sec_websocket_key)"));
     }
+    if (!ws_key_ok(str(args[1]), (size_t)size(args[1])))
+        return rt_err(vs("Sec-WebSocket-Key is not the base64 of 16 bytes"));
     char accept_key[32];
     ws_compute_accept(str(args[1]), accept_key);
     NetBuf resp;

@@ -25,14 +25,22 @@ static RtNetSlot g_net_slots[RT_NET_MAX_FDS];
 static int g_net_stop_pipe[2] = {-1, -1};
 static volatile bool g_net_stopping = false;
 
+static int net_pipe(int fds[2]) {
+#ifdef __linux__
+    return pipe2(fds, O_CLOEXEC | O_NONBLOCK);
+#else
+    if (pipe(fds) != 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        (void)fcntl(fds[i], F_SETFL, O_NONBLOCK);
+        (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+    return 0;
+#endif
+}
+
 static void net_ensure_stop_pipe_locked(void) {
     if (g_net_stop_pipe[0] >= 0) return;
-    if (pipe(g_net_stop_pipe) == 0) {
-        (void)fcntl(g_net_stop_pipe[0], F_SETFL, O_NONBLOCK);
-        (void)fcntl(g_net_stop_pipe[1], F_SETFL, O_NONBLOCK);
-        (void)fcntl(g_net_stop_pipe[0], F_SETFD, FD_CLOEXEC);
-        (void)fcntl(g_net_stop_pipe[1], F_SETFD, FD_CLOEXEC);
-    }
+    if (net_pipe(g_net_stop_pipe) != 0) g_net_stop_pipe[0] = g_net_stop_pipe[1] = -1;
 }
 
 static int net_get_stop_fd(void) {
@@ -93,14 +101,12 @@ int64_t net_alloc_slot(int fd, bool is_listener, bool is_client_ws, uint16_t loc
                               char *err, size_t err_cap) {
     int wpipe[2] = {-1, -1};
     if (is_listener) {
-        if (pipe(wpipe) != 0) {
+        if (net_pipe(wpipe) != 0) {
             snprintf(err, err_cap, "pipe failed: %s", strerror(errno));
             return -1;
         }
-        (void)fcntl(wpipe[0], F_SETFL, O_NONBLOCK);
-        (void)fcntl(wpipe[1], F_SETFL, O_NONBLOCK);
-        (void)fcntl(wpipe[0], F_SETFD, FD_CLOEXEC);
-        (void)fcntl(wpipe[1], F_SETFD, FD_CLOEXEC);
+        // A client can leave between poll and accept, and accept must not wait for the next one.
+        (void)fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK);
     }
 
     pthread_mutex_lock(&g_net_mu);
@@ -136,6 +142,7 @@ int64_t net_alloc_slot(int fd, bool is_listener, bool is_client_ws, uint16_t loc
     s->wake_pipe[1] = wpipe[1];
     s->rbuf = NULL;
     s->rlen = s->rcap = 0;
+    s->read_state = RT_NET_READ_OPEN;
     int64_t h = net_pack_handle((uint32_t)found, s->gen);
     pthread_mutex_unlock(&g_net_mu);
     return h;

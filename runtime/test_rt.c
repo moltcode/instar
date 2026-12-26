@@ -1,13 +1,24 @@
+#ifdef __linux__
+#define _GNU_SOURCE
+#endif
 #include "rt_internal.h"
+#include "rt_crypto_internal.h"
+#include "rt_net_internal.h"
 #include "../entry.h"
 #include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 
 extern V instar_sys_proc_spawn(int n, V *args);
 extern V instar_sys_watch_start(int n, V *args);
@@ -4211,6 +4222,227 @@ static void run_case_sliced(const char *label, InstarFn fn, int32_t reds) {
     printf("  PASS  %s\n", label);
 }
 
+// ---------------------------------------------------------------------------
+// Test 41: Random bytes come from the system or not at all
+// ---------------------------------------------------------------------------
+extern V instar_crypto_random_bytes(int n, V *args);
+extern V instar_crypto_x25519_keypair(int n, V *args);
+extern V instar_crypto_ed25519_keypair(int n, V *args);
+extern V instar_net_accept(int n, V *args);
+extern V instar_net_connect(int n, V *args);
+extern V instar_net_read(int n, V *args);
+extern V instar_net_read_exact(int n, V *args);
+extern V instar_net_write(int n, V *args);
+extern V instar_ws_send_text(int n, V *args);
+extern V instar_ws_send_close(int n, V *args);
+
+// One end is a socket of the runtime. The test plays the peer on the other, which it gets in `peer`.
+static V net_test_slot(bool is_client_ws, int *peer) {
+    int fds[2];
+    char err[256];
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    *peer = fds[1];
+    int64_t h = net_alloc_slot(fds[0], false, is_client_ws, 0, err, sizeof(err));
+    CHECK(h > 0);
+    return vi(h);
+}
+
+static void net_test_done(V handle, int peer) {
+    (void)instar_net_close(1, &handle);
+    close(peer);
+}
+
+static void peer_sends(int peer, const void *bytes, size_t n) {
+    CHECK(write(peer, bytes, n) == (ssize_t)n);
+}
+
+static bool err_is(V got, const char *msg) {
+    return is_tag(got, "Err") && strcmp(str(at(got, 0)), msg) == 0;
+}
+
+#ifdef __linux__
+// The runtime links against this one instead of the C library's.
+static _Atomic int g_getrandom_mode; // 0 = normal, 1 = interrupted and short, 2 = failing
+static _Atomic int g_getrandom_calls;
+ssize_t getrandom(void *buf, size_t len, unsigned flags) {
+    int call = atomic_fetch_add(&g_getrandom_calls, 1);
+    int mode = atomic_load(&g_getrandom_mode);
+    if (mode == 2) { errno = ENOSYS; return -1; }
+    if (mode == 1 && call % 2 == 0) { errno = EINTR; return -1; }
+    if (mode == 1 && len > 3) len = 3;
+    return syscall(SYS_getrandom, buf, len, flags);
+}
+
+static V main_test_randomness_fails_closed(V *env, V *args) {
+    (void)env; (void)args;
+    int peer;
+    V ws = net_test_slot(true, &peer);
+    V send[2] = {ws, vs("hello")};
+    uint8_t got[64];
+
+    // Interrupted and short reads still fill the whole buffer.
+    atomic_store(&g_getrandom_calls, 0);
+    atomic_store(&g_getrandom_mode, 1);
+    uint8_t some[32] = {0}, zero[8] = {0};
+    CHECK(rt_crypto_csprng_fill(some, sizeof(some)));
+    CHECK(atomic_load(&g_getrandom_calls) == 22);
+    for (int i = 0; i < 32; i += 8) CHECK(memcmp(some + i, zero, 8) != 0);
+    CHECK(is_tag(instar_ws_send_text(2, send), "Ok"));
+    CHECK(read(peer, got, sizeof(got)) == 11 && got[0] == 0x81 && got[1] == (0x80 | 5));
+    for (int i = 0; i < 5; i++) CHECK((got[6 + i] ^ got[2 + (i & 3)]) == "hello"[i]);
+
+    // Without randomness nothing goes out: a mask or key of zeros would look like it worked.
+    atomic_store(&g_getrandom_mode, 2);
+    CHECK(!rt_crypto_csprng_fill(some, sizeof(some)));
+    V len = vi(16);
+    CHECK(err_is(instar_crypto_random_bytes(1, &len), "csprng unavailable"));
+    CHECK(err_is(instar_crypto_x25519_keypair(0, NULL), "csprng unavailable"));
+    CHECK(err_is(instar_crypto_ed25519_keypair(0, NULL), "csprng unavailable"));
+    CHECK(err_is(instar_ws_send_text(2, send), "csprng unavailable"));
+    CHECK(recv(peer, got, sizeof(got), MSG_DONTWAIT) < 0);
+    V url[3] = {vs("ws://127.0.0.1:1/"), B_Map_new(), vi(1000)};
+    CHECK(err_is(instar_ws_connect(3, url), "csprng unavailable"));
+
+    atomic_store(&g_getrandom_mode, 0);
+    CHECK(is_tag(instar_ws_send_text(2, send), "Ok"));
+    net_test_done(ws, peer);
+    return VUNIT;
+}
+#endif
+
+// A stack of our own shows what a finished call left behind.
+static void *sign_on_stack(void *arg) {
+    uint8_t *buf = (uint8_t *)arg;
+    rt_crypto_x25519_scalarmult(buf + 64, buf, buf + 32);
+    return NULL;
+}
+
+static V main_test_crypto_wipes(V *env, V *args) {
+    (void)env; (void)args;
+    CHECK(rt_crypto_ct_memeq((const uint8_t *)"ab", 2, (const uint8_t *)"ab", 2));
+    CHECK(!rt_crypto_ct_memeq((const uint8_t *)"ab\0", 3, (const uint8_t *)"ab", 2));
+    CHECK(!rt_crypto_ct_memeq((const uint8_t *)"ab", 2, (const uint8_t *)"ac", 2));
+
+    static uint8_t buf[96] = {1, 2, 3, [32] = 9};
+    enum { STACK = 1 << 20 };
+    uint8_t *stack = NULL;
+    CHECK(posix_memalign((void **)&stack, 65536, STACK) == 0);
+    memset(stack, 0, STACK);
+    pthread_attr_t attr;
+    pthread_t th;
+    CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstack(&attr, stack, STACK) == 0);
+    CHECK(pthread_create(&th, &attr, sign_on_stack, buf) == 0 && pthread_join(th, NULL) == 0);
+    pthread_attr_destroy(&attr);
+    // The shared secret as 16-bit limbs, the way the field code holds it.
+    int64_t limbs[16];
+    for (int i = 0; i < 16; i++) limbs[i] = buf[64 + 2 * i] | (int64_t)buf[65 + 2 * i] << 8;
+    for (size_t at = 0; at + sizeof(limbs) <= STACK; at += 8)
+        CHECK(memcmp(stack + at, limbs, sizeof(limbs)) != 0);
+    free(stack);
+    return VUNIT;
+}
+
+// ---------------------------------------------------------------------------
+// Test 42: Sockets keep their deadlines, and refused messages end the stream
+// ---------------------------------------------------------------------------
+static V main_test_net_deadlines(V *env, V *args) {
+    (void)env; (void)args;
+    enum { BIG = 4 << 20 };
+    int peer;
+
+    // The peer never reads. This used to block in send() for as long as the peer liked.
+    V h = net_test_slot(false, &peer);
+    RtNetSlot *s = net_acquire(h.i);
+    uint8_t *big = (uint8_t *)calloc(1, BIG);
+    int64_t start = rt_now_ms();
+    CHECK(!net_write_all(s, big, BIG, net_make_deadline(100)));
+    CHECK(rt_now_ms() - start < 5000);
+    free(big);
+    net_release(s);
+    net_test_done(h, peer);
+
+    // A read that times out leaves what came so far for the next one.
+    h = net_test_slot(false, &peer);
+    peer_sends(peer, "ab", 2);
+    CHECK(err_is(instar_net_read_exact(3, (V[]){h, vi(4), vi(20)}), "timeout"));
+    peer_sends(peer, "cd", 2);
+    V got = instar_net_read_exact(3, (V[]){h, vi(4), vi(5000)});
+    CHECK(is_tag(got, "Ok") && equal(at(at(got, 0), 0), v_bytes((const uint8_t *)"abcd", 4)));
+    net_test_done(h, peer);
+
+    // A listener never waits in accept(), and what it accepts still blocks.
+    V l = at(instar_net_listen(2, (V[]){vs("127.0.0.1"), vi(0)}), 0);
+    V port = at(instar_net_local_port(1, &l), 0);
+    CHECK(is_tag(at(instar_net_accept(2, (V[]){l, vi(10)}), 0), "None"));
+    V c = at(instar_net_connect(3, (V[]){vs("127.0.0.1"), port, vi(5000)}), 0);
+    V a = at(at(instar_net_accept(2, (V[]){l, vi(5000)}), 0), 0);
+    V all[3] = {l, c, a};
+    for (int i = 0; i < 3; i++) {
+        s = net_acquire(all[i].i);
+        CHECK(s != NULL);
+        CHECK(((fcntl(s->fd, F_GETFL) & O_NONBLOCK) != 0) == (i == 0));
+        CHECK((fcntl(s->fd, F_GETFD) & FD_CLOEXEC) != 0);
+        net_release(s);
+        (void)instar_net_close(1, &all[i]);
+    }
+    return VUNIT;
+}
+
+static V ws_next(V h) { return instar_ws_recv(2, (V[]){h, vi(1000)}); }
+
+static V main_test_ws_framing(V *env, V *args) {
+    (void)env; (void)args;
+    int peer;
+    V one = v_bytes((const uint8_t *)"A", 1);
+
+    // Half a header, a timeout, then the rest: still the same frame.
+    V h = net_test_slot(false, &peer);
+    peer_sends(peer, "\x82", 1);
+    CHECK(is_tag(at(instar_ws_recv(2, (V[]){h, vi(20)}), 0), "WsTimeout"));
+    peer_sends(peer, "\x81\0\0\0\0A", 6);
+    V got = ws_next(h);
+    CHECK(is_tag(got, "Ok") && equal(at(at(got, 0), 0), one));
+    net_test_done(h, peer);
+
+    // What follows a refused header is payload. Whoever chose the payload must not get to send frames.
+    static const struct { const char *bytes; size_t len; } refused[] = {
+        {"\x82\x7f\0\0\0\0\0\x50\0\0", 10}, // 5 MiB
+        {"\x82\x7f\x80\0\0\0\0\0\0\1", 10}, // top bit of a 64-bit length
+        {"\x82\x7e\0\x01", 4},              // 1 in 16 bits
+        {"\x82\x7f\0\0\0\0\0\0\xff\xff", 10}, // 65535 in 64 bits
+        {"\xc2\x01", 2},                    // RSV1
+        {"\x82\x81\0\0\0\0", 6},            // masked by a server
+        {"\x83\x01", 2},                    // reserved opcode
+        {"\x80\x01", 2},                    // continues nothing
+        {"\x09\x01", 2},                    // fragmented ping
+    };
+    for (size_t i = 0; i < sizeof(refused) / sizeof(refused[0]); i++) {
+        h = net_test_slot(true, &peer);
+        peer_sends(peer, refused[i].bytes, refused[i].len);
+        peer_sends(peer, "\x82\x01" "A", 3);
+        CHECK(is_tag(ws_next(h), "Err"));
+        CHECK(err_is(ws_next(h), RT_NET_ERR_READ_FAILED));
+        net_test_done(h, peer);
+    }
+
+    // The longest lengths that fit the shorter forms are fine.
+    h = net_test_slot(true, &peer);
+    uint8_t frame[4 + 126] = {0x82, 0x7e, 0, 126};
+    peer_sends(peer, frame, sizeof(frame));
+    got = ws_next(h);
+    CHECK(is_tag(got, "Ok") && size(at(at(got, 0), 0)) == 126);
+    // Nothing counts after a close frame.
+    peer_sends(peer, "\x88\0\x82\x01" "A", 5);
+    CHECK(is_tag(at(ws_next(h), 0), "WsClosed"));
+    CHECK(is_tag(at(ws_next(h), 0), "WsClosed"));
+    static const int64_t bad_codes[] = {-1, 0, 999, 1005, 1006, 1015, 5000, 65536 + 1000};
+    for (size_t i = 0; i < sizeof(bad_codes) / sizeof(bad_codes[0]); i++)
+        CHECK(is_tag(instar_ws_send_close(2, (V[]){h, vi(bad_codes[i])}), "Err"));
+    CHECK(is_tag(instar_ws_send_close(2, (V[]){h, vi(1000)}), "Ok"));
+    net_test_done(h, peer);
+    return VUNIT;
+}
+
 int main(void) {
     printf("Instar Runtime C11 + ASM Acceptance Suite\n");
     run_case("01 mailbox & virtual-clock 30s idle reset", main_test_mailbox, true, 2, 16);
@@ -4262,6 +4494,12 @@ int main(void) {
     run_case("38 sorting, counting, finding and comparing long items end the turn", main_test_long_items_end_the_turn, true, 2, 16);
     run_case("39 one long comparison gives turns and can be killed", main_test_one_long_comparison_takes_turns, true, 2, 16);
     run_case("40 dist call under memory limit collects garbage and rejects over-limit reply", main_test_dist_call_memory_limit, false, 2, 16);
+#ifdef __linux__
+    run_case("41a without system randomness nothing is sent and no key is made", main_test_randomness_fails_closed, false, 2, 16);
+#endif
+    run_case("41b x25519 leaves no shared secret on the stack", main_test_crypto_wipes, false, 2, 16);
+    run_case("42a socket reads, writes and accepts keep their deadlines", main_test_net_deadlines, false, 2, 16);
+    run_case("42b refused WebSocket frames end the stream", main_test_ws_framing, false, 2, 16);
     printf("ALL %d RUNTIME ACCEPTANCE TESTS PASSED.\n", g_tests_passed);
     return 0;
 }

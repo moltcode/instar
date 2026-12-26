@@ -13,14 +13,14 @@ LIBS := -lpthread $(if $(filter Linux,$(shell uname -s)),-lm -lutil)
 
 all: libinstarrt.a
 
-$(filter rt_crypto%.o,$(RT_OBJS)): rt_crypto_internal.h
+$(filter rt_crypto%.o,$(RT_OBJS)) rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_fs.o rt_sys_uuid.o: rt_crypto_internal.h
 rt_os_builtin.o: capture.inc
 rt_fs_builtin.o rt_os_builtin.o rt_net_ws_frame.o rt_sql_query.o rt_value.o: ../utf8.h
 $(filter rt_net%.o,$(RT_OBJS)): rt_net_buffer.h
 rt_net.o rt_net_stream.o rt_net_tcp.o rt_net_http_client.o rt_net_http_parse.o rt_net_http_server.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_cli.o: rt_net_internal.h
 rt_net_http_client.o rt_net_http_parse.o rt_net_http_server.o rt_net_ws_upgrade.o: rt_net_http_internal.h
 rt_net_etf_decode.o rt_net_etf_encode.o rt_net_etf_phoenix.o: rt_net_etf_internal.h
-rt_net_ws_frame.o rt_net_ws_upgrade.o: rt_net_ws_internal.h
+rt_net_http_parse.o rt_net_ws_upgrade.o: rt_net_ws_internal.h
 rt_sql.o rt_sql_exec.o rt_sql_query.o rt_sql_values.o: rt_sql_internal.h
 $(filter rt_sql%.o,$(RT_OBJS)): ../sqlite-cc.sh
 $(filter rt_sql%.o,$(RT_OBJS)): SQLITE_CC = sh ../sqlite-cc.sh --compile
@@ -42,7 +42,7 @@ libinstarrt.a: $(RT_OBJS)
 ../value.o: ../value.c ../value.h ../utf8.h rt.h $(wildcard ../value/*.inc ../stdlib/*.inc)
 	$(MAKE) -C .. value.o
 
-test_rt: test_rt.c libinstarrt.a $(VALUE) ../sqlite-cc.sh
+test_rt: test_rt.c rt_internal.h rt_crypto_internal.h rt_net_internal.h libinstarrt.a $(VALUE) ../sqlite-cc.sh
 	sh ../sqlite-cc.sh --link $(CC) $(CFLAGS) test_rt.c $(VALUE) libinstarrt.a $(LIBS) -o test_rt
 
 test: test_rt

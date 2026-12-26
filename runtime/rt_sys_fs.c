@@ -1,6 +1,7 @@
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
 
+#include "rt_crypto_internal.h"
 #include "rt_sys_fs_internal.h"
 #include <dirent.h>
 #include <errno.h>
@@ -123,7 +124,7 @@ static void sys_fs_worker(void *ud) {
     }
     case FS_WRITE_ATOMIC: { // write_atomic
         uint8_t rnd[6];
-        if (!sys_random_bytes(rnd, sizeof(rnd))) { op->err = EIO; return; }
+        if (!rt_crypto_csprng_fill(rnd, sizeof(rnd))) { op->err = EIO; return; }
         char tmp_path[PATH_MAX];
         snprintf(tmp_path, sizeof(tmp_path), "%s.tmp.%02x%02x%02x%02x%02x%02x",
                  op->p1, rnd[0], rnd[1], rnd[2], rnd[3], rnd[4], rnd[5]);

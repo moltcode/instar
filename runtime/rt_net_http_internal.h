@@ -6,7 +6,6 @@
 enum { RT_NET_MAX_HEADER_BYTES = 64 << 10 };
 
 ssize_t find_crlfcrlf(const uint8_t *buf, size_t len);
-bool ascii_icontains(const char *hay, size_t hlen, const char *needle);
 bool http_token(const char *s, size_t len);
 bool http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms);
 bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs_json,
@@ -17,6 +16,7 @@ bool parse_url_parts(V url_v, const char *expect_scheme, int default_port,
 char *headers_map_to_wire(V map, bool *own_host, char *err, size_t err_cap);
 int http_status_line(const char *line, size_t len);
 size_t http_line_len(const char *block, size_t len);
+bool http_has_field(const char *block, size_t len, const char *name);
 bool http_extra_headers_ok(const char *block, size_t len);
 bool http_put_host(NetBuf *b, const char *host, int port);
 

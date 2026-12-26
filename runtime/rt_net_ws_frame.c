@@ -1,8 +1,8 @@
 #define _DARWIN_C_SOURCE
 #define _GNU_SOURCE
 
+#include "rt_crypto_internal.h"
 #include "rt_net_internal.h"
-#include "rt_net_ws_internal.h"
 #include "../utf8.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,7 +40,9 @@ static void ws_recv_worker(void *ud) {
     bool in_frag = false;
 
     pthread_mutex_lock(&s->read_mu);
-    for (;;) {
+    if (s->read_state == RT_NET_READ_FAILED) snprintf(j->err, sizeof(j->err), RT_NET_ERR_READ_FAILED);
+    if (s->read_state == RT_NET_READ_CLOSED) j->closed = j->ok = true;
+    while (s->read_state == RT_NET_READ_OPEN) {
         uint8_t hdr[2];
         int r = net_read_exact(s, hdr, 2, deadline, !in_frag);
         if (r == 0) {
@@ -85,6 +87,10 @@ static void ws_recv_worker(void *ud) {
                 break;
             }
             plen = ((uint64_t)ext[0] << 8) | ext[1];
+            if (plen < 126) {
+                snprintf(j->err, sizeof(j->err), "WebSocket length is not in its shortest form");
+                break;
+            }
         } else if (plen == 127) {
             uint8_t ext[8];
             if (net_read_exact(s, ext, 8, deadline, false) != 1) {
@@ -93,6 +99,10 @@ static void ws_recv_worker(void *ud) {
             }
             plen = 0;
             for (int i = 0; i < 8; i++) plen = (plen << 8) | ext[i];
+            if (plen <= 0xFFFF) {
+                snprintf(j->err, sizeof(j->err), "WebSocket length is not in its shortest form");
+                break;
+            }
         }
         if (plen > RT_NET_MAX_FRAME_BYTES) {
             snprintf(j->err, sizeof(j->err), "WebSocket frame exceeds 4 MiB");
@@ -120,6 +130,7 @@ static void ws_recv_worker(void *ud) {
                 for (size_t i = 0; i < (size_t)plen; i++) cbuf[i] ^= mask[i & 3];
             }
             if (op == 0x8) {
+                s->read_state = RT_NET_READ_CLOSED; // nothing after a close frame counts
                 j->closed = true;
                 j->ok = true;
                 break;
@@ -183,6 +194,7 @@ static void ws_recv_worker(void *ud) {
         }
         in_frag = true;
     }
+    if (!j->ok) s->read_state = RT_NET_READ_FAILED;
     pthread_mutex_unlock(&s->read_mu);
     nb_free(&msg);
 }
@@ -211,7 +223,10 @@ static V ws_send_frame_impl(int64_t handle, uint8_t opcode, const uint8_t *paylo
     }
     uint8_t mask[4] = {0, 0, 0, 0};
     if (do_mask) {
-        net_random_bytes(mask, 4);
+        if (!rt_crypto_csprng_fill(mask, sizeof(mask))) {
+            net_release(s);
+            return rt_err(vs("csprng unavailable"));
+        }
         memcpy(hdr + hlen, mask, 4);
         hlen += 4;
     }
@@ -304,7 +319,11 @@ V instar_ws_send_close(int n, V *args) {
     if (n < 2 || args[0].kind != V_INT || args[1].kind != V_INT) {
         return rt_err(vs("ws::send_close expects (handle, code)"));
     }
-    uint16_t code = (uint16_t)args[1].i;
+    // RFC 6455 section 7.4: the others are unused or only ever reported locally.
+    int64_t given = args[1].i;
+    if (given < 1000 || given > 4999 || (given >= 1004 && given <= 1006) || given == 1015)
+        return rt_err(vs("WebSocket close code can't be sent"));
+    uint16_t code = (uint16_t)given;
     uint8_t buf[2] = {(uint8_t)(code >> 8), (uint8_t)(code & 0xFF)};
     return ws_send_frame_impl(args[0].i, 0x8, buf, 2);
 }

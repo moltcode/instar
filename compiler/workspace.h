@@ -92,12 +92,12 @@ static void module_from_path(const char *input, char *key, const char *query) {
             const char *sub = full + strlen(pkg);
             if (!strncmp(sub, "/src/", 5)) sub += 4;
             if (*sub && part_name(sub + 1) && strcmp(sub, "/src") && strcmp(sub, "/tests"))
-                snprintf(key, MODULE_CAP, "%s::%s", name, sub + 1);
+                snprintf(key, MODULE_CAP, "%.*s::%.*s", NAME_CAP - 1, name, NAME_CAP - 1, sub + 1);
             else {
                 strcpy(key, name);
                 if (part_name(stem) && (!*sub || !strcmp(sub, "/src"))) {
                     char candidate[MODULE_CAP];
-                    snprintf(candidate, sizeof candidate, "%s::%s", name, stem);
+                    snprintf(candidate, sizeof candidate, "%.*s::%.*s", NAME_CAP - 1, name, NAME_CAP - 1, stem);
                     if (qualified_query(query, candidate) || qualified_query(query, stem))
                         strcpy(key, candidate);
                 }

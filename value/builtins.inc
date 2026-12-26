@@ -15,6 +15,22 @@ V B_panic(V reason) { lm_fail(str(reason)); }
 
 #ifdef INSTAR_TOOL
 // The compiler's own vocabulary: tokens, diagnostics and text it builds up in buffers.
+static const LmStaticString tool_empty = {"", 0};
+#define TOOL_BYTE(n) {(const char *)(const unsigned char[]){(n), 0}, 1}
+#define TOOL_BYTE_ROW(n) \
+    TOOL_BYTE((n) + 0), TOOL_BYTE((n) + 1), TOOL_BYTE((n) + 2), TOOL_BYTE((n) + 3), \
+    TOOL_BYTE((n) + 4), TOOL_BYTE((n) + 5), TOOL_BYTE((n) + 6), TOOL_BYTE((n) + 7), \
+    TOOL_BYTE((n) + 8), TOOL_BYTE((n) + 9), TOOL_BYTE((n) + 10), TOOL_BYTE((n) + 11), \
+    TOOL_BYTE((n) + 12), TOOL_BYTE((n) + 13), TOOL_BYTE((n) + 14), TOOL_BYTE((n) + 15)
+static const LmStaticString tool_bytes[256] = {
+    TOOL_BYTE_ROW(0x00), TOOL_BYTE_ROW(0x10), TOOL_BYTE_ROW(0x20), TOOL_BYTE_ROW(0x30),
+    TOOL_BYTE_ROW(0x40), TOOL_BYTE_ROW(0x50), TOOL_BYTE_ROW(0x60), TOOL_BYTE_ROW(0x70),
+    TOOL_BYTE_ROW(0x80), TOOL_BYTE_ROW(0x90), TOOL_BYTE_ROW(0xa0), TOOL_BYTE_ROW(0xb0),
+    TOOL_BYTE_ROW(0xc0), TOOL_BYTE_ROW(0xd0), TOOL_BYTE_ROW(0xe0), TOOL_BYTE_ROW(0xf0),
+};
+#undef TOOL_BYTE_ROW
+#undef TOOL_BYTE
+
 extern void lm_found(const char *, const char *, int, int);
 extern const char *lm_library_home(const char *);
 V B_read_line(void) {
@@ -62,6 +78,11 @@ static Buffer *builder(V v) {
     return obj(v)->buf;
 }
 V B_buffer(void) { return buffer(); }
+V B_cursor(V v) { return vi(builder(v)->cursor); }
+V B_set_cursor(V v, V i) {
+    builder(v)->cursor = i.i;
+    return VUNIT;
+}
 V B_mark_token(V v, V line, V col, V start) {
     Buffer *buf = builder(v);
     Obj *o = obj(v);
@@ -97,11 +118,20 @@ V B_put(V v, V key, V x) {
 }
 V B_lookup(V v, V key) {
     Buffer *buf = builder(v);
-    V found = buf->used ? bucket(buf, key)->val : VUNIT;
-    return found.kind ? found : vs("");
+    V found = buf->used ? bucket(buf, buffer_key(key))->val : VUNIT;
+    return found.kind ? found : lm_static_string(&tool_empty);
+}
+V B_subbuffer(V v, V key) {
+    Buffer *buf = builder(v);
+    V found = buf->used ? bucket(buf, buffer_key(key))->val : VUNIT;
+    if (found.kind)
+        return found;
+    found = buffer();
+    store(obj(v), key, found);
+    return found;
 }
 V B_len(V v) { return vi(size(v)); }
-V B_item(V v, V i) { return i.i < 0 || i.i >= size(v) ? vs("") : at(v, i.i); }
+V B_item(V v, V i) { return i.i < 0 || i.i >= size(v) ? lm_static_string(&tool_empty) : at(v, i.i); }
 V B_set(V v, V i, V x) {
     Buffer *buf = builder(v);
     if (i.i < 0 || i.i >= size(v))
@@ -167,14 +197,30 @@ V B_quote(V v) {
     return r;
 }
 V B_char_at(V text, V i) {
-    return i.i < 0 || i.i >= size(text) ? vs("") : literal(str(text) + i.i, 1);
+    if (i.i < 0 || i.i >= size(text))
+        return lm_static_string(&tool_empty);
+    return lm_static_string(&tool_bytes[(unsigned char)str(text)[i.i]]);
 }
 V B_part(V text, V from, V to) {
     if (from.i < 0 || from.i > to.i || to.i > size(text))
         lm_fail("invalid substring");
+    if (from.i == to.i)
+        return lm_static_string(&tool_empty);
     return literal(str(text) + from.i, to.i - from.i);
 }
 V B_index_of(V text, V needle) { return vi(find_text(text, needle)); }
+V B_has_word(V words, V word) {
+    int length = size(words), n = size(word);
+    if (!n || n > length)
+        return vb(false);
+    const char *list = str(words), *s = str(word);
+    for (int i = 0; i <= length - n; i++) {
+        if ((i == 0 || list[i - 1] == ' ') && (i + n == length || list[i + n] == ' ') &&
+            memcmp(list + i, s, (size_t)n) == 0)
+            return vb(true);
+    }
+    return vb(false);
+}
 #else
 V B_print(V v) {
     show(stdout, v);

@@ -1,0 +1,43 @@
+// Type-check and lower every body in the usual order. Native output keeps the
+// resulting fragments in that same order and writes only the reachable owners.
+fn emit_as(s: Buffer, owner: String, code: String) -> Unit {
+  let command=mode();
+  if command=="tool" {emit(code);return ();};
+  if command=="check" {return ();};
+  let fragments=subbuffer(s,"c_fragments");
+  push(fragments,owner);
+  push(fragments,code);
+}
+fn emit_body(s: Buffer, code: String) -> Unit {
+  emit_as(s,lookup(s,"c_function"),code);
+}
+fn emit_ref(s: Buffer, owner: String, target: String) -> Unit {
+  let command=mode();
+  if command=="tool" || command=="check" || owner==target {return ();};
+  push(subbuffer(s,"c_refs:"+owner),target);
+}
+fn fn_ref(s: Buffer, n: String) -> String {
+  let id="L_"+symbol(n);
+  emit_ref(s,lookup(s,"c_function"),id);
+  return id;
+}
+fn emit_live(s: Buffer, pending: Buffer) -> Unit {
+  var i=0;
+  while i<len(pending) {
+    let owner=item(pending,i);
+    let seen="c_live:"+owner;
+    if lookup(s,seen)=="" {
+      put(s,seen,"yes");
+      let refs=subbuffer(s,"c_refs:"+owner);
+      var j=0;
+      while j<len(refs) {push(pending,item(refs,j));j=j+1;};
+    };
+    i=i+1;
+  };
+  let fragments=subbuffer(s,"c_fragments");
+  i=0;
+  while i<len(fragments) {
+    if lookup(s,"c_live:"+item(fragments,i))!="" {emit(item(fragments,i+1));};
+    i=i+2;
+  };
+}

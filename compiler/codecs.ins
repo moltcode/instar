@@ -1,27 +1,32 @@
 // The self-hosted compiler emits only schemas reached from a concrete call.
 // Forward declarations make recursive records and mutually recursive sums legal.
-fn schema_emit(id: String, kind: String, name: String, keys: Buffer, refs: Buffer, layout: String) -> Unit {
+fn schema_emit(s: Buffer, id: String, kind: String, name: String, keys: Buffer, refs: Buffer, layout: String) -> Unit {
   var labels="NULL";
   var fields="NULL";
   if len(keys)>0 {labels="(const char*[]){"+join(keys,",")+"}";};
   if len(refs)>0 {fields="(const LmSchema*[]){"+join(refs,",")+"}";};
-  emit("static const LmSchema "+id+"={"+quote(kind)+","+quote(name)+","+text(len(refs))+","+labels+","+fields+","+layout+"};\n");
+  emit_as(s,id,"static const LmSchema "+id+"={"+quote(kind)+","+quote(name)+","+text(len(refs))+","+labels+","+fields+","+layout+"};\n");
 }
-fn schema_children(s: Buffer, refs: Buffer, ts: String, vars: Buffer, depth: Int) -> Unit {
+fn schema_children(s: Buffer, owner: String, refs: Buffer, ts: String, vars: Buffer, depth: Int) -> Unit {
   let fields=split(ts);
   var i=0;
   while i<len(fields) {
-    push(refs,"&"+schema(s,subst(s,item(fields,i),vars),depth+1));
+    push(refs,"&"+schema(s,owner,subst(s,item(fields,i),vars),depth+1));
     i=i+1;
   };
 }
-fn schema(s: Buffer, t: String, depth: Int) -> String {
+fn schema(s: Buffer, owner: String, t: String, depth: Int) -> String {
   let key="codec:"+t;
-  if lookup(s,key)!="" {return lookup(s,key);};
+  let cached=lookup(s,key);
+  if cached!="" {
+    emit_ref(s,owner,cached);
+    return cached;
+  };
   if depth>48 {bad(s,"JSON type nesting exceeds 48");};
   let id="schema_"+fresh(s);
   put(s,key,id);
-  emit("static const LmSchema "+id+";\n");
+  emit_ref(s,owner,id);
+  emit_as(s,id,"static const LmSchema "+id+";\n");
   let n=outer(t);
   let refs=buffer();
   let names=buffer();
@@ -37,18 +42,18 @@ fn schema(s: Buffer, t: String, depth: Int) -> String {
   if has("Option List Map",n) {
     if n=="Map" && arg(t,0)!="String" {bad(s,"JSON maps need String keys");};
     let a=split(inner(t));
-    push(refs,"&"+schema(s,item(a,len(a)-1),depth+1));
+    push(refs,"&"+schema(s,id,item(a,len(a)-1),depth+1));
   } else {
     if !has("Int Float String Bool Unit Json",n) {
       k=lookup(s,"kind:"+n);
       if k=="struct" {
-        layout="&"+record_layout(s,n);
+        layout="&"+record_layout(s,id,n);
         let labels=split(lookup(s,"names:"+n));
         i=0;
         while i<len(labels) {
           let field=item(labels,i);
           push(names,quote(field));
-          push(refs,"&"+schema(s,subst(s,lookup(s,"field:"+n+"."+field),vars),depth+1));
+          push(refs,"&"+schema(s,id,subst(s,lookup(s,"field:"+n+"."+field),vars),depth+1));
           i=i+1;
         };
       } else {
@@ -59,8 +64,9 @@ fn schema(s: Buffer, t: String, depth: Int) -> String {
           let label=item(cases,i);
           let variant_id="schema_"+fresh(s);
           let payload=buffer();
-          schema_children(s,payload,lookup(s,"params:"+n+"::"+label),vars,depth);
-          schema_emit(variant_id,"case",label,buffer(),payload,"NULL");
+          schema_children(s,variant_id,payload,lookup(s,"params:"+n+"::"+label),vars,depth);
+          emit_ref(s,id,variant_id);
+          schema_emit(s,variant_id,"case",label,buffer(),payload,"NULL");
           push(refs,"&"+variant_id);
           push(names,quote(label));
           i=i+1;
@@ -68,7 +74,7 @@ fn schema(s: Buffer, t: String, depth: Int) -> String {
       };
     };
   };
-  schema_emit(id,k,n,names,refs,layout);
+  schema_emit(s,id,k,n,names,refs,layout);
   return id;
 }
 // Every name that a body may call, also in the code inside its text.
@@ -155,7 +161,7 @@ fn depends_on(t: String, vars: String) -> Bool {
 }
 fn schema_ref(s: Buffer, t: String) -> String {
   let n=lookup(s,"fn");
-  if !depends_on(t,lookup(s,"vars:"+n)) {return "&"+schema(s,t,0);};
+  if !depends_on(t,lookup(s,"vars:"+n)) {return "&"+schema(s,lookup(s,"c_function"),t,0);};
   if lookup(s,"lambda")!="" {bad(s,"decode generic data outside the closure");};
   let key="evidence:"+n;
   let ts=split(lookup(s,key));

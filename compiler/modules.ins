@@ -47,8 +47,9 @@ fn external(s: Buffer, n: String) -> Unit {
   let sym=native_name(n);
   if lookup(s,"native:"+sym)!="" {bad(s,"duplicate native symbol "+sym);};
   put(s,"native:"+sym,n);
-  emit("extern V "+sym+"(int,V*);\n");
-  emit("static V L_"+symbol(n)+"(V *env,V *a){(void)env;return "+sym+"("+text(len(args))+",a);}\n");
+  let id="L_"+symbol(n);
+  emit_as(s,id,"extern V "+sym+"(int,V*);\n");
+  emit_as(s,id,"static V "+id+"(V *env,V *a){(void)env;return "+sym+"("+text(len(args))+",a);}\n");
 }
 
 // Emit one compact declaration per line. Bodies and private test data

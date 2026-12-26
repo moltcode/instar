@@ -114,9 +114,12 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"found","","String,String,Int,Int","Unit");
   api(s,"library_home","","String","String");
   api(s,"buffer","","","Buffer");
+  api(s,"cursor","","Buffer","Int");
+  api(s,"set_cursor","","Buffer,Int","Unit");
   api(s,"push","","Buffer,String","Unit");
   api(s,"put","","Buffer,String,String","Unit");
   api(s,"lookup","","Buffer,String","String");
+  api(s,"subbuffer","","Buffer,String","Buffer");
   api(s,"item","","Buffer,Int","String");
   api(s,"set","","Buffer,Int,String","Unit");
   api(s,"truncate","","Buffer,Int","Unit");
@@ -130,6 +133,7 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"char_at","","String,Int","String");
   api(s,"part","","String,Int,Int","String");
   api(s,"index_of","","String,String","Int");
+  api(s,"has_word","","String,String","Bool");
   };
   api(s,"assert","","Bool","Unit");
   api(s,"panic","","String","Never");

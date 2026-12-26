@@ -41,9 +41,39 @@ static void grow(Obj *o, size_t n) {
     h->live_bytes += n;
     sync_actor_bytes(h, (int64_t)n);
 }
-static Entry *bucket(Buffer *b, V k) {
-    unsigned mask = (unsigned)(b->buckets - 1), i = (unsigned)hash_bytes(str(k), (size_t)size(k)) & mask;
-    while (b->bins[i].key.kind && !equal(b->bins[i].key, k))
+typedef struct {
+    V value;
+    const char *bytes;
+    int length;
+    uint32_t hash;
+} BufferKey;
+
+static BufferKey buffer_key(V value) {
+    const char *bytes = str(value);
+    int length = size(value);
+    return (BufferKey){value, bytes, length, (uint32_t)hash_bytes(bytes, (size_t)length)};
+}
+
+static bool key_matches(const Entry *e, BufferKey k) {
+    if (e->hash != k.hash || e->key.kind != k.value.kind)
+        return false;
+    if (e->key.ptr == k.value.ptr)
+        return true;
+    if (size(e->key) != k.length)
+        return false;
+#ifdef INSTAR_TOOL
+    return memcmp(str(e->key), k.bytes, (size_t)k.length) == 0;
+#else
+    Walk w = {WALK_STEP, false};
+    bool same = compare_bytes(str(e->key), k.bytes, k.length, &w) == 0;
+    walk_done(&w);
+    return same;
+#endif
+}
+
+static Entry *bucket(Buffer *b, BufferKey k) {
+    unsigned mask = (unsigned)(b->buckets - 1), i = k.hash & mask;
+    while (b->bins[i].key.kind && !key_matches(&b->bins[i], k))
         i = (i + 1) & mask;
     return &b->bins[i];
 }
@@ -57,19 +87,24 @@ static void store(Obj *o, V k, V v) {
         b->buckets = n ? 2 * n : 16;
         grow(o, (size_t)(b->buckets - n) * sizeof(Entry));
         b->bins = zalloc((size_t)b->buckets * sizeof(Entry));
+        unsigned mask = (unsigned)(b->buckets - 1);
         for (int i = 0; i < n; i++) {
             if (old[i].key.kind) {
                 lm_write_barrier(o, old[i].key, old[i].val);
-                *bucket(b, old[i].key) = old[i];
+                unsigned j = old[i].hash & mask;
+                while (b->bins[j].key.kind)
+                    j = (j + 1) & mask;
+                b->bins[j] = old[i];
             }
         }
         free(old);
     }
-    Entry *e = bucket(b, k);
+    BufferKey key = buffer_key(k);
+    Entry *e = bucket(b, key);
     V prev_k = e->key, prev_v = e->val;
     if (!e->key.kind)
         b->used++;
-    *e = (Entry){ k, v };
+    *e = (Entry){k, v, key.hash};
     lm_write_barrier(o, prev_k, k);
     lm_write_barrier(o, prev_v, v);
 }

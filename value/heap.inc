@@ -1704,6 +1704,9 @@ static V copy_shallow(CopyCtx *ctx, V v) {
         Buffer *sb = src->buf;
         Buffer *db = (Buffer *)calloc(1, sizeof(Buffer));
         if (!db) lm_oom();
+#ifdef INSTAR_TOOL
+        db->cursor = sb->cursor;
+#endif
         size_t extra = sizeof(Buffer);
         if (sb->cap > 0) {
             db->cap = sb->cap;
@@ -1859,8 +1862,7 @@ LmCopyStatus lm_copy_to_heap_sliced(LmHeap *dst, V v, V *out_val, size_t *steps_
                     if (sb->bins[bi].key.kind) {
                         V ck = copy_shallow(&ctx, sb->bins[bi].key);
                         V cv = copy_shallow(&ctx, sb->bins[bi].val);
-                        db->bins[bi].key = ck;
-                        db->bins[bi].val = cv;
+                        db->bins[bi] = (Entry){ck, cv, sb->bins[bi].hash};
                         if (__builtin_expect(need_wb, 0)) {
                             if (lm_is_managed(ck) && ck.ptr)
                                 heap_write_barrier_idx(dst, dst_o, -1, VUNIT, ck);

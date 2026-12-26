@@ -46,6 +46,7 @@ static _Noreturn void lm_oom(void);
 typedef struct Obj Obj;
 typedef struct {
     V key, val;
+    uint32_t hash;
 } Entry;
 typedef struct {
     V *items;
@@ -53,6 +54,9 @@ typedef struct {
     int span_cap;
     Entry *bins;
     int cap, used, buckets;
+#ifdef INSTAR_TOOL
+    int64_t cursor;
+#endif
 } Buffer;
 
 static inline const LmStaticString *static_string(V v) {

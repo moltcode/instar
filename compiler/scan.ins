@@ -1,6 +1,6 @@
 // Source positions are UTF-8 byte offsets. Only this file reads the input.
-fn pos(s: Buffer) -> Int { return num(lookup(s,"pos")); }
-fn seek(s: Buffer, i: Int) -> Unit { put(s,"pos",text(i)); }
+fn pos(s: Buffer) -> Int { return cursor(s); }
+fn seek(s: Buffer, i: Int) -> Unit { set_cursor(s,i); }
 fn peek(s: Buffer) -> String { return item(s,pos(s)); }
 fn take(s: Buffer) -> String {
   let i = pos(s);
@@ -8,8 +8,9 @@ fn take(s: Buffer) -> String {
   return item(s,i);
 }
 fn eat(s: Buffer, t: String) -> Bool {
-  if peek(s) != t { return false; };
-  seek(s,pos(s)+1);
+  let i=pos(s);
+  if item(s,i) != t { return false; };
+  seek(s,i+1);
   return true;
 }
 fn problem(s: Buffer, at: Int, code: String, msg: String) -> Unit {
@@ -54,7 +55,7 @@ fn need(s: Buffer, t: String) -> Unit {
   };
 }
 fn has(list: String, value: String) -> Bool {
-  return value != "" && index_of(" "+list+" "," "+value+" ") >= 0;
+  return has_word(list,value);
 }
 fn upper(t: String) -> Bool {
   let c = char_at(t,0);

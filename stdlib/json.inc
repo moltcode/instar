@@ -96,7 +96,7 @@ static V json_container(JsonReader *r, int depth, bool object) {
                 if (!k.kind)
                     return lm_return(&f, VUNIT);
                 Buffer *b = obj(items)->buf;
-                if (b->used && bucket(b, k)->key.kind)
+                if (b->used && bucket(b, buffer_key(k))->key.kind)
                     return lm_return(&f, VUNIT);
                 store(obj(items), k, vb(true));
                 push(obj(items), k);

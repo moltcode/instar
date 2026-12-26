@@ -36,6 +36,46 @@ grep -q '"code":"L003","message":"no matching tests"' "$work/no-match"
 echo 'PASS filter changes reuse the compiled suite'
 echo 'PASS bootstrap equivalence, native examples, debug and optimized tests'
 
+# The first body to request a wrapper or recursive layout may itself be dead.
+cat > "$work/reach.ins" <<'EOF'
+import std::json
+struct Node { label: String, next: Option<Node> }
+extern fn unlinked() -> Unit;
+fn label() -> String { "shared" }
+fn unused() -> Unit {
+  let f: fn() -> String = label;
+  let item = Node { next: None, label: f() };
+  let _ = json::from(item);
+  let _ = "unused_marker";
+  unlinked();
+}
+fn reachable() -> Unit {
+  let f: fn() -> String = label;
+  let item = Node { next: None, label: f() };
+  assert(json::into<Node>(json::from(item)) == Ok(item));
+}
+fn main() -> Unit { reachable(); }
+test roots { reachable(); }
+EOF
+./instar emit "$work/reach.ins" > "$work/reach.c"
+if grep -Eq 'L_unused|L_roots|unused_marker|unlinked' "$work/reach.c"; then
+    echo 'unreachable definitions remain in emitted C' >&2
+    exit 1
+fi
+./instar run "$work/reach.ins"
+sed 's/^fn main().*/fn main() -> Unit { unlinked(); }/' "$work/reach.ins" > "$work/test-reach.ins"
+[ "$(./instar test "$work/test-reach.ins")" = 'PASS roots' ]
+printf '%s\n' 'fn invalid_but_unused() -> Int { "wrong" }' >> "$work/reach.ins"
+for cmd in check emit; do
+    if ./instar "$cmd" --json "$work/reach.ins" > /dev/null 2> "$work/$cmd-error"; then
+        echo "$cmd accepted an invalid unreachable function" >&2
+        exit 1
+    fi
+    grep -Fq '"code":"L100"' "$work/$cmd-error"
+done
+cmp "$work/check-error" "$work/emit-error"
+echo 'PASS native output follows entry points and checks unreachable bodies'
+
 # The compiler turns a library name straight into a C function, so each name it accepts needs one.
 # It compiles assert, List::at, Json::from and Json::params itself.
 {

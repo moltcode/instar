@@ -173,15 +173,20 @@ fn quiet_cost(s: Buffer) -> Int {
 // values that only the callee keeps alive. A quiet function does neither job, so wrap it.
 fn function_value(s: Buffer, n: String, arity: Int) -> String {
   let direct="L_"+symbol(n);
-  if lookup(s,"kind:"+n)=="extern" || lookup(s,"built:"+n)=="done" && lookup(s,"quiet:"+n)=="" {return direct;};
+  if lookup(s,"kind:"+n)=="extern" || lookup(s,"built:"+n)=="done" && lookup(s,"quiet:"+n)=="" {
+    emit_ref(s,lookup(s,"c_function"),direct);
+    return direct;
+  };
   let id="P_"+symbol(n);
+  emit_ref(s,lookup(s,"c_function"),id);
   if lookup(s,"wrapped:"+n)=="" {
     put(s,"wrapped:"+n,"yes");
     let args=buffer();
     var i=0;
     while i<arity {push(args,"a["+text(i)+"]");i=i+1;};
     push(args,"VUNIT");
-    emit("static V "+id+"(V *env,V *a){(void)a;V v[]={"+join(args,",")+"}; LmFrame fr={lm_top,v,"+text(arity)+"}; lm_top=&fr; lm_poll(); return lm_return(&fr,"+direct+"(env,v));}\n");
+    emit_ref(s,id,direct);
+    emit_as(s,id,"static V "+id+"(V *env,V *a){(void)a;V v[]={"+join(args,",")+"}; LmFrame fr={lm_top,v,"+text(arity)+"}; lm_top=&fr; lm_poll(); return lm_return(&fr,"+direct+"(env,v));}\n");
   };
   return id;
 }
@@ -189,7 +194,7 @@ fn emit_scalars(s: Buffer, start: Int) -> Unit {
   var i=start;
   while i<num(lookup(s,"scalars")) {
     let id=text(i);
-    emit(scalar_decl(lookup(s,"scalar:"+id),id));
+    emit_body(s,scalar_decl(lookup(s,"scalar:"+id),id));
     i=i+1;
   };
 }
@@ -229,7 +234,7 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   put(s,"result",saved_ret);
   close_scope(s);
   put(s,"lambda",saved);
-  emit("static V "+id+"(V *env,V *a){\n"+frame(s,true,false)+"\n");
+  emit_body(s,"static V "+id+"(V *env,V *a){\n"+frame(s,true,false)+"\n");
   put(s,"scoped",scoped);
   emit_scalars(s,scalars);
   let captures=buffer();
@@ -237,7 +242,7 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   while i<n {
     let target="v["+text(i)+"]";
     if lookup(s,id+target)!="" {
-      emit(target+"=env["+text(len(captures))+"];\n");
+      emit_body(s,target+"=env["+text(len(captures))+"];\n");
       push(captures,target);
     };
     i=i+1;
@@ -248,13 +253,13 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
     let typ=lookup(s,"scalar:"+index);
     let target=scalar_box(typ)+"(s_"+index+")";
     if lookup(s,id+target)!="" {
-      emit(scalar_decl(typ,index)+assign(s,target,"env["+text(len(captures))+"]")+"\n");
+      emit_body(s,scalar_decl(typ,index)+assign(s,target,"env["+text(len(captures))+"]")+"\n");
       push(captures,target);
     };
     i=i+1;
   };
-  emit("(void)env; lm_poll();\n");
-  emit(join(code,"")+"return "+leave(result)+"}\n");
+  emit_body(s,"(void)env; lm_poll();\n");
+  emit_body(s,join(code,"")+"return "+leave(result)+"}\n");
   put(s,"slots",text(n));
   put(s,"scalars",text(scalars));
   return temp(s,o,t,"closure("+id+","+text(len(captures))+","+values(captures)+","+text(arity)+")");
@@ -277,6 +282,8 @@ fn compile_fn(s: Buffer, n: String) -> Unit {
   if n=="main" && (ret!="Unit" || len(params)!=0 || k!="fn" || vars!="") {bad(s,"expected fn main() -> Unit");};
   if is_actor && (lookup(s,"kind:"+outer(ret))!="type" || vars!="") {bad(s,"actor requires a closed union mailbox");};
   put(s,"fn",n);
+  let id="L_"+symbol(n);
+  put(s,"c_function",id);
   put(s,"generics",vars);
   validate(s,ret,vars);
   put(s,"slots","0");
@@ -332,10 +339,10 @@ fn compile_fn(s: Buffer, n: String) -> Unit {
   let header=frame(s,cost==0 || lookup(s,"polls")!="",counted);
   if is_actor {
     if ty(s,result)!="Never" {problem(s,pos(s)-1,"L103","expected actor tail transition, remove the final semicolon");};
-    emit("LM_PRIVATE void S_"+symbol(n)+"(State *st,V *a){(void)st;"+header+"\n");
+    emit_body(s,"LM_PRIVATE void S_"+symbol(n)+"(State *st,V *a){(void)st;"+header+"\n");
     emit_scalars(s,0);
-    emit(body+"(void)"+leave("VUNIT")+"}\n");
-    emit("LM_PRIVATE V L_"+symbol(n)+"(V *env,V *a){(void)env;return launch(S_"+n+","+text(len(params))+",a);}\n");
+    emit_body(s,body+"(void)"+leave("VUNIT")+"}\n");
+    emit_body(s,"LM_PRIVATE V "+id+"(V *env,V *a){(void)env;return launch(S_"+symbol(n)+","+text(len(params))+",a);}\n");
   } else {
     fit(s,ret,ty(s,result));
     if cost>0 {
@@ -345,9 +352,9 @@ fn compile_fn(s: Buffer, n: String) -> Unit {
     // Inlining adds a callee's frame to its caller's, and a frame has a limit, see entry.h.
     var apart="";
     if num(lookup(s,"slots"))>16 {apart="LM_APART ";};
-    emit(linkage(n)+apart+"V L_"+symbol(n)+"(V *env,V *a){(void)env;"+header+"\n");
+    emit_body(s,linkage(n)+apart+"V "+id+"(V *env,V *a){(void)env;"+header+"\n");
     emit_scalars(s,0);
-    emit(body+"return "+leave(result)+"}\n");
+    emit_body(s,body+"return "+leave(result)+"}\n");
   };
 }
 fn compile() -> Unit {
@@ -366,8 +373,11 @@ fn compile() -> Unit {
     let n=item(ds,i);
     verify_data(s,n);
     if lookup(s,"kind:"+n)=="extern" {external(s,n);};
-    if lookup(s,"body:"+n)!="" {emit(linkage(n)+"V L_"+symbol(n)+"(V*,V*);\n");};
-    if lookup(s,"kind:"+n)=="actor" {emit("LM_PRIVATE void S_"+symbol(n)+"(State*,V*);\n");};
+    if lookup(s,"body:"+n)!="" {
+      let id="L_"+symbol(n);
+      emit_as(s,id,linkage(n)+"V "+id+"(V*,V*);\n");
+      if lookup(s,"kind:"+n)=="actor" {emit_as(s,id,"LM_PRIVATE void S_"+symbol(n)+"(State*,V*);\n");};
+    };
     i=i+1;
   };
   i=0;
@@ -381,14 +391,15 @@ fn compile() -> Unit {
     i=i+1;
   };
   i=0;
-  var tests=0;
+  let roots=buffer();
   let runner=buffer();
   while i<len(ds) {
     let n=item(ds,i);
     if lookup(s,"body:"+n)!="" && lookup(s,"built:"+n)=="" {compile_fn(s,n);};
-    if lookup(s,"kind:"+n)=="test" {
-      line(runner,"if(strstr(\""+n+"\",filter)){ran=1;if(rt_run(L_"+symbol(n)+"))return 1;puts(\"PASS "+n+"\");lm_cleanup();}");
-      tests=tests+1;
+    if mode()=="test" && lookup(s,"kind:"+n)=="test" {
+      let id="L_"+symbol(n);
+      line(runner,"if(strstr(\""+n+"\",filter)){ran=1;if(rt_run("+id+"))return 1;puts(\"PASS "+n+"\");lm_cleanup();}");
+      push(roots,id);
     };
     i=i+1;
   };
@@ -397,10 +408,12 @@ fn compile() -> Unit {
   // The last declaration can be in an imported module. Anchor project
   // diagnostics at the start of the input, independent of scanner position.
   if mode()=="test" {
-    if tests==0 {error_at("L003","no matching tests",1,1,0,0);};
+    if len(roots)==0 {error_at("L003","no matching tests",1,1,0,0);};
   } else {
     if lookup(s,"body:main")=="" {error_at("L003","missing main",1,1,0,0);};
+    push(roots,"L_main");
   };
+  emit_live(s,roots);
   if mode()=="test" {
     emit("#include \"compiler/diagnostic.h\"\n");
     emit("int main(int argc,char **argv){rt_set_args(1,argv);int ran=0;const char *filter=argc>1?argv[1]:\"\";\n");

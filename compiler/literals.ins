@@ -45,11 +45,15 @@ fn capture_local(s: Buffer, v: String) -> Unit {
     scope=lookup(s,"enclosing:"+scope);
   };
 }
-fn record_layout(s: Buffer, n: String) -> String {
+fn record_layout(s: Buffer, owner: String, n: String) -> String {
   let key="layout:"+n;
   let previous=lookup(s,key);
-  if previous!="" {return previous;};
+  if previous!="" {
+    emit_ref(s,owner,previous);
+    return previous;
+  };
   let id="layout_"+symbol(n);
+  emit_ref(s,owner,id);
   let fields=split(lookup(s,"names:"+n));
   let labels=buffer();
   var i=0;
@@ -62,9 +66,9 @@ fn record_layout(s: Buffer, n: String) -> String {
   var keys="NULL";
   if len(fields)>0 {
     keys="keys_"+id;
-    emit("static const char *const "+keys+"[]={"+join(labels,",")+"};\n");
+    emit_as(s,id,"static const char *const "+keys+"[]={"+join(labels,",")+"};\n");
   };
-  emit("static const LmRecordLayout "+id+"={"+quote(n)+","+text(len(fields))+","+keys+",NULL};\n");
+  emit_as(s,id,"static const LmRecordLayout "+id+"={"+quote(n)+","+text(len(fields))+","+keys+",NULL};\n");
   put(s,key,id);
   return id;
 }
@@ -82,9 +86,15 @@ fn record_order(s: Buffer, n: String, layout: String, names: Buffer) -> String {
   let order=join(offsets,",");
   let key="record_order:"+n+":"+order;
   let previous=lookup(s,key);
-  if previous!="" {return previous;};
+  let owner=lookup(s,"c_function");
+  if previous!="" {
+    emit_ref(s,owner,previous);
+    return previous;
+  };
   let id="layout_"+fresh(s);
-  emit("static const LmRecordLayout "+id+"={"+quote(n)+","+text(len(names))+",keys_"+layout+",(const int[]){"+order+"}};\n");
+  emit_ref(s,owner,id);
+  emit_ref(s,id,layout);
+  emit_as(s,id,"static const LmRecordLayout "+id+"={"+quote(n)+","+text(len(names))+",keys_"+layout+",(const int[]){"+order+"}};\n");
   put(s,key,id);
   return id;
 }
@@ -100,7 +110,7 @@ fn field_value(s: Buffer, o: Buffer, v: String, n: String) -> String {
   };
   let vars=instantiate(s,lookup(s,"vars:"+outer(t)));
   fit(s,subst(s,combine(outer(t),lookup(s,"vars:"+outer(t))),vars),t);
-  let layout=record_layout(s,owner);
+  let layout=record_layout(s,lookup(s,"c_function"),owner);
   return load(s,o,subst(s,field,vars),"lm_record_field("+v+",&"+layout+","+lookup(s,"offset:"+owner+"."+n)+")");
 }
 fn literal_code(s: Buffer, x: String) -> String {
@@ -108,9 +118,10 @@ fn literal_code(s: Buffer, x: String) -> String {
   var id=lookup(s,key);
   if id=="" {
     id="literal_"+fresh(s);
-    emit("static const LmStaticString "+id+"={"+quote(x)+","+text(len(x))+"};\n");
+    emit_as(s,id,"static const LmStaticString "+id+"={"+quote(x)+","+text(len(x))+"};\n");
     put(s,key,id);
   };
+  emit_ref(s,lookup(s,"c_function"),id);
   return "lm_static_string(&"+id+")";
 }
 // Making a variant without fields allocates nothing, so it goes through load.
@@ -119,9 +130,10 @@ fn bare_variant(s: Buffer, n: String) -> String {
   var id=lookup(s,key);
   if id=="" {
     id="variant_"+fresh(s);
-    emit("static const LmStaticTag "+id+"={"+quote(n)+"};\n");
+    emit_as(s,id,"static const LmStaticTag "+id+"={"+quote(n)+"};\n");
     put(s,key,id);
   };
+  emit_ref(s,lookup(s,"c_function"),id);
   return "lm_static_tag(&"+id+")";
 }
 // The place of the } that closes a { before i, or -1. Quoted text inside may hold braces.

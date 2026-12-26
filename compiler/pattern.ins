@@ -327,7 +327,7 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
   };
   line(o,"int "+chosen+"=-1;");
   if inbox {
-    emit("static int "+selector+"(V msg,V *v){"+x+"=msg;\n"+join(checks,"")+"return -1;}\n");
+    emit_body(s,"static int "+selector+"(V msg,V *v){"+x+"=msg;\n"+join(checks,"")+"return -1;}\n");
     i=0;
     while i<scalar_count {
       let index=text(i);

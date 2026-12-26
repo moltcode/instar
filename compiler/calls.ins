@@ -186,6 +186,7 @@ fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: Stri
   if has("kill link unlink is_alive exit monitor sys::info",n) && !has("Pid AnyPid",outer(ty(s,item(a,0)))) {bad(s,"expected a process ID");};
   if spawning!="" {
     if k!="actor" {bad(s,"spawn needs an actor");};
+    let id=fn_ref(s,key);
     var link="false";
     if char_at(spawning,0)=="v" {
       if lookup(s,"requests:"+outer(t))!="" {
@@ -194,15 +195,16 @@ fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: Stri
         };
         line(o,"if(is_tag(field("+spawning+",\"overflow\"),\"DropOldest\"))lm_fail(\"cannot drop requests\");");
       };
-      return temp(s,o,"Pid<"+t+">","rt_spawn_with(false,"+spawning+",L_"+n+","+args+")");
+      return temp(s,o,"Pid<"+t+">","rt_spawn_with(false,"+spawning+","+id+","+args+")");
     };
     if spawning=="spawn_link" {link="true";};
-    return temp(s,o,"Pid<"+t+">","rt_spawn("+link+",L_"+n+","+args+")");
+    return temp(s,o,"Pid<"+t+">","rt_spawn("+link+","+id+","+args+")");
   };
   if k=="actor" {
     if !tail || !has("} ,",peek(s)) || is_actor=="" || t!=is_actor {problem(s,pos(s)-1,"L103","actor transition must end a handler with the same protocol");};
     spend(s);
-    line(o,"transition(st,S_"+n+","+args+");(void)"+leave("VUNIT")+"return;");
+    fn_ref(s,key);
+    line(o,"transition(st,S_"+symbol(key)+","+args+");(void)"+leave("VUNIT")+"return;");
     return slot(s,"Never");
   };
   if has("Json::from json::from Json::params json::params",key) {
@@ -211,7 +213,7 @@ fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: Stri
     if bare(key)=="params" {omit="true";};
     return temp(s,o,"Json","lm_json_write_as("+item(a,0)+","+ref+","+omit+")");
   };
-  if k=="extern" {return temp(s,o,t,"L_"+symbol(key)+"(NULL,"+values(a)+")");};
+  if k=="extern" {return temp(s,o,t,fn_ref(s,key)+"(NULL,"+values(a)+")");};
   if k=="fn" {
     if key==lookup(s,"fn") {
       let generic=lookup(s,"vars:"+key);
@@ -235,7 +237,7 @@ fn invoke_call(s: Buffer, o: Buffer, n: String, receiver: String, spawning: Stri
       return slot(s,"Never");
     };
     let env=codec_env(s,key,vars);
-    let code="L_"+symbol(key)+"("+env+","+values(a)+")";
+    let code=fn_ref(s,key)+"("+env+","+values(a)+")";
     if !quiet(s,key) {return temp(s,o,t,code);};
     if lookup(s,"polls:"+key)!="" {put(s,"polls","yes");};
     put(s,"cost",text(num(lookup(s,"cost"))+num(lookup(s,"quiet:"+key))));
@@ -339,7 +341,7 @@ fn record_expr(s: Buffer, o: Buffer, name: String) -> String {
   return build_record(s,o,t,n,names,a,base);
 }
 fn build_record(s: Buffer, o: Buffer, t: String, n: String, names: Buffer, a: Buffer, base: String) -> String {
-  let layout=record_layout(s,n);
+  let layout=record_layout(s,lookup(s,"c_function"),n);
   var code="";
   var i=0;
   if base=="VUNIT" {

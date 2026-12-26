@@ -39,7 +39,7 @@ typedef struct DirtyPool {
     int len;
     int inflight;
 
-    int64_t stat_ops;
+    _Atomic int64_t stat_ops;
     int64_t stat_rejected;
 } DirtyPool;
 
@@ -64,6 +64,8 @@ static void *dirty_worker_main(void *arg) {
         pthread_mutex_unlock(&g_dirty.mu);
 
         if (task->fn) task->fn(task->ud);
+        // Count the completed op before waking the caller so callers observe it immediately.
+        atomic_fetch_add_explicit(&g_dirty.stat_ops, 1, memory_order_release);
 
         RtSched *s = task->sched;
         bool caller_gone = false;
@@ -95,7 +97,6 @@ static void *dirty_worker_main(void *arg) {
         // paired with rt_dirty_has_pending() reading inflight BEFORE dirty_ready_len.
         pthread_mutex_lock(&g_dirty.mu);
         g_dirty.inflight--;
-        g_dirty.stat_ops++;
         pthread_mutex_unlock(&g_dirty.mu);
 
         // If caller died before we finished, we own cleanup!
@@ -113,6 +114,7 @@ void rt_dirty_init(int workers, int queue_cap) {
     g_dirty.worker_count = workers > 0 ? workers : 4;
     g_dirty.cap = queue_cap > 0 ? queue_cap : 1024;
     g_dirty.queue = (DirtyTask **)calloc((size_t)g_dirty.cap, sizeof(DirtyTask *));
+    atomic_init(&g_dirty.stat_ops, 0);
     g_dirty_inited = true;
 }
 
@@ -235,10 +237,7 @@ bool rt_dirty_has_pending(void) {
 
 int64_t rt_stat_dirty_ops(void) {
     if (!g_dirty_inited) return 0;
-    pthread_mutex_lock(&g_dirty.mu);
-    int64_t v = g_dirty.stat_ops;
-    pthread_mutex_unlock(&g_dirty.mu);
-    return v;
+    return atomic_load_explicit(&g_dirty.stat_ops, memory_order_acquire);
 }
 
 int64_t rt_stat_dirty_rejected(void) {

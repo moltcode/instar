@@ -4,7 +4,7 @@ Write an `.ins` file with `fn main() -> Unit` and verify it through the native c
 
 ## CLI and layout
 
-Needs Make, C11, pthreads, SQLite, libsodium, OpenSSL and zlib. Run `make` from the checkout; `./instar` bootstraps missing artifacts.
+Needs Make, C11, pthreads, SQLite, libsodium, OpenSSL, zlib, and ICU (for PostgreSQL). Run `make` from the checkout; `./instar` bootstraps missing artifacts.
 
 | Command | Effect |
 |---|---|
@@ -12,11 +12,12 @@ Needs Make, C11, pthreads, SQLite, libsodium, OpenSSL and zlib. Run `make` from 
 | `./instar check app.ins` | Type-check. `--json` emits up to 32 NDJSON diagnostics with optional `hint` and `fix` byte edits. |
 | `./instar run app.ins -- arg1 arg2` | Build and run `main`; `args()` reads argv (`args()[0]` is executable). |
 | `./instar test app.ins --filter name` | Run matching `test name` blocks in fresh runtimes (all if omitted). |
-| `./instar build app.ins -o app --release` | Build an optimized native executable. |
+| `./instar build app.ins -o app --release` | Build native executable (`--target js -o app.mjs` emits standalone ES2022 JS). |
+| `./instar lsp`, `./instar pkg sync` | Run JSON-RPC stdio LSP server, or sync optional `instar.toml` into `instar.lock`. |
 | `./instar api [PACKAGE \| std::MODULE]` | List standard modules or print public signatures. |
-| `./instar deps app`, `./instar emit app.ins` | Show import graph or generated C. |
+| `./instar deps app`, `./instar emit [--target js] app.ins` | Show import graph or generated C / ES2022 JS. |
 
-A file compiles itself plus imports. A directory loads `src/*.ins` (or top-level `*.ins`), and `check`/`test` also load `tests/*.ins`. Workspaces need no manifest: put apps in `apps/app/src/main.ins` and libraries in `packages/lib/[src/]*.ins` (flat sibling packages also work). Run/build an app directory; check/test the workspace root.
+A file compiles itself plus imports. A directory loads `src/*.ins` (or top-level `*.ins`), and `check`/`test` also load `tests/*.ins`. Workspaces need no manifest: put apps in `apps/app/src/main.ins` and libraries in `packages/lib/[src/]*.ins` (optional `instar.toml` + `instar.lock` pins path/git dependencies). Run/build an app directory; check/test the workspace root.
 
 Use `import std::text`, `import lib` or `import lib::sub`. Imports are transitive and reject cycles/ambiguity. Prefix declarations with `pub` to export `lib::name` (and `instar api`); modules using `pub` keep non-`pub` items private (`L201` on cross-module access). Non-`pub` modules export all declarations. Call qualifiers never load modules.
 
@@ -63,8 +64,10 @@ Use `import std::<module>` for the rows below except the prelude. Qualify each f
 | args | `parse(command)` reads argv, `parse_from(command, argv)` takes the arguments after the executable. `args::Command` declares flags, options and subcommands. Handle `Ok(ArgsParsed(parsed))` or `Ok(ArgsHelp(text))`; `--` ends option parsing. |
 | json, yaml | `json::decode` returns `Result<Json, String>`; `get`, `string`, `integer`, `bool` return Option. Use `json::from` to encode typed values into Json, `parse<T>` for text into T, `into<T>` for Json into T, and `encode` for Json into text. YAML has `parse` and `to_json`. |
 | fs, fs_watch, path, cli | `fs::read_bytes`, `write_atomic`, `glob`, `walk`, `stat`, `temp_dir`, `open_ro`, `close`. Watch via `fs_watch::start(path, owner)` and `close`. Path has `join`, `normalize`, `basename`, `dirname`. CLI has `read_stdin_text(max_bytes)`, `write_stdout_bytes`, `exit`. |
-| sql | `open`, `open_memory`, `close`, `exec`, `exec_batch`, `query_as<T>`, `query`, `transaction`. Bind parameters with `sql::i`, `s`, `b`, `f`, `null`. Use `exec_batch` for multiple statements. |
-| net, http, ws | TCP/Unix sockets via `net::listen`, `connect`, `accept`, `read`, `write_all`, `close`. HTTP has `serve`, `send_json`, `get`, `post_json`, `request` (client URLs use `http://` or `https://`, with TLS 1.2+ and verified certificates). WebSocket has `accept`, `connect`, `recv`, `send_text`, `send_binary`, `close`. |
+| sql, pg, migrate | SQLite `open`, `open_memory`, `exec`, `exec_batch`, `query_as<T>`, `query`, `query_blob`, `transaction` (`sql::i`, `s`, `b`, `f`, `blob`, `null`). PostgreSQL `pg::connect`, `exec`, `query`, `query_as<T>`, `transaction`, `listen`/`poll_notify`, `pool_start`/`pool_with` (TLS + SCRAM-SHA-256). `migrate::up_sqlite` / `up_pg`. |
+| net, http, web, ws | Netpoller-backed TCP/Unix sockets (65k FDs). HTTP/1.1 keep-alive `serve`, `serve_tls`, `shutdown`, `send_bytes`, `send_file`, `request`/`request_bytes` (`http://`/`https://`). `std::web`: typed router, middleware, cookies, CORS, forms, confined `static_dir` (ETag/304), `serve`/`serve_tls`. `std::ws`: `ws://`/`wss://` + `accept`. |
+| html, live, dom | `std::html`: auto-escaping `Html` (`HtmlText`/`HtmlRaw`/`HtmlFragment`/`HtmlElement`), tag helpers, `render`/`document`. `std::live`: SSR + per-tab WS actors + PubSub + `<5 KB` morph shim (`LiveView<S>`, `live::page`, `live::serve`). `std::dom` (`--target js`): reactive `Signal<T>`/`effect`/`memo`, typed DOM, `fetch`, `ws_open`. |
+| log, metrics | `std::log`: structured JSON/logfmt levels (`INSTAR_LOG_LEVEL`/`FORMAT`), `with_fields`, `log::middleware()`. `std::metrics`: `counter`/`gauge`/`observe`, `metrics::middleware()`, Prometheus `GET /metrics` (`metrics::handler()`). |
 | url, encoding, crypto | `url::parse`, `parse_query`, `encode_component`, `decode_component`. Encoding has `hex_encode`, `hex_decode`, `base64_encode`, `base64_decode` and Base64url variants. Crypto offers `random_bytes`, `sha256_hex`, `secure_eq` and signing/verification. |
 | process, pty, signal | `process::run`, `run_bytes`, `start`, `start_into`; `pty::open`, `resize`, `write`, `close`; `signal::trap_shutdown`, `shutdown_requested`, `wait_shutdown`. |
 | supervisor, task, pubsub | `supervisor::named`, `start`; `task::async`, `await`, `cancel`, `async_stream`, `parallel_map`; `pubsub::start`, `subscribe`, `broadcast`, `shutdown`. |

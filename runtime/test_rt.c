@@ -4751,8 +4751,8 @@ int main(void) {
     run_case("13 exact virtual-clock deadline ties & INT64_MAX saturation", main_test_deadline_ties_and_saturation, true, 2, 16);
     run_case("14 embedded NUL bytes & kill mid-dirty-FFI UAF safety", main_test_nul_and_dirty_kill, false, 2, 16);
     run_case("15 non-tail stack overflow isolates actor with stack too deep", main_test_stack_overflow, false, 2, 16);
-    run_case("16a dirty FFI completion race with no active timers (real clock)", main_test_dirty_completion_no_false_deadlock, false, 4, 32);
-    run_case("16b dirty FFI completion race with no active timers (virtual clock)", main_test_dirty_completion_no_false_deadlock, true, 4, 32);
+    run_case("16a dirty FFI completion race with no active timers (real clock)", main_test_dirty_completion_no_false_deadlock, false, 4, 1024);
+    run_case("16b dirty FFI completion race with no active timers (virtual clock)", main_test_dirty_completion_no_false_deadlock, true, 4, 1024);
     run_case("17 crypto RFC vectors (SHA2/HMAC/HKDF/ChaCha20-Poly1305/X25519/Ed25519)", main_test_crypto_rfcs, false, 2, 16);
     run_case("18 sql WAL, params, transactions, readonly, close & C-ABI driver", main_test_sql_runtime, false, 2, 16);
     run_case("19 net ETF v131, listener close wakeup & RFC 6455 WS binary ETF", main_test_net_and_etf, false, 4, 32);

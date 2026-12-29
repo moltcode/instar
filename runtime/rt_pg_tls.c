@@ -131,8 +131,10 @@ static SSL *tls_client(const char *host, const char *ca, int fd) {
     if (inet_pton(AF_INET, host, addr) == 1 || inet_pton(AF_INET6, host, addr) == 1) {
         ok = X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host) == 1;
     } else {
-        X509_VERIFY_PARAM_set_hostflags(SSL_get0_param(ssl), X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
-        ok = SSL_set_tlsext_host_name(ssl, host) == 1 && SSL_set1_host(ssl, host) == 1;
+        X509_VERIFY_PARAM *verify = SSL_get0_param(ssl);
+        X509_VERIFY_PARAM_set_hostflags(verify, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+        ok = SSL_set_tlsext_host_name(ssl, host) == 1 &&
+             X509_VERIFY_PARAM_set1_host(verify, host, 0) == 1;
     }
     if (ok && SSL_set_fd(ssl, fd) == 1) return ssl;
     SSL_free(ssl);

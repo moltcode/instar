@@ -1,6 +1,28 @@
 #!/bin/sh
 set -eu
-command -v node >/dev/null || { echo 'JS target tests require Node.js' >&2; exit 1; }
+find_node() {
+  if [ -n "${NODE:-}" ] && "$NODE" -v >/dev/null 2>&1; then
+    printf '%s\n' "$NODE"
+    return 0
+  fi
+  if command -v node >/dev/null 2>&1 && node -v >/dev/null 2>&1; then
+    command -v node
+    return 0
+  fi
+  old_ifs=$IFS
+  IFS=:
+  for dir in $PATH; do
+    [ -n "$dir" ] || dir=.
+    if [ -x "$dir/node" ] && "$dir/node" -v >/dev/null 2>&1; then
+      IFS=$old_ifs
+      printf '%s\n' "$dir/node"
+      return 0
+    fi
+  done
+  IFS=$old_ifs
+  return 1
+}
+NODE_BIN=$(find_node) || { echo 'JS target tests require a working Node.js runtime' >&2; exit 1; }
 work=$(mktemp -d bin/js-target.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
@@ -81,7 +103,7 @@ if LC_ALL=C grep -Eq 'dead-code-marker|unavailable|^#include' "$work/codec.mjs";
     echo 'unreachable functions or C output in JS module' >&2
     exit 1
 fi
-node "$work/codec.mjs" > "$work/js.json"
+"$NODE_BIN" "$work/codec.mjs" > "$work/js.json"
 ./instar build "$work/apps/codec" -o "$work/native"
 "$work/native" > "$work/native.json"
 cmp "$work/js.json" "$work/native.json"
@@ -151,7 +173,7 @@ fn main() -> Unit
     _ => panic("text pattern")
 INSTAR
 ./instar emit --target js "$work/collections.ins" > "$work/collections.mjs"
-node "$work/collections.mjs"
+"$NODE_BIN" "$work/collections.mjs"
 
 cat > "$work/html.ins" <<'INSTAR'
 import std::html
@@ -160,7 +182,7 @@ fn main() -> Unit
   assert(html::render(element) == "<p title=\"&quot;&amp;\">&lt;λ&gt;</p>")
 INSTAR
 ./instar build "$work/html.ins" --target js -o "$work/html.mjs"
-node "$work/html.mjs"
+"$NODE_BIN" "$work/html.mjs"
 
 cat > "$work/browser.ins" <<'INSTAR'
 import std::dom
@@ -282,13 +304,13 @@ toggle.fire("click", {});
 assert.equal(label.data, "2 / 4");
 assert.equal(document.title, "observed 3");
 JS
-node "$work/verify.mjs"
+"$NODE_BIN" "$work/verify.mjs"
 
 cat > "$work/overflow.ins" <<'INSTAR'
 fn main() -> Unit { let _ = 9223372036854775807 + 1; }
 INSTAR
 ./instar emit "$work/overflow.ins" --target js > "$work/overflow.mjs"
-if node "$work/overflow.mjs" 2> "$work/error"; then
+if "$NODE_BIN" "$work/overflow.mjs" 2> "$work/error"; then
     echo 'JS accepted overflowing Int addition' >&2
     exit 1
 fi

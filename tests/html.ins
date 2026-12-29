@@ -1,0 +1,77 @@
+import std::html
+import std::text
+
+test html_escapes_text_and_quoted_attributes
+  let input = "λ <script>&\"' > 👋"
+  let escaped = "λ &lt;script&gt;&amp;&quot;&#39; &gt; 👋"
+  assert(html::escape("") == "")
+  assert(html::escape("&lt;") == "&amp;lt;")
+  assert(html::escape(input) == escaped)
+  let node = html::div([html::attr("data-content", input)], [html::text(input)])
+  assert(html::render(node) == "<div data-content=\"" + escaped + "\">" + escaped + "</div>")
+  assert(html::render(html::text("</textarea><script>alert(1)</script>")) == "&lt;/textarea&gt;&lt;script&gt;alert(1)&lt;/script&gt;")
+  assert(html::render(html::raw("<em>trusted & ready</em>")) == "<em>trusted & ready</em>")
+
+test html_omits_invalid_names_and_keeps_safe_names
+  let bad_names = ["", "a b", "a\tb", "a\nb", "a\rb", "a\"b", "a'b", "a<b", "a>b", "a/b", "a=b", "a\u0000b", "é"]
+  bad_names.each
+    let name = it
+    let node: html::Html = html::Html::Element(name, [], [html::text("hidden")])
+    assert(html::render(node) == "")
+    let item: html::Attr = html::Attr { name: name, value: Some("bad") }
+    assert(html::render(html::div([item, html::attr("id", "ok")], [])) == "<div id=\"ok\"></div>")
+  assert(html::render(html::el("1main", [], [])) == "")
+  let custom = html::el("my-widget", [html::attr("data-row_1", ""), html::attr("aria-label", "A"), html::attr("xml:lang", "en")], [])
+  assert(html::render(custom) == "<my-widget data-row_1=\"\" aria-label=\"A\" xml:lang=\"en\"></my-widget>")
+
+test html_void_elements_drop_children_and_closing_tags
+  let tags = ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr", "IMG"]
+  tags.each
+    let tag = it
+    let node = html::el(tag, [html::attr("id", "v")], [html::raw("<b>ignored</b>")])
+    assert(html::render(node) == "<" + tag + " id=\"v\">")
+  let helpers = html::frag([html::br([]), html::hr([]), html::img([]), html::input([]), html::link([]), html::meta([])])
+  assert(html::render(helpers) == "<br><hr><img><input><link><meta>")
+
+test html_boolean_attributes_and_empty_values
+  let attrs = [html::flag("disabled", true), html::flag("checked", false), html::attr("value", "")]
+  assert(html::render(html::input(attrs)) == "<input disabled value=\"\">")
+  let selected = html::Attr { name: "selected", value: None }
+  assert(html::render(html::option([selected], [html::text("One")])) == "<option selected>One</option>")
+
+fn html_test_item(label: String) -> html::Html
+  html::li([], [html::span([], [html::text(label)])])
+
+fn html_test_list(labels: List<String>, suffix: String) -> html::Html
+  html::ul([], [html::each(labels, |label| html_test_item(label + suffix))])
+
+test html_fragments_and_nested_components
+  let node = html::frag([
+    html::empty(),
+    html::when(false, html::text("hidden")),
+    html::when(true, html::h2([], [html::text("Items")])),
+    html_test_list(["First", "<Second>"], " &"),
+    html::each<String>([], html_test_item),
+  ])
+  let tb = text::builder()
+  text::push(tb, "prefix ")
+  html::render_into(tb, node)
+  html::render_into(tb, html::text(" suffix"))
+  let expected = "<h2>Items</h2><ul><li><span>First &amp;</span></li><li><span>&lt;Second&gt; &amp;</span></li></ul>"
+  assert(text::finish(tb) == "prefix " + expected + " suffix")
+  assert(html::render(node) == expected)
+
+test html_document_and_explicit_script_and_style_source
+  let head = [
+    html::meta([html::attr("charset", "utf-8")]),
+    html::style([], [html::raw("p{{color:red}}"), html::text("body{{display:none}}")]),
+  ]
+  let body = [
+    html::main([], [html::p([], [html::text("Hi!")])]),
+    html::script([], [html::frag([html::raw("let x = 1 < 2;"), html::text("alert(1)")])]),
+    html::el("SCRIPT", [], [html::p([], [html::raw("alert(2)")]), html::text("alert(3)")]),
+  ]
+  let document = html::document("A </title>& B", head, body)
+  let expected_head = "<head><title>A &lt;/title&gt;&amp; B</title><meta charset=\"utf-8\"><style>p{{color:red}}</style></head>"
+  let expected_body = "<body><main><p>Hi!</p></main><script>let x = 1 < 2;</script><SCRIPT></SCRIPT></body>"
+  assert(html::render(document) == "<!DOCTYPE html><html>" + expected_head + expected_body + "</html>")

@@ -114,7 +114,7 @@ test value_builtin_boundaries
   assert(utf8(nul_text.bytes()) == Some(nul_text))
   assert(utf8(nul_text.bytes().slice(2, 1).unwrap_or("".bytes())) == None)
   assert(nul_text.find("\u0000λ") == Some(1))
-  assert(json::decode("\"a\\u0000\\ud83d\\udc4b\"") == Ok(Text("a\u0000👋")))
+  assert(json::decode("\"a\\u0000\\ud83d\\udc4b\"") == Ok(Json::Text("a\u0000👋")))
 
   let empty: Map<String, Int> = Map::new()
   let first = empty.insert(nul_text, 1).insert("other", 2)
@@ -151,7 +151,7 @@ struct Entry
 test plain_wire_record
   let entry = Entry { id: "p2", visible: true, size: None }
   assert(json::from(entry) == json::object()
-    .put("id", Text("p2")).put("visible", Boolean(true)).put("size", Null))
+    .put("id", Json::Text("p2")).put("visible", Boolean(true)).put("size", Null))
   assert(json::from([entry]) == Array([json::from(entry)]))
 
 test capture
@@ -187,7 +187,7 @@ test float_shortest_roundtrip_and_json_escapes
   assert(json::encode(Decimal(0.1)) == "0.1")
   assert(json::encode(Decimal(1.0)) == "1.0")
   assert(json::encode(Decimal(1.0 / 3.0)) == "0.3333333333333333")
-  assert(json::encode(Text("\u0001\b\f\n\r\t\"\\")) == "\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\"")
+  assert(json::encode(Json::Text("\u0001\b\f\n\r\t\"\\")) == "\"\\u0001\\b\\f\\n\\r\\t\\\"\\\\\"")
   let depth64 = repeat_str("[", 6) + repeat_str("]", 6)
   assert(match json::decode(depth64) { Ok(_) => true, Err(_) => false })
   let depth256 = repeat_str("[", 8) + repeat_str("]", 8)

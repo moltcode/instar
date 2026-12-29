@@ -22,6 +22,8 @@ done
 "$work/stand alone"
 [ "$(./instar run examples/counter.ins)" = 'Ok(7)' ]
 ./instar test tests/vec_text_builder.ins
+./instar test tests/html.ins
+./instar fmt --check stdlib/html.ins tests/html.ins
 ./instar test tests/methods.ins
 ./instar test tests/tuples.ins
 ./instar fmt tests/tuples.ins > "$work/tuples.ins"

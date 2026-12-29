@@ -1,0 +1,219 @@
+import std::list
+import std::text
+
+pub type Html
+  Text(String)
+  Raw(String)
+  Fragment(List<Html>)
+  Element(String, List<Attr>, List<Html>)
+
+// None renders a bare boolean attribute. An empty name omits the attribute.
+pub struct Attr
+  name: String
+  value: Option<String>
+
+pub fn html::text(value: String) -> Html
+  Text(value)
+
+// Insert trusted markup or script/style source verbatim.
+pub fn html::raw(markup: String) -> Html
+  Raw(markup)
+
+pub fn html::empty() -> Html
+  Fragment([])
+
+pub fn html::frag(children: List<Html>) -> Html
+  Fragment(children)
+
+// Choose trusted tag and attribute names and validate values that have their
+// own syntax, such as URLs, event handlers, inline styles and srcdoc.
+pub fn html::el(tag: String, attrs: List<Attr>, children: List<Html>) -> Html
+  Element(tag, attrs, children)
+
+pub fn html::attr(name: String, value: String) -> Attr
+  Attr { name: name, value: Some(value) }
+
+pub fn html::flag(name: String, on: Bool) -> Attr
+  Attr { name: if on { name } else { "" }, value: None }
+
+pub fn html::when(cond: Bool, node: Html) -> Html
+  if cond { node } else { html::empty() }
+
+pub fn html::each<T>(items: List<T>, f: fn(T) -> Html) -> Html
+  Fragment(list::map(items, f))
+
+pub fn html::escape(s: String) -> String
+  let ampersands = text::replace(s, "&", "&amp;")
+  let open_angles = text::replace(ampersands, "<", "&lt;")
+  let angles = text::replace(open_angles, ">", "&gt;")
+  let quotes = text::replace(angles, "\"", "&quot;")
+  text::replace(quotes, "'", "&#39;")
+
+fn letters() -> String
+  "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+fn valid_name(name: String) -> Bool
+  let allowed = letters() + "0123456789-_.:"
+  name != "" and text::chars(name).all { allowed.contains(it) }
+
+fn void_tag(tag: String) -> Bool
+  ["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr"].contains(tag)
+
+fn render_attr(tb: TextBuilder, item: Attr) -> Unit
+  if valid_name(item.name)
+    text::push(tb, " ")
+    text::push(tb, item.name)
+    match item.value
+      Some(value) =>
+        text::push(tb, "=\"")
+        text::push(tb, html::escape(value))
+        text::push(tb, "\"")
+      None => ()
+
+// Only Raw nodes contribute script/style source. HTML entities do not
+// escape JavaScript or CSS in these elements.
+fn render_source(tb: TextBuilder, node: Html) -> Unit
+  match node
+    Raw(source) => text::push(tb, source)
+    Fragment(children) => children.each { render_source(tb, it) }
+    _ => ()
+
+fn render_element(tb: TextBuilder, tag: String, attrs: List<Attr>, children: List<Html>) -> Unit
+  // Skip invalid elements, including their children, and invalid attributes.
+  if not (valid_name(tag) and letters().contains(text::at(tag, 0)))
+    return ()
+  text::push(tb, "<")
+  text::push(tb, tag)
+  attrs.each { render_attr(tb, it) }
+  text::push(tb, ">")
+  let lower = text::lower_ascii(tag)
+  if void_tag(lower)
+    return ()
+  if lower == "script" or lower == "style"
+    children.each { render_source(tb, it) }
+  else
+    children.each { html::render_into(tb, it) }
+  text::push(tb, "</")
+  text::push(tb, tag)
+  text::push(tb, ">")
+
+pub fn html::render_into(tb: TextBuilder, node: Html) -> Unit
+  match node
+    Text(value) => text::push(tb, html::escape(value))
+    Raw(markup) => text::push(tb, markup)
+    Fragment(children) => children.each { html::render_into(tb, it) }
+    Element(tag, attrs, children) => render_element(tb, tag, attrs, children)
+
+pub fn html::render(node: Html) -> String
+  let tb = text::builder()
+  html::render_into(tb, node)
+  text::finish(tb)
+
+pub fn html::div(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("div", attrs, children)
+
+pub fn html::span(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("span", attrs, children)
+
+pub fn html::p(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("p", attrs, children)
+
+pub fn html::h1(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("h1", attrs, children)
+
+pub fn html::h2(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("h2", attrs, children)
+
+pub fn html::h3(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("h3", attrs, children)
+
+pub fn html::a(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("a", attrs, children)
+
+pub fn html::ul(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("ul", attrs, children)
+
+pub fn html::ol(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("ol", attrs, children)
+
+pub fn html::li(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("li", attrs, children)
+
+pub fn html::form(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("form", attrs, children)
+
+pub fn html::input(attrs: List<Attr>) -> Html
+  html::el("input", attrs, [])
+
+pub fn html::button(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("button", attrs, children)
+
+pub fn html::label(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("label", attrs, children)
+
+pub fn html::select(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("select", attrs, children)
+
+pub fn html::option(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("option", attrs, children)
+
+pub fn html::textarea(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("textarea", attrs, children)
+
+pub fn html::table(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("table", attrs, children)
+
+pub fn html::thead(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("thead", attrs, children)
+
+pub fn html::tbody(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("tbody", attrs, children)
+
+pub fn html::tr(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("tr", attrs, children)
+
+pub fn html::th(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("th", attrs, children)
+
+pub fn html::td(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("td", attrs, children)
+
+pub fn html::nav(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("nav", attrs, children)
+
+pub fn html::main(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("main", attrs, children)
+
+pub fn html::header(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("header", attrs, children)
+
+pub fn html::footer(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("footer", attrs, children)
+
+pub fn html::section(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("section", attrs, children)
+
+pub fn html::script(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("script", attrs, children)
+
+pub fn html::style(attrs: List<Attr>, children: List<Html>) -> Html
+  html::el("style", attrs, children)
+
+pub fn html::meta(attrs: List<Attr>) -> Html
+  html::el("meta", attrs, [])
+
+pub fn html::link(attrs: List<Attr>) -> Html
+  html::el("link", attrs, [])
+
+pub fn html::img(attrs: List<Attr>) -> Html
+  html::el("img", attrs, [])
+
+pub fn html::br(attrs: List<Attr>) -> Html
+  html::el("br", attrs, [])
+
+pub fn html::hr(attrs: List<Attr>) -> Html
+  html::el("hr", attrs, [])
+
+pub fn html::document(title: String, head: List<Html>, body: List<Html>) -> Html
+  let heading = html::el("head", [], [html::el("title", [], [html::text(title)])] + head)
+  html::frag([html::raw("<!DOCTYPE html>"), html::el("html", [], [heading, html::el("body", [], body)])])

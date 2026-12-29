@@ -98,6 +98,7 @@ typedef enum {
     PROC_EXITING = 6,
     PROC_DEAD = 7,
     PROC_COPY_WAITING = 8,
+    PROC_NET_WAITING = 9,
 } RtProcState;
 
 typedef struct InstarProc InstarProc;
@@ -335,6 +336,7 @@ struct InstarProc {
 
     // Optional dirty-pool active job (detached cleanly if killed mid-FFI)
     struct DirtyTask *active_dirty;
+    struct RtNetWait *active_net_wait;
     RtHeld held; // see rt_hold
 
     // Intrusive list of in-flight same-worker sliced copies targeting p->heap
@@ -635,16 +637,14 @@ struct __attribute__((aligned(64))) RtSched {
     // Configuration mirror
     RtConfig cfg;
 
-    // Dirty completion & cross-worker wakeup notification pipe
+    // I/O completion & cross-worker wakeup notification pipe
     int wake_pipe[2];
     pthread_mutex_t wake_mu;
-    InstarProc **dirty_ready;
-    int dirty_ready_len;
-    int dirty_ready_cap;
-    // Set (under wake_mu) whenever a finished blocking job or a system event is
-    // queued for this worker, cleared by the worker before it drains them. The
-    // worker reads it while it spins before parking, so a finished blocking
-    // call is picked up at once instead of after the whole spin.
+    InstarProc **io_ready;
+    int io_ready_len;
+    int io_ready_cap;
+    // Producers set this under wake_mu to end the worker's idle spin.
+    // The worker clears it before draining the completion and event queues.
     _Atomic bool wake_hint;
 
     // Worker-routed external sys events & non-worker external envelopes (protected by wake_mu)
@@ -940,8 +940,10 @@ void rt_upgrade_actor_roots(InstarProc *p);
 // Dirty FFI pool internals
 void rt_dirty_init(int workers, int queue_cap);
 void rt_dirty_shutdown(void);
-void rt_dirty_drain_ready(void);
-bool rt_dirty_has_pending(void);
+void rt_io_ready_add_locked(RtSched *s, InstarProc *p);
+void rt_io_ready_remove_locked(RtSched *s, InstarProc *p);
+void rt_io_drain_ready(void);
+bool rt_io_has_pending(bool include_net);
 void rt_dirty_detach_proc(InstarProc *p);
 // The pool owns `ud` from this call on. True means the job ran, and `ud` is then held as below
 // until rt_release(). False means the pool was full, and `ud` is already gone.
@@ -958,6 +960,8 @@ void rt_keep(void); // something else owns it now
 void rt_release_on_exit(InstarProc *p);
 
 // Stdlib runtime cleanup hooks (invoked around dirty worker join)
+bool rt_netpoll_has_pending(void);
+void rt_netpoll_detach_proc(InstarProc *p);
 void rt_net_signal_shutdown(void);
 void rt_net_cleanup_all(void);
 void rt_sql_cleanup_all(void);

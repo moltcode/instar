@@ -33,8 +33,10 @@ static const char *http_status_text(int code) {
 }
 
 typedef struct HttpReadReqJob {
-    RtNetSlot *slot;
-    int64_t timeout_ms;
+    RtNetOp op;
+    char *head;
+    NetBuf headers;
+    NetBuf body;
     char *json;
     size_t json_len;
     bool eof;
@@ -45,15 +47,18 @@ typedef struct HttpReadReqJob {
 static void http_read_req_cleanup(void *ud) {
     HttpReadReqJob *j = (HttpReadReqJob *)ud;
     if (!j) return;
-    if (j->slot) net_release(j->slot);
+    net_op_release(&j->op);
+    free(j->head);
+    nb_free(&j->headers);
+    nb_free(&j->body);
     free(j->json);
     free(j);
 }
 
-// Read one request (caller holds s->read_mu). Until the head is whole nothing is taken from rbuf,
+// Read one request (caller holds the read lane). Until the head is whole nothing is taken from rbuf,
 // so a timeout there can be tried again. After that, false leaves the rest of the request unread.
 static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
-    RtNetSlot *s = j->slot;
+    RtNetSlot *s = j->op.slot;
     ssize_t hdr_end = -1;
     while ((hdr_end = find_crlfcrlf(s->rbuf, s->rlen)) < 0) {
         ssize_t r = s->rlen >= RT_NET_MAX_HEADER_BYTES ? -3 : net_rbuf_fill(s, deadline);
@@ -70,14 +75,15 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
         snprintf(j->err, sizeof(j->err), "out of memory");
         return false;
     }
+    j->head = hcopy;
     memcpy(hcopy, s->rbuf, (size_t)hdr_end);
     hcopy[hdr_end] = '\0';
     net_rbuf_consume(s, (size_t)hdr_end + 4);
     s->read_state = RT_NET_READ_FAILED; // until the end of the body is known and reached
 
-    NetBuf hdrs_json, body, out;
-    nb_init(&hdrs_json, RT_NET_MAX_HEADER_BYTES * 2);
-    nb_init(&body, RT_NET_MAX_FRAME_BYTES);
+    NetBuf out;
+    nb_init(&j->headers, RT_NET_MAX_HEADER_BYTES * 2);
+    nb_init(&j->body, RT_NET_MAX_FRAME_BYTES);
     nb_init(&out, RT_NET_MAX_FRAME_BYTES);
     bool built = false;
 
@@ -112,7 +118,7 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
     int64_t content_length = -1;
     bool chunked = false, is_ws = false;
     // HTTP/1.0 has no chunks, so a 1.0 proxy that let them through saw another end of the body.
-    if (!http_parse_headers_json(hdr_start, hdr_rem, &hdrs_json, &content_length, &chunked, &is_ws) ||
+    if (!http_parse_headers_json(hdr_start, hdr_rem, &j->headers, &content_length, &chunked, &is_ws) ||
         (chunked && http10)) {
         snprintf(j->err, sizeof(j->err), "failed to parse HTTP headers");
         goto done;
@@ -120,7 +126,7 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
     is_ws = is_ws && !http10 && method_len == 3 && memcmp(method, "GET", 3) == 0;
 
     if (chunked) {
-        if (http_read_chunked(s, &body, deadline) != 1) {
+        if (http_read_chunked(s, &j->body, deadline) != 1) {
             snprintf(j->err, sizeof(j->err), "failed reading chunked HTTP body");
             goto done;
         }
@@ -129,13 +135,13 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
             snprintf(j->err, sizeof(j->err), "HTTP body exceeds 4 MiB");
             goto done;
         }
-        if (!nb_reserve(&body, (size_t)content_length) ||
-            net_read_exact(s, body.data, (size_t)content_length, deadline, false) != 1) {
+        if (!nb_reserve(&j->body, (size_t)content_length) ||
+            net_read_exact(s, j->body.data, (size_t)content_length, deadline, false) != 1) {
             snprintf(j->err, sizeof(j->err), "failed reading HTTP body");
             goto done;
         }
-        body.len = (size_t)content_length;
-        body.data[body.len] = '\0';
+        j->body.len = (size_t)content_length;
+        j->body.data[j->body.len] = '\0';
     }
     s->read_state = RT_NET_READ_OPEN;
 
@@ -146,9 +152,9 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
             nb_puts(&out, ",\"query\":") &&
             nb_append_json_str(&out, query, query_len) &&
             nb_puts(&out, ",\"headers\":") &&
-            nb_append(&out, hdrs_json.data, hdrs_json.len) &&
+            nb_append(&out, j->headers.data, j->headers.len) &&
             nb_puts(&out, ",\"body\":") &&
-            nb_append_json_str(&out, body.data ? (const char *)body.data : "", body.len) &&
+            nb_append_json_str(&out, j->body.data ? (const char *)j->body.data : "", j->body.len) &&
             nb_puts(&out, ",\"is_ws_upgrade\":") &&
             nb_puts(&out, is_ws ? "true}" : "false}");
     if (built) {
@@ -159,20 +165,7 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
         snprintf(j->err, sizeof(j->err), "HTTP request JSON exceeds 4 MiB");
     }
 done:
-    free(hcopy);
-    nb_free(&hdrs_json);
-    nb_free(&body);
     return built;
-}
-
-static void http_read_req_worker(void *ud) {
-    HttpReadReqJob *j = (HttpReadReqJob *)ud;
-    RtNetSlot *s = j->slot;
-    int64_t deadline = net_make_deadline(j->timeout_ms);
-    pthread_mutex_lock(&s->read_mu);
-    if (s->read_state == RT_NET_READ_OPEN) j->ok = http_read_message(j, deadline);
-    else snprintf(j->err, sizeof(j->err), RT_NET_ERR_READ_FAILED);
-    pthread_mutex_unlock(&s->read_mu);
 }
 
 V instar_http_read_request(int n, V *args) {
@@ -184,11 +177,17 @@ V instar_http_read_request(int n, V *args) {
 
     HttpReadReqJob *job = (HttpReadReqJob *)calloc(1, sizeof(HttpReadReqJob));
     if (!job) { net_release(s); return rt_err(vs("out of memory")); }
-    job->slot = s;
-    job->timeout_ms = args[1].i;
+    job->op.slot = s;
+    rt_hold(http_read_req_cleanup, job);
 
-    if (!rt_dirty_submit_owned(http_read_req_worker, http_read_req_cleanup, job)) {
-        return rt_err(vs("dirty pool overloaded"));
+    int64_t deadline = net_make_deadline(args[1].i);
+    int ready = rt_netpoll_lock(&job->op, RT_NET_READ, deadline);
+    if (ready == 1) {
+        if (s->read_state == RT_NET_READ_OPEN) job->ok = http_read_message(job, deadline);
+        else snprintf(job->err, sizeof(job->err), RT_NET_ERR_READ_FAILED);
+        rt_netpoll_unlock(&job->op);
+    } else {
+        snprintf(job->err, sizeof(job->err), "%s", ready == 0 ? "timeout" : "socket read failed");
     }
     if (!job->ok) {
         V e = rt_err(vs(job->err));

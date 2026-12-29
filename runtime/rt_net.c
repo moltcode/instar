@@ -9,186 +9,147 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
-#include <unistd.h>
 
-// ---------------------------------------------------------------------------
-// Socket Handle Table (Generational, Refcounted, Full-Duplex)
-// ---------------------------------------------------------------------------
+enum { NET_PAGE_SIZE = 1024, NET_PAGES = 64, NET_MAX_SLOTS = NET_PAGES * NET_PAGE_SIZE };
 
-// The 512-slot table is fixed-size. Per-connection read buffers are allocated
-// on demand. Separate read and write mutexes let both directions run at once.
-// Shutdown wakes listeners through pipes and interrupts connected sockets.
-enum { RT_NET_MAX_FDS = 512 };
-
-static pthread_mutex_t g_net_mu = PTHREAD_MUTEX_INITIALIZER;
-static RtNetSlot g_net_slots[RT_NET_MAX_FDS];
+// On 64-bit targets the page directory takes 512 B and the slot budget is
+// NET_MAX_SLOTS * sizeof(RtNetSlot), about 10 MiB fully paged in. Read buffers
+// and poller deadline entries are allocated separately on demand.
+pthread_mutex_t rt_net_mu = PTHREAD_MUTEX_INITIALIZER;
+static RtNetSlot *g_net_pages[NET_PAGES];
+static unsigned g_net_page_count;
+static unsigned g_net_free = NET_MAX_SLOTS;
+static uint64_t g_net_generation;
 static int g_net_stop_pipe[2] = {-1, -1};
-static volatile bool g_net_stopping = false;
+static bool g_net_stopping;
 
-static int net_pipe(int fds[2]) {
-#ifdef __linux__
-    return pipe2(fds, O_CLOEXEC | O_NONBLOCK);
-#else
-    if (pipe(fds) != 0) return -1;
-    for (int i = 0; i < 2; i++) {
-        (void)fcntl(fds[i], F_SETFL, O_NONBLOCK);
-        (void)fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+RtNetSlot *net_slot_at_locked(uint16_t index) {
+    RtNetSlot *page = g_net_pages[index / NET_PAGE_SIZE];
+    return page ? &page[index % NET_PAGE_SIZE] : NULL;
+}
+
+static bool add_page_locked(void) {
+    if (g_net_page_count == NET_PAGES) return false;
+    RtNetSlot *page = calloc(NET_PAGE_SIZE, sizeof(*page));
+    if (!page) return false;
+    unsigned first = g_net_page_count * NET_PAGE_SIZE;
+    for (unsigned i = 0; i < NET_PAGE_SIZE; i++) {
+        page[i].index = (uint16_t)(first + i);
+        page[i].next_free = i + 1 < NET_PAGE_SIZE ? first + i + 1 : g_net_free;
     }
-    return 0;
-#endif
+    g_net_pages[g_net_page_count++] = page;
+    g_net_free = first;
+    return true;
 }
 
-static void net_ensure_stop_pipe_locked(void) {
-    if (g_net_stop_pipe[0] >= 0) return;
-    if (net_pipe(g_net_stop_pipe) != 0) g_net_stop_pipe[0] = g_net_stop_pipe[1] = -1;
+static RtNetSlot *lookup_locked(int64_t handle) {
+    if (handle <= 0) return NULL;
+    RtNetSlot *s = net_slot_at_locked((uint16_t)handle);
+    return s && s->in_use && !s->closing && s->gen == ((uint64_t)handle >> 16) ? s : NULL;
 }
 
-static int net_get_stop_fd(void) {
-    pthread_mutex_lock(&g_net_mu);
-    net_ensure_stop_pipe_locked();
-    int fd = g_net_stop_pipe[0];
-    pthread_mutex_unlock(&g_net_mu);
-    return fd;
+static void reclaim_locked(RtNetSlot *s) {
+    close(s->fd);
+    free(s->rbuf);
+    s->in_use = false;
+    s->next_free = g_net_free;
+    g_net_free = s->index;
+}
+
+static void close_slot_locked(RtNetSlot *s) {
+    s->closing = true;
+    rt_netpoll_close_locked(s);
+    if (!s->is_listener) (void)shutdown(s->fd, SHUT_RDWR);
+    if (!s->active_ops) reclaim_locked(s);
 }
 
 void rt_net_signal_shutdown(void) {
-    pthread_mutex_lock(&g_net_mu);
-    g_net_stopping = true;
-    int wfd = g_net_stop_pipe[1];
-    for (int i = 0; i < RT_NET_MAX_FDS; i++) {
-        RtNetSlot *s = &g_net_slots[i];
-        if (s->in_use) {
-            s->closing = true;
-            if (s->fd >= 0 && !s->is_listener) (void)shutdown(s->fd, SHUT_RDWR);
-            if (s->wake_pipe[1] >= 0)
-                rt_notify_pipe(s->wake_pipe[1]);
+    pthread_mutex_lock(&rt_net_mu);
+    if (!g_net_stopping) {
+        g_net_stopping = true;
+        for (unsigned i = 0; i < g_net_page_count; i++)
+            for (unsigned j = 0; j < NET_PAGE_SIZE; j++) {
+                RtNetSlot *s = &g_net_pages[i][j];
+                if (s->in_use && !s->closing) close_slot_locked(s);
+            }
+        rt_netpoll_stop_locked();
+        if (g_net_stop_pipe[1] >= 0) {
+            char byte = 1;
+            while (write(g_net_stop_pipe[1], &byte, 1) < 0 && errno == EINTR) {}
         }
     }
-    pthread_mutex_unlock(&g_net_mu);
-    if (wfd >= 0)
-        rt_notify_pipe(wfd);
+    pthread_mutex_unlock(&rt_net_mu);
 }
 
 void rt_net_cleanup_all(void) {
-    pthread_mutex_lock(&g_net_mu);
-    for (int i = 0; i < RT_NET_MAX_FDS; i++) {
-        RtNetSlot *s = &g_net_slots[i];
-        if (s->in_use) {
-            if (s->fd >= 0) { close(s->fd); s->fd = -1; }
-            if (s->wake_pipe[0] >= 0) { close(s->wake_pipe[0]); s->wake_pipe[0] = -1; }
-            if (s->wake_pipe[1] >= 0) { close(s->wake_pipe[1]); s->wake_pipe[1] = -1; }
-            free(s->rbuf);
-            s->rbuf = NULL;
-            s->rlen = s->rcap = 0;
-            s->in_use = false;
-            s->closing = false;
-            s->active_ops = 0;
-            s->gen++;
-            if (s->gen == 0) s->gen = 1;
-        }
+    rt_netpoll_cleanup();
+    pthread_mutex_lock(&rt_net_mu);
+    for (unsigned i = 0; i < g_net_page_count; i++) {
+        RtNetSlot *page = g_net_pages[i];
+        for (unsigned j = 0; j < NET_PAGE_SIZE; j++)
+            if (page[j].in_use) reclaim_locked(&page[j]);
+        free(page);
+        g_net_pages[i] = NULL;
     }
-    if (g_net_stop_pipe[0] >= 0) { close(g_net_stop_pipe[0]); g_net_stop_pipe[0] = -1; }
-    if (g_net_stop_pipe[1] >= 0) { close(g_net_stop_pipe[1]); g_net_stop_pipe[1] = -1; }
+    g_net_page_count = 0;
+    g_net_free = NET_MAX_SLOTS;
+    if (g_net_stop_pipe[0] >= 0) close(g_net_stop_pipe[0]);
+    if (g_net_stop_pipe[1] >= 0) close(g_net_stop_pipe[1]);
+    g_net_stop_pipe[0] = g_net_stop_pipe[1] = -1;
     g_net_stopping = false;
-    pthread_mutex_unlock(&g_net_mu);
-}
-
-static int64_t net_pack_handle(uint32_t idx, uint32_t gen) {
-    return (int64_t)(((uint64_t)gen << 16) | (uint64_t)(idx & 0xFFFFU));
+    pthread_mutex_unlock(&rt_net_mu);
 }
 
 int64_t net_alloc_slot(int fd, bool is_listener, bool is_client_ws, uint16_t local_port,
-                              char *err, size_t err_cap) {
-    int wpipe[2] = {-1, -1};
-    if (is_listener) {
-        if (net_pipe(wpipe) != 0) {
-            snprintf(err, err_cap, "pipe failed: %s", strerror(errno));
-            return -1;
-        }
-    }
-    // Keep every runtime socket non-blocking: on macOS, send(..., MSG_DONTWAIT) on a
-    // blocking socket still sleeps in sosend() once a write exceeds the send buffer.
-    int fl = fcntl(fd, F_GETFL, 0);
-    if (fl >= 0) (void)fcntl(fd, F_SETFL, fl | O_NONBLOCK);
-
-    pthread_mutex_lock(&g_net_mu);
-    net_ensure_stop_pipe_locked();
-    int found = -1;
-    for (int i = 0; i < RT_NET_MAX_FDS; i++) {
-        if (!g_net_slots[i].in_use) { found = i; break; }
-    }
-    if (found < 0) {
-        pthread_mutex_unlock(&g_net_mu);
-        if (wpipe[0] >= 0) close(wpipe[0]);
-        if (wpipe[1] >= 0) close(wpipe[1]);
-        snprintf(err, err_cap, "socket handle limit exceeded (%d)", RT_NET_MAX_FDS);
+                       char *err, size_t err_cap) {
+    int flags = fcntl(fd, F_GETFL, 0);
+    if (flags < 0 || (!(flags & O_NONBLOCK) && fcntl(fd, F_SETFL, flags | O_NONBLOCK) < 0)) {
+        snprintf(err, err_cap, "failed to make socket non-blocking: %s", strerror(errno));
         return -1;
     }
 
-    RtNetSlot *s = &g_net_slots[found];
-    if (!s->mus_inited) {
-        pthread_mutex_init(&s->read_mu, NULL);
-        pthread_mutex_init(&s->write_mu, NULL);
-        s->mus_inited = true;
+    pthread_mutex_lock(&rt_net_mu);
+    if (g_net_stopping || (g_net_free == NET_MAX_SLOTS && !add_page_locked())) {
+        if (g_net_stopping) snprintf(err, err_cap, "network is shutting down");
+        else if (g_net_page_count == NET_PAGES)
+            snprintf(err, err_cap, "socket handle limit exceeded (%d)", NET_MAX_SLOTS);
+        else snprintf(err, err_cap, "out of memory");
+        pthread_mutex_unlock(&rt_net_mu);
+        return -1;
     }
-    s->gen++;
-    if (s->gen == 0) s->gen = 1;
-    s->in_use = true;
-    s->closing = false;
-    s->is_listener = is_listener;
-    s->is_client_ws = is_client_ws;
-    s->active_ops = 0;
-    s->fd = fd;
-    s->local_port = local_port;
-    s->wake_pipe[0] = wpipe[0];
-    s->wake_pipe[1] = wpipe[1];
-    s->rbuf = NULL;
-    s->rlen = s->rcap = 0;
-    s->read_state = RT_NET_READ_OPEN;
-    int64_t h = net_pack_handle((uint32_t)found, s->gen);
-    pthread_mutex_unlock(&g_net_mu);
-    return h;
+
+    uint16_t index = (uint16_t)g_net_free;
+    RtNetSlot *s = net_slot_at_locked(index);
+    g_net_free = s->next_free;
+    // Keep generations distinct across page teardown and repeated rt_run calls.
+    if (g_net_generation == (INT64_MAX >> 16)) g_net_generation = 0;
+    *s = (RtNetSlot){
+        .in_use = true, .is_listener = is_listener, .is_client_ws = is_client_ws,
+        .gen = ++g_net_generation, .fd = fd, .local_port = local_port, .index = index,
+    };
+    int64_t handle = (int64_t)((s->gen << 16) | index);
+    pthread_mutex_unlock(&rt_net_mu);
+    return handle;
 }
 
 RtNetSlot *net_acquire(int64_t handle) {
-    if (handle <= 0) return NULL;
-    uint32_t idx = (uint32_t)((uint64_t)handle & 0xFFFFU);
-    uint32_t gen = (uint32_t)((uint64_t)handle >> 16);
-    if (idx >= RT_NET_MAX_FDS || gen == 0) return NULL;
-
-    pthread_mutex_lock(&g_net_mu);
-    RtNetSlot *s = &g_net_slots[idx];
-    if (!s->in_use || s->closing || s->gen != gen) {
-        pthread_mutex_unlock(&g_net_mu);
-        return NULL;
-    }
-    s->active_ops++;
-    pthread_mutex_unlock(&g_net_mu);
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *s = lookup_locked(handle);
+    if (s) s->active_ops++;
+    pthread_mutex_unlock(&rt_net_mu);
     return s;
 }
 
 void net_release(RtNetSlot *s) {
     if (!s) return;
-    int close_fd = -1, wp0 = -1, wp1 = -1;
-    uint8_t *rbuf_free = NULL;
+    pthread_mutex_lock(&rt_net_mu);
+    if (--s->active_ops == 0 && s->closing) reclaim_locked(s);
+    pthread_mutex_unlock(&rt_net_mu);
+}
 
-    pthread_mutex_lock(&g_net_mu);
-    if (s->active_ops > 0) s->active_ops--;
-    if (s->closing && s->active_ops == 0) {
-        close_fd = s->fd; s->fd = -1;
-        wp0 = s->wake_pipe[0]; s->wake_pipe[0] = -1;
-        wp1 = s->wake_pipe[1]; s->wake_pipe[1] = -1;
-        rbuf_free = s->rbuf; s->rbuf = NULL;
-        s->rlen = s->rcap = 0;
-        s->in_use = false;
-        s->closing = false;
-    }
-    pthread_mutex_unlock(&g_net_mu);
-
-    if (close_fd >= 0) close(close_fd);
-    if (wp0 >= 0) close(wp0);
-    if (wp1 >= 0) close(wp1);
-    free(rbuf_free);
+void net_op_release(RtNetOp *op) {
+    rt_netpoll_unlock(op);
+    net_release(op->slot);
 }
 
 static void net_close_held(void *handle) { net_close_handle((int64_t)(intptr_t)handle); }
@@ -200,54 +161,55 @@ V net_give_handle(int64_t handle) {
     return res;
 }
 
-static bool net_slot_closed(RtNetSlot *s) {
-    if (g_net_stopping) return true;
-    pthread_mutex_lock(&g_net_mu);
-    bool c = s->closing;
-    pthread_mutex_unlock(&g_net_mu);
-    return c;
+int net_wake_pipe(int fds[2]) {
+#ifdef __linux__
+    return pipe2(fds, O_CLOEXEC | O_NONBLOCK);
+#else
+    if (pipe(fds) != 0) return -1;
+    for (int i = 0; i < 2; i++) {
+        if (fcntl(fds[i], F_SETFD, FD_CLOEXEC) == 0 &&
+            fcntl(fds[i], F_SETFL, O_NONBLOCK) == 0) continue;
+        close(fds[0]);
+        close(fds[1]);
+        fds[0] = fds[1] = -1;
+        return -1;
+    }
+    return 0;
+#endif
 }
 
-// Poll a socket fd along with the global stop pipe (and optional listener wake pipe).
-// Returns: 1 = ready, 0 = timeout, -1 = closed/stopping/error.
-int net_poll_fd(RtNetSlot *s, int fd, short events, int64_t deadline_ms) {
-    int stop_fd = net_get_stop_fd();
-    int wake_fd = (s && s->wake_pipe[0] >= 0) ? s->wake_pipe[0] : -1;
+// Private outbound transports that still run on dirty workers need a blocking
+// wait. A shared shutdown pipe interrupts them, including a connect in flight.
+static int net_raw_stop_fd(void) {
+    pthread_mutex_lock(&rt_net_mu);
+    if (!g_net_stopping && g_net_stop_pipe[0] < 0) (void)net_wake_pipe(g_net_stop_pipe);
+    int fd = g_net_stopping ? -1 : g_net_stop_pipe[0];
+    pthread_mutex_unlock(&rt_net_mu);
+    return fd;
+}
 
+int net_poll_raw(int fd, RtNetDirection direction, int64_t deadline_ms) {
+    int stop_fd = net_raw_stop_fd();
+    if (stop_fd < 0) return -1;
+    struct pollfd fds[2] = {{.fd = fd, .events = direction == RT_NET_READ ? POLLIN : POLLOUT},
+                            {.fd = stop_fd, .events = POLLIN}};
     for (;;) {
-        if (g_net_stopping || (s && net_slot_closed(s))) return -1;
         int wait_ms = -1;
         if (deadline_ms >= 0) {
-            int64_t now = rt_now_ms();
-            if (now >= deadline_ms) return 0;
-            int64_t rem = deadline_ms - now;
-            wait_ms = rem > INT_MAX ? INT_MAX : (int)rem;
+            int64_t left = deadline_ms - rt_netpoll_now_ms();
+            if (left <= 0) return 0;
+            wait_ms = left > INT_MAX ? INT_MAX : (int)left;
         }
-        struct pollfd pfds[3];
-        int nfds = 0;
-        pfds[nfds].fd = fd; pfds[nfds].events = events; pfds[nfds].revents = 0; nfds++;
-        if (stop_fd >= 0) {
-            pfds[nfds].fd = stop_fd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
-        }
-        if (wake_fd >= 0) {
-            pfds[nfds].fd = wake_fd; pfds[nfds].events = POLLIN; pfds[nfds].revents = 0; nfds++;
-        }
-        int r = poll(pfds, (nfds_t)nfds, wait_ms);
-        if (r < 0) {
-            if (errno == EINTR) continue;
-            return -1;
-        }
-        if (r == 0) return 0;
-        if (g_net_stopping || (s && net_slot_closed(s))) return -1;
-        if (pfds[0].revents & (events | POLLHUP | POLLERR | POLLNVAL)) return 1;
-        // Stop or wake pipe triggered.
-        return -1;
+        int rc = poll(fds, 2, wait_ms);
+        if (rc < 0 && errno == EINTR) continue;
+        if (rc <= 0) return rc;
+        return fds[1].revents ? -1 : 1;
     }
 }
 
 int64_t net_make_deadline(int64_t timeout_ms) {
     if (timeout_ms < 0) return -1;
-    return rt_deadline_add(rt_now_ms(), timeout_ms);
+    return rt_deadline_add(rt_netpoll_now_ms(), timeout_ms);
 }
 
 V instar_net_local_port(int n, V *args) {
@@ -260,41 +222,10 @@ V instar_net_local_port(int n, V *args) {
 }
 
 void net_close_handle(int64_t handle) {
-    if (handle <= 0) return;
-    uint32_t idx = (uint32_t)((uint64_t)handle & 0xFFFFU);
-    uint32_t gen = (uint32_t)((uint64_t)handle >> 16);
-    if (idx >= RT_NET_MAX_FDS || gen == 0) return;
-
-    int close_fd = -1, wp0 = -1, wp1 = -1;
-    uint8_t *rbuf_free = NULL;
-
-    pthread_mutex_lock(&g_net_mu);
-    RtNetSlot *s = &g_net_slots[idx];
-    if (!s->in_use || s->closing || s->gen != gen) {
-        pthread_mutex_unlock(&g_net_mu);
-        return;
-    }
-    s->gen++;
-    if (s->gen == 0) s->gen = 1;
-    s->closing = true;
-    if (s->fd >= 0 && !s->is_listener) (void)shutdown(s->fd, SHUT_RDWR);
-    if (s->wake_pipe[1] >= 0)
-        rt_notify_pipe(s->wake_pipe[1]);
-    if (s->active_ops == 0) {
-        close_fd = s->fd; s->fd = -1;
-        wp0 = s->wake_pipe[0]; s->wake_pipe[0] = -1;
-        wp1 = s->wake_pipe[1]; s->wake_pipe[1] = -1;
-        rbuf_free = s->rbuf; s->rbuf = NULL;
-        s->rlen = s->rcap = 0;
-        s->in_use = false;
-        s->closing = false;
-    }
-    pthread_mutex_unlock(&g_net_mu);
-
-    if (close_fd >= 0) close(close_fd);
-    if (wp0 >= 0) close(wp0);
-    if (wp1 >= 0) close(wp1);
-    free(rbuf_free);
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *s = lookup_locked(handle);
+    if (s) close_slot_locked(s);
+    pthread_mutex_unlock(&rt_net_mu);
 }
 
 V instar_net_close(int n, V *args) {

@@ -21,7 +21,8 @@ rt_csprng.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_fs.o rt_sys_rand.o rt_s
 rt_os_builtin.o: capture.inc
 rt_fs_builtin.o rt_os_builtin.o rt_net_ws_frame.o rt_sql_query.o rt_value.o: ../utf8.h
 $(filter rt_net%.o,$(RT_OBJS)): rt_net_buffer.h
-rt_net.o rt_net_stream.o rt_net_tcp.o rt_net_http_client.o rt_net_http_parse.o rt_net_http_server.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_cli.o: rt_net_internal.h
+rt_net.o rt_netpoll.o rt_net_stream.o rt_net_tcp.o rt_net_http_client.o rt_net_http_parse.o rt_net_http_server.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_cli.o: rt_net_internal.h
+$(filter rt_net%.o,$(RT_OBJS)) rt_sys_cli.o test_rt: rt_netpoll.h
 rt_net_http_client.o rt_net_http_parse.o rt_net_http_server.o rt_net_ws_upgrade.o: rt_net_http_internal.h
 rt_net_etf_decode.o rt_net_etf_encode.o rt_net_etf_phoenix.o: rt_net_etf_internal.h
 rt_net_http_parse.o rt_net_ws_upgrade.o: rt_net_ws_internal.h

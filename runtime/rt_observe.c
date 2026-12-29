@@ -150,6 +150,7 @@ static const char *rt_state_name(RtProcState st) {
     case PROC_CALL_WAITING: return "call_waiting";
     case PROC_SLEEPING: return "sleeping";
     case PROC_DIRTY_WAITING: return "dirty_waiting";
+    case PROC_NET_WAITING: return "net_waiting";
     case PROC_COPY_WAITING: return "copy_waiting";
     case PROC_EXITING: return "exiting";
     case PROC_DEAD: return "dead";

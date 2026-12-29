@@ -670,3 +670,49 @@ void rt_uncharge_pid_bytes(uint64_t packed_pid, int64_t bytes) {
         atomic_fetch_add_explicit(&st->uncharge_bytes, bytes, memory_order_relaxed);
     }
 }
+
+void rt_io_ready_add_locked(RtSched *s, InstarProc *p) {
+    if (s->io_ready_len == s->io_ready_cap) {
+        int cap = s->io_ready_cap ? s->io_ready_cap * 2 : 32;
+        s->io_ready = (InstarProc **)realloc(s->io_ready, (size_t)cap * sizeof(InstarProc *));
+        s->io_ready_cap = cap;
+    }
+    s->io_ready[s->io_ready_len++] = p;
+    atomic_store_explicit(&s->wake_hint, true, memory_order_release);
+}
+
+void rt_io_ready_remove_locked(RtSched *s, InstarProc *p) {
+    int out = 0;
+    for (int i = 0; i < s->io_ready_len; i++) {
+        InstarProc *cur = s->io_ready[i];
+        if (cur != p) {
+            s->io_ready[out++] = cur;
+        }
+    }
+    s->io_ready_len = out;
+}
+
+void rt_io_drain_ready(void) {
+    RtSched *s = rt_sched;
+    if (!s) return;
+    pthread_mutex_lock(&s->wake_mu);
+    int n = s->io_ready_len;
+    if (n == 0) {
+        pthread_mutex_unlock(&s->wake_mu);
+        return;
+    }
+    atomic_store_explicit(&s->is_idle, false, memory_order_seq_cst);
+    atomic_fetch_add_explicit(&s->engine->activity_epoch, 1U, memory_order_seq_cst);
+    InstarProc *stack_buf[32];
+    InstarProc **list = n <= 32 ? stack_buf : (InstarProc **)malloc((size_t)n * sizeof(InstarProc *));
+    memcpy(list, s->io_ready, (size_t)n * sizeof(InstarProc *));
+    s->io_ready_len = 0;
+    pthread_mutex_unlock(&s->wake_mu);
+
+    for (int i = 0; i < n; i++) {
+        if (list[i]->state == PROC_DIRTY_WAITING || list[i]->state == PROC_NET_WAITING) {
+            rt_wake(list[i]);
+        }
+    }
+    if (list != stack_buf) free(list);
+}

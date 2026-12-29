@@ -1027,13 +1027,13 @@ static bool rt_check_global_quiescent(RtEngine *eng, int64_t *min_timer_out) {
     if (atomic_load_explicit(&eng->total_live_procs, memory_order_acquire) <= 0)
         return false;
     uint64_t e1 = atomic_load_explicit(&eng->activity_epoch, memory_order_acquire);
-    if (rt_dirty_has_pending() || rt_sys_has_pending())
+    if (rt_io_has_pending(false) || rt_sys_has_pending())
         return false;
     int64_t t1 = INT64_MAX;
     if (!rt_engine_quiescent_min_timer(eng, &t1))
         return false;
     atomic_thread_fence(memory_order_seq_cst);
-    if (rt_dirty_has_pending() || rt_sys_has_pending())
+    if (rt_io_has_pending(t1 == INT64_MAX) || rt_sys_has_pending())
         return false;
     int64_t t2 = INT64_MAX;
     if (!rt_engine_quiescent_min_timer(eng, &t2))
@@ -1067,9 +1067,9 @@ static InstarProc *rt_worker_dequeue(RtSched *s) {
     return p;
 }
 
-static bool rt_worker_has_dirty_ready(RtSched *w) {
+static bool rt_worker_has_io_ready(RtSched *w) {
     pthread_mutex_lock(&w->wake_mu);
-    bool r = (w->dirty_ready_len > 0 || w->sys_ev_head != NULL || w->ext_inbox_head != NULL);
+    bool r = (w->io_ready_len > 0 || w->sys_ev_head != NULL || w->ext_inbox_head != NULL);
     pthread_mutex_unlock(&w->wake_mu);
     return r;
 }
@@ -1093,7 +1093,7 @@ void rt_worker_loop(RtSched *w) {
         // Clear before draining: a completion queued after the drain sets the
         // hint again and ends the spin below.
         atomic_store_explicit(&w->wake_hint, false, memory_order_release);
-        rt_dirty_drain_ready();
+        rt_io_drain_ready();
         rt_sys_drain_events();
         rt_timers_fire_due();
 
@@ -1127,7 +1127,7 @@ void rt_worker_loop(RtSched *w) {
         // Run queue empty: re-check all local & incoming queues before parking
         rt_mesh_flush_outboxes(w);
         rt_mesh_drain_inbox(w);
-        rt_dirty_drain_ready();
+        rt_io_drain_ready();
         rt_sys_drain_events();
         next_t = w->timer_len > 0 ? w->timers[0]->deadline_ms : INT64_MAX;
         atomic_store_explicit(&w->next_timer_ms, next_t, memory_order_release);
@@ -1185,7 +1185,7 @@ void rt_worker_loop(RtSched *w) {
             w->rq_head != NULL ||
             (w->outbox_nonempty_mask & rt_engine_started_worker_mask(eng, false)) != 0 ||
             atomic_load_explicit(&eng->shutting_down, memory_order_seq_cst) ||
-            rt_worker_has_dirty_ready(w)) {
+            rt_worker_has_io_ready(w)) {
             atomic_store_explicit(&w->is_parked, false, memory_order_release);
             atomic_store_explicit(&w->is_idle, false, memory_order_relaxed);
             continue;
@@ -1193,7 +1193,7 @@ void rt_worker_loop(RtSched *w) {
 
         if (eng->use_vclock) {
             if (eng->worker_count == 1) {
-                if (rt_dirty_has_pending() || rt_sys_has_pending()) {
+                if (rt_io_has_pending(w->timer_len == 0) || rt_sys_has_pending()) {
                     if (w->wake_pipe[0] >= 0) {
                         struct pollfd pfd = { .fd = w->wake_pipe[0], .events = POLLIN };
                         poll(&pfd, 1, 5);
@@ -1305,6 +1305,8 @@ void rt_worker_run_shutdown(RtSched *w) {
     int started = (int)(frozen_gate & RT_WGATE_COUNT_MASK);
     uint64_t active_mask = rt_engine_started_worker_mask(eng, true);
 
+    rt_net_signal_shutdown();
+
     // 1. Deliver trappable Shutdown to all surviving actors on this worker box
     rt_mesh_drain_inbox(w);
     for (InstarProc *p = w->alive_head; p; p = p->alive_next) {
@@ -1317,7 +1319,7 @@ void rt_worker_run_shutdown(RtSched *w) {
     while (atomic_load_explicit(&w->live_count, memory_order_relaxed) > 0 && steps < max_steps) {
         rt_mesh_flush_outboxes(w);
         rt_mesh_drain_inbox(w);
-        rt_dirty_drain_ready();
+        rt_io_drain_ready();
         InstarProc *next = rt_worker_dequeue(w);
         if (!next) break;
         if (next->state == PROC_DEAD) continue;
@@ -1516,7 +1518,7 @@ void rt_worker_destroy_pools(RtSched *w) {
         free(t2);
     }
     free(w->timers);
-    free(w->dirty_ready);
+    free(w->io_ready);
     if (w->wake_pipe[0] >= 0) close(w->wake_pipe[0]);
     if (w->wake_pipe[1] >= 0) close(w->wake_pipe[1]);
     pthread_mutex_destroy(&w->wake_mu);

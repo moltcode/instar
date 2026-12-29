@@ -4444,6 +4444,160 @@ static V main_test_net_deadlines(V *env, V *args) {
     return VUNIT;
 }
 
+extern V instar_http_send_response(int n, V *args);
+
+static bool net_actor_parked(V pid) {
+    V info = rt_sys_info(pid);
+    CHECK(is_tag(info, "Some"));
+    return strcmp(str(field(at(info, 0), "status")), "net_waiting") == 0;
+}
+
+static void await_net_park(V pid) {
+    for (int i = 0; !net_actor_parked(pid); i++) {
+        CHECK(i < 2000);
+        rt_sleep(1);
+    }
+}
+
+static V idle_net_actor(V *env, V *args) {
+    (void)env;
+    V input[2] = {args[0], vi(-1)};
+    V result = args[1].i ? instar_ws_recv(2, input) : instar_http_read_request(2, input);
+    CHECK(!err_is(result, "dirty pool overloaded"));
+    return VUNIT;
+}
+
+static V netpoll_same_lane_actor(V *env, V *args) {
+    (void)env;
+    V result = instar_ws_recv(2, (V[]){args[0], vi(-1)});
+    CHECK(is_tag(result, "Ok") && is_tag(at(result, 0), "WsText"));
+    CHECK(strcmp(str(at(at(result, 0), 0)), "still readable") == 0);
+    (void)rt_send(args[1], vi(1));
+    return VUNIT;
+}
+
+static V netpoll_http_sql_actor(V *env, V *args) {
+    (void)env;
+    V acc = instar_net_accept(2, (V[]){args[0], vi(5000)});
+    CHECK(is_tag(acc, "Ok") && is_tag(at(acc, 0), "Some"));
+    V handle = at(at(acc, 0), 0);
+    V req = instar_http_read_request(2, (V[]){handle, vi(5000)});
+    CHECK(is_tag(req, "Ok") && is_tag(at(req, 0), "Some"));
+
+    V db_result = instar_sql_open(1, (V[]){vs(":memory:")});
+    CHECK(is_tag(db_result, "Ok"));
+    V db = at(db_result, 0);
+    V rows = instar_sql_query(3, (V[]){db, vs("SELECT 42 AS answer"), sequence(0, NULL)});
+    CHECK(is_tag(rows, "Ok") && size(at(rows, 0)) == 1);
+    CHECK(is_tag(instar_sql_close(1, &db), "Ok"));
+    CHECK(is_tag(instar_http_send_response(5, (V[]){handle, vi(200), vs("text/plain"),
+                                                   vs(""), vs("sqlite ok")}), "Ok"));
+    (void)instar_net_close(1, &handle);
+    return VUNIT;
+}
+
+static bool g_netpoll_shutdown_woke;
+
+static V netpoll_shutdown_actor(V *env, V *args) {
+    (void)env;
+    rt_trap_exit(closure(trap_exit_tagger, 0, NULL, 1));
+    V result = instar_http_read_request(2, (V[]){args[0], vi(-1)});
+    CHECK(err_is(result, "socket read failed"));
+    g_netpoll_shutdown_woke = true;
+    return VUNIT;
+}
+
+static V main_test_netpoll_idle(V *env, V *args) {
+    (void)env; (void)args;
+    enum { CONNECTIONS = 260 };
+    V handles[CONNECTIONS], peers[CONNECTIONS], pids[CONNECTIONS];
+    int64_t dirty_before = rt_stat_dirty_ops();
+
+    for (int i = 0; i < CONNECTIONS; i++) {
+        bool ws = i % 2 == 0;
+        int peer;
+        handles[i] = net_test_slot(ws, &peer);
+        char err[256];
+        peers[i] = vi(net_alloc_slot(peer, false, false, 0, err, sizeof(err)));
+        CHECK(peers[i].i > 0);
+        pids[i] = rt_spawn(false, idle_net_actor, 2, (V[]){handles[i], vb(ws)});
+    }
+    // Both ends occupy runtime slots. This crosses the former 512-slot limit.
+    for (int i = 0; i < CONNECTIONS; i++) await_net_park(pids[i]);
+    CHECK(rt_stat_dirty_ops() == dirty_before);
+
+    V empty = instar_net_read_exact(3, (V[]){handles[0], vi(0), vi(10)});
+    CHECK(is_tag(empty, "Ok") && is_tag(at(empty, 0), "Some") && v_bytes_len(at(at(empty, 0), 0)) == 0);
+    CHECK(is_tag(instar_ws_send_text(2, (V[]){handles[0], vs("outbound push")}), "Ok"));
+    V pushed = instar_ws_recv(2, (V[]){peers[0], vi(1000)});
+    CHECK(is_tag(pushed, "Ok") && is_tag(at(pushed, 0), "WsText"));
+    CHECK(strcmp(str(at(at(pushed, 0), 0)), "outbound push") == 0);
+
+    V listener = at(instar_net_listen(2, (V[]){vs("127.0.0.1"), vi(0)}), 0);
+    V port = at(instar_net_local_port(1, &listener), 0);
+    V server = rt_spawn(false, netpoll_http_sql_actor, 1, &listener);
+    await_net_park(server);
+    char url[80];
+    snprintf(url, sizeof(url), "http://127.0.0.1:%lld/check", (long long)port.i);
+    V response = instar_http_client_request(5, (V[]){vs("GET"), vs(url), B_Map_new(), vs(""), vi(5000)});
+    CHECK(is_tag(response, "Ok"));
+    V fields = at(at(response, 0), 0);
+    bool served = false;
+    for (int i = 0; i < size(fields); i += 2)
+        if (strcmp(str(at(fields, i)), "body") == 0)
+            served = strcmp(str(at(at(fields, i + 1), 0)), "sqlite ok") == 0;
+    CHECK(served);
+    await_dead(server);
+    (void)instar_net_close(1, &listener);
+    CHECK(rt_stat_dirty_rejected() == 0);
+
+    // Kill first a queued reader, then the read-lane owner. The survivor must
+    // acquire the lane and receive the next frame on the same socket.
+    V queued = rt_spawn(false, idle_net_actor, 2, (V[]){handles[0], vb(true)});
+    await_net_park(queued);
+    V survivor = rt_spawn(false, netpoll_same_lane_actor, 2, (V[]){handles[0], rt_self()});
+    await_net_park(survivor);
+    rt_kill(queued);
+    await_dead(queued);
+    rt_kill(pids[0]);
+    await_dead(pids[0]);
+    CHECK(is_tag(instar_ws_send_text(2, (V[]){peers[0], vs("still readable")}), "Ok"));
+    int selection = -1;
+    V result = rt_receive(5000, NULL, NULL, &selection);
+    CHECK(selection >= 0 && result.kind == V_INT && result.i == 1);
+    await_dead(survivor);
+
+    for (int i = 0; i < CONNECTIONS; i++) {
+        (void)instar_net_close(1, &handles[i]);
+        await_dead(pids[i]);
+        CHECK(net_acquire(handles[i].i) == NULL);
+        (void)instar_net_close(1, &peers[i]);
+    }
+    CHECK(rt_stat_dirty_rejected() == 0);
+
+    // Leave a trapped actor and both ends alive for the runtime shutdown pass.
+    int peer;
+    V handle = net_test_slot(false, &peer);
+    char err[256];
+    CHECK(net_alloc_slot(peer, false, false, 0, err, sizeof(err)) > 0);
+    CHECK(net_acquire(handles[CONNECTIONS - 1].i) == NULL);
+    await_net_park(rt_spawn(false, netpoll_shutdown_actor, 1, &handle));
+    return VUNIT;
+}
+
+static void run_netpoll_idle_case(void) {
+    struct rlimit original;
+    CHECK(getrlimit(RLIMIT_NOFILE, &original) == 0);
+    if (original.rlim_cur < 640) {
+        struct rlimit raised = original;
+        raised.rlim_cur = 640;
+        CHECK(setrlimit(RLIMIT_NOFILE, &raised) == 0);
+    }
+    run_case_workers("42c 260 idle HTTP/WS sockets, live HTTP + SQLite, kill and shutdown", main_test_netpoll_idle, 4);
+    CHECK(g_netpoll_shutdown_woke && !rt_netpoll_has_pending());
+    if (original.rlim_cur < 640) CHECK(setrlimit(RLIMIT_NOFILE, &original) == 0);
+}
+
 static V ws_next(V h) { return instar_ws_recv(2, (V[]){h, vi(1000)}); }
 
 static V main_test_ws_framing(V *env, V *args) {
@@ -4557,7 +4711,7 @@ static V main_test_unix_listen_private(V *env, V *args) {
         atomic_store(&g_listen_fails, false);
         CHECK(lstat(path, &st) != 0 && errno == ENOENT);
 
-        // Room for the socket's descriptor but not for the pipe its slot needs.
+        // A listener can be created with just one descriptor free.
         struct rlimit was, tight;
         int next = dup(0);
         CHECK(next >= 0 && close(next) == 0 && getrlimit(RLIMIT_NOFILE, &was) == 0);
@@ -4568,8 +4722,10 @@ static V main_test_unix_listen_private(V *env, V *args) {
         arg = vs(path);
         got = listens[i](1, &arg);
         CHECK(setrlimit(RLIMIT_NOFILE, &was) == 0);
-        CHECK(is_tag(got, "Err") && atomic_load(&g_listen_mode) == 0600);
-        CHECK(lstat(path, &st) != 0 && errno == ENOENT);
+        CHECK(is_tag(got, "Ok") && atomic_load(&g_listen_mode) == 0600);
+        h = at(got, 0);
+        (void)instar_net_close(1, &h);
+        CHECK(unlink(path) == 0);
     }
     umask(old);
     CHECK(rmdir(dir) == 0);
@@ -4634,6 +4790,7 @@ int main(void) {
     run_case("41b crypto randomness, key generation and equality", main_test_crypto_random_and_compare, false, 2, 16);
     run_case("42a socket reads, writes and accepts keep their deadlines", main_test_net_deadlines, false, 2, 16);
     run_case("42b refused WebSocket frames end the stream", main_test_ws_framing, false, 2, 16);
+    run_netpoll_idle_case();
 #ifdef __linux__
     run_case("43 a unix socket is private before it listens, and a failed listen leaves no file", main_test_unix_listen_private, false, 2, 16);
 #endif

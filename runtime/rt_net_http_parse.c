@@ -49,7 +49,7 @@ bool http_token(const char *s, size_t len) {
     return len > 0;
 }
 
-// Wait for one CRLF-terminated line at the start of rbuf (caller holds s->read_mu).
+// Wait for one CRLF-terminated line at the start of rbuf (caller holds the read lane).
 // Returns its length and leaves it unread, -2 on timeout or -1 on other failures.
 static ssize_t http_peek_line(RtNetSlot *s, size_t max, int64_t deadline_ms) {
     size_t i = 0;
@@ -92,7 +92,7 @@ static size_t http_field_name(const char *line, size_t len) {
     return klen;
 }
 
-// Read chunked transfer body into `body_out` (caller holds s->read_mu).
+// Read chunked transfer body into `body_out` (caller holds the read lane).
 int http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
     for (;;) {
         size_t chunk_sz = 0;

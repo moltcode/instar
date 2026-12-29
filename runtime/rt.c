@@ -74,7 +74,7 @@ void rt_wake(InstarProc *p) {
     if (!p) return;
     if (p->state == PROC_WAITING || p->state == PROC_CALL_WAITING ||
         p->state == PROC_SLEEPING || p->state == PROC_DIRTY_WAITING ||
-        p->state == PROC_COPY_WAITING) {
+        p->state == PROC_COPY_WAITING || p->state == PROC_NET_WAITING) {
         rt_timer_cancel(&p->timer);
         p->state = PROC_RUNNABLE;
         rt_proc_publish_snap(p);

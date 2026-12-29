@@ -7,7 +7,6 @@
 #include <openssl/err.h>
 #include <openssl/ssl.h>
 #include <openssl/x509v3.h>
-#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,12 +43,12 @@ static void http_client_cleanup(void *ud) {
 // Retry the same OpenSSL operation after the socket is ready. Even reads can want writes.
 static int tls_retry(int fd, int error, int64_t deadline) {
     if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) return -1;
-    int ready = net_poll_fd(NULL, fd, error == SSL_ERROR_WANT_READ ? POLLIN : POLLOUT, deadline);
+    int ready = net_poll_raw(fd, error == SSL_ERROR_WANT_READ ? RT_NET_READ : RT_NET_WRITE, deadline);
     return ready == 0 ? -2 : ready;
 }
 
 static bool tls_timed_out(int64_t deadline) {
-    return deadline >= 0 && rt_now_ms() >= deadline;
+    return deadline >= 0 && rt_netpoll_now_ms() >= deadline;
 }
 
 static SSL *tls_open(HttpClientJob *j, int fd, int64_t deadline) {
@@ -247,7 +246,7 @@ static void http_client_run(HttpClientJob *j) {
 
     SSL *ssl = j->tls ? tls_open(j, fd, deadline) : NULL;
     if (!j->tls || ssl) {
-        RtNetSlot slot = {.fd = fd, .wake_pipe = {-1, -1}};
+        RtNetSlot slot = {.fd = fd};
         if (ssl) {
             slot.read_transport = tls_read;
             slot.read_context = ssl;

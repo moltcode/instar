@@ -134,10 +134,7 @@ static void ws_connect_worker(void *ud) {
     char expected_accept[32];
     ws_compute_accept(ws_key, expected_accept);
 
-    RtNetSlot tmp_slot;
-    memset(&tmp_slot, 0, sizeof(tmp_slot));
-    tmp_slot.fd = fd;
-    tmp_slot.wake_pipe[0] = tmp_slot.wake_pipe[1] = -1;
+    RtNetSlot tmp_slot = {.fd = fd};
 
     NetBuf req;
     nb_init(&req, RT_NET_MAX_HEADER_BYTES);
@@ -179,11 +176,10 @@ static void ws_connect_worker(void *ud) {
     if (tmp_slot.rlen > 0) {
         RtNetSlot *s = net_acquire(h);
         if (s) {
-            pthread_mutex_lock(&s->read_mu);
+            // The handle is still private to this job.
             s->rbuf = tmp_slot.rbuf;
             s->rlen = tmp_slot.rlen;
             s->rcap = tmp_slot.rcap;
-            pthread_mutex_unlock(&s->read_mu);
             net_release(s);
             tmp_slot.rbuf = NULL;
         }

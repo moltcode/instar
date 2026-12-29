@@ -115,6 +115,7 @@ void rt_finish_exit(InstarProc *p) {
     if (p->active_dirty) {
         rt_dirty_detach_proc(p);
     }
+    if (p->active_net_wait) rt_netpoll_detach_proc(p);
     rt_release_on_exit(p);
 
     // Release any held or queued sliced-copy permit and outgoing stack root on p

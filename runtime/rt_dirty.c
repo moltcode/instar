@@ -77,13 +77,7 @@ static void *dirty_worker_main(void *arg) {
             if (!caller) {
                 caller_gone = true;
             } else if (task->parked) {
-                if (s->dirty_ready_len == s->dirty_ready_cap) {
-                    int ncap = s->dirty_ready_cap ? s->dirty_ready_cap * 2 : 32;
-                    s->dirty_ready = (InstarProc **)realloc(s->dirty_ready, (size_t)ncap * sizeof(InstarProc *));
-                    s->dirty_ready_cap = ncap;
-                }
-                s->dirty_ready[s->dirty_ready_len++] = caller;
-                atomic_store_explicit(&s->wake_hint, true, memory_order_release);
+                rt_io_ready_add_locked(s, caller);
                 notify_wake = true;
             }
             pthread_mutex_unlock(&s->wake_mu);
@@ -93,8 +87,8 @@ static void *dirty_worker_main(void *arg) {
             caller_gone = true;
         }
 
-        // Decrement inflight ONLY after publishing completion to dirty_ready + wake_pipe,
-        // paired with rt_dirty_has_pending() reading inflight BEFORE dirty_ready_len.
+        // Decrement inflight ONLY after publishing completion to io_ready + wake_pipe,
+        // paired with rt_io_has_pending() reading inflight BEFORE io_ready_len.
         pthread_mutex_lock(&g_dirty.mu);
         g_dirty.inflight--;
         pthread_mutex_unlock(&g_dirty.mu);
@@ -154,17 +148,6 @@ void rt_dirty_shutdown(void) {
     }
 }
 
-static void dirty_ready_remove_locked(RtSched *s, InstarProc *p) {
-    int out = 0;
-    for (int i = 0; i < s->dirty_ready_len; i++) {
-        InstarProc *cur = s->dirty_ready[i];
-        if (cur != NULL && cur != p) {
-            s->dirty_ready[out++] = cur;
-        }
-    }
-    s->dirty_ready_len = out;
-}
-
 void rt_dirty_detach_proc(InstarProc *p) {
     if (!p || !p->active_dirty) return;
     DirtyTask *task = p->active_dirty;
@@ -177,9 +160,8 @@ void rt_dirty_detach_proc(InstarProc *p) {
     task->caller = NULL;
     already_done = task->done;
     if (!already_done && task->cancel) task->cancel(task->ud);
-    // Compact p (and any nulls) out of dirty_ready so freed InstarProc* is never touched
-    // and dirty_ready_len never holds phantom tombstones.
-    dirty_ready_remove_locked(s, p);
+    // Remove any queued completion before the caller can be freed.
+    rt_io_ready_remove_locked(s, p);
     pthread_mutex_unlock(&s->wake_mu);
 
     if (already_done) {
@@ -188,32 +170,8 @@ void rt_dirty_detach_proc(InstarProc *p) {
     }
 }
 
-void rt_dirty_drain_ready(void) {
-    RtSched *s = rt_sched;
-    if (!s) return;
-    pthread_mutex_lock(&s->wake_mu);
-    int n = s->dirty_ready_len;
-    if (n == 0) {
-        pthread_mutex_unlock(&s->wake_mu);
-        return;
-    }
-    atomic_store_explicit(&s->is_idle, false, memory_order_seq_cst);
-    atomic_fetch_add_explicit(&s->engine->activity_epoch, 1U, memory_order_seq_cst);
-    InstarProc *stack_buf[32];
-    InstarProc **list = n <= 32 ? stack_buf : (InstarProc **)malloc((size_t)n * sizeof(InstarProc *));
-    memcpy(list, s->dirty_ready, (size_t)n * sizeof(InstarProc *));
-    s->dirty_ready_len = 0;
-    pthread_mutex_unlock(&s->wake_mu);
-
-    for (int i = 0; i < n; i++) {
-        if (list[i] && list[i]->state == PROC_DIRTY_WAITING) {
-            rt_wake(list[i]);
-        }
-    }
-    if (list != stack_buf) free(list);
-}
-
-bool rt_dirty_has_pending(void) {
+bool rt_io_has_pending(bool include_net) {
+    if (include_net && rt_netpoll_has_pending()) return true;
     if (g_dirty_inited) {
         pthread_mutex_lock(&g_dirty.mu);
         bool p = (g_dirty.started && g_dirty.inflight > 0);
@@ -227,7 +185,7 @@ bool rt_dirty_has_pending(void) {
             if (atomic_load_explicit(&w->thread_state, memory_order_acquire) == WORKER_UNSTARTED)
                 continue;
             pthread_mutex_lock(&w->wake_mu);
-            bool ready = (w->dirty_ready_len > 0);
+            bool ready = (w->io_ready_len > 0);
             pthread_mutex_unlock(&w->wake_mu);
             if (ready) return true;
         }
@@ -333,7 +291,7 @@ bool rt_dirty_submit_cancellable(void (*fn)(void *), void (*cancel)(void *),
         bool done = task->done;
         if (done) {
             if (task->parked) {
-                dirty_ready_remove_locked(rt_sched, self);
+                rt_io_ready_remove_locked(rt_sched, self);
             }
         } else {
             task->parked = true;

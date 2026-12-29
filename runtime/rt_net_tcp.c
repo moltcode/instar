@@ -8,7 +8,6 @@
 #include <netdb.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -124,7 +123,7 @@ static void net_listen_worker(void *ud) {
 }
 
 typedef struct NetAcceptJob {
-    RtNetSlot *slot;
+    RtNetOp op;
     int64_t timeout_ms;
     int64_t client_handle;
     bool timed_out;
@@ -135,26 +134,27 @@ typedef struct NetAcceptJob {
 static void net_accept_cleanup(void *ud) {
     NetAcceptJob *j = (NetAcceptJob *)ud;
     if (!j) return;
-    if (j->slot) net_release(j->slot);
+    net_op_release(&j->op);
     net_close_handle(j->client_handle);
     free(j);
 }
 
-static void net_accept_worker(void *ud) {
-    NetAcceptJob *j = (NetAcceptJob *)ud;
-    RtNetSlot *s = j->slot;
+static void net_accept_run(NetAcceptJob *j) {
+    RtNetSlot *s = j->op.slot;
     int64_t deadline = net_make_deadline(j->timeout_ms);
-
-    pthread_mutex_lock(&s->read_mu);
-    int pr, cfd = -1, accept_err = 0;
-    while ((pr = net_poll_fd(s, s->fd, POLLIN, deadline)) == 1) {
+    int pr = rt_netpoll_lock(&j->op, RT_NET_READ, deadline);
+    int cfd = -1, accept_err = 0;
+    while (pr == 1) {
+        if (s->closing) { pr = -1; break; }
+        if (deadline >= 0 && rt_netpoll_now_ms() >= deadline) { pr = 0; break; }
         cfd = net_accept_fd(s->fd);
-        accept_err = cfd < 0 ? errno : 0;
-        // The client that woke us may be gone again.
-        if (accept_err != EINTR && accept_err != EAGAIN && accept_err != EWOULDBLOCK &&
-            accept_err != ECONNABORTED) break;
+        if (cfd >= 0) break;
+        accept_err = errno;
+        if (accept_err == EINTR || accept_err == ECONNABORTED) continue;
+        if (accept_err != EAGAIN && accept_err != EWOULDBLOCK) break;
+        pr = rt_netpoll_wait(s, RT_NET_READ, deadline);
     }
-    pthread_mutex_unlock(&s->read_mu);
+    rt_netpoll_unlock(&j->op);
 
     if (cfd < 0) {
         if (pr == 0) j->timed_out = j->ok = true;
@@ -198,7 +198,7 @@ int net_connect_raw(const char *host, int port, int64_t deadline, char *err, siz
             break;
         }
         if (errno == EINPROGRESS) {
-            int pr = net_poll_fd(NULL, s, POLLOUT, deadline);
+            int pr = net_poll_raw(s, RT_NET_WRITE, deadline);
             if (pr == 1) {
                 int so_err = 0;
                 socklen_t elen = sizeof(so_err);
@@ -282,12 +282,11 @@ V instar_net_accept(int n, V *args) {
 
     NetAcceptJob *job = (NetAcceptJob *)calloc(1, sizeof(NetAcceptJob));
     if (!job) { net_release(s); return rt_err(vs("out of memory")); }
-    job->slot = s;
+    job->op.slot = s;
     job->timeout_ms = args[1].i;
 
-    if (!rt_dirty_submit_owned(net_accept_worker, net_accept_cleanup, job)) {
-        return rt_err(vs("dirty pool overloaded"));
-    }
+    rt_hold(net_accept_cleanup, job);
+    net_accept_run(job);
     V res;
     if (!job->ok) res = rt_err(vs(job->err));
     else if (job->timed_out) res = rt_ok(rt_none());
@@ -457,7 +456,7 @@ static void net_unix_connect_worker(void *ud) {
             return;
         }
         int64_t deadline = net_make_deadline(j->timeout_ms);
-        int pr = net_poll_fd(NULL, fd, POLLOUT, deadline);
+        int pr = net_poll_raw(fd, RT_NET_WRITE, deadline);
         if (pr <= 0) {
             snprintf(j->err, sizeof(j->err), "%s", pr == 0 ? "timeout" : "unix connect cancelled");
             close(fd);

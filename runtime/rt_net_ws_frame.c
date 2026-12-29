@@ -9,8 +9,9 @@
 #include <string.h>
 
 typedef struct WsRecvJob {
-    RtNetSlot *slot;
-    int64_t timeout_ms;
+    RtNetOp op;
+    NetBuf message;
+    bool consumed_header;
     uint8_t opcode;
     uint8_t *payload;
     size_t len;
@@ -23,23 +24,21 @@ typedef struct WsRecvJob {
 static void ws_recv_cleanup(void *ud) {
     WsRecvJob *j = (WsRecvJob *)ud;
     if (!j) return;
-    if (j->slot) net_release(j->slot);
+    if (j->op.locked && j->consumed_header) j->op.slot->read_state = RT_NET_READ_FAILED;
+    net_op_release(&j->op);
+    nb_free(&j->message);
     free(j->payload);
     free(j);
 }
 
-static void ws_recv_worker(void *ud) {
-    WsRecvJob *j = (WsRecvJob *)ud;
-    RtNetSlot *s = j->slot;
-    int64_t deadline = net_make_deadline(j->timeout_ms);
+static void ws_recv_run(WsRecvJob *j, int64_t deadline) {
+    RtNetSlot *s = j->op.slot;
     bool require_mask = !s->is_client_ws; // RFC 6455: client->server MUST be masked; server->client unmasked.
 
-    NetBuf msg;
-    nb_init(&msg, RT_NET_MAX_FRAME_BYTES);
+    nb_init(&j->message, RT_NET_MAX_FRAME_BYTES);
     uint8_t msg_opcode = 0;
     bool in_frag = false;
 
-    pthread_mutex_lock(&s->read_mu);
     if (s->read_state == RT_NET_READ_FAILED) snprintf(j->err, sizeof(j->err), RT_NET_ERR_READ_FAILED);
     if (s->read_state == RT_NET_READ_CLOSED) j->closed = j->ok = true;
     while (s->read_state == RT_NET_READ_OPEN) {
@@ -61,6 +60,7 @@ static void ws_recv_worker(void *ud) {
             break;
         }
 
+        j->consumed_header = true;
         bool fin = (hdr[0] & 0x80) != 0;
         uint8_t rsv = hdr[0] & 0x70;
         uint8_t op = hdr[0] & 0x0F;
@@ -165,38 +165,36 @@ static void ws_recv_worker(void *ud) {
             break;
         }
 
-        if (msg.len + (size_t)plen > RT_NET_MAX_FRAME_BYTES) {
+        if (j->message.len + (size_t)plen > RT_NET_MAX_FRAME_BYTES) {
             snprintf(j->err, sizeof(j->err), "reassembled WebSocket message exceeds 4 MiB");
             break;
         }
-        size_t old_len = msg.len;
-        if (!nb_reserve(&msg, (size_t)plen)) {
+        size_t old_len = j->message.len;
+        if (!nb_reserve(&j->message, (size_t)plen)) {
             snprintf(j->err, sizeof(j->err), "out of memory");
             break;
         }
-        if (plen > 0 && net_read_exact(s, msg.data + old_len, (size_t)plen, deadline, false) != 1) {
+        if (plen > 0 && net_read_exact(s, j->message.data + old_len, (size_t)plen, deadline, false) != 1) {
             snprintf(j->err, sizeof(j->err), "truncated WebSocket payload");
             break;
         }
         if (masked) {
-            for (size_t i = 0; i < (size_t)plen; i++) msg.data[old_len + i] ^= mask[i & 3];
+            for (size_t i = 0; i < (size_t)plen; i++) j->message.data[old_len + i] ^= mask[i & 3];
         }
-        msg.len += (size_t)plen;
-        if (msg.data) msg.data[msg.len] = '\0';
+        j->message.len += (size_t)plen;
+        if (j->message.data) j->message.data[j->message.len] = '\0';
 
         if (fin) {
             j->opcode = msg_opcode;
-            j->payload = msg.data;
-            j->len = msg.len;
-            msg.data = NULL;
+            j->payload = j->message.data;
+            j->len = j->message.len;
+            j->message.data = NULL;
             j->ok = true;
             break;
         }
         in_frag = true;
     }
     if (!j->ok) s->read_state = RT_NET_READ_FAILED;
-    pthread_mutex_unlock(&s->read_mu);
-    nb_free(&msg);
 }
 
 static V ws_send_frame_impl(int64_t handle, uint8_t opcode, const uint8_t *payload, size_t len) {
@@ -233,7 +231,7 @@ static V ws_send_frame_impl(int64_t handle, uint8_t opcode, const uint8_t *paylo
 
     NetWriteJob *job = (NetWriteJob *)calloc(1, sizeof(NetWriteJob));
     if (!job) { net_release(s); return rt_err(vs("out of memory")); }
-    job->slot = s;
+    job->op.slot = s;
     job->len = hlen + len;
     job->data = (uint8_t *)malloc(job->len);
     if (!job->data) { net_write_cleanup(job); return rt_err(vs("out of memory")); }
@@ -245,9 +243,7 @@ static V ws_send_frame_impl(int64_t handle, uint8_t opcode, const uint8_t *paylo
         }
     }
 
-    if (!rt_dirty_submit_owned(net_write_worker, net_write_cleanup, job)) {
-        return rt_err(vs("dirty pool overloaded"));
-    }
+    net_write_run(job);
     V res = job->ok ? rt_ok(VUNIT) : rt_err(vs(job->err));
     rt_release();
     return res;
@@ -262,11 +258,17 @@ V instar_ws_recv(int n, V *args) {
 
     WsRecvJob *job = (WsRecvJob *)calloc(1, sizeof(WsRecvJob));
     if (!job) { net_release(s); return rt_err(vs("out of memory")); }
-    job->slot = s;
-    job->timeout_ms = args[1].i;
-
-    if (!rt_dirty_submit_owned(ws_recv_worker, ws_recv_cleanup, job)) {
-        return rt_err(vs("dirty pool overloaded"));
+    job->op.slot = s;
+    rt_hold(ws_recv_cleanup, job);
+    int64_t deadline = net_make_deadline(args[1].i);
+    int ready = rt_netpoll_lock(&job->op, RT_NET_READ, deadline);
+    if (ready == 1) {
+        ws_recv_run(job, deadline);
+        rt_netpoll_unlock(&job->op);
+    } else if (ready == 0) {
+        job->timed_out = job->ok = true;
+    } else {
+        job->closed = job->ok = true;
     }
     V res;
     if (!job->ok) {

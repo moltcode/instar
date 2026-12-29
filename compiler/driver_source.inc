@@ -89,14 +89,31 @@ static void cleanup(void) {
 static int by_name(const void *a, const void *b) {
     return strcmp(((const struct Origin *)a)->file, ((const struct Origin *)b)->file);
 }
+static FILE *source_input(const char *file) {
+    const struct LspDocument *doc = instar_lsp_document(file);
+    if (!doc) return fopen(file, "rb");
+    if (!doc->length) return tmpfile();
+    return fmemopen(doc->text, doc->length, "r");
+}
+
+static bool source_path_real(const char *file, char *full) {
+    if (realpath(file, full)) return true;
+    if (!instar_lsp_document(file)) return false;
+    strcpy(full, file);
+    return true;
+}
+
 static int add_file(const char *path) {
-    struct stat st;
-    if (stat(path, &st)) ioerr(path);
-    if (!S_ISREG(st.st_mode)) die("expected regular source file");
+    const struct LspDocument *doc = instar_lsp_document(path);
+    struct stat st = {0};
+    if (stat(path, &st) && !doc) ioerr(path);
+    if (!doc && !S_ISREG(st.st_mode)) die("expected regular source file");
+    if (doc) st.st_size = (off_t)doc->length;
     if (st.st_size > 33554432) die("program exceeds 32 MiB");
     // Different import paths may refer to the same source in a diamond.
     for (int i = 0; i < file_count; i++)
-        if (files[i].device == st.st_dev && files[i].inode == st.st_ino) return i;
+        if (!strcmp(files[i].file, path) ||
+            (st.st_ino && files[i].device == st.st_dev && files[i].inode == st.st_ino)) return i;
     if (file_count == MAX_FILES) die("more than 4096 source files");
     source_bytes += st.st_size;
     if (source_bytes > 33554432) die("program exceeds 32 MiB");
@@ -134,6 +151,15 @@ static bool collect(const char *directory) {
         add_file(p);
     }
     closedir(dir);
+    for (const struct LspDocument *doc = instar_lsp_documents(); doc; doc = doc->next) {
+        size_t n = strlen(directory);
+        if (strncmp(doc->path, directory, n) || doc->path[n] != '/') continue;
+        const char *name = doc->path + n + 1;
+        if (name[0] != '.' && !strchr(name, '/') && ends(name, ".ins")) {
+            present = true;
+            add_file(doc->path);
+        }
+    }
     return present;
 }
 #include "workspace.h"
@@ -157,7 +183,7 @@ static FILE *snapshot(const char *src, const char *dest) {
     size_t total = 0;
     for (int i = 0; i < (file_count ? file_count : 1); i++) {
         const char *file = file_count ? files[i].file : src;
-        FILE *in = fopen(file, "rb");
+        FILE *in = source_input(file);
         if (!in)
             ioerr(file);
         files[i].line = lines;

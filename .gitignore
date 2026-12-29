@@ -7,3 +7,5 @@
 /runtime/test_rt
 /runtime/bench_rt
 /a.out
+
+.instar/

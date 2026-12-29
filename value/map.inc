@@ -76,6 +76,7 @@ static int map_child_slot(MapBits b, uint32_t bit) {
     return 1 + 3 * map_popcount(b.entries) + map_popcount(b.children & (bit - 1));
 }
 
+#ifndef INSTAR_TOOL
 // A copy of `v` with `drop` slots at `pos` replaced by `n` new ones.
 static V map_splice(V v, int pos, int drop, int n, const V *add) {
     int rest = size(v) - pos - drop, len = pos + n + rest;
@@ -90,6 +91,7 @@ static V map_splice(V v, int pos, int drop, int n, const V *add) {
     lm_check_escape_range(out, to, len);
     return (V){v.kind, .ptr = out};
 }
+#endif
 
 static int map_flat_index(V pairs, V key) {
     for (int i = 0; i < size(pairs); i += 2)
@@ -97,10 +99,13 @@ static int map_flat_index(V pairs, V key) {
             return i;
     return -1;
 }
+
+#ifndef INSTAR_TOOL
 static V map_flat_put(V pairs, int i, V key, V value) {
     V pair[] = {key, value};
     return i < 0 ? map_splice(pairs, size(pairs), 0, 2, pair) : map_splice(pairs, i + 1, 1, 1, &value);
 }
+#endif
 
 // The value stored under `key`, or NULL.
 static const V *map_find(V map, V key, uint64_t hash) {
@@ -229,6 +234,7 @@ V lm_map_pairs(V map) {
     return out;
 }
 
+#ifndef INSTAR_TOOL
 // Removals leave gaps in the order. Renumbering once most of it is gaps keeps reads linear in
 // the number of entries, at a cost already paid for by the changes that made the gaps.
 static V map_top(int64_t count, int64_t order, V root) {
@@ -348,3 +354,4 @@ static V map_drop(V map, V key) {
     }
     return map_top(obj(map)->data[0].i - 1, obj(map)->data[1].i, node);
 }
+#endif

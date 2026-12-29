@@ -104,6 +104,25 @@ a read-only computed signal until a dependency changes. `dom::on` returns a
 function that removes the event listener. Fetch and WebSocket handlers
 receive typed responses and events through `std::dom`.
 
+### Run the full-stack task board
+
+The [task board](examples/fullstack_app) shares Instar wire types between a
+native server and a reactive browser app. The server renders HTML, stores
+tasks in SQLite and broadcasts CRUD changes to the Live board over WebSocket.
+
+```sh
+mkdir -p bin/fullstack-public
+./instar build --target js examples/fullstack_app/apps/client -o bin/fullstack-public/app.mjs
+./instar build --release examples/fullstack_app/apps/server -o bin/fullstack-server
+./bin/fullstack-server bin/tasks.sqlite3 bin/fullstack-public 8080
+```
+
+Open `http://127.0.0.1:8080/` for the task editor or `/board` for the Live
+board. Use port `0` to bind an available port and print it at startup.
+`sh tests/fullstack.sh` builds both targets, checks the JavaScript with Node,
+and verifies SSR, CRUD, Live updates and 1,024 simultaneous HTTP keep-alive
+connections. It raises the soft file descriptor limit to 2,048 when needed.
+
 ### Services and typed requests
 
 ```instar
@@ -182,6 +201,16 @@ fn report(work: fn() -> Unit) -> Unit
 
 Use `benchkit::json(stats)` for machine-readable results. Run `./instar run libraries/apps/csvstat_cli -- events.csv` for a JSON summary of headerless `key,integer` records. The library accepts quoted fields on one physical line, tracks invalid and filtered records separately, and ranks the top groups by sum.
 
+### Connect an editor
+
+Configure your editor to launch the absolute path to `instar` with the
+argument `lsp` for `.ins` files. The server uses stdio framing and UTF-16
+positions from the [Language Server Protocol](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/).
+It accepts full document updates, reads other open buffers when following
+imports, and publishes checker diagnostics and quick fixes. Formatting
+uses `instar fmt`. Go to definition and hover use the compiler’s lexical
+symbol search, including qualified declarations in imported modules.
+
 ### Split a service across files
 
 Pass a directory to `check`, `emit`, `build`, `run` or `test`. Instar looks for `src/*.ins` and falls back to top-level `*.ins` files if it finds none. Both `check` and `test` include `tests/*.ins`. Use `check service/src` to check only the service code. Files in a module share one scope and can reference declarations in any order. Standard library imports are explicit, and an error names the one that a call or a type lacks. Diagnostics point to the original file. A single file argument still compiles just that file.
@@ -206,7 +235,7 @@ packages/store/store.ins    import models         → packages/models/*.ins
                             import std::sql       → stdlib/sql.ins
 ```
 
-A package name selects one folder in the workspace root, `apps/` or `packages/`. A module selects one file or subdirectory inside that package. Flat sibling packages work too. Imports are local and transitive. The resolver rejects ambiguous directories and cycles. There are no versions, downloads or lockfiles. In a module that uses `pub`, only declarations marked `pub` are visible to other modules and listed by `instar api`. The modifier applies to functions, structs, union types, actors, services and extern functions. For example, `pub fn get(...)` in `store` exports `store::get`. A submodule such as `store::cache` exports `store::cache::get`, which callers can also write as `cache::get` when the short name is unambiguous. Files in the same module can use private declarations and refer to their own public declarations by their local names. A module without any `pub` declarations keeps the shared namespace and its existing qualified names, such as `fn store::get(...)`.
+A package name selects one folder in the workspace root, `apps/` or `packages/`. A module selects one file or subdirectory inside that package. Flat sibling packages work too. Imports are local and transitive. The resolver rejects ambiguous directories and cycles. In a module that uses `pub`, only declarations marked `pub` are visible to other modules and listed by `instar api`. The modifier applies to functions, structs, union types, actors, services and extern functions. For example, `pub fn get(...)` in `store` exports `store::get`. A submodule such as `store::cache` exports `store::cache::get`, which callers can also write as `cache::get` when the short name is unambiguous. Files in the same module can use private declarations and refer to their own public declarations by their local names. A module without any `pub` declarations keeps the shared namespace and its existing qualified names, such as `fn store::get(...)`.
 
 At a workspace root, `check` and `test` visit packages separately. Build or run a specific app when there are multiple entry points. Test filters select across packages. Each target compiles its reachable source as a unit. Editing an imported file invalidates that target. The driver compares exact source bytes, build flags and toolchain file metadata before reuse. A flat project has one cache each for run and test. Workspace checks, tests and runs each use eight on-disk slots. Builds can reuse a run binary. Cache collisions can cause recompilation.
 
@@ -215,6 +244,32 @@ At a workspace root, `check` and `test` visit packages separately. Build or run 
 ./instar test examples/workspace_gateway
 ./instar find --kind service project_store examples/workspace_gateway
 ```
+
+### Pin external packages
+
+Add an optional `instar.toml` at the workspace root. The manifest accepts
+`name` and `version` strings under `[package]`, plus inline dependency tables
+with either `path` or `git` and `rev`. Dependency keys are Instar import names.
+Use paths relative to the manifest or absolute paths.
+
+```toml
+[package]
+name = "dashboard"
+version = "0.1.0"
+
+[dependencies]
+shared = { path = "../shared" }
+widgets = { git = "https://example.org/widgets.git", rev = "refs/tags/v1.2.0" }
+```
+
+Run `instar pkg sync` from that workspace or pass its directory. Sync sets up
+local path links and detached Git checkouts in `.instar/deps/`. Commit the
+generated `instar.lock` with the manifest. It records the requested Git ref
+and resolved commit SHA. Sync reuses that SHA while the URL and ref stay the
+same. Change `rev` to a new ref or commit to update a dependency. Git submodules
+and dependency manifests inside fetched packages are outside this resolver.
+Declare the workspace’s transitive external packages in its root manifest.
+Builds and checks read cached sources, and sync handles network access.
 
 **Native adapters.** Declare `extern fn external::add(a: Int, b: Int) -> Int` and provide `V external_add(int argc, V *args)` using [value.h](value.h). Run `./instar run app.ins --link adapter.c`. Repeated `--link` options accept up to 16 explicit C, object or archive files and disable binary reuse. For modules that use `pub`, package and submodule qualifiers also form part of the C symbol, so `pub extern fn add` in `store::cache` uses `store_cache_add`. The compiler checks callers. Native code is trusted to implement its signature, respect value lifetimes and avoid blocking the scheduler. See the [linkage test](tests/workspace.sh).
 

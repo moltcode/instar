@@ -404,6 +404,17 @@ static bool format(const char *source, struct Text *out) {
     return true;
 }
 
+char *instar_format_source(const char *source, size_t *length) {
+    struct Text output = {0};
+    if (!format(source, &output)) {
+        free(output.bytes);
+        return NULL;
+    }
+    *length = output.len;
+    append(&output, "", 1);
+    return output.bytes;
+}
+
 enum Mode { PRINT, CHECK, WRITE };
 
 static void fmt_error(const char *path, const char *message) {
@@ -445,7 +456,8 @@ static bool format_file(const char *file, enum Mode mode, mode_t permissions) {
     }
     if (ferror(in) || (file && fclose(in))) fmt_io_error(label);
     append(&input, "", 1);
-    if (!format(input.bytes, &output)) fmt_error(label, "unterminated string");
+    output.bytes = instar_format_source(input.bytes, &output.len);
+    if (!output.bytes) fmt_error(label, "unterminated string");
     bool changed = input.len - 1 != output.len || memcmp(input.bytes, output.bytes, output.len);
     if (mode == PRINT) {
         if (fwrite(output.bytes, 1, output.len, stdout) != output.len) fmt_io_error("stdout");

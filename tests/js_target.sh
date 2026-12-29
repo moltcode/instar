@@ -1,27 +1,6 @@
 #!/bin/sh
 set -eu
-find_node() {
-  if [ -n "${NODE:-}" ] && "$NODE" -v >/dev/null 2>&1; then
-    printf '%s\n' "$NODE"
-    return 0
-  fi
-  if command -v node >/dev/null 2>&1 && node -v >/dev/null 2>&1; then
-    command -v node
-    return 0
-  fi
-  old_ifs=$IFS
-  IFS=:
-  for dir in $PATH; do
-    [ -n "$dir" ] || dir=.
-    if [ -x "$dir/node" ] && "$dir/node" -v >/dev/null 2>&1; then
-      IFS=$old_ifs
-      printf '%s\n' "$dir/node"
-      return 0
-    fi
-  done
-  IFS=$old_ifs
-  return 1
-}
+. tests/node.sh
 NODE_BIN=$(find_node) || { echo 'JS target tests require a working Node.js runtime' >&2; exit 1; }
 work=$(mktemp -d bin/js-target.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT

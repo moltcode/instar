@@ -1,5 +1,4 @@
-// A package has exactly one directory. No network fetches, latest-version
-// selection or mutable package index. Only source reached by imports is read.
+// A package has exactly one directory. Only source reached by imports is read.
 #ifndef INSTAR_WORKSPACE_H
 #define INSTAR_WORKSPACE_H
 #include <ctype.h>
@@ -11,7 +10,7 @@ typedef struct {
 } Module;
 static Module modules[MAX_MODULES];
 static int modules_n;
-static char workspace[PATH_MAX];
+static char workspace[PATH_MAX], manifest_root[PATH_MAX];
 static bool package_mode, has_tests;
 
 static const char *leaf(const char *path) {
@@ -27,9 +26,10 @@ static bool directory(const char *p) {
     return !stat(p, &st) && S_ISDIR(st.st_mode);
 }
 static void workspace_of(const char *input) {
-    if (!realpath(input, workspace)) ioerr(input);
+    if (!source_path_real(input, workspace)) ioerr(input);
     if (!directory(workspace)) parent(workspace);
     if (!strcmp(leaf(workspace), "src") || !strcmp(leaf(workspace), "tests")) parent(workspace);
+    instar_manifest_root(workspace, manifest_root);
     char ancestor[PATH_MAX];
     strcpy(ancestor, workspace);
     package_mode = false;
@@ -64,7 +64,7 @@ static bool qualified_query(const char *query, const char *prefix) {
 static void module_from_path(const char *input, char *key, const char *query) {
     char full[PATH_MAX], lib[PATH_MAX];
     key[0] = 0;
-    if (!realpath(input, full)) ioerr(input);
+    if (!source_path_real(input, full)) ioerr(input);
     path(lib, root, "stdlib");
     const char *file = leaf(full);
     size_t lib_len = strlen(lib);
@@ -136,9 +136,11 @@ static void source_path(char *dst, const char *name, const char *sub, const char
             char up[PATH_MAX];
             strcpy(up, workspace);
             parent(up);
-            if (package_mode || !package_path(base, up, name))
-                import_error(file, line, "missing package", name);
-            strcpy(workspace, up);
+            if (!instar_manifest_dependency(manifest_root, name, base)) {
+                if (package_mode || !package_path(base, up, name))
+                    import_error(file, line, "missing package", name);
+                strcpy(workspace, up);
+            }
         }
         package_mode = true;
         path(dir, base, "src");
@@ -152,7 +154,7 @@ static void source_path(char *dst, const char *name, const char *sub, const char
     snprintf(leafname, sizeof leafname, "%s.ins", sub);
     path(dst, dir, leafname);
     struct stat st;
-    if (!stat(dst, &st) && S_ISREG(st.st_mode)) return;
+    if ((!stat(dst, &st) && S_ISREG(st.st_mode)) || instar_lsp_document(dst)) return;
     path(dst, dir, sub);
     if (strcmp(name, "std") && directory(dst)) return;
     import_error(file, line, "missing module", sub);
@@ -264,7 +266,7 @@ static void visit_module(int id, int begin, int end, int depth) {
     modules[id].active = true;
     for (int i = begin; i < end; i++) {
         const char *file = files[i].file;
-        FILE *in = fopen(file, "rb");
+        FILE *in = source_input(file);
         if (!in) ioerr(file);
         int line = 1, nested = 0, prev = ';', indent = 0, margin = 0, c;
         bool body = false;
@@ -324,7 +326,7 @@ static void visit_module(int id, int begin, int end, int depth) {
 static void discover(const char *input) {
     workspace_of(input);
     char dir[PATH_MAX];
-    if (!realpath(input, dir)) ioerr(input);
+    if (!source_path_real(input, dir)) ioerr(input);
     if (directory(input)) {
         char src[PATH_MAX], tests[PATH_MAX];
         path(src, input, "src");

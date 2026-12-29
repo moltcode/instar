@@ -1,0 +1,162 @@
+import shared
+import std::cli
+import std::html
+import std::http
+import std::json
+import std::live
+import std::migrate
+import std::net
+import std::pubsub
+import std::signal
+import std::sql
+import std::text
+import std::web
+
+fn require<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(error) => panic(error)
+
+fn server_error(error: String) -> web::WebResponse
+  print("request failed: {error}")
+  web::text(500, "Internal Server Error")
+
+fn tasks(db: SqlDb) -> Result<List<shared::Task>, String>
+  sql::query_as<shared::Task>(db, "SELECT id, title FROM tasks ORDER BY id", [])
+
+fn list_tasks(db: SqlDb) -> web::WebResponse
+  match tasks(db)
+    Ok(rows) => web::json(200, json::from(rows))
+    Err(error) => server_error(error)
+
+fn task_id(req: web::WebRequest) -> Option<Int>
+  match text::parse_int(web::param(req, "id").unwrap_or(""))
+    Some(id) if id > 0 => Some(id)
+    _ => None
+
+fn task_draft(req: web::WebRequest) -> Option<shared::TaskDraft>
+  match json::parse<shared::TaskDraft>(req.http.body)
+    Ok(draft) if draft.title != "" and draft.title.len() <= 200 => Some(draft)
+    _ => None
+
+fn task_missing() -> web::WebResponse
+  web::text(404, "Task not found")
+
+fn task_get(db: SqlDb, req: web::WebRequest) -> web::WebResponse
+  match task_id(req)
+    None => task_missing()
+    Some(id) => match sql::one_as<shared::Task>(db, "SELECT id, title FROM tasks WHERE id = ?", [Integer(id)])
+      Ok(Some(row)) => web::json(200, json::from(row))
+      Ok(None) => task_missing()
+      Err(error) => server_error(error)
+
+fn changed(bus: PubSub) -> Unit
+  let _ = pubsub::broadcast(bus, "tasks", "changed", Null)
+
+fn task_saved(bus: PubSub, status: Int, saved: Result<Option<shared::Task>, String>) -> web::WebResponse
+  match saved
+    Ok(Some(task)) =>
+      changed(bus)
+      web::json(status, json::from(task))
+    Ok(None) => task_missing()
+    Err(error) => server_error(error)
+
+fn task_create(db: SqlDb, bus: PubSub, req: web::WebRequest) -> web::WebResponse
+  match task_draft(req)
+    None => web::text(400, "Expected a title of 1 to 200 characters")
+    Some(draft) => task_saved(bus, 201, sql::one_as<shared::Task>(
+      db, "INSERT INTO tasks (title) VALUES (?) RETURNING id, title", [Text(draft.title)]))
+
+fn task_update(db: SqlDb, bus: PubSub, req: web::WebRequest) -> web::WebResponse
+  match (task_id(req), task_draft(req))
+    (None, _) => task_missing()
+    (_, None) => web::text(400, "Expected a title of 1 to 200 characters")
+    (Some(id), Some(draft)) => task_saved(bus, 200, sql::one_as<shared::Task>(
+      db, "UPDATE tasks SET title = ? WHERE id = ? RETURNING id, title", [Text(draft.title), Integer(id)]))
+
+fn task_delete(db: SqlDb, bus: PubSub, req: web::WebRequest) -> web::WebResponse
+  match task_id(req)
+    None => task_missing()
+    Some(id) => match sql::exec(db, "DELETE FROM tasks WHERE id = ?", [Integer(id)])
+      Ok(0) => task_missing()
+      Ok(_) =>
+        changed(bus)
+        web::binary(204, "", bytes(""))
+      Err(error) => server_error(error)
+
+fn task_items(rows: List<shared::Task>) -> html::Html
+  html::ul([], rows.map { html::li([], [html::text(it.title)]) })
+
+fn home(db: SqlDb) -> web::WebResponse
+  match tasks(db)
+    Err(error) => server_error(error)
+    Ok(rows) => web::html(200, html::document("Task board", [], [
+      html::main([], [
+        html::h1([], [html::text("Task board")]),
+        html::p([], [html::a([html::attr("href", "/board")], [html::text("Live board")])]),
+        html::div([html::attr("id", "app")], [task_items(rows)]),
+      ]),
+      html::script([html::attr("type", "module"), html::attr("src", "/assets/app.mjs")], []),
+    ]))
+
+fn live_tasks(db: SqlDb) -> List<shared::Task>
+  match tasks(db)
+    Ok(rows) => rows
+    Err(error) =>
+      print("live query failed: {error}")
+      []
+
+fn board(db: SqlDb) -> live::LiveView<List<shared::Task>>
+  live::LiveView {
+    title: "Live task board", ws_path: "/live",
+    mount: |req| live_tasks(db),
+    handle_event: |rows, event, payload| if event == "refresh" { live_tasks(db) } else { rows },
+    handle_info: |rows, topic, message| if topic == "tasks" { live_tasks(db) } else { rows },
+    render: |rows| html::main([], [
+      html::h1([], [html::text("Live task board")]),
+      html::button([html::attr("ins-click", "refresh")], [html::text("Refresh")]),
+      task_items(rows),
+    ]),
+    topics: Some(["tasks"]),
+  }
+
+fn routes(db: SqlDb, bus: PubSub, view: live::LiveView<List<shared::Task>>, assets: String) -> web::WebRouter
+  web::router()
+    |> web::add(require(web::route(web::WebMethod::WebGet, "/", |req| home(db))))
+    |> web::add(require(web::route(web::WebMethod::WebGet, "/health", |req| web::text(200, "ok"))))
+    |> web::add(require(web::route(web::WebMethod::WebGet, "/board", |req| live::page(view, req.http))))
+    |> web::add(require(web::route(web::WebMethod::WebGet, "/api/tasks", |req| list_tasks(db))))
+    |> web::add(require(web::route(web::WebMethod::WebPost, "/api/tasks", |req| task_create(db, bus, req))))
+    |> web::add(require(web::route(web::WebMethod::WebGet, "/api/tasks/:id", |req| task_get(db, req))))
+    |> web::add(require(web::route(web::WebMethod::WebPut, "/api/tasks/:id", |req| task_update(db, bus, req))))
+    |> web::add(require(web::route(web::WebMethod::WebDelete, "/api/tasks/:id", |req| task_delete(db, bus, req))))
+    |> web::add(require(web::static_dir("/assets", assets)))
+
+fn serve_request(conn: TcpConn, req: HttpReq, router: web::WebRouter,
+                 view: live::LiveView<List<shared::Task>>, bus: PubSub) -> Unit
+  if req.path == "/live" and req.is_ws_upgrade
+    live::attach(conn, req, view, bus)
+  else
+    match web::send(conn, web::dispatch(router, req))
+      Ok(_) => ()
+      Err(error) => print("response failed: {error}")
+
+fn main() -> Unit
+  let db_path = args().get(1).unwrap_or("tasks.sqlite3")
+  let assets = args().get(2).unwrap_or("public")
+  let port = text::parse_int(args().get(3).unwrap_or("8080")).unwrap_or(8080)
+  let db = require(sql::open(db_path))
+  let _ = require(migrate::up_sqlite(db, [
+    migrate::Migration { version: 1, name: "tasks", sql:
+      "CREATE TABLE tasks (id INTEGER PRIMARY KEY, title TEXT NOT NULL CHECK(length(title) BETWEEN 1 AND 200))" },
+  ]))
+  let bus = pubsub::start()
+  let view = board(db)
+  let router = routes(db, bus, view, assets)
+  require(signal::trap_shutdown())
+  let listener = require(http::serve_with_idle_timeout("127.0.0.1", port, 60000,
+    |conn, req| serve_request(conn, req, router, view, bus)))
+  require(cli::write_stdout_bytes(bytes("Listening on {listener.port}\n")))
+  require(http::await_shutdown_signal(listener, 5000))
+  pubsub::shutdown(bus)
+  require(sql::close(db))

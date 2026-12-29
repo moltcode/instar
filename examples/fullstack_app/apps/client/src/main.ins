@@ -1,0 +1,57 @@
+import shared
+import std::dom
+import std::json
+import std::text
+
+fn refresh(rows: dom::Signal<List<shared::Task>>, status: dom::Signal<String>) -> Unit
+  dom::fetch("/api/tasks", "GET", None, |response| match response {
+    Ok(reply) if reply.status == 200 => match json::parse<List<shared::Task>>(reply.body) {
+      Ok(tasks) => { dom::set(rows, tasks); dom::set(status, "") },
+      Err(error) => dom::set(status, error)
+    },
+    _ => dom::set(status, "Could not load tasks")
+  })
+
+fn save(title: String, id: String, rows: dom::Signal<List<shared::Task>>,
+        status: dom::Signal<String>) -> Unit
+  let url = if id == "" { "/api/tasks" } else { "/api/tasks/" + id }
+  let method = if id == "" { "POST" } else { "PUT" }
+  let draft = shared::TaskDraft { title: title }
+  let body = json::encode(json::from(draft))
+  dom::fetch(url, method, Some(body), |response| match response {
+    Ok(reply) if reply.status == 200 or reply.status == 201 => refresh(rows, status),
+    Ok(reply) => dom::set(status, reply.body),
+    Err(error) => dom::set(status, error)
+  })
+
+fn delete_task(id: String, rows: dom::Signal<List<shared::Task>>, status: dom::Signal<String>) -> Unit
+  dom::fetch("/api/tasks/" + id, "DELETE", None, |response| match response {
+    Ok(reply) if reply.status == 204 => refresh(rows, status),
+    Ok(reply) => dom::set(status, reply.body),
+    Err(error) => dom::set(status, error)
+  })
+
+fn main() -> Unit
+  let rows = dom::signal<List<shared::Task>>([])
+  let status = dom::signal("Loading tasks…")
+  let title = dom::el("input", [("id", "task-title"), ("maxlength", "200")], [])
+  let id = dom::el("input", [("id", "task-id"), ("type", "number"), ("min", "1")], [])
+  let save_button = dom::el("button", [("type", "button")], [dom::text("Save task")])
+  let delete_button = dom::el("button", [("type", "button")], [dom::text("Delete task")])
+  let _ = dom::on(save_button, "click", |event| save(dom::input_value(title), dom::input_value(id), rows, status))
+  let _ = dom::on(delete_button, "click", |event| {
+    let value = dom::input_value(id);
+    if value == "" { dom::set(status, "Enter a task ID to delete") } else { delete_task(value, rows, status) }
+  })
+  let listing = dom::reactive_text(|| {
+    let tasks = dom::get(rows);
+    if tasks.len() == 0 { "No tasks" } else { text::join(tasks.map { "{it.id}. {it.title}" }, "\n") }
+  })
+  dom::mount("#app", dom::el("section", [], [
+    dom::el("pre", [], [listing]),
+    dom::el("p", [], [dom::el("label", [("for", "task-title")], [dom::text("Title")]), title]),
+    dom::el("p", [], [dom::el("label", [("for", "task-id")], [dom::text("Task ID (leave blank to add)")]), id]),
+    save_button, delete_button,
+    dom::el("p", [("role", "status")], [dom::reactive_text(|| dom::get(status))]),
+  ]))
+  refresh(rows, status)

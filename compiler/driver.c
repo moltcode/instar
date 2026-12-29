@@ -5,6 +5,8 @@
 #include "diagnostic.h"
 #include "driver_internal.h"
 #include "driver_fmt.h"
+#include "driver_pkg.h"
+#include "driver_lsp.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -158,6 +160,47 @@ static void check_one(const char *target, FILE *out) {
     else translate(target, snapshot(target, NULL), out);
     cleanup();
 }
+// Workers isolate compiler errors and allocator cleanup from the LSP session.
+void instar_lsp_worker(enum LspJob job, const char *file, const char *query) {
+    char target[PATH_MAX], dir[PATH_MAX], base[PATH_MAX];
+    strcpy(target, file);
+    strcpy(dir, file);
+    parent(dir);
+    strcpy(base, dir);
+    parent(base);
+    if (!strcmp(leaf(dir), "src") || !strcmp(leaf(dir), "tests")) strcpy(target, base);
+    else if (!strcmp(leaf(base), "apps") || !strcmp(leaf(base), "packages") ||
+             !strcmp(leaf(base), "src")) strcpy(target, dir);
+    lm_json = 1;
+    lm_collect_diagnostics = true;
+    if (job == LSP_CHECK) {
+        lm_mode = "check";
+        discover(target);
+        FILE *out = fopen("/dev/null", "w");
+        if (!out) ioerr("/dev/null");
+        translate(target, snapshot(target, NULL), out);
+        fclose(out);
+    } else {
+        lm_mode = "find";
+        lm_query = query;
+        // Search the editing buffer even if one of its imports is still being typed.
+        module_from_path(file, tool_module, lm_query);
+        translate(file, source_input(file), stdout);
+        discover(target);
+        int count = file_count;
+        // Search one file at a time with its import graph's module name. Original
+        // positions then stay relative to the file rather than the snapshot.
+        file_count = 0;
+        for (int i = 0; i < count; i++) {
+            if (!strcmp(files[i].file, file)) continue;
+            if (*files[i].module) strcpy(tool_module, files[i].module);
+            else module_from_path(files[i].file, tool_module, lm_query);
+            translate(files[i].file, source_input(files[i].file), stdout);
+        }
+        file_count = count;
+    }
+    cleanup();
+}
 static void workspace_test(int n) {
     char *compiler = executable;
     int ran = 0;
@@ -204,6 +247,8 @@ static void list_modules(void) {
 }
 static void usage(void) {
     puts("instar fmt [--check | -w | --write] [--stdin | FILE|DIRECTORY...]\n"
+         "instar lsp\n"
+         "instar pkg sync [DIRECTORY]\n"
          "instar check [--json] [INPUT...]\n"
          "instar find [--json] [--kind KIND] QUERY [FILE|DIRECTORY...]\n"
          "instar deps [INPUT]\ninstar api [PACKAGE|std::MODULE]\n"
@@ -218,6 +263,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (!strcmp(argv[1], "fmt")) return instar_driver_fmt(argc - 2, argv + 2);
+    if (!strcmp(argv[1], "pkg")) return instar_driver_pkg(argc - 2, argv + 2);
     lm_mode = argv[1];
     bool tool = !strcmp(lm_mode, "tool");
     bool emit = !strcmp(lm_mode, "emit") || tool;
@@ -227,7 +273,8 @@ int main(int argc, char **argv) {
     bool deps = !strcmp(lm_mode, "deps");
     bool api = !strcmp(lm_mode, "api");
     bool test = !strcmp(lm_mode, "test");
-    if (!api && !deps && !emit && !check && !find && !test && !build && strcmp(lm_mode, "run"))
+    bool lsp = !strcmp(lm_mode, "lsp");
+    if (!lsp && !api && !deps && !emit && !check && !find && !test && !build && strcmp(lm_mode, "run"))
         die("unknown command");
     if (!realpath(argv[0], executable))
         ioerr(argv[0]);
@@ -246,6 +293,10 @@ int main(int argc, char **argv) {
     }
     umask(077);
     atexit(cleanup);
+    if (lsp) {
+        if (argc != 2) die("usage: instar lsp");
+        return instar_driver_lsp();
+    }
     int i = 2;
     while (i < argc) {
         if (!strcmp(argv[i], "--json")) {

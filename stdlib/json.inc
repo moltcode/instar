@@ -8,8 +8,11 @@ typedef struct {
 } JsonReader;
 
 static void json_spaces(JsonReader *r) {
-    while (r->i < r->n && space_byte(r->s[r->i]))
+    while (r->i < r->n) {
+        char c = r->s[r->i];
+        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') break;
         r->i++;
+    }
 }
 static bool json_eat(JsonReader *r, char c) {
     if (r->i >= r->n || r->s[r->i] != c)
@@ -178,6 +181,14 @@ V lm_json_decode(V input) {
     return lm_return(&frame, tag("Ok", 1, &value));
 }
 
+V lm_json_member(V object, const char *key) {
+    if (!is_tag(object, "Object")) return VUNIT;
+    V text = vs(key);
+    const V *value = map_find(at(object, 0), text, map_hash(text));
+    return value ? *value : VUNIT;
+}
+
+#ifndef INSTAR_TOOL
 typedef struct {
     V data;
     int used, nodes;
@@ -409,3 +420,4 @@ V lm_json_write_as(V input, const LmSchema *schema, bool omit_none) {
     lm_top = &frame;
     return lm_return(&frame, project_json(input, 0, &nodes, schema, omit_none));
 }
+#endif

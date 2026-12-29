@@ -124,6 +124,7 @@ typedef struct LmSchema {
 V lm_json_read_as(V, const LmSchema *, bool);
 V lm_json_write_as(V, const LmSchema *, bool);
 V lm_json_decode(V);
+V lm_json_member(V object, const char *key);
 V lm_json_encode(V);
 const char *lm_json_try_encode(V, V *text);
 void show(FILE *, V);

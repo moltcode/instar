@@ -25,9 +25,15 @@ struct RtNetSlot {
     unsigned poll_mask;
     RtNetLane lanes[2];
 
-    // Optional reader for a private client connection. Shared slots read TCP directly.
+    // Optional TLS transport, installed before the connection is published.
     ssize_t (*read_transport)(struct RtNetSlot *, uint8_t *, size_t, int64_t);
-    void *read_context;
+    bool (*write_transport)(struct RtNetSlot *, const uint8_t *, size_t, int64_t);
+    void (*free_transport)(void *);
+    void *transport;
+
+    // HTTP connection lifecycle, protected by rt_net_mu.
+    struct RtNetSlot *http_parent, *http_children, *http_prev, *http_next;
+    bool http_active, http_keep, http_head, http10, http_started, http_complete;
 
     // Buffered read leftovers (protected by the read lane)
     uint8_t *rbuf;
@@ -42,6 +48,9 @@ void net_close_handle(int64_t handle); // 0 is no handle
 V net_give_handle(int64_t handle);     // Ok(handle). The socket closes if that doesn't fit.
 RtNetSlot *net_acquire(int64_t handle);
 void net_release(RtNetSlot *s);
+bool net_http_attach(int64_t listener, int64_t client);
+void net_http_stop(int64_t listener);
+bool net_http_pending(int64_t listener, bool abort_clients);
 int net_wake_pipe(int fds[2]);
 int net_poll_raw(int fd, RtNetDirection direction, int64_t deadline_ms);
 void net_op_release(RtNetOp *op);

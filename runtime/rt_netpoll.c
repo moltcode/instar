@@ -178,7 +178,9 @@ static void unlink_wait(RtNetWait *wait) {
         if (wait->next) wait->next->prev = wait->prev;
         else lane->tail = wait->prev;
     } else {
-        lane->io = NULL;
+        if (wait->prev) wait->prev->next = wait->next;
+        else lane->io = wait->next;
+        if (wait->next) wait->next->prev = wait->prev;
     }
     heap_remove(wait);
 }
@@ -216,7 +218,7 @@ static void sync_interest(RtNetSlot *s) {
     s->poll_cookie = 0;
     s->poll_mask = 0;
     for (unsigned dir = RT_NET_READ; dir <= RT_NET_WRITE; dir++)
-        if (s->lanes[dir].io) complete(s->lanes[dir].io, -1);
+        while (s->lanes[dir].io) complete(s->lanes[dir].io, -1);
 }
 
 static void *poll_loop(void *arg) {
@@ -254,7 +256,7 @@ static void *poll_loop(void *arg) {
             if (!s || cookie != s->poll_cookie) continue;
             unsigned ready = event_mask(events[i]);
             for (unsigned dir = RT_NET_READ; dir <= RT_NET_WRITE; dir++)
-                if ((ready & (1U << dir)) && s->lanes[dir].io) complete(s->lanes[dir].io, 1);
+                while ((ready & (1U << dir)) && s->lanes[dir].io) complete(s->lanes[dir].io, 1);
             sync_interest(s);
         }
         int64_t left = poller.len ? poller.heap[0]->deadline - rt_netpoll_now_ms() : -1;
@@ -290,6 +292,8 @@ static int park_locked(RtNetWait *wait) {
         else lane->head = wait;
         lane->tail = wait;
     } else {
+        wait->next = lane->io;
+        if (lane->io) lane->io->prev = wait;
         lane->io = wait;
         sync_interest(wait->slot);
     }
@@ -328,7 +332,7 @@ int rt_netpoll_wait(RtNetSlot *s, RtNetDirection direction, int64_t deadline) {
     rt_check_pending_exit();
     pthread_mutex_lock(&rt_net_mu);
     int result = -1;
-    if (!s->closing && !poller.stopping && !s->lanes[direction].io)
+    if (!s->closing && !poller.stopping)
         result = register_locked(s, NULL, direction, deadline);
     pthread_mutex_unlock(&rt_net_mu);
     return result;
@@ -397,7 +401,7 @@ void rt_netpoll_detach_proc(InstarProc *p) {
 void rt_netpoll_close_locked(RtNetSlot *s) {
     for (unsigned dir = RT_NET_READ; dir <= RT_NET_WRITE; dir++) {
         RtNetLane *lane = &s->lanes[dir];
-        if (lane->io) complete(lane->io, -1);
+        while (lane->io) complete(lane->io, -1);
         while (lane->head) complete(lane->head, -1);
     }
     sync_interest(s);

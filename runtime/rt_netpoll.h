@@ -9,7 +9,7 @@ typedef struct RtNetWait RtNetWait;
 typedef enum { RT_NET_READ, RT_NET_WRITE } RtNetDirection;
 
 typedef struct RtNetLane {
-    RtNetWait *io;
+    RtNetWait *io; // TLS read and write operations can wait for the same readiness.
     RtNetWait *head;
     RtNetWait *tail;
     bool busy;

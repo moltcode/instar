@@ -7,6 +7,8 @@ enum { RT_NET_MAX_HEADER_BYTES = 64 << 10 };
 
 ssize_t find_crlfcrlf(const uint8_t *buf, size_t len);
 bool http_token(const char *s, size_t len);
+// Append an exact body part in bounded reads. Returns 1, -2 on timeout or -1 on error.
+int http_read_body_part(RtNetSlot *s, NetBuf *out, size_t len, int64_t deadline);
 // Returns 1 on success, -2 on timeout and -1 on other failures.
 int http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms);
 bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs_json,
@@ -17,14 +19,20 @@ bool parse_url_parts(V url_v, const char *expect_scheme, int default_port,
 char *headers_map_to_wire(V map, bool *own_host, char *err, size_t err_cap);
 int http_status_line(const char *line, size_t len);
 size_t http_line_len(const char *block, size_t len);
+bool http_field_is(const char *line, size_t len, const char *name);
+bool http_field_has_token(const char *block, size_t len, const char *name, const char *token);
 bool http_has_field(const char *block, size_t len, const char *name);
 bool http_extra_headers_ok(const char *block, size_t len);
+bool http_start_stream(int64_t handle, bool allow_http10, bool *http10);
+typedef bool (*NetOpenTransport)(RtNetSlot *, const char *, int64_t, char *, size_t);
+V net_ws_connect(int n, V *args, NetOpenTransport open_transport);
 bool http_put_host(NetBuf *b, const char *host, int port);
 
 typedef struct HttpHead {
     int status;
     int64_t content_length; // -1 when the response names none
     bool chunked;
+    bool websocket_upgrade;
     NetBuf headers; // JSON object
 } HttpHead;
 // On success the caller frees head->headers.

@@ -103,6 +103,7 @@ typedef struct WsConnectJob {
     char *target;
     char *extra_headers;
     bool own_host;
+    NetOpenTransport open_transport;
     int64_t timeout_ms;
     int64_t handle;
     bool ok;
@@ -135,6 +136,8 @@ static void ws_connect_worker(void *ud) {
     ws_compute_accept(ws_key, expected_accept);
 
     RtNetSlot tmp_slot = {.fd = fd};
+    if (j->open_transport && !j->open_transport(&tmp_slot, j->host, deadline, j->err, sizeof(j->err)))
+        goto fail;
 
     NetBuf req;
     nb_init(&req, RT_NET_MAX_HEADER_BYTES);
@@ -145,48 +148,53 @@ static void ws_connect_worker(void *ud) {
               nb_puts(&req, j->extra_headers) && nb_puts(&req, "\r\n");
     if (!ok || !net_write_all(&tmp_slot, req.data, req.len, deadline)) {
         nb_free(&req);
-        close(fd);
         snprintf(j->err, sizeof(j->err), "WebSocket handshake write failed");
-        return;
+        goto fail;
     }
     nb_free(&req);
 
     HttpHead head;
     if (!http_read_response_head(&tmp_slot, deadline, &head, j->err, sizeof(j->err))) {
-        free(tmp_slot.rbuf); close(fd);
-        return;
+        goto fail;
     }
     // Quotes inside a header value are escaped, so this text can only be the header itself.
     char accept[80];
     snprintf(accept, sizeof(accept), "\"sec-websocket-accept\":\"%s\"", expected_accept);
-    bool accept_ok = head.status == 101 && strstr((const char *)head.headers.data, accept) != NULL;
+    bool accept_ok = head.websocket_upgrade && strstr((const char *)head.headers.data, accept) != NULL;
     nb_free(&head.headers);
     if (!accept_ok) {
-        free(tmp_slot.rbuf); close(fd);
         snprintf(j->err, sizeof(j->err), "WebSocket upgrade rejected (status %d)", head.status);
-        return;
+        goto fail;
     }
 
     int64_t h = net_alloc_slot(fd, false, true, 0, j->err, sizeof(j->err));
-    if (h < 0) {
-        free(tmp_slot.rbuf); close(fd);
+    if (h < 0) goto fail;
+    RtNetSlot *s = net_acquire(h);
+    if (!s) {
+        // The runtime closed the allocated socket before it could be published.
+        snprintf(j->err, sizeof(j->err), "network is shutting down");
+        if (tmp_slot.free_transport) tmp_slot.free_transport(tmp_slot.transport);
+        free(tmp_slot.rbuf);
         return;
     }
-    // Preserve any leftover bytes already read past \r\n\r\n (e.g. server's initial push!).
-    if (tmp_slot.rlen > 0) {
-        RtNetSlot *s = net_acquire(h);
-        if (s) {
-            // The handle is still private to this job.
-            s->rbuf = tmp_slot.rbuf;
-            s->rlen = tmp_slot.rlen;
-            s->rcap = tmp_slot.rcap;
-            net_release(s);
-            tmp_slot.rbuf = NULL;
-        }
-    }
-    free(tmp_slot.rbuf);
+    // The handle is still private to this job. Carry any first frame read
+    // alongside the upgrade and keep the authenticated transport for all I/O.
+    s->rbuf = tmp_slot.rbuf;
+    s->rlen = tmp_slot.rlen;
+    s->rcap = tmp_slot.rcap;
+    s->transport = tmp_slot.transport;
+    s->read_transport = tmp_slot.read_transport;
+    s->write_transport = tmp_slot.write_transport;
+    s->free_transport = tmp_slot.free_transport;
+    net_release(s);
     j->handle = h;
     j->ok = true;
+    return;
+
+fail:
+    if (tmp_slot.free_transport) tmp_slot.free_transport(tmp_slot.transport);
+    free(tmp_slot.rbuf);
+    close(fd);
 }
 
 V instar_ws_accept(int n, V *args) {
@@ -206,10 +214,14 @@ V instar_ws_accept(int n, V *args) {
                       "Sec-WebSocket-Accept: ") &&
               nb_puts(&resp, accept_key) && nb_puts(&resp, "\r\n\r\n");
     if (!ok) { nb_free(&resp); return rt_err(vs("out of memory")); }
+    if (!http_start_stream(args[0].i, false, NULL)) {
+        nb_free(&resp);
+        return rt_err(vs("cannot upgrade this HTTP connection"));
+    }
     return net_write_buf(args[0].i, &resp);
 }
 
-V instar_ws_connect(int n, V *args) {
+V net_ws_connect(int n, V *args, NetOpenTransport open_transport) {
     if (n < 3 || args[0].kind != V_STRING || args[1].kind != V_MAP || args[2].kind != V_INT) {
         return rt_err(vs("ws::connect expects (url, headers, timeout_ms)"));
     }
@@ -217,8 +229,9 @@ V instar_ws_connect(int n, V *args) {
     if (!job) return rt_err(vs("out of memory"));
     rt_hold(ws_connect_cleanup, job);
     job->timeout_ms = args[2].i;
+    job->open_transport = open_transport;
 
-    if (!parse_url_parts(args[0], "ws://", 80, job->host, &job->port, &job->target,
+    if (!parse_url_parts(args[0], open_transport ? "wss://" : "ws://", open_transport ? 443 : 80, job->host, &job->port, &job->target,
                          job->err, sizeof(job->err))) {
         V e = rt_err(vs(job->err));
         rt_release();
@@ -238,4 +251,8 @@ V instar_ws_connect(int n, V *args) {
     job->handle = 0; // the program has it now
     rt_release();
     return res;
+}
+
+V instar_ws_connect(int n, V *args) {
+    return net_ws_connect(n, args, NULL);
 }

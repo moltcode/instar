@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Run tests with temporary certificates and HTTPS listeners on loopback."""
 
+import base64
 import contextlib
+import hashlib
 import os
 from pathlib import Path
+import select
+import signal
+import socket
 import socketserver
 import ssl
 import subprocess
@@ -73,6 +78,9 @@ class HttpsPeer(socketserver.BaseRequestHandler):
                 name, value = line.split(b":", 1)
                 headers[name.lower()] = value.strip()
             payload = stream.read(int(headers.get(b"content-length", b"0")))
+            if path == b"/ws":
+                self.upgrade(conn, stream, headers)
+                return
         body = payload if path == b"/echo" else b'{"ok":true}'
         response = (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
                     b"X-Test-SNI: " + conn.server_name.encode("ascii") + b"\r\n"
@@ -90,6 +98,64 @@ class HttpsPeer(socketserver.BaseRequestHandler):
             conn.recv(1)
         else:
             conn.sendall(b"0\r\n\r\n")
+
+
+    @staticmethod
+    def upgrade(conn, stream, headers):
+        key = headers[b"sec-websocket-key"] + b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+        accept = base64.b64encode(hashlib.sha1(key).digest())
+        conn.sendall(
+            b"HTTP/1.1 101 Switching Protocols\r\n"
+            b"Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: "
+            + accept + b"\r\n\r\n\x81\x05ready"
+        )
+        while True:
+            head = stream.read(2)
+            if not head:
+                return
+            assert len(head) == 2 and head[0] in (0x81, 0x82, 0x88) and head[1] & 0x80
+            mask = stream.read(4)
+            payload = stream.read(head[1] & 0x7F)
+            assert len(mask) == 4 and len(payload) == head[1] & 0x7F
+            if head[0] == 0x88:
+                return
+            clear = bytes(value ^ mask[i % 4] for i, value in enumerate(payload))
+            conn.sendall(bytes((head[0], len(clear))) + clear)
+
+
+def verify_signal_drain(command):
+    with subprocess.Popen(command, stdout=subprocess.PIPE) as process:
+        try:
+            assert select.select([process.stdout], [], [], 5)[0], "server readiness timed out"
+            port = int(process.stdout.readline())
+            with (socket.create_connection(("127.0.0.1", port), timeout=3) as idle,
+                  socket.create_connection(("127.0.0.1", port), timeout=3) as live,
+                  live.makefile("rb") as stream):
+                live.sendall(b"GET /slow HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                assert stream.readline() == b"HTTP/1.1 103 Early Hints\r\n"
+                assert stream.readline() == b"\r\n"
+                process.send_signal(signal.SIGTERM)
+                assert idle.recv(1) == b"", "an idle socket remained open during drain"
+                try:
+                    with socket.create_connection(("127.0.0.1", port), timeout=1) as newcomer:
+                        newcomer.sendall(b"GET /new HTTP/1.1\r\nHost: localhost\r\n\r\n")
+                        assert newcomer.recv(1) == b"", "the draining server handled a new request"
+                except (ConnectionRefusedError, ConnectionResetError):
+                    pass
+                assert stream.readline() == b"HTTP/1.1 200 OK\r\n"
+                headers = {}
+                for line in iter(stream.readline, b"\r\n"):
+                    assert line, "connection closed before the response head finished"
+                    name, value = line.split(b":", 1)
+                    headers[name.lower()] = value.strip()
+                assert headers[b"connection"] == b"close"
+                assert stream.read(int(headers[b"content-length"])) == b"drained /slow"
+                assert stream.read() == b""
+            assert process.wait(timeout=5) == 0, "server exited unsuccessfully after SIGTERM"
+        finally:
+            if process.poll() is None:
+                process.kill()
+    print("PASS SIGTERM stopped accepting and drained the active HTTP request")
 
 
 @contextlib.contextmanager
@@ -139,4 +205,7 @@ def main(command):
 
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    if sys.argv[1:2] == ["--drain"]:
+        verify_signal_drain(sys.argv[2:])
+    else:
+        sys.exit(main(sys.argv[1:]))

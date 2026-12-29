@@ -30,8 +30,7 @@ fn unused_compression() -> Result<Bytes, String>
 
 fn main() -> Unit
   assert(uuid::is_valid(uuid::v4()))
-  let headers: Map<String, String> = {}
-  assert(ws::connect("invalid://localhost/", headers, 1000) == Err("URL must start with ws://"))
+  assert(instar_ws_accept(0, "dGhlIHNhbXBsZSBub25jZQ==") == Err("cannot upgrade this HTTP connection"))
   assert(http::send_text(TcpConn { handle: 0 }, 200, "unused") == Err("invalid or closed socket handle"))
   assert(rand::int(1, 2) == Ok(1))
 INS
@@ -71,6 +70,19 @@ deps "$work/http-client" > "$work/http-client.deps"
 grep -q 'libssl[.]' "$work/http-client.deps"
 grep -q 'libcrypto[.]' "$work/http-client.deps"
 echo 'PASS native binaries link OpenSSL only for reachable HTTP client calls'
+
+cat > "$work/ws-client.ins" <<'INS'
+import std::ws
+
+fn main() -> Unit
+  let headers: Map<String, String> = {}
+  assert(ws::connect("invalid://localhost/", headers, 1000) == Err("URL must start with ws://"))
+INS
+./instar build "$work/ws-client.ins" -o "$work/ws-client"
+"$work/ws-client"
+deps "$work/ws-client" > "$work/ws-client.deps"
+grep -q 'libssl[.]' "$work/ws-client.deps"
+echo 'PASS WebSocket clients link OpenSSL for wss://'
 
 cat > "$work/compress.ins" <<'INS'
 import std::compress

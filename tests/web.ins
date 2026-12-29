@@ -1,0 +1,261 @@
+import std::bytes
+import std::cli
+import std::fs
+import std::html
+import std::http
+import std::net
+import std::signal
+import std::text
+import std::time
+import std::web
+import std::ws
+
+fn web_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(error) => panic(error)
+
+fn web_some<T>(value: Option<T>) -> T
+  match value
+    Some(item) => item
+    None => panic("unexpected end of socket")
+
+fn web_line(conn: TcpConn, line: String) -> String
+  let byte = web_some(web_ok(net::read_exact(conn, 1, 3000)))
+  let next = line + web_some(utf8(byte))
+  if ends_with(next, "\r\n") { next } else { web_line(conn, next) }
+
+fn web_wire_headers(conn: TcpConn, head: String) -> String
+  let line = web_line(conn, "")
+  if line == "\r\n" { head } else { web_wire_headers(conn, head + line) }
+
+fn web_wire_request(conn: TcpConn, wire: String) -> Unit
+  let _ = web_ok(net::write_text(conn, wire))
+
+fn web_echo_path(conn: TcpConn, req: HttpReq) -> Unit
+  web_ok(http::send_text(conn, 200, req.path))
+
+test http_reuses_connections_and_honors_close
+  let server = web_ok(http::serve("127.0.0.1", 0, web_echo_path))
+  let conn = web_ok(net::connect("127.0.0.1", server.port, 3000))
+  web_wire_request(conn, "GET /one HTTP/1.1\r\nHost: a\r\n\r\n")
+  assert(web_wire_headers(conn, "").contains("Connection: keep-alive\r\n"))
+  assert(web_ok(net::read_exact(conn, 4, 3000)) == Some(bytes("/one")))
+  web_wire_request(conn, "GET /two HTTP/1.1\r\nHost: a\r\nConnection: keep-alive\r\nConnection: Upgrade, CLOSE\r\n\r\nGET /ignored HTTP/1.1\r\nHost: a\r\n\r\n")
+  assert(web_wire_headers(conn, "").contains("Connection: close\r\n"))
+  assert(web_ok(net::read_exact(conn, 4, 3000)) == Some(bytes("/two")))
+  assert(web_ok(net::read(conn, 1, 3000)) == None)
+  web_ok(net::close(conn))
+  let old = web_ok(net::connect("127.0.0.1", server.port, 3000))
+  web_wire_request(old, "GET /old HTTP/1.0\r\nConnection: keep-alive\r\n\r\n")
+  let headers = web_wire_headers(old, "")
+  assert(starts_with(headers, "HTTP/1.0 200 "))
+  assert(headers.contains("Connection: close\r\n"))
+  assert(web_ok(net::read_exact(old, 4, 3000)) == Some(bytes("/old")))
+  assert(web_ok(net::read(old, 1, 3000)) == None)
+  web_ok(net::close(old))
+  web_ok(http::shutdown(server, 3000))
+
+test http_pipeline_and_idle_timeout
+  let server = web_ok(http::serve_with_idle_timeout("127.0.0.1", 0, 250, web_echo_path))
+  let conn = web_ok(net::connect("127.0.0.1", server.port, 3000))
+  web_wire_request(conn, "HEAD /one HTTP/1.1\r\nHost: a\r\n\r\nGET /two HTTP/1.1\r\nHost: a\r\n\r\n")
+  assert(web_wire_headers(conn, "").contains("Content-Length: 4\r\n"))
+  assert(starts_with(web_wire_headers(conn, ""), "HTTP/1.1 200 "))
+  assert(web_ok(net::read_exact(conn, 4, 3000)) == Some(bytes("/two")))
+  assert(web_ok(net::read(conn, 1, 3000)) == None)
+  web_ok(net::close(conn))
+  web_ok(http::shutdown(server, 3000))
+
+fn web_binary_marker() -> Bytes
+  let b = bytes::builder()
+  bytes::push_u8(b, 0)
+  bytes::push_u8(b, 255)
+  bytes::push_u8(b, 128)
+  bytes::push_u8(b, 10)
+  bytes::finish(b)
+
+fn web_file_handler(conn: TcpConn, req: HttpReq, file: String) -> Unit
+  if req.path == "/bytes"
+    web_ok(http::send_bytes(conn, 200, "application/octet-stream", "X-Bytes: yes", web_binary_marker()))
+  else
+    web_ok(http::send_file(conn, file, "application/octet-stream", "X-File: yes"))
+
+test http_binary_response_and_large_stream
+  let directory = web_ok(fs::temp_dir("instar-http-stream"))
+  let path = directory + "/big.bin"
+  let length = 5 * 1024 * 1024 + 37
+  let marker = web_binary_marker()
+  web_ok(fs::write_bytes(path, marker))
+  web_ok(fs::truncate(path, length))
+  let file = web_ok(fs::open_rw(path, false, false, 384))
+  assert(web_ok(fs::pwrite(file, length - 4, marker)) == 4)
+  web_ok(fs::close(file))
+  let server = web_ok(http::serve("127.0.0.1", 0, |conn, req| web_file_handler(conn, req, path)))
+  let url = "http://127.0.0.1:{server.port}"
+  let binary = web_ok(http::request_bytes("GET", url + "/bytes", {}, bytes(""), 5000))
+  assert(binary.body == marker)
+  let reply = web_ok(http::request_bytes("GET", url + "/file", {}, bytes(""), 5000))
+  assert(reply.status == 200 and reply.body.len() == length)
+  assert(reply.body.slice(0, 4) == Some(marker))
+  assert(reply.body.slice(length - 4, 4) == Some(marker))
+  assert(reply.body.get(4 * 1024 * 1024) == Some(0))
+  let head = web_ok(http::request("HEAD", url + "/file", {}, "", 5000))
+  assert(head.body == "" and http::resp_header(head, "content-length") == Some("{length}"))
+  web_ok(http::shutdown(server, 3000))
+  web_ok(fs::remove_all(directory))
+
+fn web_user(req: web::WebRequest) -> web::WebResponse
+  let who = web::param(req, "name").unwrap_or("")
+  let cookie = web::cookies(req.http).get("sid").unwrap_or("")
+  let form = web_ok(web::form(req.http))
+  let details = form.get("name").unwrap_or("") + "|" + form.get("tag").unwrap_or("")
+  let options = web::CookieOptions {
+    http_only: true, secure: true, same_site: Some(web::SameSite::SameSiteNone),
+    path: Some("/users"), max_age: Some(60),
+  }
+  let response = web::html(201, html::p([], [html::text(who + "|" + cookie + "|" + details)]))
+  web::with_header(response, "Set-Cookie", web_ok(web::set_cookie("sid", "abc==", options)))
+
+fn web_trail(req: web::WebRequest) -> web::WebResponse
+  web::text(200, web::param(req, "trail").unwrap_or(""))
+
+fn web_wrap(req: web::WebRequest, next: fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  let name = web::param(req, "name").unwrap_or("")
+  web::with_header(web::with_header(next(req), "X-Middleware", "outer"), "X-Route-Name", name)
+
+fn web_guard(req: web::WebRequest, next: fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  if http::header(req.http, "x-deny") == Some("yes")
+    web::text(403, "blocked")
+  else
+    web::with_header(next(req), "X-Middleware", "inner")
+
+test web_router_middleware_cookies_and_forms
+  var router = web::router()
+  router = web::use(web::use(router, web_wrap), web_guard)
+  router = web::add(router, web_ok(web::route(web::WebMethod::WebPost, "/users/:name", web_user)))
+  router = web::add(router, web_ok(web::route(web::WebMethod::WebPatch, "/files/*trail", web_trail)))
+  router = web::add(router, web_ok(web::route(web::WebMethod::WebPut, "/files/*trail", web_trail)))
+  router = web::add(router, web_ok(web::route(web::WebMethod::WebDelete, "/files/*trail", web_trail)))
+  let server = web_ok(web::serve("127.0.0.1", 0, router))
+  let url = "http://127.0.0.1:{server.port}"
+  let headers = { "Content-Type": "application/x-www-form-urlencoded; charset=utf-8", "Cookie": "sid=\"v==\"; sid=ignored" }
+  let reply = web_ok(http::request("POST", url + "/users/%3CJo%3E", headers, "name=A+B&tag=old&tag=a%3Db", 3000))
+  assert(reply.status == 201 and reply.body == "<p>&lt;Jo&gt;|v==|A B|a=b</p>")
+  assert(http::resp_header(reply, "content-type") == Some("text/html; charset=utf-8"))
+  assert(http::resp_header(reply, "set-cookie") == Some("sid=abc==; HttpOnly; Secure; SameSite=None; Path=/users; Max-Age=60"))
+  assert(http::resp_header(reply, "x-middleware") == Some("inner"))
+  assert(http::resp_header(reply, "x-route-name") == Some("<Jo>"))
+  let denied = web_ok(http::request("PATCH", url + "/files/a", { "X-Deny": "yes" }, "", 3000))
+  assert(denied.status == 403 and http::resp_header(denied, "x-middleware") == Some("outer"))
+  ["PATCH", "PUT", "DELETE"].each |method|
+    let matched = web_ok(http::request(method, url + "/files/one/a+b", {}, "", 3000))
+    assert(matched.status == 200 and matched.body == "one/a+b")
+  assert(web_ok(http::get(url + "/files/one")).status == 404)
+  assert(web::set_cookie("sid", "a\r\nX: x", web::cookie_options()) == Err("invalid cookie name or value"))
+  web_ok(http::shutdown(server, 3000))
+
+test web_cors_preflight_and_actual_response
+  let config = web::CorsOptions {
+    origins: ["https://app.test"], methods: [web::WebMethod::WebGet, web::WebMethod::WebPut],
+    headers: ["X-Token"], credentials: true,
+  }
+  var router = web::use(web::router(), web::cors(config))
+  router = web::add(router, web_ok(web::route(web::WebMethod::WebGet, "/", |ignored| web::text(200, "ok"))))
+  let server = web_ok(web::serve("127.0.0.1", 0, router))
+  let url = "http://127.0.0.1:{server.port}/"
+  let preflight = {
+    "Origin": "https://app.test", "Access-Control-Request-Method": "PUT",
+    "Access-Control-Request-Headers": "X-Token",
+  }
+  let approved = web_ok(http::request("OPTIONS", url, preflight, "", 3000))
+  assert(approved.status == 204)
+  assert(http::resp_header(approved, "access-control-allow-origin") == Some("https://app.test"))
+  assert(http::resp_header(approved, "access-control-allow-credentials") == Some("true"))
+  assert(http::resp_header(approved, "access-control-allow-methods") == Some("GET, PUT"))
+  assert(http::resp_header(approved, "access-control-allow-headers") == Some("x-token"))
+  let refused = web_ok(http::request("OPTIONS", url, preflight.insert("Origin", "https://other.test"), "", 3000))
+  assert(refused.status == 403 and http::resp_header(refused, "access-control-allow-origin") == None)
+  let actual = web_ok(http::request("GET", url, { "Origin": "https://app.test" }, "", 3000))
+  assert(actual.body == "ok" and http::resp_header(actual, "vary") == Some("Origin"))
+  assert(http::resp_header(actual, "access-control-allow-origin") == Some("https://app.test"))
+  web_ok(http::shutdown(server, 3000))
+
+test web_static_validators_and_path_confinement
+  let directory = web_ok(fs::temp_dir("instar-static"))
+  let root = directory + "/public"
+  let outside = directory + "/secret.txt"
+  web_ok(fs::mkdir(root, 448))
+  web_ok(fs::write_file(root + "/site.CSS", "body {}"))
+  web_ok(fs::write_file(outside, "private"))
+  web_ok(fs::symlink(outside, root + "/link.txt"))
+  web_ok(fs::symlink(directory, root + "/jump"))
+  let router = web::add(web::router(), web_ok(web::static_dir("/assets", root)))
+  let server = web_ok(web::serve("127.0.0.1", 0, router))
+  let url = "http://127.0.0.1:{server.port}"
+  let asset = url + "/assets/site.CSS"
+  let first = web_ok(http::get(asset))
+  assert(first.status == 200 and first.body == "body {}")
+  assert(http::resp_header(first, "content-type") == Some("text/css; charset=utf-8"))
+  assert(http::resp_header(first, "cache-control") == Some("public, max-age=3600"))
+  let etag = web_some(http::resp_header(first, "etag"))
+  let cached = web_ok(http::request("GET", asset, { "If-None-Match": "\"other\", " + etag }, "", 3000))
+  assert(cached.status == 304 and cached.body == "")
+  assert(http::resp_header(cached, "etag") == Some(etag))
+  assert(http::resp_header(cached, "cache-control") == Some("public, max-age=3600"))
+  let head = web_ok(http::request("HEAD", asset, {}, "", 3000))
+  assert(head.status == 200 and head.body == "" and http::resp_header(head, "content-length") == Some("7"))
+  ["/../secret.txt", "/%2e%2e/secret.txt", "/link.txt", "/jump/secret.txt", "/"].each |bad|
+    assert(web_ok(http::get(url + "/assets" + bad)).status == 404)
+  assert(web_ok(http::get(url + "/assets/%2e%2e%2fsecret.txt")).status == 400)
+  assert(web_ok(http::get(url + "/assets/%00")).status == 400)
+  web_ok(http::shutdown(server, 3000))
+  web_ok(fs::remove_all(directory))
+
+fn web_secure_port(name: String) -> String
+  web_some(env::get(name))
+
+fn web_error<T>(result: Result<T, String>) -> String
+  match result
+    Ok(_) => panic("expected failure")
+    Err(error) => error
+
+test https_binary_and_wss_use_verified_tls
+  if env::get("INSTAR_TEST_HTTPS_PORT") == None { return () }
+  let port = web_secure_port("INSTAR_TEST_HTTPS_PORT")
+  let marker = web_binary_marker()
+  let echo = web_ok(http::request_bytes("POST", "https://localhost:{port}/echo", {}, marker, 3000))
+  assert(echo.status == 200 and echo.body == marker)
+  let socket = web_ok(ws::connect("wss://localhost:{port}/ws", {}, 3000))
+  assert(web_ok(ws::recv(socket, 3000)) == WsText("ready"))
+  web_ok(ws::send_binary(socket, marker))
+  assert(web_ok(ws::recv(socket, 3000)) == WsBinary(marker))
+  web_ok(ws::close(socket))
+  let ip = web_secure_port("INSTAR_TEST_HTTPS_IP_PORT")
+  let valid_ip = web_ok(ws::connect("wss://127.0.0.1:{ip}/ws", {}, 3000))
+  assert(web_ok(ws::recv(valid_ip, 3000)) == WsText("ready"))
+  web_ok(ws::close(valid_ip))
+  assert(web_error(ws::connect("wss://127.0.0.1:{port}/ws", {}, 3000)).contains("IP address mismatch"))
+  let untrusted = web_secure_port("INSTAR_TEST_HTTPS_UNTRUSTED_PORT")
+  assert(web_error(ws::connect("wss://localhost:{untrusted}/ws", {}, 3000)).contains("certificate verification failed"))
+
+fn web_drain_handler(conn: TcpConn, req: HttpReq) -> Unit
+  web_wire_request(conn, "HTTP/1.1 103 Early Hints\r\n\r\n")
+  time::sleep_ms(400)
+  web_ok(http::send_text(conn, 200, "drained " + req.path))
+
+test http_shutdown_deadline_closes_in_flight_socket
+  let server = web_ok(http::serve("127.0.0.1", 0, web_drain_handler))
+  let conn = web_ok(net::connect("127.0.0.1", server.port, 3000))
+  web_wire_request(conn, "GET /slow HTTP/1.1\r\nHost: a\r\n\r\n")
+  assert(starts_with(web_wire_headers(conn, ""), "HTTP/1.1 103 "))
+  assert(http::shutdown(server, 10) == Err("HTTP shutdown timed out"))
+  assert(web_ok(net::read(conn, 1, 3000)) == None)
+  web_ok(net::close(conn))
+
+// The Python harness sends SIGTERM during an in-flight request.
+fn main() -> Unit
+  web_ok(signal::trap_shutdown())
+  let server = web_ok(http::serve("127.0.0.1", 0, web_drain_handler))
+  web_ok(cli::write_stdout_bytes(bytes("{server.port}\n")))
+  web_ok(http::shutdown_on_signal(server, 3000))

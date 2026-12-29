@@ -21,6 +21,8 @@ typedef struct HttpClientJob {
     char *extra_headers;
     bool own_host;
     bool tls;
+    bool binary;
+    NetBuf response_body;
     uint8_t *body;
     size_t body_len;
     int64_t timeout_ms;
@@ -37,13 +39,14 @@ static void http_client_cleanup(void *ud) {
     free(j->extra_headers);
     free(j->body);
     free(j->resp_json);
+    nb_free(&j->response_body);
     free(j);
 }
 
 // Retry the same OpenSSL operation after the socket is ready. Even reads can want writes.
-static int tls_retry(int fd, int error, int64_t deadline) {
+static int tls_retry(RtNetSlot *slot, int error, int64_t deadline) {
     if (error != SSL_ERROR_WANT_READ && error != SSL_ERROR_WANT_WRITE) return -1;
-    int ready = net_poll_raw(fd, error == SSL_ERROR_WANT_READ ? RT_NET_READ : RT_NET_WRITE, deadline);
+    int ready = rt_netpoll_wait(slot, error == SSL_ERROR_WANT_READ ? RT_NET_READ : RT_NET_WRITE, deadline);
     return ready == 0 ? -2 : ready;
 }
 
@@ -51,119 +54,168 @@ static bool tls_timed_out(int64_t deadline) {
     return deadline >= 0 && rt_netpoll_now_ms() >= deadline;
 }
 
-static SSL *tls_open(HttpClientJob *j, int fd, int64_t deadline) {
+typedef struct TlsTransport {
+    SSL *ssl;
+    pthread_mutex_t mutex;
+} TlsTransport;
+
+typedef enum { TLS_CONNECT, TLS_READ, TLS_WRITE, TLS_SHUTDOWN } TlsOperation;
+
+// Keep the OpenSSL call and its error on the same thread and serialize access
+// to the SSL object. A socket wait never holds the mutex.
+static int tls_call(TlsTransport *tls, TlsOperation op, void *data, int len, int *error) {
+#ifdef __linux__
+    sigset_t sigpipe, previous, pending;
+    sigemptyset(&sigpipe);
+    sigaddset(&sigpipe, SIGPIPE);
+    if (pthread_sigmask(SIG_BLOCK, &sigpipe, &previous) != 0) {
+        *error = SSL_ERROR_SYSCALL;
+        return -1;
+    }
+    bool drain = sigpending(&pending) == 0 && !sigismember(&pending, SIGPIPE);
+#endif
+    pthread_mutex_lock(&tls->mutex);
+    ERR_clear_error();
+    int n;
+    switch (op) {
+        case TLS_CONNECT: n = SSL_connect(tls->ssl); break;
+        case TLS_READ: n = SSL_read(tls->ssl, data, len); break;
+        case TLS_WRITE: n = SSL_write(tls->ssl, data, len); break;
+        default: n = SSL_shutdown(tls->ssl); break;
+    }
+    *error = n > 0 ? SSL_ERROR_NONE : SSL_get_error(tls->ssl, n);
+    pthread_mutex_unlock(&tls->mutex);
+#ifdef __linux__
+    if (drain && sigpending(&pending) == 0 && sigismember(&pending, SIGPIPE)) {
+        struct timespec now = {0, 0};
+        while (sigtimedwait(&sigpipe, NULL, &now) < 0 && errno == EINTR) {}
+    }
+    (void)pthread_sigmask(SIG_SETMASK, &previous, NULL);
+#endif
+    return n;
+}
+
+static void tls_free(void *ud) {
+    TlsTransport *tls = ud;
+    SSL_free(tls->ssl);
+    pthread_mutex_destroy(&tls->mutex);
+    free(tls);
+}
+
+static ssize_t tls_read(RtNetSlot *s, uint8_t *dst, size_t len, int64_t deadline) {
+    TlsTransport *tls = s->transport;
+    while (!s->closing && !tls_timed_out(deadline)) {
+        int error;
+        int n = tls_call(tls, TLS_READ, dst, (int)len, &error);
+        if (n > 0) return n;
+        // A TCP EOF without close_notify cannot delimit an authenticated TLS body.
+        if (error == SSL_ERROR_ZERO_RETURN) return 0;
+        int retry = tls_retry(s, error, deadline);
+        if (retry != 1) return retry;
+    }
+    return s->closing ? -1 : -2;
+}
+
+static bool tls_write(RtNetSlot *s, const uint8_t *src, size_t len, int64_t deadline) {
+    TlsTransport *tls = s->transport;
+    size_t sent = 0;
+    while (sent < len) {
+        if (s->closing || tls_timed_out(deadline)) return false;
+        size_t left = len - sent;
+        int error;
+        int n = tls_call(tls, TLS_WRITE, (void *)(src + sent), left > INT_MAX ? INT_MAX : (int)left, &error);
+        if (n > 0) sent += (size_t)n;
+        else if (tls_retry(s, error, deadline) != 1) return false;
+    }
+    return true;
+}
+
+static bool tls_open(RtNetSlot *slot, const char *host, int64_t deadline, char *err, size_t err_cap) {
     ERR_clear_error();
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
-    SSL *ssl = NULL;
     if (!ctx || !SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION) ||
         !SSL_CTX_set_default_verify_paths(ctx)) {
-        snprintf(j->err, sizeof(j->err), "TLS client setup or CA trust store failed");
-        goto fail;
+        snprintf(err, err_cap, "TLS client setup or CA trust store failed");
+        SSL_CTX_free(ctx);
+        return false;
     }
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
-    ssl = SSL_new(ctx);
-    if (!ssl || !SSL_set_fd(ssl, fd)) {
-        snprintf(j->err, sizeof(j->err), "TLS socket setup failed");
-        goto fail;
+    SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
+    SSL *ssl = SSL_new(ctx);
+    SSL_CTX_free(ctx);
+    TlsTransport *tls = calloc(1, sizeof(*tls));
+    if (!ssl || !tls || !SSL_set_fd(ssl, slot->fd) || pthread_mutex_init(&tls->mutex, NULL)) {
+        snprintf(err, err_cap, "TLS socket setup failed");
+        SSL_free(ssl);
+        free(tls);
+        return false;
     }
-
+    tls->ssl = ssl;
     uint8_t address[16];
-    bool ip = inet_pton(AF_INET, j->host, address) == 1 || inet_pton(AF_INET6, j->host, address) == 1;
+    bool ip = inet_pton(AF_INET, host, address) == 1 || inet_pton(AF_INET6, host, address) == 1;
     X509_VERIFY_PARAM *verify = SSL_get0_param(ssl);
     X509_VERIFY_PARAM_set_hostflags(verify, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS |
                                            X509_CHECK_FLAG_NEVER_CHECK_SUBJECT);
     // SNI names are DNS names. IP literals must match a certificate IP SAN.
-    bool host_ok = ip ? X509_VERIFY_PARAM_set1_ip_asc(verify, j->host) == 1
-                      : X509_VERIFY_PARAM_set1_host(verify, j->host, 0) == 1 &&
-                        SSL_set_tlsext_host_name(ssl, j->host) == 1;
+    bool host_ok = ip ? X509_VERIFY_PARAM_set1_ip_asc(verify, host) == 1
+                      : X509_VERIFY_PARAM_set1_host(verify, host, 0) == 1 &&
+                        SSL_set_tlsext_host_name(ssl, host) == 1;
     if (!host_ok) {
-        snprintf(j->err, sizeof(j->err), "TLS server name setup failed");
+        snprintf(err, err_cap, "TLS server name setup failed");
         goto fail;
     }
 
     while (!tls_timed_out(deadline)) {
-        ERR_clear_error();
-        int result = SSL_connect(ssl);
-        if (result == 1) {
-            SSL_CTX_free(ctx); // SSL holds a reference.
-            return ssl;
+        int error;
+        if (tls_call(tls, TLS_CONNECT, NULL, 0, &error) == 1) {
+            slot->transport = tls;
+            slot->read_transport = tls_read;
+            slot->write_transport = tls_write;
+            slot->free_transport = tls_free;
+            return true;
         }
-        int error = SSL_get_error(ssl, result);
-        int retry = tls_retry(fd, error, deadline);
+        int retry = tls_retry(slot, error, deadline);
         if (retry == 1) continue;
         if (retry == -2) break;
         long verify_error = SSL_get_verify_result(ssl);
         if (verify_error != X509_V_OK) {
-            snprintf(j->err, sizeof(j->err), "TLS certificate verification failed: %s",
+            snprintf(err, err_cap, "TLS certificate verification failed: %s",
                      X509_verify_cert_error_string(verify_error));
         } else {
             const char *reason = ERR_reason_error_string(ERR_peek_error());
-            snprintf(j->err, sizeof(j->err), "TLS handshake failed: %s",
+            snprintf(err, err_cap, "TLS handshake failed: %s",
                      reason ? reason : "connection closed or socket error");
         }
         goto fail;
     }
-    snprintf(j->err, sizeof(j->err), "TLS handshake timeout");
+    snprintf(err, err_cap, "TLS handshake timeout");
 
 fail:
-    SSL_free(ssl);
-    SSL_CTX_free(ctx);
-    return NULL;
+    tls_free(tls);
+    return false;
 }
 
-static ssize_t tls_read(RtNetSlot *s, uint8_t *dst, size_t len, int64_t deadline) {
-    SSL *ssl = s->read_context;
-    while (!tls_timed_out(deadline)) {
-        ERR_clear_error();
-        int n = SSL_read(ssl, dst, (int)len);
-        if (n > 0) return n;
-        int error = SSL_get_error(ssl, n);
-        // A TCP EOF without close_notify cannot delimit an authenticated TLS body.
-        if (error == SSL_ERROR_ZERO_RETURN) return 0;
-        int retry = tls_retry(s->fd, error, deadline);
-        if (retry != 1) return retry;
-    }
-    return -2;
-}
+enum { HTTP_MAX_BINARY_BODY = 64 << 20 };
 
-static int tls_write(SSL *ssl, int fd, const NetBuf *req, int64_t deadline) {
-    size_t sent = 0;
-    while (sent < req->len) {
-        if (tls_timed_out(deadline)) return -2;
-        ERR_clear_error();
-        int n = SSL_write(ssl, req->data + sent, (int)(req->len - sent));
-        if (n > 0) {
-            sent += (size_t)n;
-        } else {
-            int retry = tls_retry(fd, SSL_get_error(ssl, n), deadline);
-            if (retry != 1) return retry;
-        }
-    }
-    return 1;
-}
-
-static bool http_client_send(HttpClientJob *j, RtNetSlot *s, SSL *ssl, int64_t deadline) {
+static bool http_client_send(HttpClientJob *j, RtNetSlot *s, int64_t deadline) {
     NetBuf req;
-    nb_init(&req, RT_NET_MAX_FRAME_BYTES + RT_NET_MAX_HEADER_BYTES);
+    nb_init(&req, RT_NET_MAX_HEADER_BYTES);
     char length[64];
     snprintf(length, sizeof(length), "Connection: close\r\nContent-Length: %zu\r\n", j->body_len);
     bool ok = nb_puts(&req, j->method) && nb_putc(&req, ' ') && nb_puts(&req, j->target) &&
               nb_puts(&req, " HTTP/1.1\r\n") &&
               (j->own_host || http_put_host(&req, j->host, j->port)) &&
               nb_puts(&req, length) && nb_puts(&req, j->extra_headers) && nb_puts(&req, "\r\n");
-    int sent = -1;
-    if (!ok || req.len > RT_NET_MAX_HEADER_BYTES) {
+    if (!ok) {
         snprintf(j->err, sizeof(j->err), "HTTP request headers exceed 64 KiB");
     } else {
-        if (j->body_len == 0 || nb_append(&req, j->body, j->body_len)) {
-            sent = ssl ? tls_write(ssl, s->fd, &req, deadline)
-                       : net_write_all(s, req.data, req.len, deadline) ? 1 : -1;
-        }
-        if (sent != 1)
-            snprintf(j->err, sizeof(j->err), "%s", sent == -2 ? "timeout" : "HTTP client send failed");
+        ok = net_write_all(s, req.data, req.len, deadline) &&
+             net_write_all(s, j->body, j->body_len, deadline);
+        if (!ok) snprintf(j->err, sizeof(j->err), "%s",
+                          tls_timed_out(deadline) ? "timeout" : "HTTP client send failed");
     }
     nb_free(&req);
-    return sent == 1;
+    return ok;
 }
 
 static bool http_client_body(HttpClientJob *j, RtNetSlot *s, const HttpHead *head,
@@ -178,26 +230,21 @@ static bool http_client_body(HttpClientJob *j, RtNetSlot *s, const HttpHead *hea
         snprintf(j->err, sizeof(j->err), "%s", read == -2 ? "timeout" : "failed reading chunked HTTP response");
         return false;
     }
-    if (head->content_length > RT_NET_MAX_FRAME_BYTES) {
-        snprintf(j->err, sizeof(j->err), "HTTP response body exceeds 4 MiB");
+    if (head->content_length > (int64_t)body->limit) {
+        snprintf(j->err, sizeof(j->err), "HTTP response body exceeds %zu MiB", body->limit >> 20);
         return false;
     }
     if (head->content_length == 0) return true;
     if (head->content_length > 0) {
-        size_t len = (size_t)head->content_length;
-        int read = nb_reserve(body, len) ? net_read_exact(s, body->data, len, deadline, false) : -1;
-        if (read != 1) {
+        int read = http_read_body_part(s, body, (size_t)head->content_length, deadline);
+        if (read != 1)
             snprintf(j->err, sizeof(j->err), "%s", read == -2 ? "timeout" : "failed reading HTTP response body");
-            return false;
-        }
-        body->len = len;
-        body->data[len] = '\0';
-        return true;
+        return read == 1;
     }
     // A close-delimited body needs a clean EOF.
     for (;;) {
         if (s->rlen > 0 && !nb_append(body, s->rbuf, s->rlen)) {
-            snprintf(j->err, sizeof(j->err), "HTTP response body exceeds 4 MiB");
+            snprintf(j->err, sizeof(j->err), "HTTP response body exceeds %zu MiB", body->limit >> 20);
             return false;
         }
         net_rbuf_consume(s, s->rlen);
@@ -210,26 +257,33 @@ static bool http_client_body(HttpClientJob *j, RtNetSlot *s, const HttpHead *hea
     }
 }
 
-static void http_client_exchange(HttpClientJob *j, RtNetSlot *s, SSL *ssl, int64_t deadline) {
-    if (!http_client_send(j, s, ssl, deadline)) return;
+static void http_client_exchange(HttpClientJob *j, RtNetSlot *s, int64_t deadline) {
+    if (!http_client_send(j, s, deadline)) return;
     HttpHead head;
     if (!http_read_response_head(s, deadline, &head, j->err, sizeof(j->err))) return;
 
     NetBuf body, out;
-    nb_init(&body, RT_NET_MAX_FRAME_BYTES);
+    nb_init(&body, j->binary ? HTTP_MAX_BINARY_BODY : RT_NET_MAX_FRAME_BYTES);
     nb_init(&out, RT_NET_MAX_FRAME_BYTES);
     if (http_client_body(j, s, &head, &body, deadline)) {
-        if (ssl) (void)SSL_shutdown(ssl); // Best-effort close_notify on the nonblocking socket.
+        if (s->transport) {
+            int error;
+            (void)tls_call(s->transport, TLS_SHUTDOWN, NULL, 0, &error);
+        }
         char status[32];
         snprintf(status, sizeof(status), "{\"status\":%d,\"headers\":", head.status);
         if (nb_puts(&out, status) &&
             nb_append(&out, head.headers.data, head.headers.len) &&
-            nb_puts(&out, ",\"body\":") &&
-            nb_append_json_str(&out, body.data ? (const char *)body.data : "", body.len) &&
+            (j->binary || (nb_puts(&out, ",\"body\":") &&
+             nb_append_json_str(&out, body.data ? (const char *)body.data : "", body.len))) &&
             nb_putc(&out, '}')) {
             j->resp_json = (char *)out.data;
             j->resp_json_len = out.len;
             j->ok = true;
+            if (j->binary) {
+                j->response_body = body;
+                body.data = NULL;
+            }
         } else {
             snprintf(j->err, sizeof(j->err), "HTTP response JSON exceeds 4 MiB");
             nb_free(&out);
@@ -239,60 +293,45 @@ static void http_client_exchange(HttpClientJob *j, RtNetSlot *s, SSL *ssl, int64
     nb_free(&body);
 }
 
-static void http_client_run(HttpClientJob *j) {
+static void http_client_worker(void *ud) {
+    HttpClientJob *j = ud;
     int64_t deadline = net_make_deadline(j->timeout_ms);
     int fd = net_connect_raw(j->host, j->port, deadline, j->err, sizeof(j->err));
     if (fd < 0) return;
 
-    SSL *ssl = j->tls ? tls_open(j, fd, deadline) : NULL;
-    if (!j->tls || ssl) {
-        RtNetSlot slot = {.fd = fd};
-        if (ssl) {
-            slot.read_transport = tls_read;
-            slot.read_context = ssl;
-        }
-        http_client_exchange(j, &slot, ssl, deadline);
-        free(slot.rbuf);
-    }
-    SSL_free(ssl);
+    RtNetSlot slot = {.fd = fd};
+    if (!j->tls || tls_open(&slot, j->host, deadline, j->err, sizeof(j->err)))
+        http_client_exchange(j, &slot, deadline);
+    free(slot.rbuf);
+    if (slot.free_transport) slot.free_transport(slot.transport);
     close(fd);
 }
 
-static void http_client_worker(void *ud) {
-    HttpClientJob *j = ud;
-#ifdef __linux__
-    // OpenSSL's socket BIO writes without MSG_NOSIGNAL. Keep a peer disconnect from
-    // killing the process, without changing the process-wide signal disposition.
-    if (j->tls) {
-        sigset_t sigpipe, previous, pending;
-        sigemptyset(&sigpipe);
-        sigaddset(&sigpipe, SIGPIPE);
-        if (pthread_sigmask(SIG_BLOCK, &sigpipe, &previous) != 0) {
-            snprintf(j->err, sizeof(j->err), "TLS could not block SIGPIPE");
-            return;
-        }
-        bool drain = sigpending(&pending) == 0 && !sigismember(&pending, SIGPIPE);
-        http_client_run(j);
-        if (drain) {
-            struct timespec now = {0, 0};
-            while (sigtimedwait(&sigpipe, NULL, &now) < 0 && errno == EINTR) {}
-        }
-        (void)pthread_sigmask(SIG_SETMASK, &previous, NULL);
-        return;
-    }
-#endif
-    http_client_run(j);
-}
+static void close_ws_result(void *ud) { net_close_handle((int64_t)(intptr_t)ud); }
 
 V instar_http_client_request(int n, V *args) {
+    // The existing HTTP client extern is the native linker's OpenSSL entry
+    // point. WSS and binary HTTP share it so server-only programs stay TLS-free.
+    if (n >= 6 && args[5].kind == V_INT && args[5].i == 2) {
+        V ws_args[] = {args[1], args[2], args[4]};
+        V ws = net_ws_connect(3, ws_args, tls_open);
+        if (!is_tag(ws, "Ok")) return ws;
+        V handle = at(ws, 0);
+        rt_hold(close_ws_result, (void *)(intptr_t)handle.i);
+        V result = rt_ok(lm_tuple(3, (V[]){VUNIT, v_bytes(NULL, 0), handle}));
+        rt_keep();
+        return result;
+    }
+    bool binary = n >= 6 && args[5].kind == V_INT && args[5].i == 1;
     if (n < 5 || args[0].kind != V_STRING || args[1].kind != V_STRING ||
-        args[2].kind != V_MAP || args[3].kind != V_STRING || args[4].kind != V_INT) {
+        args[2].kind != V_MAP || args[3].kind != (n >= 6 ? V_BYTES : V_STRING) || args[4].kind != V_INT) {
         return rt_err(vs("http::request expects (method, url, headers, body, timeout_ms)"));
     }
     size_t mlen = (size_t)size(args[0]);
     if (mlen >= 16 || !http_token(str(args[0]), mlen)) return rt_err(vs("invalid HTTP method"));
     size_t blen = (size_t)size(args[3]);
-    if (blen > RT_NET_MAX_FRAME_BYTES) return rt_err(vs("HTTP request body exceeds 4 MiB"));
+    if (blen > (size_t)(binary ? HTTP_MAX_BINARY_BODY : RT_NET_MAX_FRAME_BYTES))
+        return rt_err(vs(binary ? "HTTP request body exceeds 64 MiB" : "HTTP request body exceeds 4 MiB"));
 
     HttpClientJob *job = (HttpClientJob *)calloc(1, sizeof(HttpClientJob));
     if (!job) return rt_err(vs("out of memory"));
@@ -300,6 +339,7 @@ V instar_http_client_request(int n, V *args) {
     memcpy(job->method, str(args[0]), mlen);
     job->method[mlen] = '\0';
     job->timeout_ms = args[4].i;
+    job->binary = binary;
 
     const char *url = str(args[1]);
     job->tls = strncmp(url, "https://", 8) == 0;
@@ -335,7 +375,13 @@ V instar_http_client_request(int n, V *args) {
         rt_release();
         return e;
     }
-    V raw = literal(job->resp_json, job->resp_json_len);
+    V roots[3] = {VUNIT, VUNIT, VUNIT};
+    LmFrame frame = {lm_top, roots, 3};
+    lm_top = &frame;
+    roots[0] = literal(job->resp_json, job->resp_json_len);
+    if (n >= 6) roots[1] = v_bytes(job->response_body.data, job->response_body.len);
     rt_release();
-    return lm_json_decode(raw);
+    roots[2] = lm_json_decode(roots[0]);
+    if (n < 6 || !is_tag(roots[2], "Ok")) return lm_return(&frame, roots[2]);
+    return lm_return(&frame, rt_ok(lm_tuple(3, (V[]){at(roots[2], 0), roots[1], vi(0)})));
 }

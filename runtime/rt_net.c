@@ -42,15 +42,26 @@ static bool add_page_locked(void) {
     return true;
 }
 
-static RtNetSlot *lookup_locked(int64_t handle) {
+static RtNetSlot *lookup_any_locked(int64_t handle) {
     if (handle <= 0) return NULL;
     RtNetSlot *s = net_slot_at_locked((uint16_t)handle);
-    return s && s->in_use && !s->closing && s->gen == ((uint64_t)handle >> 16) ? s : NULL;
+    return s && s->in_use && s->gen == ((uint64_t)handle >> 16) ? s : NULL;
+}
+
+static RtNetSlot *lookup_locked(int64_t handle) {
+    RtNetSlot *s = lookup_any_locked(handle);
+    return s && !s->closing ? s : NULL;
 }
 
 static void reclaim_locked(RtNetSlot *s) {
-    close(s->fd);
-    free(s->rbuf);
+    if (s->fd >= 0) {
+        close(s->fd);
+        s->fd = -1;
+        free(s->rbuf);
+        if (s->free_transport) s->free_transport(s->transport);
+    }
+    if (s->http_children) return; // Keep the listener identity until its children close.
+
     s->in_use = false;
     s->next_free = g_net_free;
     g_net_free = s->index;
@@ -60,7 +71,52 @@ static void close_slot_locked(RtNetSlot *s) {
     s->closing = true;
     rt_netpoll_close_locked(s);
     if (!s->is_listener) (void)shutdown(s->fd, SHUT_RDWR);
+    RtNetSlot *parent = s->http_parent;
+    if (parent) {
+        if (s->http_prev) s->http_prev->http_next = s->http_next;
+        else parent->http_children = s->http_next;
+        if (s->http_next) s->http_next->http_prev = s->http_prev;
+        s->http_parent = NULL;
+        if (parent->closing && !parent->active_ops) reclaim_locked(parent);
+    }
     if (!s->active_ops) reclaim_locked(s);
+}
+
+bool net_http_attach(int64_t listener, int64_t client) {
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *server = lookup_locked(listener), *conn = lookup_locked(client);
+    bool attached = server && server->is_listener && conn && !conn->is_listener && !conn->http_parent;
+    if (attached) {
+        conn->http_parent = server;
+        conn->http_next = server->http_children;
+        if (conn->http_next) conn->http_next->http_prev = conn;
+        server->http_children = conn;
+    }
+    pthread_mutex_unlock(&rt_net_mu);
+    return attached;
+}
+
+void net_http_stop(int64_t listener) {
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *s = lookup_any_locked(listener);
+    if (s && s->is_listener) {
+        if (!s->closing) close_slot_locked(s);
+        for (RtNetSlot *conn = s->http_children, *next; conn; conn = next) {
+            next = conn->http_next;
+            if (!conn->http_active) close_slot_locked(conn);
+        }
+    }
+    pthread_mutex_unlock(&rt_net_mu);
+}
+
+bool net_http_pending(int64_t listener, bool abort_clients) {
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *s = lookup_any_locked(listener);
+    bool pending = s && s->is_listener && (s->fd >= 0 || s->http_children);
+    if (pending && abort_clients)
+        while (s->http_children) close_slot_locked(s->http_children);
+    pthread_mutex_unlock(&rt_net_mu);
+    return pending;
 }
 
 void rt_net_signal_shutdown(void) {

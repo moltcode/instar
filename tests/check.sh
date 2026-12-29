@@ -23,6 +23,10 @@ done
 [ "$(./instar run examples/counter.ins)" = 'Ok(7)' ]
 ./instar test tests/vec_text_builder.ins
 ./instar test tests/html.ins
+./instar test tests/web.ins
+./instar build tests/web.ins -o "$work/web-drain"
+python3 tests/https_fixture.py --drain "$work/web-drain"
+./instar fmt --check stdlib/web.ins tests/web.ins
 ./instar fmt --check stdlib/html.ins tests/html.ins
 ./instar test tests/methods.ins
 ./instar test tests/tuples.ins

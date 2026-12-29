@@ -65,12 +65,12 @@ static ssize_t http_peek_line(RtNetSlot *s, size_t max, int64_t deadline_ms) {
 
 // chunk-size [ ";" extension ]. Anything else could be framed differently by another
 // HTTP peer on the same connection, so it is an error.
-static bool http_chunk_size(const uint8_t *line, size_t len, size_t *out) {
+static bool http_chunk_size(const uint8_t *line, size_t len, size_t limit, size_t *out) {
     size_t n = 0, i = 0;
     for (; i < len && isxdigit(line[i]); i++) {
         int c = tolower(line[i]);
         n = n * 16 + (size_t)(c <= '9' ? c - '0' : c - 'a' + 10);
-        if (n > RT_NET_MAX_FRAME_BYTES) return false;
+        if (n > limit) return false;
     }
     if (i == 0) return false;
     while (i < len && (line[i] == ' ' || line[i] == '\t')) i++;
@@ -92,13 +92,26 @@ static size_t http_field_name(const char *line, size_t len) {
     return klen;
 }
 
+int http_read_body_part(RtNetSlot *s, NetBuf *out, size_t len, int64_t deadline) {
+    if (!nb_reserve(out, len)) return -1;
+    while (len > 0) {
+        size_t take = len > 65536 ? 65536 : len;
+        int read = net_read_exact(s, out->data + out->len, take, deadline, false);
+        if (read != 1) return read;
+        out->len += take;
+        len -= take;
+    }
+    out->data[out->len] = '\0';
+    return 1;
+}
+
 // Read chunked transfer body into `body_out` (caller holds the read lane).
 int http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
     for (;;) {
         size_t chunk_sz = 0;
         ssize_t line = http_peek_line(s, 1024, deadline_ms);
         if (line < 0) return (int)line;
-        if (!http_chunk_size(s->rbuf, (size_t)line, &chunk_sz)) return -1;
+        if (!http_chunk_size(s->rbuf, (size_t)line, body_out->limit, &chunk_sz)) return -1;
         net_rbuf_consume(s, (size_t)line + 2);
 
         if (chunk_sz == 0) {
@@ -114,12 +127,8 @@ int http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
             net_rbuf_consume(s, 2);
             return 1;
         }
-        if (body_out->len + chunk_sz > RT_NET_MAX_FRAME_BYTES) return -1;
-        if (!nb_reserve(body_out, chunk_sz)) return -1;
-        int read = net_read_exact(s, body_out->data + body_out->len, chunk_sz, deadline_ms, false);
+        int read = http_read_body_part(s, body_out, chunk_sz, deadline_ms);
         if (read != 1) return read;
-        body_out->len += chunk_sz;
-        body_out->data[body_out->len] = '\0';
 
         uint8_t crlf2[2];
         read = net_read_exact(s, crlf2, 2, deadline_ms, false);
@@ -245,6 +254,22 @@ bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs
     // With both, a peer that trusts the other one sees a different end of the message.
     if (*chunked && *content_length >= 0) ok = false;
     return ok && nb_putc(hdrs_json, '}');
+}
+
+bool http_field_is(const char *line, size_t len, const char *name) {
+    return ascii_ieq(line, http_field_name(line, len), name);
+}
+
+bool http_field_has_token(const char *block, size_t len, const char *name, const char *token) {
+    for (size_t pos = 0; pos < len;) {
+        const char *line = block + pos;
+        size_t len_line = http_line_len(line, len - pos);
+        size_t key_len = http_field_name(line, len_line);
+        if (ascii_ieq(line, key_len, name) &&
+            http_list_has(line + key_len + 1, len_line - key_len - 1, token)) return true;
+        pos += len_line + 2;
+    }
+    return false;
 }
 
 // Whether a header block that http_extra_headers_ok accepted has a line for `name`.
@@ -413,6 +438,10 @@ static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head, c
                                      : r == -2 ? "timeout" : "HTTP response read failed");
         return false;
     }
+    if (end > RT_NET_MAX_HEADER_BYTES) {
+        snprintf(err, err_cap, "HTTP response headers exceed 64 KiB");
+        return false;
+    }
     const char *block = (const char *)s->rbuf;
     size_t len = (size_t)end, first = http_line_len(block, len);
     head->status = http_status_line(block, first);
@@ -430,6 +459,10 @@ static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head, c
         snprintf(err, err_cap, "failed parsing HTTP response headers");
         return false;
     }
+    head->websocket_upgrade = head->status == 101 && block[7] == '1' &&
+        http_field_has_token(block + skip, len - skip, "upgrade", "websocket") &&
+        http_field_has_token(block + skip, len - skip, "connection", "upgrade") &&
+        !http_has_field(block + skip, len - skip, "sec-websocket-extensions");
     net_rbuf_consume(s, len + 4);
     return true;
 }

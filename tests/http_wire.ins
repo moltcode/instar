@@ -178,7 +178,7 @@ test http_responses_without_a_body_stay_empty
   let _ = net::close_listener(srv)
   assert(got.status == 204 and http::resp_header(got, "content-length") == None)
 
-test http_connection_header_is_found_by_name
+test http_request_close_overrides_response_keep_alive
   let srv = wire_ok(http::serve("127.0.0.1", 0, |conn, req| {
     let extra = if req.path == "/own" { "X-A: 1\r\nConnection: keep-alive" } else { "X-Note: connection: maybe" };
     let _ = http::send_with_headers(conn, 200, "text/plain", extra, "");
@@ -186,7 +186,7 @@ test http_connection_header_is_found_by_name
   let own = wire_ok(http::get("http://127.0.0.1:{srv.port}/own"))
   let other = wire_ok(http::get("http://127.0.0.1:{srv.port}/other"))
   let _ = net::close_listener(srv)
-  assert(http::resp_header(own, "connection") == Some("keep-alive"))
+  assert(http::resp_header(own, "connection") == Some("close"))
   assert(http::resp_header(other, "connection") == Some("close"))
 
 test extra_headers_never_end_the_head

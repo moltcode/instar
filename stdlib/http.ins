@@ -4,7 +4,9 @@ import std::json
 import std::list
 import std::net
 import std::option
+import std::signal
 import std::text
+import std::time
 
 struct HttpReq
   method: String
@@ -19,6 +21,11 @@ struct HttpResp
   headers: Json
   body: String
 
+struct HttpBytesResp
+  status: Int
+  headers: Json
+  body: Bytes
+
 extern fn instar_http_read_request(handle: Int, timeout_ms: Int) -> Result<Option<Json>, String>
 extern fn instar_http_send_response(
   handle: Int,
@@ -27,15 +34,32 @@ extern fn instar_http_send_response(
   extra_headers: String,
   body: String,
 ) -> Result<Unit, String>
+extern fn instar_http_send_bytes(
+  handle: Int,
+  status: Int,
+  content_type: String,
+  extra_headers: String,
+  body: Bytes,
+) -> Result<Unit, String>
+extern fn instar_http_send_file(handle: Int, path: String, content_type: String, extra_headers: String) -> Result<Unit, String>
+extern fn instar_http_attach(listener: Int, conn: Int) -> Bool
+extern fn instar_http_finish(conn: Int) -> Bool
+extern fn instar_http_shutdown(listener: Int, timeout_ms: Int) -> Result<Unit, String>
 extern fn instar_http_sse_start(handle: Int, extra_headers: String) -> Result<Unit, String>
 extern fn instar_http_sse_send(handle: Int, event: String, data: String) -> Result<Unit, String>
 extern fn instar_http_client_request(
   method: String,
   url: String,
   headers: Map<String, String>,
-  body: String,
+  body: Bytes,
   timeout_ms: Int,
-) -> Result<Json, String>
+  mode: Int,
+) -> Result<(Json, Bytes, Int), String>
+
+extern fn instar_web_static_root(root: String) -> Result<String, String>
+extern fn instar_web_send_static(
+  conn: Int, root: String, relative: String, content_type: String, conditional: String, headers: String,
+) -> Result<Unit, String>
 
 fn http::read_request(conn: TcpConn, timeout_ms: Int) -> Result<Option<HttpReq>, String>
   match instar_http_read_request(conn.handle, timeout_ms)?
@@ -76,6 +100,13 @@ fn http::send_with_headers(
 ) -> Result<Unit, String>
   instar_http_send_response(conn.handle, status, content_type, extra_headers, body)
 
+fn http::send_bytes(conn: TcpConn, status: Int, content_type: String, extra_headers: String, body: Bytes) -> Result<Unit, String>
+  instar_http_send_bytes(conn.handle, status, content_type, extra_headers, body)
+
+// Streams a regular file with Content-Length and a bounded working buffer.
+fn http::send_file(conn: TcpConn, path: String, content_type: String, extra_headers: String) -> Result<Unit, String>
+  instar_http_send_file(conn.handle, path, content_type, extra_headers)
+
 fn http::send_json(conn: TcpConn, status: Int, value: Json) -> Result<Unit, String>
   instar_http_send_response(conn.handle, status, "application/json", "", json::encode(value))
 
@@ -96,11 +127,26 @@ fn http::request(
   body: String,
   timeout_ms: Int,
 ) -> Result<HttpResp, String>
-  let raw = instar_http_client_request(method, url, headers, body, timeout_ms)?
+  let (raw, _, _) = instar_http_client_request(method, url, headers, bytes(body), timeout_ms, 0)?
   Ok(HttpResp {
     status: option::unwrap_or(json::integer(raw, "status"), 0),
     headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
     body: option::unwrap_or(json::string(raw, "body"), ""),
+  })
+
+// A buffered client response. Binary request and response bodies are capped at 64 MiB.
+fn http::request_bytes(
+  method: String,
+  url: String,
+  headers: Map<String, String>,
+  body: Bytes,
+  timeout_ms: Int,
+) -> Result<HttpBytesResp, String>
+  let (raw, data, _) = instar_http_client_request(method, url, headers, body, timeout_ms, 1)?
+  Ok(HttpBytesResp {
+    status: option::unwrap_or(json::integer(raw, "status"), 0),
+    headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
+    body: data,
   })
 
 fn http::get(url: String) -> Result<HttpResp, String>
@@ -108,36 +154,80 @@ fn http::get(url: String) -> Result<HttpResp, String>
   http::request("GET", url, hdrs, "", 10000)
 
 fn http::post_json(url: String, payload: Json) -> Result<HttpResp, String>
-  let hdrs = {"Content-Type": "application/json"}
+  let hdrs = { "Content-Type": "application/json" }
   http::request("POST", url, hdrs, json::encode(payload), 10000)
 
 type HttpConnMsg
   HttpConnStop
 
-actor http_conn_actor(conn: TcpConn, handler: fn(TcpConn, HttpReq) -> Unit) receives HttpConnMsg
-  match http::read_request(conn, 15000)
-    Ok(opt) => match opt
-      Some(req) =>
-        handler(conn, req)
+actor http_conn_actor(
+  conn: TcpConn,
+  handler: fn(TcpConn, HttpReq) -> Unit,
+  idle_timeout_ms: Int,
+) receives HttpConnMsg
+  match http::read_request(conn, idle_timeout_ms)
+    Ok(Some(req)) =>
+      handler(conn, req)
+      if instar_http_finish(conn.handle)
+        http_conn_actor(conn, handler, idle_timeout_ms)
+      else
         let _ = net::close(conn)
         stop
-      None =>
-        let _ = net::close(conn)
-        stop
-    Err(_) =>
+    _ =>
       let _ = net::close(conn)
       stop
 
-actor http_accept_loop(listener: TcpListener, handler: fn(TcpConn, HttpReq) -> Unit) receives HttpConnMsg
+actor http_start_conn(
+  listener: TcpListener,
+  conn: TcpConn,
+  handler: fn(TcpConn, HttpReq) -> Unit,
+  idle_timeout_ms: Int,
+) receives HttpConnMsg
+  if instar_http_attach(listener.handle, conn.handle)
+    http_conn_actor(conn, handler, idle_timeout_ms)
+  else
+    let _ = net::close(conn)
+    stop
+
+actor http_accept_loop(
+  listener: TcpListener,
+  handler: fn(TcpConn, HttpReq) -> Unit,
+  idle_timeout_ms: Int,
+) receives HttpConnMsg
   match net::accept(listener, -1)
-    Ok(opt) => match opt
-      Some(conn) =>
-        let _ = spawn http_conn_actor(conn, handler)
-        http_accept_loop(listener, handler)
-      None => http_accept_loop(listener, handler)
+    Ok(Some(conn)) =>
+      let _ = spawn http_start_conn(listener, conn, handler, idle_timeout_ms)
+      http_accept_loop(listener, handler, idle_timeout_ms)
+    Ok(None) => http_accept_loop(listener, handler, idle_timeout_ms)
     Err(_) => stop
 
-fn http::serve(host: String, port: Int, handler: fn(TcpConn, HttpReq) -> Unit) -> Result<TcpListener, String>
+fn http::serve_with_idle_timeout(
+  host: String,
+  port: Int,
+  idle_timeout_ms: Int,
+  handler: fn(TcpConn, HttpReq) -> Unit,
+) -> Result<TcpListener, String>
+  if idle_timeout_ms <= 0 { return Err("HTTP idle timeout must be positive") }
   let listener = net::listen(host, port)?
-  let _ = spawn http_accept_loop(listener, handler)
+  let _ = spawn http_accept_loop(listener, handler, idle_timeout_ms)
   Ok(listener)
+
+fn http::serve(host: String, port: Int, handler: fn(TcpConn, HttpReq) -> Unit) -> Result<TcpListener, String>
+  http::serve_with_idle_timeout(host, port, 15000, handler)
+
+// Stop accepting, close idle connections, and give running handlers time to
+// finish. An expired deadline closes their sockets and returns an error.
+fn http::shutdown(server: TcpListener, timeout_ms: Int) -> Result<Unit, String>
+  instar_http_shutdown(server.handle, timeout_ms)
+
+// Run in the main actor while serving to handle SIGTERM and SIGINT.
+fn http::shutdown_on_signal(server: TcpListener, timeout_ms: Int) -> Result<Unit, String>
+  let _ = signal::trap_shutdown()?
+  http::await_shutdown_signal(server, timeout_ms)
+
+fn http::await_shutdown_signal(server: TcpListener, timeout_ms: Int) -> Result<Unit, String>
+  if signal::shutdown_requested()
+    http::shutdown(server, timeout_ms)
+  else
+    time::sleep_ms(20)
+    http::await_shutdown_signal(server, timeout_ms)

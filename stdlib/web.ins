@@ -1,0 +1,384 @@
+// Route handlers return responses. Middleware runs in registration order.
+import std::fs
+import std::html
+import std::http
+import std::json
+import std::list
+import std::net
+import std::path
+import std::text
+import std::url
+
+pub type WebMethod
+  WebGet
+  WebPost
+  WebPut
+  WebPatch
+  WebDelete
+  WebHead
+  WebOptions
+
+pub struct WebRequest
+  http: HttpReq
+  params: Map<String, String>
+
+type WebBody
+  WebBytes(Bytes)
+  WebStatic(String, String, String)
+
+pub struct WebResponse
+  status: Int
+  content_type: String
+  headers: List<(String, String)>
+  body: WebBody
+
+type WebPart
+  WebLiteral(String)
+  WebParam(String)
+  WebWildcard(String)
+
+pub struct WebRoute
+  method: WebMethod
+  parts: List<WebPart>
+  handler: fn(WebRequest) -> WebResponse
+
+pub struct WebRouter
+  routes: List<WebRoute>
+  middleware: List<fn(WebRequest, fn(WebRequest) -> WebResponse) -> WebResponse>
+
+pub type SameSite
+  SameSiteLax
+  SameSiteStrict
+  SameSiteNone
+
+pub struct CookieOptions
+  http_only: Bool
+  secure: Bool
+  same_site: Option<SameSite>
+  path: Option<String>
+  max_age: Option<Int>
+
+pub struct CorsOptions
+  origins: List<String>
+  methods: List<WebMethod>
+  headers: List<String>
+  credentials: Bool
+
+pub fn web::method_name(method: WebMethod) -> String
+  match method
+    WebGet => "GET"
+    WebPost => "POST"
+    WebPut => "PUT"
+    WebPatch => "PATCH"
+    WebDelete => "DELETE"
+    WebHead => "HEAD"
+    WebOptions => "OPTIONS"
+
+pub fn web::router() -> WebRouter
+  WebRouter { routes: [], middleware: [] }
+
+pub fn web::add(router: WebRouter, route: WebRoute) -> WebRouter
+  WebRouter { routes: router.routes + [route], middleware: router.middleware }
+
+pub fn web::use(
+  router: WebRouter,
+  middleware: fn(WebRequest, fn(WebRequest) -> WebResponse) -> WebResponse,
+) -> WebRouter
+  WebRouter { routes: router.routes, middleware: router.middleware + [middleware] }
+
+fn web_parts(value: String) -> List<String>
+  if value == "/" { [] } else { list::drop(text::split(value, "/"), 1) }
+
+fn web_suffix(value: String, offset: Int) -> String
+  let raw = bytes(value)
+  utf8(raw.slice(offset, raw.len() - offset).unwrap_or(bytes(""))).unwrap_or("")
+
+// The query decoder treats + as a space. A plus in a path is literal.
+fn web_segment(value: String) -> Result<String, String>
+  let decoded = url::decode_component(text::replace(value, "+", "%2B"))?
+  if decoded.contains("/") or decoded.contains("\\") or decoded.contains("\u0000")
+    Err("invalid path segment")
+  else
+    Ok(decoded)
+
+fn web_pattern(
+  parts: List<String>,
+  index: Int,
+  names: List<String>,
+  built: List<WebPart>,
+) -> Result<List<WebPart>, String>
+  if index == parts.len() { return Ok(built) }
+  let part = list::at(parts, index)
+  let wildcard = starts_with(part, "*")
+  if wildcard or starts_with(part, ":")
+    let name = web_suffix(part, 1)
+    if name == "" or names.contains(name) or (wildcard and index + 1 != parts.len())
+      Err("invalid route parameter or wildcard")
+    else
+      let capture = if wildcard { WebWildcard(name) } else { WebParam(name) }
+      web_pattern(parts, index + 1, names + [name], built + [capture])
+  else
+    let literal = web_segment(part)?
+    web_pattern(parts, index + 1, names, built + [WebLiteral(literal)])
+
+pub fn web::route(
+  method: WebMethod,
+  pattern: String,
+  handler: fn(WebRequest) -> WebResponse,
+) -> Result<WebRoute, String>
+  if not starts_with(pattern, "/") { return Err("route pattern must start with /") }
+  let parts = web_pattern(web_parts(pattern), 0, [], [])?
+  Ok(WebRoute { method: method, parts: parts, handler: handler })
+
+fn web_match(
+  pattern: List<WebPart>,
+  parts: List<String>,
+  index: Int,
+  params: Map<String, String>,
+) -> Option<Map<String, String>>
+  if index == pattern.len() { return if index == parts.len() { Some(params) } else { None } }
+  match list::at(pattern, index)
+    WebWildcard(name) => Some(params.insert(name, text::join(list::drop(parts, index), "/")))
+    WebParam(name) =>
+      if index >= parts.len() or list::at(parts, index) == "" { None }
+      else { web_match(pattern, parts, index + 1, params.insert(name, list::at(parts, index))) }
+    WebLiteral(expected) =>
+      if index < parts.len() and list::at(parts, index) == expected { web_match(pattern, parts, index + 1, params) }
+      else { None }
+
+fn web_find_route(
+  routes: List<WebRoute>,
+  method: String,
+  parts: List<String>,
+  index: Int,
+) -> Option<(WebRoute, Map<String, String>)>
+  if index >= routes.len() { return None }
+  let route = list::at(routes, index)
+  if web::method_name(route.method) == method
+    match web_match(route.parts, parts, 0, {})
+      Some(params) => return Some((route, params))
+      None => ()
+  web_find_route(routes, method, parts, index + 1)
+
+fn web_run(
+  chain: List<fn(WebRequest, fn(WebRequest) -> WebResponse) -> WebResponse>,
+  index: Int,
+  request: WebRequest,
+  handler: fn(WebRequest) -> WebResponse,
+) -> WebResponse
+  if index == chain.len() { return handler(request) }
+  let middleware = list::at(chain, index)
+  middleware(request, |next_request| web_run(chain, index + 1, next_request, handler))
+
+fn web_bad_segment(part: Result<String, String>) -> Bool
+  match part { Err(_) => true, Ok(_) => false }
+
+fn web_decoded_segment(part: Result<String, String>) -> String
+  match part { Ok(value) => value, Err(_) => "" }
+
+fn web_bad_request(request: WebRequest) -> WebResponse
+  web::text(400, "Bad Request")
+
+fn web_not_found(request: WebRequest) -> WebResponse
+  web::text(404, "Not Found")
+
+pub fn web::dispatch(router: WebRouter, req: HttpReq) -> WebResponse
+  let request = WebRequest { http: req, params: {} }
+  let decoded = web_parts(req.path).map { web_segment(it) }
+  if not starts_with(req.path, "/") or decoded.any { web_bad_segment(it) }
+    return web_run(router.middleware, 0, request, web_bad_request)
+  let parts = decoded.map { web_decoded_segment(it) }
+  let found = match web_find_route(router.routes, req.method, parts, 0)
+    None => if req.method == "HEAD" { web_find_route(router.routes, "GET", parts, 0) } else { None }
+    some => some
+  match found
+    Some((route, params)) => web_run(router.middleware, 0, WebRequest { http: req, params: params }, route.handler)
+    None => web_run(router.middleware, 0, request, web_not_found)
+
+pub fn web::param(req: WebRequest, name: String) -> Option<String>
+  req.params.get(name)
+
+pub fn web::binary(status: Int, content_type: String, body: Bytes) -> WebResponse
+  WebResponse { status: status, content_type: content_type, headers: [], body: WebBytes(body) }
+
+pub fn web::text(status: Int, body: String) -> WebResponse
+  web::binary(status, "text/plain; charset=utf-8", bytes(body))
+
+pub fn web::html(status: Int, body: html::Html) -> WebResponse
+  web::binary(status, "text/html; charset=utf-8", bytes(html::render(body)))
+
+pub fn web::json(status: Int, body: Json) -> WebResponse
+  web::binary(status, "application/json", bytes(json::encode(body)))
+
+pub fn web::with_header(response: WebResponse, name: String, value: String) -> WebResponse
+  WebResponse {
+    status: response.status,
+    content_type: response.content_type,
+    headers: response.headers + [(name, value)],
+    body: response.body,
+  }
+
+fn web_header_safe(value: String) -> Bool
+  not (value.contains("\r") or value.contains("\n") or value.contains("\u0000"))
+
+fn web_token(value: String) -> Bool
+  let raw = bytes(value)
+  raw.len() > 0 and List::build(raw.len(), |i| raw.get(i).unwrap_or(0)).all { web_token_byte(it) }
+
+fn web_token_byte(byte: Int) -> Bool
+  (byte >= 48 and byte <= 57) or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122) or
+    [33, 35, 36, 37, 38, 39, 42, 43, 45, 46, 94, 95, 96, 124, 126].contains(byte)
+
+pub fn web::send(conn: TcpConn, response: WebResponse) -> Result<Unit, String>
+  if not response.headers.all { web_token(it.0) and web_header_safe(it.1) }
+    return Err("invalid web response header")
+  let headers = text::join(response.headers.map { it.0 + ": " + it.1 }, "\r\n")
+  match response.body
+    WebBytes(body) => http::send_bytes(conn, response.status, response.content_type, headers, body)
+    WebStatic(root, relative, conditional) => instar_web_send_static(
+      conn.handle, root, relative, response.content_type, conditional, headers,
+    )
+
+fn web_handle(conn: TcpConn, req: HttpReq, router: WebRouter) -> Unit
+  match web::send(conn, web::dispatch(router, req))
+    Ok(_) => ()
+    Err(_) => { let _ = http::send_text(conn, 500, "Internal Server Error"); }
+
+pub fn web::serve(host: String, port: Int, router: WebRouter) -> Result<TcpListener, String>
+  http::serve(host, port, |conn, req| web_handle(conn, req, router))
+
+pub fn web::cookies(req: HttpReq) -> Map<String, String>
+  var result: Map<String, String> = {}
+  let header = http::header(req, "cookie").unwrap_or("")
+  text::split(header, ";").each |pair|
+    let fields = text::split(pair, "=")
+    let key = text::trim(list::at(fields, 0))
+    if fields.len() > 1 and web_token(key) and not result.contains(key)
+      let raw = text::trim(text::join(list::drop(fields, 1), "="))
+      let value = if raw.len() >= 2 and starts_with(raw, "\"") and ends_with(raw, "\"")
+        utf8(bytes(raw).slice(1, bytes(raw).len() - 2).unwrap_or(bytes(""))).unwrap_or(raw)
+      else
+        raw
+      result = result.insert(key, value)
+  result
+
+pub fn web::cookie_options() -> CookieOptions
+  CookieOptions { http_only: true, secure: false, same_site: Some(SameSiteLax), path: Some("/"), max_age: None }
+
+fn web_cookie_octet(byte: Int) -> Bool
+  byte >= 33 and byte <= 126 and not [34, 44, 59, 92].contains(byte)
+
+pub fn web::set_cookie(name: String, value: String, options: CookieOptions) -> Result<String, String>
+  let raw = bytes(value)
+  if not web_token(name) or not List::build(raw.len(), |i| raw.get(i).unwrap_or(0)).all { web_cookie_octet(it) }
+    return Err("invalid cookie name or value")
+  let cookie_path = options.path.unwrap_or("")
+  if options.path != None and (not starts_with(cookie_path, "/") or cookie_path.contains(";") or not web_header_safe(cookie_path))
+    return Err("invalid cookie path")
+  if options.same_site == Some(SameSiteNone) and not options.secure
+    return Err("SameSite=None requires Secure")
+  let same_site = match options.same_site
+    Some(SameSiteLax) => "; SameSite=Lax"
+    Some(SameSiteStrict) => "; SameSite=Strict"
+    Some(SameSiteNone) => "; SameSite=None"
+    None => ""
+  let age = match options.max_age
+    Some(seconds) => "; Max-Age={seconds}"
+    None => ""
+  Ok(name + "=" + value +
+    (if options.http_only { "; HttpOnly" } else { "" }) +
+    (if options.secure { "; Secure" } else { "" }) +
+    same_site + (if cookie_path == "" { "" } else { "; Path=" + cookie_path }) + age)
+
+fn web_form_fields(fields: List<String>, index: Int, values: Map<String, String>) -> Result<Map<String, String>, String>
+  if index == fields.len() { return Ok(values) }
+  let field = list::at(fields, index)
+  let pair = text::split(field, "=")
+  let name = url::decode_component(list::at(pair, 0))?
+  let value = url::decode_component(text::join(list::drop(pair, 1), "="))?
+  web_form_fields(fields, index + 1, values.insert(name, value))
+
+// Last value wins for repeated names. Malformed percent escapes are errors.
+pub fn web::form(req: HttpReq) -> Result<Map<String, String>, String>
+  let raw = http::header(req, "content-type").unwrap_or("")
+  let kind = text::lower_ascii(text::trim(list::at(text::split(raw, ";"), 0)))
+  if kind != "application/x-www-form-urlencoded" { return Err("expected a URL-encoded form") }
+  web_form_fields(text::split(req.body, "&").keep { it != "" }, 0, {})
+
+pub fn web::cors(options: CorsOptions) -> fn(WebRequest, fn(WebRequest) -> WebResponse) -> WebResponse
+  let methods = options.methods.map { web::method_name(it) }
+  let allowed_headers = options.headers.map { text::lower_ascii(it) }
+  return |request, next| web_cors_response(options, methods, allowed_headers, request, next)
+
+fn web_cors_response(
+  options: CorsOptions,
+  methods: List<String>,
+  allowed_headers: List<String>,
+  req: WebRequest,
+  next: fn(WebRequest) -> WebResponse,
+) -> WebResponse
+  let origin = http::header(req.http, "origin").unwrap_or("")
+  let any_origin = not options.credentials and options.origins.contains("*")
+  let allowed = origin != "" and origin != "*" and (any_origin or options.origins.contains(origin))
+  let requested = http::header(req.http, "access-control-request-method")
+  let preflight = origin != "" and req.http.method == "OPTIONS" and requested != None
+  let raw_headers = http::header(req.http, "access-control-request-headers").unwrap_or("")
+  let names = text::split(raw_headers, ",").map { text::lower_ascii(text::trim(it)) }.keep { it != "" }
+  let approved = allowed and methods.contains(requested.unwrap_or("")) and names.all { allowed_headers.contains(it) }
+  let response = if preflight
+    if approved { web::binary(204, "", bytes("")) } else { web::text(403, "Forbidden") }
+  else
+    next(req)
+  let vary = if preflight { "Origin, Access-Control-Request-Method, Access-Control-Request-Headers" } else { "Origin" }
+  let varied = web::with_header(response, "Vary", vary)
+  let actual = allowed and (methods.contains(req.http.method) or
+    (req.http.method == "HEAD" and methods.contains("GET")))
+  if (preflight and not approved) or (not preflight and not actual) { return varied }
+  let access = web::with_header(varied, "Access-Control-Allow-Origin", if any_origin { "*" } else { origin })
+  let credentialed = if options.credentials { web::with_header(access, "Access-Control-Allow-Credentials", "true") } else { access }
+  if preflight
+    let allow_methods = web::with_header(credentialed, "Access-Control-Allow-Methods", text::join(methods, ", "))
+    if names.len() == 0 { allow_methods } else { web::with_header(allow_methods, "Access-Control-Allow-Headers", text::join(names, ", ")) }
+  else
+    credentialed
+
+fn web_mime(relative: String) -> String
+  match text::lower_ascii(path::ext(relative))
+    ".html" => "text/html; charset=utf-8"
+    ".css" => "text/css; charset=utf-8"
+    ".js" => "text/javascript; charset=utf-8"
+    ".mjs" => "text/javascript; charset=utf-8"
+    ".json" => "application/json"
+    ".txt" => "text/plain; charset=utf-8"
+    ".xml" => "application/xml"
+    ".svg" => "image/svg+xml"
+    ".png" => "image/png"
+    ".jpg" => "image/jpeg"
+    ".jpeg" => "image/jpeg"
+    ".gif" => "image/gif"
+    ".webp" => "image/webp"
+    ".ico" => "image/x-icon"
+    ".avif" => "image/avif"
+    ".woff" => "font/woff"
+    ".woff2" => "font/woff2"
+    ".pdf" => "application/pdf"
+    ".wasm" => "application/wasm"
+    _ => "application/octet-stream"
+
+fn web_static_response(root: String, req: WebRequest) -> WebResponse
+  let relative = web::param(req, "file").unwrap_or("")
+  let segments = text::split(relative, "/")
+  if relative == "" or segments.any { it == "" or it == "." or it == ".." }
+    return web::text(404, "Not Found")
+  let conditional = http::header(req.http, "if-none-match").unwrap_or("")
+  WebResponse { status: 200, content_type: web_mime(relative), headers: [], body: WebStatic(root, relative, conditional) }
+
+// Mount a directory as a GET/HEAD route. The root resolves once, and file
+// requests may only descend through real directories inside that root.
+pub fn web::static_dir(prefix: String, root: String) -> Result<WebRoute, String>
+  if not starts_with(prefix, "/") or web_parts(prefix).any { starts_with(it, ":") or starts_with(it, "*") }
+    return Err("static prefix must be an absolute literal route")
+  let real = instar_web_static_root(root)?
+  if not fs::is_dir(real) { return Err("static root must be a directory") }
+  let pattern = prefix + (if ends_with(prefix, "/") { "*file" } else { "/*file" })
+  web::route(WebGet, pattern, |req| web_static_response(real, req))

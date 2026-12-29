@@ -85,6 +85,17 @@ static void copy_build(const char *exe) {
     tmp[0] = 0;
 }
 
+static void protect_output(const char *dest, int links) {
+    struct stat input, prior;
+    if (stat(dest, &prior)) return;
+    for (int i = 0; i < file_count + links; i++) {
+        const char *source = i < file_count ? files[i].file : link_inputs[i - file_count];
+        if (stat(source, &input)) ioerr(source);
+        if (input.st_dev == prior.st_dev && input.st_ino == prior.st_ino)
+            die("refusing to replace source");
+    }
+}
+
 static void program(const char *file) {
     char dir[PATH_MAX], exe[PATH_MAX], src[PATH_MAX], flags[PATH_MAX];
     bool build = !strcmp(lm_mode, "build");
@@ -128,17 +139,7 @@ static void program(const char *file) {
             die("flags too long");
     }
     key[n++] = '\n';
-    if (build) {
-        struct stat input, prior;
-        if (!stat(output, &prior)) {
-            for (int i = 0; i < file_count + link_count; i++) {
-                const char *source = i < file_count ? files[i].file : link_inputs[i - file_count];
-                if (stat(source, &input)) ioerr(source);
-                if (input.st_dev == prior.st_dev && input.st_ino == prior.st_ino)
-                    die("refusing to replace source");
-            }
-        }
-    }
+    if (build) protect_output(output, link_count);
     FILE *input_stream;
     if (!build || cached_build) {
         path(tmp, dir, "incoming");

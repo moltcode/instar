@@ -40,8 +40,15 @@ static bool release;
 static const char *target_spec = "";
 static char link_inputs[16][PATH_MAX];
 static int link_count;
-static const char *output = "a.out";
+static const char *output;
 static char **program_args;
+static void add_link_input(const char *file) {
+    if (link_count == 16) die("at most 16 linked inputs");
+    if (!ends(file, ".c") && !ends(file, ".o") && !ends(file, ".a"))
+        die("--link expects a .c, .o or .a file");
+    if (!realpath(file, link_inputs[link_count++])) ioerr(file);
+}
+
 static int diagnostic_count;
 bool lm_collect_diagnostics;
 static jmp_buf input_abort;
@@ -69,6 +76,7 @@ static bool translate(const char *file, FILE *in, FILE *out) {
 }
 #include "driver_source.inc"
 #include "driver_program.inc"
+#include "driver_js.inc"
 
 static void walk(const char *file, int depth) {
     if (depth > 64)
@@ -108,11 +116,12 @@ static bool declares(const char *module, const char *name) {
     bool found = false;
     size_t n = strlen(name);
     while (!found && fgets(line, sizeof line, in)) {
+        const char *head = !strncmp(line, "pub ", 4) ? line + 4 : line;
         const char *words[] = {"extern fn ", "fn ", "type ", "struct "};
         for (int i = 0; i < 4 && !found; i++) {
             size_t w = strlen(words[i]);
-            if (strncmp(line, words[i], w) || strncmp(line + w, name, n)) continue;
-            unsigned char next = (unsigned char)line[w + n];
+            if (strncmp(head, words[i], w) || strncmp(head + w, name, n)) continue;
+            unsigned char next = (unsigned char)head[w + n];
             found = !isalnum(next) && next != '_' && next != ':';
         }
     }
@@ -198,7 +207,7 @@ static void usage(void) {
          "instar check [--json] [INPUT...]\n"
          "instar find [--json] [--kind KIND] QUERY [FILE|DIRECTORY...]\n"
          "instar deps [INPUT]\ninstar api [PACKAGE|std::MODULE]\n"
-         "instar emit INPUT\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE]\n"
+         "instar emit INPUT [--target js]\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE]\n"
          "instar run INPUT [--release] [--link FILE] [-- ARG...]\n"
          "instar test [INPUT] [--filter TEXT] [--release] [--link FILE]\ninstar selfhost\n"
          "INPUT can be a file, a directory of .ins files or a project with src/ and tests/.");
@@ -210,13 +219,15 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "fmt")) return instar_driver_fmt(argc - 2, argv + 2);
     lm_mode = argv[1];
-    bool emit = !strcmp(lm_mode, "emit") || !strcmp(lm_mode, "tool");
+    bool tool = !strcmp(lm_mode, "tool");
+    bool emit = !strcmp(lm_mode, "emit") || tool;
+    bool build = !strcmp(lm_mode, "build");
     bool check = !strcmp(lm_mode, "check");
     bool find = !strcmp(lm_mode, "find");
     bool deps = !strcmp(lm_mode, "deps");
     bool api = !strcmp(lm_mode, "api");
     bool test = !strcmp(lm_mode, "test");
-    if (!api && !deps && !emit && !check && !find && !test && strcmp(lm_mode, "run") && strcmp(lm_mode, "build"))
+    if (!api && !deps && !emit && !check && !find && !test && !build && strcmp(lm_mode, "run"))
         die("unknown command");
     if (!realpath(argv[0], executable))
         ioerr(argv[0]);
@@ -300,7 +311,30 @@ int main(int argc, char **argv) {
         fclose(out);
         return diagnostic_count != 0;
     }
-    const char *file = suite ? "." : argv[i++];
+    const char *file = NULL;
+    if (build || (emit && !tool)) {
+        while (i < argc) {
+            const char *arg = argv[i++];
+            if (!strcmp(arg, "--target") && i < argc) {
+                const char *target = argv[i++];
+                if (emit && strcmp(target, "js")) die("emit supports --target js");
+                target_spec = instar_driver_canonical_target(target);
+            } else if (build && !strcmp(arg, "-o") && i < argc) {
+                output = argv[i++];
+            } else if (build && !strcmp(arg, "--release")) {
+                release = true;
+            } else if (build && !strcmp(arg, "--link") && i < argc) {
+                add_link_input(argv[i++]);
+            } else if (!file && arg[0] != '-') {
+                file = arg;
+            } else {
+                die("invalid option");
+            }
+        }
+        if (!file) die("missing input");
+    } else {
+        file = suite ? "." : argv[i++];
+    }
     int targets_n = workspace_targets(file, !deps && !test);
     if (deps) {
         for (int j = 0; j < (targets_n ? targets_n : 1); j++) {
@@ -315,6 +349,14 @@ int main(int argc, char **argv) {
         if (targets_n != 1) die("select an app directory to run, emit or build");
         file = targets[0];
     }
+    if (!strcmp(target_spec, "js")) {
+        if (link_count) die("--link requires a native target");
+        discover(file);
+        lm_mode = "js";
+        javascript(file, build);
+        free_targets(targets_n);
+        return 0;
+    }
     if (emit) {
         discover(file);
         translate(file, snapshot(file, NULL), stdout);
@@ -326,22 +368,15 @@ int main(int argc, char **argv) {
         if (!strcmp(flag, "--release"))
             release = true;
         else if (!strcmp(flag, "--link") && i < argc) {
-            if (link_count == 16) die("at most 16 linked inputs");
-            char *arg = argv[i++];
-            if (!ends(arg, ".c") && !ends(arg, ".o") && !ends(arg, ".a"))
-                die("--link expects a .c, .o or .a file");
-            if (!realpath(arg, link_inputs[link_count++])) ioerr(arg);
-        } else if (!strcmp(flag, "-o") && i < argc && !strcmp(lm_mode, "build"))
-            output = argv[i++];
-        else if (!strcmp(flag, "--target") && i < argc && !strcmp(lm_mode, "build"))
-            target_spec = instar_driver_canonical_target(argv[i++]);
-        else if (!strcmp(flag, "--filter") && i < argc && test)
+            add_link_input(argv[i++]);
+        } else if (!strcmp(flag, "--filter") && i < argc && test)
             lm_query = argv[i++];
         else if (!strcmp(flag, "--") && !strcmp(lm_mode, "run"))
             break;
         else
             die("invalid option");
     }
+    if (!output) output = "a.out";
     program_args = argv + i - 1;
     if (targets_n && test) workspace_test(targets_n);
     else {

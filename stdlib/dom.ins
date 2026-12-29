@@ -1,0 +1,47 @@
+// Browser handles are available on the ES2022 target.
+pub struct Signal<T>
+  handle: Buffer
+
+pub struct Node
+  handle: Buffer
+
+pub struct Event
+  handle: Buffer
+
+pub struct Socket
+  handle: Buffer
+
+pub struct Response
+  status: Int
+  body: String
+
+pub type SocketEvent
+  Opened
+  Message(String)
+  Closed(Int, String)
+  SocketError(String)
+
+pub extern fn dom::signal<T>(initial: T) -> Signal<T>
+pub extern fn dom::get<T>(source: Signal<T>) -> T
+pub extern fn dom::set<T>(source: Signal<T>, next: T) -> Unit
+pub extern fn dom::update<T>(source: Signal<T>, change: fn(T) -> T) -> Unit
+
+// Effects run immediately, track reads on every run and return a disposer.
+// Memo evaluates on demand and caches its value until a dependency changes.
+pub extern fn dom::effect(run: fn() -> Unit) -> fn() -> Unit
+pub extern fn dom::memo<T>(compute: fn() -> T) -> Signal<T>
+
+// Mount replaces the contents of the first element matching the selector.
+pub extern fn dom::mount(selector: String, child: Node) -> Unit
+pub extern fn dom::el(tag: String, attrs: List<(String, String)>, children: List<Node>) -> Node
+pub extern fn dom::text(value: String) -> Node
+pub extern fn dom::reactive_text(read: fn() -> String) -> Node
+pub extern fn dom::on(node: Node, event: String, handler: fn(Event) -> Unit) -> fn() -> Unit
+pub extern fn dom::input_value(node: Node) -> String
+pub extern fn dom::set_title(title: String) -> Unit
+
+// Fetch calls done once with the HTTP response or a transport error.
+pub extern fn dom::fetch(url: String, method: String, body: Option<String>, done: fn(Result<Response, String>) -> Unit) -> Unit
+pub extern fn dom::ws_open(url: String, handler: fn(SocketEvent) -> Unit) -> Result<Socket, String>
+pub extern fn dom::ws_send(socket: Socket, message: String) -> Result<Unit, String>
+pub extern fn dom::ws_close(socket: Socket) -> Unit

@@ -28,7 +28,7 @@ bin/seed.c: bin/seed bin/compiler.ins
 	bin/seed bin/compiler.ins > $@
 bin/tool.o: value.c value.h utf8.h $(VALUE_INCLUDES) | bin
 	$(TOOL) $(CFLAGS) -c value.c -o $@
-bin/driver.o: compiler/driver.c compiler/driver_fmt.h compiler/diagnostic.h compiler/driver_internal.h compiler/driver_source.inc compiler/driver_program.inc compiler/workspace.h value.h Makefile | bin
+bin/driver.o: compiler/driver.c compiler/driver_fmt.h compiler/diagnostic.h compiler/driver_internal.h compiler/driver_source.inc compiler/driver_program.inc compiler/driver_js.inc compiler/workspace.h value.h Makefile | bin
 	$(TOOL) $(CFLAGS) -c $< -o $@
 bin/driver_fmt.o: compiler/driver_fmt.c compiler/driver_fmt.h compiler/driver_internal.h Makefile | bin
 	$(TOOL) $(CFLAGS) -c $< -o $@
@@ -50,6 +50,7 @@ value.o: value.c value.h utf8.h runtime/rt.h $(VALUE_INCLUDES)
 test: all selfhost $(BENCH_RUNNER)
 	sh tests/fmt.sh
 	sh tests/diagnostics_json.sh
+	sh tests/js_target.sh
 	$(MAKE) -C runtime test
 	$(MAKE) bin/test-search
 	./bin/test-search

@@ -14,11 +14,12 @@
 extern char **environ;
 
 const char *instar_driver_canonical_target(const char *t) {
+    if (!strcmp(t, "js")) return "js";
     if (!strcmp(t, "darwin-arm64") || !strcmp(t, "macos-arm64")) return "darwin-arm64";
     if (!strcmp(t, "darwin-amd64") || !strcmp(t, "darwin-x64") || !strcmp(t, "macos-x86_64")) return "darwin-amd64";
     if (!strcmp(t, "linux-arm64") || !strcmp(t, "linux-aarch64")) return "linux-arm64";
     if (!strcmp(t, "linux-amd64") || !strcmp(t, "linux-x64") || !strcmp(t, "linux-x86_64")) return "linux-amd64";
-    die("unsupported --target (use darwin-arm64, darwin-amd64, linux-arm64, or linux-amd64)");
+    die("unsupported --target (use js, darwin-arm64, darwin-amd64, linux-arm64, or linux-amd64)");
 }
 
 static bool have_prog(const char *prog) {

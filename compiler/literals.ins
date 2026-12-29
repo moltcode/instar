@@ -113,10 +113,12 @@ fn field_value(s: Buffer, o: Buffer, v: String, n: String) -> String {
   };
   let vars=instantiate(s,lookup(s,"vars:"+outer(t)));
   fit(s,subst(s,combine(outer(t),lookup(s,"vars:"+outer(t))),vars),t);
+  if js_target() {return load(s,o,subst(s,field,vars),v+"["+quote(n)+"]");};
   let layout=record_layout(s,lookup(s,"c_function"),owner);
   return load(s,o,subst(s,field,vars),"lm_record_field("+v+",&"+layout+","+lookup(s,"offset:"+owner+"."+n)+")");
 }
 fn literal_code(s: Buffer, x: String) -> String {
+  if js_target() {return js_quote(x);};
   let key="literal:"+x;
   var id=lookup(s,key);
   if id=="" {
@@ -129,6 +131,7 @@ fn literal_code(s: Buffer, x: String) -> String {
 }
 // Making a variant without fields allocates nothing, so it goes through load.
 fn bare_variant(s: Buffer, n: String) -> String {
+  if js_target() {return "tag("+quote(n)+",0,[])";};
   let key="variant:"+n;
   var id=lookup(s,key);
   if id=="" {
@@ -261,7 +264,13 @@ fn string_expr(s: Buffer, o: Buffer, token: String) -> String {
             push(pieces,literal_code(s,join(plain,"")));
             truncate(plain,0);
           };
-          push(pieces,interpolated(s,o,part(x,from+1,end)));
+          let value=interpolated(s,o,part(x,from+1,end));
+          var code=value;
+          if js_target() {
+            if ty(s,value)=="Float" {code="js_float_text("+value+")";};
+            if ty(s,value)=="Duration" {code=value+"+\"ms\"";};
+          };
+          push(pieces,code);
           if extra>0 {push(plain,part(x,end,end+extra));};
         };
         i=end+pairs-1;
@@ -275,5 +284,6 @@ fn string_expr(s: Buffer, o: Buffer, token: String) -> String {
   if len(pieces)==0 {return load(s,o,"String",literal_code(s,join(plain,"")));};
   if len(plain)>0 {push(pieces,literal_code(s,join(plain,"")));};
   if len(pieces)>2048 {bad(s,"split this interpolation, more than 2048 pieces");};
+  if js_target() {return temp(s,o,"String",values(pieces)+".join(\"\")");};
   return temp(s,o,"String","lm_interpolate("+text(len(pieces))+","+values(pieces)+")");
 }

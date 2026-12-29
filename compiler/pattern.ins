@@ -147,7 +147,7 @@ fn list_pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, r
   };
   var compare="==";
   if rest {compare=">=";};
-  set(tests,length_test,"size("+x+")"+compare+text(count));
+  set(tests,length_test,"size("+x+")"+compare+target_int(text(count)));
   if rest && count==0 {return "_";};
   coverage_list(coverage,id,nodes,rest);
   // Patterns that only name their items cover a length: [=2] exactly two,
@@ -369,7 +369,9 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
     set(arms,num(lookup(results,text(i))),assign(s,out,item(results,i))+"\n");
     i=i+1;
   };
-  line(o,"int "+chosen+"=-1;");
+  var declaration="int ";
+  if js_target() {declaration="let ";};
+  line(o,declaration+chosen+"=-1;");
   if inbox {
     emit_body(s,"static int "+selector+"(V msg,V *v){"+x+"=msg;\n"+join(checks,"")+"return -1;}\n");
     i=0;

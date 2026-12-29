@@ -42,6 +42,7 @@ fn request(s: Buffer, o: Buffer) -> String {
   need(s,",");
   let d=expression(s,o,"Duration",false);
   eat(s,",");need(s,")");
+  js_unsupported(s,"actor_call");
   return temp(s,o,"Result<"+result+",CallError>","rt_call("+target+","+m+","+scalar_expr(s,d,"Duration")+")");
 }
 fn answer(s: Buffer, o: Buffer) -> String {
@@ -246,7 +247,9 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
     };
     if tail && key==lookup(s,"fn") && has("} ,",peek(s)) && lookup(s,"lambda")=="" {
       if len(a)>0 {
-        line(o,"{V *next_args="+values(a)+";");
+        var declaration="V *";
+        if js_target() {declaration="const ";};
+        line(o,"{"+declaration+"next_args="+values(a)+";");
         var i=0;
         while i<len(a) {
           let index=text(i);
@@ -256,7 +259,9 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
         line(o,"}");
       };
       put(s,"repeats","yes");
-      line(o,"if(how&LM_SCOPED)lm_unwind_tail(&fr,"+lookup(s,"param_roots")+");goto restart;");
+      if js_target() {line(o,"continue restart;");} else {
+        line(o,"if(how&LM_SCOPED)lm_unwind_tail(&fr,"+lookup(s,"param_roots")+");goto restart;");
+      };
       return slot(s,"Never");
     };
     let env=codec_env(s,key,vars);
@@ -365,6 +370,7 @@ fn record_expr(s: Buffer, o: Buffer, name: String) -> String {
   return build_record(s,o,t,n,names,a,base);
 }
 fn build_record(s: Buffer, o: Buffer, t: String, n: String, names: Buffer, a: Buffer, base: String) -> String {
+  if js_target() {return temp(s,o,t,js_record(s,n,names,a,base));};
   let layout=record_layout(s,lookup(s,"c_function"),n);
   var code="";
   var i=0;

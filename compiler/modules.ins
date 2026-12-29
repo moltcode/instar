@@ -132,6 +132,7 @@ fn method_module(k: String) -> String {
   if k=="String" || k=="TextBuilder" {return "text";};
   if k=="Bytes" || k=="BytesBuilder" {return "bytes";};
   if k=="Json" {return "json";};
+  if k=="std::dom::Signal" {return "std::dom";};
   return "";
 }
 // Prefix every qualifier with its length. The final identifier never starts
@@ -158,6 +159,12 @@ fn external(s: Buffer, n: String) -> Unit {
   if lookup(s,"native:"+sym)!="" {bad(s,"duplicate native symbol "+sym);};
   put(s,"native:"+sym,n);
   let id="L_"+symbol(n);
+  if js_target() {
+    var result="return X_"+sym+"(...a);";
+    if lookup(s,"ret:"+n)=="Unit" {result="X_"+sym+"(...a);return VUNIT;";};
+    emit_as(s,id,"function "+id+"(env,a){"+result+"}\n");
+    return ();
+  };
   emit_as(s,id,"extern V "+sym+"(int,V*);\n");
   emit_as(s,id,"static V "+id+"(V *env,V *a){(void)env;return "+sym+"("+text(len(args))+",a);}\n");
 }

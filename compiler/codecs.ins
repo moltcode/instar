@@ -1,6 +1,10 @@
 // The self-hosted compiler emits only schemas reached from a concrete call.
 // Forward declarations make recursive records and mutually recursive sums legal.
 fn schema_emit(s: Buffer, id: String, kind: String, name: String, keys: Buffer, refs: Buffer, layout: String) -> Unit {
+  if js_target() {
+    emit_as(s,id,"function "+id+"(){return ["+quote(kind)+","+quote(name)+",["+join(keys,",")+"],["+join(refs,",")+"]];}\n");
+    return ();
+  };
   var labels="NULL";
   var fields="NULL";
   if len(keys)>0 {labels="(const char*[]){"+join(keys,",")+"}";};
@@ -11,7 +15,7 @@ fn schema_children(s: Buffer, owner: String, refs: Buffer, ts: String, vars: Buf
   let fields=split(ts);
   var i=0;
   while i<len(fields) {
-    push(refs,"&"+schema(s,owner,subst(s,item(fields,i),vars),depth+1));
+    push(refs,schema_pointer()+schema(s,owner,subst(s,item(fields,i),vars),depth+1));
     i=i+1;
   };
 }
@@ -26,7 +30,7 @@ fn schema(s: Buffer, owner: String, t: String, depth: Int) -> String {
   let id="schema_"+fresh(s);
   put(s,key,id);
   emit_ref(s,owner,id);
-  emit_as(s,id,"static const LmSchema "+id+";\n");
+  if !js_target() {emit_as(s,id,"static const LmSchema "+id+";\n");};
   let n=outer(t);
   let refs=buffer();
   let names=buffer();
@@ -47,18 +51,18 @@ fn schema(s: Buffer, owner: String, t: String, depth: Int) -> String {
   if has("Option List Map",n) {
     if n=="Map" && arg(t,0)!="String" {bad(s,"JSON maps need String keys");};
     let a=split(inner(t));
-    push(refs,"&"+schema(s,id,item(a,len(a)-1),depth+1));
+    push(refs,schema_pointer()+schema(s,id,item(a,len(a)-1),depth+1));
   } else {
     if !has("Int Float String Bool Unit Json",n) {
       k=lookup(s,"kind:"+n);
       if k=="struct" {
-        layout="&"+record_layout(s,id,n);
+        if !js_target() {layout="&"+record_layout(s,id,n);};
         let labels=split(lookup(s,"names:"+n));
         i=0;
         while i<len(labels) {
           let field=item(labels,i);
           push(names,quote(field));
-          push(refs,"&"+schema(s,id,subst(s,lookup(s,"field:"+n+"."+field),vars),depth+1));
+          push(refs,schema_pointer()+schema(s,id,subst(s,lookup(s,"field:"+n+"."+field),vars),depth+1));
           i=i+1;
         };
       } else {
@@ -72,7 +76,7 @@ fn schema(s: Buffer, owner: String, t: String, depth: Int) -> String {
           schema_children(s,variant_id,payload,lookup(s,"params:"+n+"::"+label),vars,depth);
           emit_ref(s,id,variant_id);
           schema_emit(s,variant_id,"case",label,buffer(),payload,"NULL");
-          push(refs,"&"+variant_id);
+          push(refs,schema_pointer()+variant_id);
           push(names,quote(label));
           i=i+1;
         };
@@ -175,7 +179,7 @@ fn depends_on(t: String, vars: String) -> Bool {
 }
 fn schema_ref(s: Buffer, t: String) -> String {
   let n=lookup(s,"fn");
-  if !depends_on(t,lookup(s,"vars:"+n)) {return "&"+schema(s,lookup(s,"c_function"),t,0);};
+  if !depends_on(t,lookup(s,"vars:"+n)) {return schema_pointer()+schema(s,lookup(s,"c_function"),t,0);};
   if lookup(s,"lambda")!="" {bad(s,"decode generic data outside the closure");};
   let key="evidence:"+n;
   let ts=split(lookup(s,key));
@@ -186,6 +190,7 @@ fn schema_ref(s: Buffer, t: String) -> String {
     push(ts,t);
     put(s,key,join(ts,","));
   };
+  if js_target() {return "env["+text(i)+"]";};
   return "((const LmSchema*)env["+text(i)+"].ptr)";
 }
 fn codec_env(s: Buffer, key: String, vars: Buffer) -> String {
@@ -201,9 +206,11 @@ fn codec_env(s: Buffer, key: String, vars: Buffer) -> String {
   var i=0;
   while i<len(shapes) {
     let data=known(s,subst(s,item(shapes,i),vars));
-    push(refs,"{.kind=V_UNIT,.ptr=(void*)"+schema_ref(s,data)+"}");
+    let ref=schema_ref(s,data);
+    if js_target() {push(refs,ref);} else {push(refs,"{.kind=V_UNIT,.ptr=(void*)"+ref+"}");};
     i=i+1;
   };
+  if js_target() {return values(refs);};
   return "(V[]){"+join(refs,",")+"}";
 }
 fn decode_as(s: Buffer, o: Buffer, n: String, piped: String) -> String {

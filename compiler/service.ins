@@ -189,6 +189,7 @@ fn expand_service(s: Buffer, public: Bool) -> Unit {
 // same tail transition as a successful call. A nested lambda returns to
 // its own caller. The result slot is part of the actor's ordinary GC frame.
 fn return_code(s: Buffer, v: String) -> String {
+  if js_target() && (lookup(s,"actor")=="" || lookup(s,"lambda")!="") {return "return "+v+";";};
   var poll="";
   if lookup(s,"in_loop")!="" {poll="lm_loop_flush(&loop_budget);";};
   if lookup(s,"nonpreemptive")!="" {poll=poll+"lm_poll();";};

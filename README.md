@@ -76,6 +76,34 @@ bin/counter
 
 The counter prints `Ok(7)`. The mailbox exits silently after 12 assertions. Search filters visible projects before computing the total and returning one page. Run `make` again after editing the compiler or runtime.
 
+### Build for the browser
+
+```sh
+./instar build src/main.ins --target js -o app.mjs
+./instar emit src/main.ins --target js
+```
+
+Load the generated file with `<script type="module" src="./app.mjs"></script>`.
+The module runs `main` on load and includes the runtime helpers its functions use.
+JavaScript builds use the existing Instar compiler and produce modules without invoking a C compiler.
+The target supports plain data, collections, `std::html`, and the same typed JSON wire structs as native builds. Actors and native externs require a native target.
+The JS tests in `make test` use Node.js and a DOM shim.
+
+```instar
+import std::dom
+
+fn main() -> Unit
+  let count = dom::signal(0)
+  let button = dom::el("button", [], [dom::reactive_text(|| "Count {count.get()}")])
+  let _ = dom::on(button, "click", |event| count.update(|n| n + 1))
+  dom::mount("#app", button)
+```
+
+`dom::effect` returns a function that stops the effect. `dom::memo` caches
+a read-only computed signal until a dependency changes. `dom::on` returns a
+function that removes the event listener. Fetch and WebSocket handlers
+receive typed responses and events through `std::dom`.
+
 ### Services and typed requests
 
 ```instar

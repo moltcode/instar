@@ -1,0 +1,48 @@
+// JS shares the typed lowering and live-function graph with native output.
+fn js_target() -> Bool {return mode()=="js";}
+fn target_int(n: String) -> String {
+  if js_target() {return n+"n";};
+  return n;
+}
+fn schema_pointer() -> String {
+  if js_target() {return "";};
+  return "&";
+}
+fn js_unsupported(s: Buffer, what: String) -> Unit {
+  if js_target() {emit_body(s,"X_"+what+";\n");};
+}
+fn js_quote(x: String) -> String {
+  let escaped=quote(x);
+  let out=buffer();
+  let hex="0123456789abcdef";
+  var i=0;
+  var j=0;
+  // The host quotes bytes using C octal escapes. Keep UTF-8 source bytes
+  // and turn escaped ASCII into their strict-mode JavaScript spelling.
+  while i<len(escaped) {
+    let c=char_at(escaped,i);
+    if c=="\\" {
+      let b=num("0o"+part(escaped,i+1,i+4));
+      if b>=128 {push(out,char_at(x,j-1));} else {
+        push(out,"\\x"+char_at(hex,b/16)+char_at(hex,b%16));
+      };
+      i=i+3;
+    } else {push(out,c);};
+    i=i+1;
+    j=j+1;
+  };
+  return join(out,"");
+}
+fn js_record(s: Buffer, n: String, names: Buffer, a: Buffer, base: String) -> String {
+  let fields=split(lookup(s,"names:"+n));
+  let properties=buffer();
+  if base!="VUNIT" {push(properties,"..."+base);};
+  var i=0;
+  while i<len(fields) {
+    let name=item(fields,i);
+    let index=lookup(names,name);
+    if index!="" {push(properties,"["+quote(name)+"]:"+item(a,num(index)));};
+    i=i+1;
+  };
+  return "{"+join(properties,",")+"}";
+}

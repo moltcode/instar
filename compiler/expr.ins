@@ -24,7 +24,7 @@ fn plain_number(t: String) -> String {
 }
 fn int_literal(s: Buffer, o: Buffer, number: Int) -> String {
   let digits=text(number);
-  let v=scalar_temp(s,o,"Int",digits);
+  let v=scalar_temp(s,o,"Int",target_int(digits));
   if lookup(s,"guard")=="" {put(s,"int_literal:"+v,digits);};
   return v;
 }
@@ -35,11 +35,14 @@ fn numeric(s: Buffer, o: Buffer, t: String) -> String {
   var i=0;
   while i<len(t) && char_at(t,i)!="m" && char_at(t,i)!="s" {i=i+1;};
   let x=plain_number(part(t,0,i));
-  if index_of(x,".")>=0 {return scalar_temp(s,o,"Float",x);};
+  if index_of(x,".")>=0 {
+    if js_target() {return scalar_temp(s,o,"Float","Number("+quote(x)+")");};
+    return scalar_temp(s,o,"Float",x);
+  };
   if i<len(t) {
     var ms=num(x);
     if char_at(t,i)=="s" {ms=ms*1000;};
-    return scalar_temp(s,o,"Duration",text(ms));
+    return scalar_temp(s,o,"Duration",target_int(text(ms)));
   };
   return int_literal(s,o,num(x));
 }
@@ -75,6 +78,7 @@ fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   require_preemptible(s,"allocator scopes");
   if lookup(s,"guard")!="" {bad(s,"with is not allowed in a guard");};
   let a=expression(s,o,"Allocator",false);
+  js_unsupported(s,"allocator_scope");
   let cut=num(lookup(s,"slots"));
   let id=fresh(s);
   put(s,"scoped","yes");
@@ -98,7 +102,7 @@ fn nonpreemptive_expr(s: Buffer, o: Buffer, want: String) -> String {
   let v=block(s,o,want,false);
   put(s,"nonpreemptive",parent);
   put(s,"busy","yes");
-  if parent=="" && ty(s,v)!="Never" {line(o,"lm_poll();");};
+  if !js_target() && parent=="" && ty(s,v)!="Never" {line(o,"lm_poll();");};
   return v;
 }
 fn scalar_op(s: Buffer, o: Buffer, op: String, x: String, y: String) -> String {
@@ -114,7 +118,7 @@ fn scalar_op(s: Buffer, o: Buffer, op: String, x: String, y: String) -> String {
   };
   if y=="VUNIT" {
     if op=="~" {return scalar_temp(s,o,t,"lm_int_bnot("+a+")");};
-    return scalar_temp(s,o,t,"lm_int_sub(0,"+a+")");
+    return scalar_temp(s,o,t,"lm_int_sub("+target_int("0")+","+a+")");
   };
   let b=scalar_expr(s,y,t);
   if op=="/" || op=="%" {
@@ -218,6 +222,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   if eat(s,"-") {
     if digit(peek(s)) && plain_number(peek(s))=="9223372036854775808" {
       take(s);
+      if js_target() {return scalar_temp(s,o,"Int","-9223372036854775808n");};
       return scalar_temp(s,o,"Int","INT64_MIN");
     };
     let literal=digit(peek(s));
@@ -268,7 +273,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     // An array of the items would live in the function's stack frame, so a long list is written
     // in place instead.
     if len(a)>2048 {bad(s,"split this list, more than 2048 items");};
-    if len(a)<=16{return temp(s,o,"List<"+elem+">","sequence("+text(len(a))+","+values(a)+")");};
+    if js_target() || len(a)<=16{return temp(s,o,"List<"+elem+">","sequence("+text(len(a))+","+values(a)+")");};
     let list=temp(s,o,"List<"+elem+">","lm_list_sized("+text(len(a))+")");
     line(o,"{V *to=lm_list_items("+list+");");
     var i=0;
@@ -450,6 +455,10 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> Strin
         } else {
           if lookup(s,"nonpreemptive")!="" {bad(s,"nonpreemptive operators require scalar operands");};
           var code="op("+quote(op)+","+x+","+y+")";
+          if js_target() && op=="+" {
+            code=x+"+"+y;
+            if outer(operand)=="List" {code=x+".concat("+y+")";};
+          };
           if is_rest(s,x) || is_rest(s,y) {code=rest_compare(s,op,x,y);};
           if p==3 && lookup(s,"guard")=="" {
             code="vb(lm_same("+x+","+y+"))";
@@ -718,7 +727,9 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   let parent_loop=lookup(s,"in_loop");
   put(s,"in_loop","yes");
   let rc=lookup(s,"raw:"+scalar_temp(s,o,"Int",size_code));
-  let index=scalar_temp(s,o,"Int","0");
+  let zero=target_int("0");
+  let one=target_int("1");
+  let index=scalar_temp(s,o,"Int",zero);
   let ri=lookup(s,"raw:"+index);
   let u=hole(s);
   var out="VUNIT";
@@ -726,13 +737,13 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   if has("map sort",n) {out=temp(s,o,"List<"+u+">","lm_list_sized("+rc+")");};
   if n=="keep" {
     out=temp(s,o,combine("List",elem),"lm_list_sized("+rc+")");
-    kept=lookup(s,"raw:"+scalar_temp(s,o,"Int","0"));
+    kept=lookup(s,"raw:"+scalar_temp(s,o,"Int",zero));
   };
   // The item that is found goes into a new Some, so this one is busy.
   if n=="find" {out=temp(s,o,"Option<"+elem+">",bare_variant(s,"None"));};
   if n=="any" {out=scalar_temp(s,o,"Bool","false");};
   if n=="all" {out=scalar_temp(s,o,"Bool","true");};
-  if n=="count" || n=="sum" {out=scalar_temp(s,o,"Int","0");};
+  if n=="count" || n=="sum" {out=scalar_temp(s,o,"Int",zero);};
   let parent_busy=lookup(s,"busy");
   put(s,"busy","");
   let code=buffer();
@@ -758,14 +769,18 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
     var cond="";
     if want=="Bool" {cond=scalar_expr(s,body,"Bool");};
     if has("map sort",n) {line(code,"lm_list_put("+out+","+ri+","+body+");");};
-    if n=="keep" {line(code,"if("+cond+"){lm_list_put("+out+","+kept+","+item+");"+kept+"="+kept+"+1;}");};
-    if n=="find" {line(code,"if("+cond+"){"+assign(s,out,"tag(\"Some\",1,(V[]){"+item+"})")+"break;}");};
+    if n=="keep" {line(code,"if("+cond+"){lm_list_put("+out+","+kept+","+item+");"+kept+"="+kept+"+"+one+";}");};
+    if n=="find" {
+      let found=buffer();
+      push(found,item);
+      line(code,"if("+cond+"){"+assign(s,out,"tag(\"Some\",1,"+values(found)+")")+"break;}");
+    };
     if n=="any" {line(code,"if("+cond+"){"+rout+"=true;break;}");};
     if n=="all" {line(code,"if(!"+cond+"){"+rout+"=false;break;}");};
-    if n=="count" {line(code,"if("+cond+")"+rout+"="+rout+"+1;");};
+    if n=="count" {line(code,"if("+cond+")"+rout+"="+rout+"+"+one+";");};
     if n=="sum" {line(code,rout+"=lm_int_add("+rout+","+scalar_expr(s,body,"Int")+");");};
   };
-  line(code,ri+"="+ri+"+1;");
+  line(code,ri+"="+ri+"+"+one+";");
   put(s,"in_loop",parent_loop);
   if lookup(s,"live")!=live {bad(s,"reply may not be spent in a "+n+" block");};
   let busy=lookup(s,"busy")!="";
@@ -773,24 +788,28 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   let body_code=join(code,"");
   // Pay for the entire short loop before entering it. It can return early, so charge its
   // upper bound, including the final condition. The poll still sees all of the caller's roots.
-  if !np && !busy && n!="find" && counted && bound>0 && bound<=16 && len(body_code)<=2048 {
-    put(s,"polls","yes");
-    line(o,"lm_loop_charge("+text(bound+1)+");");
-    line(o,"LM_UNROLL_SMALL for(;"+ri+"<"+rc+";){");
-    line(o,body_code+"}");
+  if js_target() {
+    line(o,"for(;"+ri+"<"+rc+";){"+body_code+"}");
   } else {
-    var poll="";
-    var finish="";
-    if !np {
-      if busy {poll="lm_poll();";} else {
-        put(s,"polls","yes");
-        poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
-        finish="lm_loop_flush(&loop_budget);";
+    if !np && !busy && n!="find" && counted && bound>0 && bound<=16 && len(body_code)<=2048 {
+      put(s,"polls","yes");
+      line(o,"lm_loop_charge("+text(bound+1)+");");
+      line(o,"LM_UNROLL_SMALL for(;"+ri+"<"+rc+";){");
+      line(o,body_code+"}");
+    } else {
+      var poll="";
+      var finish="";
+      if !np {
+        if busy {poll="lm_poll();";} else {
+          put(s,"polls","yes");
+          poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
+          finish="lm_loop_flush(&loop_budget);";
+        };
       };
+      line(o,"for(;;){"+poll);
+      line(o,"if(!("+ri+"<"+rc+"))break;");
+      line(o,body_code+"}"+finish);
     };
-    line(o,"for(;;){"+poll);
-    line(o,"if(!("+ri+"<"+rc+"))break;");
-    line(o,body_code+"}"+finish);
   };
   if n=="keep" {line(o,"lm_list_trim("+out+","+kept+");");};
   if n=="sort" {

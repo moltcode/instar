@@ -17,7 +17,22 @@ else
     done
     root=$(CDPATH= cd -- "${self%/*}" && pwd)
 fi
-if [ ! -x "$root/bin/instarc" ] || [ ! -f "$root/runtime/libinstarrt.a" ] || [ ! -f "$root/value.o" ]; then
+build=all
+case ${1:-} in
+    build|emit)
+        prior=
+        for arg do
+            if [ "$prior" = --target ]; then
+                build=all
+                if [ "$arg" = js ]; then build=bin/instarc; fi
+            fi
+            prior=$arg
+        done
+        ;;
+esac
+if [ ! -x "$root/bin/instarc" ]; then
+    make -s -C "$root" "$build" >&2
+elif [ "$build" = all ] && { [ ! -f "$root/runtime/libinstarrt.a" ] || [ ! -f "$root/value.o" ]; }; then
     make -s -C "$root" all >&2
 fi
 if [ "${1:-}" = selfhost ]; then exec make -s -C "$root" selfhost; fi

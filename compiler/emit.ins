@@ -36,9 +36,11 @@ fn scalar_member(t: String) -> String {
 fn scalar_expr(s: Buffer, v: String, t: String) -> String {
   let raw=lookup(s,"raw:"+v);
   if raw!="" {return raw;};
+  if js_target() {return v;};
   return "("+v+")"+scalar_member(t);
 }
 fn scalar_decl(t: String, id: String) -> String {
+  if js_target() {return "let s_"+id+";\n";};
   var c="int64_t";
   if t=="Float" {c="double";};
   if t=="Bool" {c="bool";};
@@ -58,7 +60,8 @@ fn value_slot(s: Buffer, typ: String) -> String {
     let i=num(lookup(s,"scalars"));
     let id=text(i);
     let raw="s_"+id;
-    let v=box+"("+raw+")";
+    var v=box+"("+raw+")";
+    if js_target() {v=raw;};
     put(s,"scalars",text(i+1));
     put(s,"scalar:"+id,t);
     put(s,"raw:"+v,raw);
@@ -81,7 +84,7 @@ fn load(s: Buffer, o: Buffer, typ: String, code: String) -> String {
   line(o,assign(s,v,code));
   if before!=lookup(s,"slots") && num(lookup(s,"slots"))%64==0 && lookup(s,"guard")=="" && lookup(s,"nonpreemptive")=="" {
     put(s,"busy","yes");
-    line(o,"lm_poll();");
+    if !js_target() {line(o,"lm_poll();");};
   };
   return v;
 }
@@ -92,7 +95,9 @@ fn scalar_temp(s: Buffer, o: Buffer, t: String, code: String) -> String {
     line(o,raw+"="+code+";");
   } else {
     // Guard temporaries share the selector's root array and never poll.
-    line(o,v+"="+scalar_box(t)+"("+code+");");
+    var value=scalar_box(t)+"("+code+")";
+    if js_target() {value=code;};
+    line(o,v+"="+value+";");
   };
   return v;
 }
@@ -125,6 +130,7 @@ fn local(s: Buffer, n: String) -> String {
   return find_binding(s,n,false);
 }
 fn values(a: Buffer) -> String {
+  if js_target() {return "["+join(a,",")+"]";};
   if len(a)==0 {return "NULL";};
   return "(V[]){"+join(a,",")+"}";
 }
@@ -188,6 +194,7 @@ fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
 // The collector looks for heap values in linked frames. A function links one if it has heap values
 // that a poll could look for, or allocator scopes to end.
 fn frame(s: Buffer, polls: Bool, counted: Bool) -> String {
+  if js_target() {return "const v=[];";};
   let n=num(lookup(s,"slots"));
   let scoped=lookup(s,"scoped")!="";
   let framed=scoped || polls && n>0;
@@ -200,6 +207,7 @@ fn frame(s: Buffer, polls: Bool, counted: Bool) -> String {
   return "V v["+text(n+1)+"]={0}; LmFrame fr={"+top+",v,"+text(n)+"};"+link+" enum{how="+how+"}; (void)a; unsigned loop_budget=LM_LOOP_BATCH; (void)loop_budget;";
 }
 fn leave(v: String) -> String {
+  if js_target() {return v+";";};
   return "lm_leave(&fr,&loop_budget,how,"+v+");";
 }
 // A quiet function allocates nothing, calls only quiet functions and does little between the polls
@@ -217,6 +225,7 @@ fn quiet_cost(s: Buffer) -> Int {
 // The runtime calls function values from C loops that have no polls of their own, and may pass
 // values that only the callee keeps alive. A quiet function does neither job, so wrap it.
 fn function_value(s: Buffer, n: String, arity: Int) -> String {
+  if js_target() {return fn_ref(s,n);};
   let direct="L_"+symbol(n);
   if lookup(s,"kind:"+n)=="extern" || lookup(s,"built:"+n)=="done" && lookup(s,"quiet:"+n)=="" {
     emit_ref(s,lookup(s,"c_function"),direct);
@@ -279,7 +288,9 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   put(s,"result",saved_ret);
   close_scope(s);
   put(s,"lambda",saved);
-  emit_body(s,"static V "+id+"(V *env,V *a){\n"+frame(s,true,false)+"\n");
+  var header="static V "+id+"(V *env,V *a){\n";
+  if js_target() {header="function "+id+"(env,a){\n";};
+  emit_body(s,header+frame(s,true,false)+"\n");
   put(s,"scoped",scoped);
   emit_scalars(s,scalars);
   let captures=buffer();
@@ -296,14 +307,15 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   while i<scalars {
     let index=text(i);
     let typ=lookup(s,"scalar:"+index);
-    let target=scalar_box(typ)+"(s_"+index+")";
+    var target=scalar_box(typ)+"(s_"+index+")";
+    if js_target() {target="s_"+index;};
     if lookup(s,id+target)!="" {
       emit_body(s,scalar_decl(typ,index)+assign(s,target,"env["+text(len(captures))+"]")+"\n");
       push(captures,target);
     };
     i=i+1;
   };
-  emit_body(s,"(void)env; lm_poll();\n");
+  if !js_target() {emit_body(s,"(void)env; lm_poll();\n");};
   emit_body(s,join(code,"")+"return "+leave(result)+"}\n");
   put(s,"slots",text(n));
   put(s,"scalars",text(scalars));
@@ -400,11 +412,16 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     start="goto enter; restart: if(--loop_budget==0)lm_loop_flush(&loop_budget); enter:;";
     put(s,"polls","yes");
   };
+  if js_target() {
+    start="";
+    if repeats {start="restart: for(;;){";};
+  };
   set(o,entry,start+"\n");
   let body=join(o,"");
   let header=frame(s,cost==0 || lookup(s,"polls")!="",counted);
   if is_actor {
     if ty(s,result)!="Never" && ty(s,result)!="#error" {problem(s,pos(s)-1,"L103","expected actor tail transition, remove the final semicolon");};
+    if js_target() {emit_body(s,"X_actor;\n");return ();};
     emit_body(s,"LM_PRIVATE void S_"+symbol(n)+"(State *st,V *a){(void)st;"+header+"\n");
     emit_scalars(s,0);
     emit_body(s,body+"(void)"+leave("VUNIT")+"}\n");
@@ -418,9 +435,15 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     // Inlining adds a callee's frame to its caller's, and a frame has a limit, see entry.h.
     var apart="";
     if num(lookup(s,"slots"))>16 {apart="LM_APART ";};
-    emit_body(s,linkage(n)+apart+"V "+id+"(V *env,V *a){(void)env;"+header+"\n");
+    var signature=linkage(n)+apart+"V "+id+"(V *env,V *a){(void)env;";
+    var end="}";
+    if js_target() {
+      signature="function "+id+"(env,a){";
+      if repeats {end="}}";};
+    };
+    emit_body(s,signature+header+"\n");
     emit_scalars(s,0);
-    emit_body(s,body+"return "+leave(result)+"}\n");
+    emit_body(s,body+"return "+leave(result)+end+"\n");
   };
 }
 fn compile() -> Unit {
@@ -444,7 +467,7 @@ fn compile() -> Unit {
   while i<len(ds) {
     let n=item(ds,i);
     if recover(s,scratch,"verify",n,false)=="" {put(s,"broken:"+n,"yes");};
-    if lookup(s,"body:"+n)!="" {
+    if !js_target() && lookup(s,"body:"+n)!="" {
       let id="L_"+symbol(n);
       emit_as(s,id,linkage(n)+"V "+id+"(V*,V*);\n");
       if lookup(s,"kind:"+n)=="actor" {emit_as(s,id,"LM_PRIVATE void S_"+symbol(n)+"(State*,V*);\n");};
@@ -483,6 +506,11 @@ fn compile() -> Unit {
   } else {
     if lookup(s,"body:main")=="" {error_at("L003","missing main",1,1,0,0);};
     push(roots,"L_main");
+  };
+  if js_target() {
+    emit_live(s,roots);
+    emit("L_main(null,[]);\n");
+    return ();
   };
   emit("#include \"entry.h\"\n");
   emit_live(s,roots);

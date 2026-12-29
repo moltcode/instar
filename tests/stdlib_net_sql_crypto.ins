@@ -176,9 +176,9 @@ test sql_materializes_cells_and_releases_failed_queries
   assert(sql::exec(db, "INSERT INTO sample (document, missing) VALUES (?, ?)", [value, sql::null()]) == Ok(1))
   assert(sql::last_insert_rowid(db) == Ok(1))
   let expected = json::object()
-    |> json::put("document", Json::Text("{\"enabled\":true}"))
+    |> json::put("document", Text("{\"enabled\":true}"))
     |> json::put("missing", Null)
-    |> json::put("payload", Json::Text("AP8="))
+    |> json::put("payload", Text("AP8="))
     |> json::put("ratio", Decimal(1.25))
   let read = "SELECT document, missing, X'00FF' AS payload, 1.25 AS ratio FROM sample"
   assert(sql::query_one(db, read, []) == Ok(Some(expected)))
@@ -204,7 +204,7 @@ test etf_and_phoenix_codec
     |> json::put("count", Integer(9001))
     |> json::put("ratio", Decimal(1.5))
     |> json::put("empty", Null)
-    |> json::put("tags", Array([Json::Text("beam"), Json::Text("instar")]))
+    |> json::put("tags", Array([Text("beam"), Text("instar")]))
 
   let wire = match etf::encode(payload) { Ok(b) => b, Err(e) => panic(e) }
   assert(etf::decode(wire) == Ok(payload))
@@ -313,9 +313,9 @@ test http_and_sse_roundtrip
   let srv = match http::serve("127.0.0.1", 0, |conn, req| {
     if req.path == "/echo" {
       let resp = json::object()
-        |> json::put("method", Json::Text(req.method))
-        |> json::put("q", Json::Text(option::unwrap_or(http::query_param(req.query, "k"), "")))
-        |> json::put("body", Json::Text(req.body));
+        |> json::put("method", Text(req.method))
+        |> json::put("q", Text(option::unwrap_or(http::query_param(req.query, "k"), "")))
+        |> json::put("body", Text(req.body));
       let _ = http::send_json(conn, 200, resp);
     } else {
       if req.path == "/events" {
@@ -389,7 +389,7 @@ test pure_instar_phoenix_etf_and_json_rpc_server
         let title = option::unwrap_or(json::string(payload, "title"), "untitled");
         match sql::exec(db, "INSERT INTO items(title) VALUES (?)", [sql::s(title)]) {
           Ok(_) => {
-            let note = json::object() |> json::put("title", Json::Text(title));
+            let note = json::object() |> json::put("title", Text(title));
             let _ = pubsub::broadcast(ctx.pubsub, "rpc:dashboard", "invalidations_v1", note);
             rpc::ok(note)
           },
@@ -461,7 +461,7 @@ test pure_instar_phoenix_etf_and_json_rpc_server
     json_client,
     "rpc:dashboard",
     "items:create",
-    json::object() |> json::put("title", Json::Text("live-third")),
+    json::object() |> json::put("title", Text("live-third")),
   )
     Ok(r) => r
     Err(e) => panic(e)
@@ -517,7 +517,7 @@ actor push_before_reply_server(listener: TcpListener) receives PushOrderMsg
                             let rf = option::unwrap_or(json::string(obj, "ref"), "")
                             join_ref = rf
                             let rep = json::object()
-                              |> json::put("status", Json::Text("ok"))
+                              |> json::put("status", Text("ok"))
                               |> json::put("response", json::object())
                             match etf::encode_phoenix(Some(join_ref), Some(rf), "rpc:dashboard", "phx_reply", rep)
                               Ok(b) => { let _ = ws::send_binary(wsc, b) }
@@ -537,14 +537,14 @@ actor push_before_reply_server(listener: TcpListener) receives PushOrderMsg
                             let p1 = json::object() |> json::put("seq", Integer(1))
                             let p2 = json::object() |> json::put("seq", Integer(2))
                             let wrong_topic_rep = json::object()
-                              |> json::put("status", Json::Text("ok"))
+                              |> json::put("status", Text("ok"))
                               |> json::put("response", json::object() |> json::put("wrong", Boolean(true)))
                             let wrong_ref_rep = json::object()
-                              |> json::put("status", Json::Text("ok"))
+                              |> json::put("status", Text("ok"))
                               |> json::put("response", json::object() |> json::put("stale", Boolean(true)))
                             let good_rep = json::object()
-                              |> json::put("status", Json::Text("ok"))
-                              |> json::put("response", json::object() |> json::put("ref_seen", Json::Text(ref1)))
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object() |> json::put("ref_seen", Text(ref1)))
                             match etf::encode_phoenix(Some(join_ref), None, "rpc:dashboard", "invalidations_v1", p1)
                               Ok(b) => { let _ = ws::send_binary(wsc, b) }
                               Err(_) => {}
@@ -572,8 +572,8 @@ actor push_before_reply_server(listener: TcpListener) receives PushOrderMsg
                           Ok(obj) =>
                             let ref2 = option::unwrap_or(json::string(obj, "ref"), "")
                             let rep2 = json::object()
-                              |> json::put("status", Json::Text("ok"))
-                              |> json::put("response", json::object() |> json::put("ref_seen", Json::Text(ref2)))
+                              |> json::put("status", Text("ok"))
+                              |> json::put("response", json::object() |> json::put("ref_seen", Text(ref2)))
                             match etf::encode_phoenix(Some(join_ref), Some(ref2), "rpc:dashboard", "phx_reply", rep2)
                               Ok(b) => { let _ = ws::send_binary(wsc, b) }
                               Err(_) => {}
@@ -668,7 +668,7 @@ actor overflow_push_server(listener: TcpListener) receives PushOrderMsg
                           Ok(obj) =>
                             join_ref = option::unwrap_or(json::string(obj, "ref"), "1")
                             let rep = json::object()
-                              |> json::put("status", Json::Text("ok"))
+                              |> json::put("status", Text("ok"))
                               |> json::put("response", json::object())
                             match etf::encode_phoenix(Some(join_ref), Some(join_ref), "rpc:dashboard", "phx_reply", rep)
                               Ok(b) => { let _ = ws::send_binary(wsc, b) }
@@ -688,12 +688,12 @@ actor overflow_push_server(listener: TcpListener) receives PushOrderMsg
                             4.times
                               let push_payload = json::object()
                                 |> json::put("seq", Integer(it + 1))
-                                |> json::put("blob", Json::Text(blob))
+                                |> json::put("blob", Text(blob))
                               match etf::encode_phoenix(Some(join_ref), None, "rpc:dashboard", "invalidations_v1", push_payload)
                                 Ok(b) => { let _ = ws::send_binary(wsc, b) }
                                 Err(_) => {}
                             let rep = json::object()
-                              |> json::put("status", Json::Text("ok"))
+                              |> json::put("status", Text("ok"))
                               |> json::put("response", json::object())
                             match etf::encode_phoenix(Some(join_ref), Some(rf), "rpc:dashboard", "phx_reply", rep)
                               Ok(b) => { let _ = ws::send_binary(wsc, b) }
@@ -756,7 +756,7 @@ test sql_values_are_valid_instar_values
   assert(query_fails(db, "SELECT 1e999 AS big"))
   // SQLite would stop at the NUL and drop the condition.
   assert(query_fails(db, "SELECT 1 AS one\u0000 WHERE 0"))
-  let expected = json::object() |> json::put("good", Json::Text("é")) |> json::put("f", Decimal(2.5))
+  let expected = json::object() |> json::put("good", Text("é")) |> json::put("f", Decimal(2.5))
   assert(sql::query_one(db, "SELECT 'é' AS good, 2.5 AS f", []) == Ok(Some(expected)))
   assert(sql::close(db) == Ok(()))
 
@@ -788,7 +788,7 @@ test sql_params_without_a_json_or_number_form_are_errors
     assert(exec_error(db, "INSERT INTO t VALUES (?)", [Array([Decimal(it)])]) == "sql param 1: JSON requires a finite number")
     assert(sql::query(db, "SELECT ? AS a, ? AS b", [Null, Object({ "x": Decimal(it) })]) == Err("sql param 2: JSON requires a finite number"))
   assert(sql::exec(db, "INSERT INTO t VALUES (?)", [Array([Decimal(1.5), Null])]) == Ok(1))
-  assert(sql::query(db, "SELECT v FROM t", []) == Ok([Object({ "v": Json::Text("[1.5,null]") })]))
+  assert(sql::query(db, "SELECT v FROM t", []) == Ok([Object({ "v": Text("[1.5,null]") })]))
   assert(sql::close(db) == Ok(()))
 
 test json_numbers_at_the_edges

@@ -150,7 +150,7 @@ fn resident_kib() -> Int
 // 100 rounds of one MiB each. They used to leave about 100 MiB behind.
 test a_starved_call_gives_its_buffer_back
   let big = 16000.map { "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }.join("")
-  let packed = opened(etf::encode(Json::Text(big)))
+  let packed = opened(etf::encode(Text(big)))
   let closed = TcpConn { handle: 0 }
   let before = resident_kib()
   50.times

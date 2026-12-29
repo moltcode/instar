@@ -28,14 +28,14 @@ fn client_of(srv: TcpListener) -> RpcClient
 fn agree(peer: WsConn) -> Unit match ws::recv(peer, 5000)
   Ok(WsText(raw)) =>
     let frame = rpc_ok(rpc_decode_json_frame(raw))
-    let body = json::object() |> json::put("status", Json::Text("ok"))
+    let body = json::object() |> json::put("status", Text("ok"))
     let _ = rpc_send_frame(peer, false, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply", body)
     agree(peer)
   _ => ()
 
 fn room_server(bus: PubSub) -> RpcServer
   let opts = RpcServerOpts { auth_token: "secret123", allowed_topics: ["room:ok"], ..rpc::default_opts(0, bus) }
-  rpc_ok(rpc::serve(opts, |ctx, event, payload| rpc::ok(json::object() |> json::put("join_ref", Json::Text(ctx.join_ref.unwrap_or("none"))))))
+  rpc_ok(rpc::serve(opts, |ctx, event, payload| rpc::ok(json::object() |> json::put("join_ref", Text(ctx.join_ref.unwrap_or("none"))))))
 
 test rpc_timeouts_count_pongs
   // The peer sends a pong every 20 ms for two seconds, then hangs up.

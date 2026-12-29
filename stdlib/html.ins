@@ -2,10 +2,10 @@ import std::list
 import std::text
 
 pub type Html
-  Text(String)
-  Raw(String)
-  Fragment(List<Html>)
-  Element(String, List<Attr>, List<Html>)
+  HtmlText(String)
+  HtmlRaw(String)
+  HtmlFragment(List<Html>)
+  HtmlElement(String, List<Attr>, List<Html>)
 
 // None renders a bare boolean attribute. An empty name omits the attribute.
 pub struct Attr
@@ -13,22 +13,22 @@ pub struct Attr
   value: Option<String>
 
 pub fn html::text(value: String) -> Html
-  Text(value)
+  HtmlText(value)
 
 // Insert trusted markup or script/style source verbatim.
 pub fn html::raw(markup: String) -> Html
-  Raw(markup)
+  HtmlRaw(markup)
 
 pub fn html::empty() -> Html
-  Fragment([])
+  HtmlFragment([])
 
 pub fn html::frag(children: List<Html>) -> Html
-  Fragment(children)
+  HtmlFragment(children)
 
 // Choose trusted tag and attribute names and validate values that have their
 // own syntax, such as URLs, event handlers, inline styles and srcdoc.
 pub fn html::el(tag: String, attrs: List<Attr>, children: List<Html>) -> Html
-  Element(tag, attrs, children)
+  HtmlElement(tag, attrs, children)
 
 pub fn html::attr(name: String, value: String) -> Attr
   Attr { name: name, value: Some(value) }
@@ -40,7 +40,7 @@ pub fn html::when(cond: Bool, node: Html) -> Html
   if cond { node } else { html::empty() }
 
 pub fn html::each<T>(items: List<T>, f: fn(T) -> Html) -> Html
-  Fragment(list::map(items, f))
+  HtmlFragment(list::map(items, f))
 
 pub fn html::escape(s: String) -> String
   let ampersands = text::replace(s, "&", "&amp;")
@@ -70,12 +70,12 @@ fn render_attr(tb: TextBuilder, item: Attr) -> Unit
         text::push(tb, "\"")
       None => ()
 
-// Only Raw nodes contribute script/style source. HTML entities do not
+// Only HtmlRaw nodes contribute script/style source. HTML entities do not
 // escape JavaScript or CSS in these elements.
 fn render_source(tb: TextBuilder, node: Html) -> Unit
   match node
-    Raw(source) => text::push(tb, source)
-    Fragment(children) => children.each { render_source(tb, it) }
+    HtmlRaw(source) => text::push(tb, source)
+    HtmlFragment(children) => children.each { render_source(tb, it) }
     _ => ()
 
 fn render_element(tb: TextBuilder, tag: String, attrs: List<Attr>, children: List<Html>) -> Unit
@@ -99,10 +99,10 @@ fn render_element(tb: TextBuilder, tag: String, attrs: List<Attr>, children: Lis
 
 pub fn html::render_into(tb: TextBuilder, node: Html) -> Unit
   match node
-    Text(value) => text::push(tb, html::escape(value))
-    Raw(markup) => text::push(tb, markup)
-    Fragment(children) => children.each { html::render_into(tb, it) }
-    Element(tag, attrs, children) => render_element(tb, tag, attrs, children)
+    HtmlText(value) => text::push(tb, html::escape(value))
+    HtmlRaw(markup) => text::push(tb, markup)
+    HtmlFragment(children) => children.each { html::render_into(tb, it) }
+    HtmlElement(tag, attrs, children) => render_element(tb, tag, attrs, children)
 
 pub fn html::render(node: Html) -> String
   let tb = text::builder()

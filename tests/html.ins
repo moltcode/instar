@@ -1,5 +1,12 @@
 import std::html
+import std::json
 import std::text
+
+test html_text_coexists_with_json_text
+  let node = html::text("a")
+  let value = Text("b")
+  assert(html::render(node) == "a")
+  assert(json::encode(value) == "\"b\"")
 
 test html_escapes_text_and_quoted_attributes
   let input = "λ <script>&\"' > 👋"
@@ -16,7 +23,7 @@ test html_omits_invalid_names_and_keeps_safe_names
   let bad_names = ["", "a b", "a\tb", "a\nb", "a\rb", "a\"b", "a'b", "a<b", "a>b", "a/b", "a=b", "a\u0000b", "é"]
   bad_names.each
     let name = it
-    let node: html::Html = html::Html::Element(name, [], [html::text("hidden")])
+    let node: html::Html = html::Html::HtmlElement(name, [], [html::text("hidden")])
     assert(html::render(node) == "")
     let item: html::Attr = html::Attr { name: name, value: Some("bad") }
     assert(html::render(html::div([item, html::attr("id", "ok")], [])) == "<div id=\"ok\"></div>")

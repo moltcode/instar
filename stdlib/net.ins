@@ -12,10 +12,13 @@ extern fn instar_net_listen_unix(path: String) -> Result<Int, String>
 extern fn instar_net_local_port(handle: Int) -> Result<Int, String>
 extern fn instar_net_accept(listener: Int, timeout_ms: Int) -> Result<Option<Int>, String>
 extern fn instar_net_connect(host: String, port: Int, timeout_ms: Int) -> Result<Int, String>
+extern fn instar_net_connect_owned(host: String, port: Int, timeout_ms: Int) -> Result<Int, String>
+extern fn instar_net_owned_is_open(handle: Int) -> Bool
 extern fn instar_net_connect_unix(path: String, timeout_ms: Int) -> Result<Int, String>
 extern fn instar_net_read(handle: Int, max_bytes: Int, timeout_ms: Int) -> Result<Option<Bytes>, String>
 extern fn instar_net_read_exact(handle: Int, count: Int, timeout_ms: Int) -> Result<Option<Bytes>, String>
 extern fn instar_net_write(handle: Int, data: Bytes) -> Result<Int, String>
+extern fn instar_net_write_timeout(handle: Int, data: Bytes, timeout_ms: Int) -> Result<Int, String>
 extern fn instar_net_close(handle: Int) -> Result<Unit, String>
 
 fn net::listen(host: String, port: Int) -> Result<TcpListener, String>
@@ -36,6 +39,14 @@ fn net::connect(host: String, port: Int, timeout_ms: Int) -> Result<TcpConn, Str
   let h = instar_net_connect(host, port, timeout_ms)?
   Ok(TcpConn { handle: h })
 
+// Only the opening actor can use the connection, and its exit closes it.
+fn net::connect_owned(host: String, port: Int, timeout_ms: Int) -> Result<TcpConn, String>
+  let h = instar_net_connect_owned(host, port, timeout_ms)?
+  Ok(TcpConn { handle: h })
+
+fn net::owned_is_open(conn: TcpConn) -> Bool
+  instar_net_owned_is_open(conn.handle)
+
 fn net::connect_unix(path: String, timeout_ms: Int) -> Result<TcpConn, String>
   let h = instar_net_connect_unix(path, timeout_ms)?
   Ok(TcpConn { handle: h })
@@ -51,6 +62,10 @@ fn net::write(conn: TcpConn, data: Bytes) -> Result<Int, String>
 
 fn net::write_all(conn: TcpConn, data: Bytes) -> Result<Unit, String>
   let _ = instar_net_write(conn.handle, data)?
+  Ok(())
+
+fn net::write_all_timeout(conn: TcpConn, data: Bytes, timeout_ms: Int) -> Result<Unit, String>
+  let _ = instar_net_write_timeout(conn.handle, data, timeout_ms)?
   Ok(())
 
 fn net::write_text(conn: TcpConn, text: String) -> Result<Int, String>

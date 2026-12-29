@@ -1,0 +1,140 @@
+import std::crypto
+import std::json
+import std::migrate
+import std::pg
+import std::sql
+import std::task
+
+struct PgExample
+  n: Int
+  label: String
+  ok: Bool
+
+fn pg_test_value<T>(result: Result<T, String>) -> T
+  match result { Ok(value) => value, Err(error) => panic(error) }
+
+fn pg_test_failed<T>(result: Result<T, String>) -> Bool
+  match result { Ok(_) => false, Err(_) => true }
+
+fn pg_test_error<T>(result: Result<T, String>) -> String
+  match result { Ok(_) => "unexpected success", Err(error) => error }
+
+fn pg_test_migrations() -> List<migrate::Migration>
+  [
+    migrate::Migration { version: 2, name: "seed", sql: "INSERT INTO pg_items VALUES (7); INSERT INTO pg_items VALUES (8);" },
+    migrate::Migration { version: 1, name: "create", sql: "CREATE TABLE pg_items (n BIGINT NOT NULL);" },
+  ]
+
+test sqlite_blob_and_migrations
+  let db = pg_test_value(sql::open_memory())
+  let _ = pg_test_value(sql::exec_batch(db, "CREATE TABLE blobs (id INTEGER PRIMARY KEY, content BLOB)"))
+  let raw = pg_test_value(crypto::from_hex("00ff80c32800"))
+  assert(sql::exec_params(db, "INSERT INTO blobs VALUES (?, ?)", [sql::value(sql::i(1)), sql::blob(raw)]) == Ok(1))
+  assert(sql::exec_params(db, "INSERT INTO blobs VALUES (2, ?)", [sql::blob(bytes(""))]) == Ok(1))
+  let _ = pg_test_value(sql::exec(db, "INSERT INTO blobs VALUES (3, NULL)", []))
+  assert(sql::query_blob(db, "SELECT content FROM blobs ORDER BY id", []) == Ok([Some(raw), Some(bytes("")), None]))
+  let rows = pg_test_value(sql::query_params(db, "SELECT ?", [sql::blob(raw)]))
+  assert(json::string(rows.at(0), "?") == Some("AP+AwygA"))
+  assert(pg_test_failed(sql::query_blob(db, "SELECT CAST(content AS TEXT) FROM blobs", [])))
+  assert(pg_test_failed(sql::query(db, "SELECT CAST(content AS TEXT) FROM blobs", [])))
+
+  let items = pg_test_migrations()
+  assert(migrate::up_sqlite(db, items) == Ok(2))
+  assert(migrate::up_sqlite(db, items) == Ok(0))
+  assert(sql::scalar_int(db, "SELECT sum(n) AS total FROM pg_items", [], "total") == Ok(15))
+  let failed = [
+    migrate::Migration { version: 3, name: "failure", sql: "INSERT INTO pg_items VALUES (9); INVALID;" },
+  ]
+  assert(pg_test_failed(migrate::up_sqlite(db, failed)))
+  assert(sql::scalar_int(db, "SELECT count(*) AS total FROM pg_items", [], "total") == Ok(2))
+  let _ = pg_test_value(sql::close(db))
+
+fn pg_test_query(conn: pg::Conn, n: Int, label: String) -> Result<PgExample, String>
+  let rows = pg::query_as<PgExample>(conn, "SELECT $1::bigint AS n, $2::text AS label, $3::boolean AS ok", [Integer(n), Text(label), Boolean(true)])?
+  match rows.get(0)
+    Some(row) => Ok(row)
+    None => Err("missing PostgreSQL test row")
+
+fn pg_test_queries(address: String) -> Result<Unit, String>
+  let db = pg::connect(address)?
+  assert(pg_test_query(db, 42, "literal '; DROP TABLE pg_items -- ") == Ok(PgExample {
+    n: 42, label: "literal '; DROP TABLE pg_items -- ", ok: true,
+  }))
+  let _ = pg::exec(db, "CREATE TEMP TABLE tx_rows (n BIGINT NOT NULL)", [])?
+  let committed = pg::transaction(db, |tx| pg::exec(tx, "INSERT INTO tx_rows VALUES ($1)", [Integer(1)]))
+  assert(committed == Ok(1))
+  let rolled_back: Result<Int, String> = pg::transaction(db, |tx| {
+    let _ = pg::exec(tx, "INSERT INTO tx_rows VALUES ($1)", [Integer(99)])?;
+    Err("rollback requested")
+  })
+  assert(rolled_back == Err("rollback requested"))
+  let ignored: Result<Int, String> = pg::transaction(db, |tx| {
+    let _ = pg::exec(tx, "SELECT nonexistent_column", []);
+    Ok(123)
+  })
+  assert(pg_test_failed(ignored))
+  let rows = pg::query(db, "SELECT sum(n)::bigint AS total FROM tx_rows", [])?
+  assert(json::integer(rows.at(0), "total") == Some(1))
+
+  let channel = "events\"quoted"
+  let _ = pg::listen(db, channel)?
+  let _ = pg::exec(db, "SELECT pg_notify($1, $2)", [Text(channel), Text("payload")])?
+  let notification = pg::poll_notify(db, 1000)?
+  match notification
+    Some(message) => assert(message.pid > 0 and message.channel == channel and message.payload == "payload")
+    None => panic("notification did not arrive")
+  assert(pg::poll_notify(db, 20) == Ok(None))
+
+  let changes = migrate::up_pg(db, pg_test_migrations())?
+  assert(changes == 2 and migrate::up_pg(db, pg_test_migrations()) == Ok(0))
+  let renamed = [migrate::Migration { version: 1, name: "renamed", sql: "SELECT 1" }]
+  assert(pg_test_failed(migrate::up_pg(db, renamed)))
+  let _ = pg::exec(db, "DROP TABLE pg_items, _instar_migrations", [])?
+  pg::close(db)
+
+test pg_wire_queries_transactions_notifications_migrations
+  match env::get("INSTAR_TEST_PG_URL")
+    Some(address) => pg_test_value(pg_test_queries(address))
+    None => {}
+
+fn pg_test_pool(address: String) -> Result<Unit, String>
+  let opts = pg::options(address)?
+  let pool = pg::pool_start(opts, 2)?
+  let one = task::async(|| pg::pool_with(pool, |db| pg_test_query(db, 401, "parallel")))
+  let two = task::async(|| pg::pool_with(pool, |db| pg_test_query(db, 402, "parallel")))
+  assert(pg_test_value(task::await(one, 10s)) == Ok(PgExample { n: 401, label: "parallel", ok: true }))
+  assert(pg_test_value(task::await(two, 10s)) == Ok(PgExample { n: 402, label: "parallel", ok: true }))
+  // Run a different result type on the same workers.
+  assert(pg::pool_with(pool, |db| pg::exec(db, "SELECT 1", [])) == Ok(1))
+  pg::pool_close(pool)
+  assert(pg_test_failed(pg::pool_with(pool, |db| pg_test_query(db, 1, "closed"))))
+  Ok(())
+
+test pg_pool_two_workers_and_typed_results
+  match env::get("INSTAR_TEST_PG_URL")
+    Some(address) => pg_test_value(pg_test_pool(address))
+    None => {}
+
+fn pg_test_one(address: String) -> Result<Unit, String>
+  let db = pg::connect(address)?
+  assert(pg_test_query(db, -12, "é") == Ok(PgExample { n: -12, label: "é", ok: true }))
+  pg::close(db)
+
+test pg_cleartext_and_peer_verified_tls
+  match env::get("INSTAR_TEST_PG_CLEAR")
+    Some(address) => pg_test_value(pg_test_one(address))
+    None => {}
+  match env::get("INSTAR_TEST_PG_TLS")
+    Some(address) => pg_test_value(pg_test_one(address))
+    None => {}
+
+test pg_rejects_bad_scram_signature_and_tls_downgrade
+  match env::get("INSTAR_TEST_PG_BAD_SIG")
+    Some(address) => assert(pg_test_error(pg::connect(address)) == "invalid PostgreSQL SCRAM server signature")
+    None => {}
+  match env::get("INSTAR_TEST_PG_REQUIRE_FAILURE")
+    Some(address) => assert(pg_test_error(pg::connect(address)) == "PostgreSQL server refused TLS")
+    None => {}
+  match env::get("INSTAR_TEST_PG_BAD_HOST")
+    Some(address) => assert(pg_test_error(pg::connect(address)) == "PostgreSQL TLS handshake or certificate verification failed")
+    None => {}

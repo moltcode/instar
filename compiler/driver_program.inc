@@ -174,8 +174,8 @@ static void program(const char *file) {
         close(lock);
         return;
     }
-    bool need_crypto = false, need_tls = false, need_zlib = false;
-    if (!check) native_dependencies(out, &need_crypto, &need_tls, &need_zlib);
+    bool need_crypto = false, need_tls = false, need_zlib = false, need_pg = false;
+    if (!check) native_dependencies(out, &need_crypto, &need_tls, &need_zlib, &need_pg);
     if (fclose(out))
         ioerr(tmp);
     if (!check) {
@@ -187,7 +187,7 @@ static void program(const char *file) {
             .link_count = link_count,
             .link_inputs = link_inputs,
         };
-        instar_driver_native(&native, tmp, build && !cached_build ? output : exe, need_sql, need_crypto, need_tls, need_zlib);
+        instar_driver_native(&native, tmp, build && !cached_build ? output : exe, need_sql, need_crypto, need_tls, need_zlib, need_pg);
     }
     if (!link_count && (!build || cached_build)) {
         FILE *f = fopen(flags, "wb");

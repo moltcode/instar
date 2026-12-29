@@ -15,6 +15,7 @@ cat > "$work/core.ins" <<'INS'
 import std::compress
 import std::crypto
 import std::http
+import std::pg
 import std::rand
 import std::uuid
 import std::ws
@@ -27,6 +28,9 @@ fn unused_http() -> Result<HttpResp, String>
 
 fn unused_compression() -> Result<Bytes, String>
   compress::gzip(bytes("unused"))
+
+fn unused_pg() -> Result<pg::Conn, String>
+  pg::connect("invalid://localhost/")
 
 fn main() -> Unit
   assert(uuid::is_valid(uuid::v4()))
@@ -119,3 +123,25 @@ INS
 "$work/args" --help > "$work/args.help"
 grep -Fq 'Usage: cli [options] [args...]' "$work/args.help"
 echo 'PASS std::args reads native argv and generates help'
+
+deps "$work/args" > "$work/args.deps"
+for program in core crypto http-client ws-client compress args; do
+    if grep -Eq 'libicu(core|uc|data|i18n)[.]' "$work/$program.deps"; then
+        echo "unexpected ICU dependency for $program" >&2
+        exit 1
+    fi
+done
+
+cat > "$work/pg.ins" <<'INS'
+import std::pg
+
+fn main() -> Unit
+  match pg::connect("invalid://localhost/")
+    Err(error) => assert(error == "expected a postgres:// URL")
+    Ok(_) => panic("invalid PostgreSQL URL was accepted")
+INS
+./instar build "$work/pg.ins" -o "$work/pg"
+"$work/pg"
+deps "$work/pg" > "$work/pg.deps"
+grep -Eq 'libicu(core|uc)[.]' "$work/pg.deps"
+echo 'PASS native binaries link ICU only for reachable PostgreSQL calls'

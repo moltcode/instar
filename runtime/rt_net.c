@@ -188,12 +188,42 @@ int64_t net_alloc_slot(int fd, bool is_listener, bool is_client_ws, uint16_t loc
     return handle;
 }
 
+static InstarProc *net_current_proc(void) {
+    return rt_sched ? rt_sched->current : NULL;
+}
+
+static bool net_has_access(const RtNetSlot *s, const InstarProc *proc) {
+    return !s->owner || (proc && s->owner == proc->packed_pid);
+}
+
 RtNetSlot *net_acquire(int64_t handle) {
     pthread_mutex_lock(&rt_net_mu);
     RtNetSlot *s = lookup_locked(handle);
+    if (s && !net_has_access(s, net_current_proc())) s = NULL;
     if (s) s->active_ops++;
     pthread_mutex_unlock(&rt_net_mu);
     return s;
+}
+
+static void net_owner_exit(void *handle, V pid, V reason) {
+    (void)pid;
+    (void)reason;
+    net_close_handle((int64_t)(intptr_t)handle);
+}
+
+bool net_claim_handle(int64_t handle) {
+    InstarProc *proc = net_current_proc();
+    if (!proc) return false;
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *s = lookup_locked(handle);
+    bool ok = s && !s->owner && !s->is_listener;
+    if (ok) {
+        s->owner_hook = rt_add_exit_hook(proc, net_owner_exit, (void *)(intptr_t)handle);
+        ok = s->owner_hook != NULL;
+        if (ok) s->owner = proc->packed_pid;
+    }
+    pthread_mutex_unlock(&rt_net_mu);
+    return ok;
 }
 
 void net_release(RtNetSlot *s) {
@@ -286,6 +316,23 @@ void net_close_handle(int64_t handle) {
 
 V instar_net_close(int n, V *args) {
     if (n < 1 || args[0].kind != V_INT) return rt_err(vs("net::close expects handle"));
-    net_close_handle(args[0].i);
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *s = lookup_locked(args[0].i);
+    InstarProc *proc = net_current_proc();
+    bool denied = s && !net_has_access(s, proc);
+    if (s && !denied) {
+        if (s->owner_hook) rt_remove_exit_hook(proc, s->owner_hook);
+        close_slot_locked(s);
+    }
+    pthread_mutex_unlock(&rt_net_mu);
+    if (denied) return rt_err(vs("socket belongs to another actor"));
     return rt_ok(VUNIT);
+}
+
+V instar_net_owned_is_open(int n, V *args) {
+    if (n < 1 || args[0].kind != V_INT) return vb(false);
+    RtNetSlot *s = net_acquire(args[0].i);
+    bool open = s && s->owner;
+    net_release(s);
+    return vb(open);
 }

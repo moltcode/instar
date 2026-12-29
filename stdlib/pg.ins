@@ -1,0 +1,685 @@
+// PostgreSQL protocol 3.0. Connections belong to the actor that opens them.
+import std::bytes
+import std::crypto
+import std::encoding
+import std::json
+import std::list
+import std::net
+import std::supervisor
+import std::text
+import std::time
+import std::url
+import std::vec
+
+pub type SslMode
+  Disable
+  Prefer
+  Require
+
+pub struct Options
+  host: String
+  port: Int
+  database: String
+  user: String
+  password: String
+  sslmode: SslMode
+  ca_file: Option<String>
+  timeout_ms: Int
+
+pub struct Notification
+  pid: Int
+  channel: String
+  payload: String
+
+struct Header
+  kind: Int
+  length: Int
+
+struct Frame
+  kind: Int
+  body: Bytes
+
+struct State
+  pending: Option<Header>
+  notifications: List<Notification>
+  status: Int
+
+pub struct Conn
+  socket: TcpConn
+  timeout_ms: Int
+  state: Vec<State>
+
+struct Column
+  name: String
+  oid: Int
+
+struct Response
+  rows: List<Json>
+  changes: Int
+  command: String
+
+extern fn pg::tls_upgrade(handle: Int, host: String, ca: Option<String>, timeout_ms: Int) -> Result<Unit, String>
+extern fn pg::pbkdf2(password: String, salt: Bytes, iterations: Int) -> Result<Bytes, String>
+
+fn pg::need<T>(value: Option<T>, error: String) -> Result<T, String>
+  match value { Some(item) => Ok(item), None => Err(error) }
+
+fn pg::decode_utf8(data: Bytes) -> Result<String, String>
+  pg::need(utf8(data), "invalid PostgreSQL UTF-8")
+
+fn pg::wire_slice(data: Bytes, offset: Int, length: Int) -> Result<Bytes, String>
+  pg::need(data.slice(offset, length), "truncated PostgreSQL message")
+
+fn pg::u16(data: Bytes, offset: Int) -> Result<Int, String>
+  pg::need(bytes::read_u16_be(data, offset), "truncated PostgreSQL integer")
+
+fn pg::u32(data: Bytes, offset: Int) -> Result<Int, String>
+  pg::need(bytes::read_u32_be(data, offset), "truncated PostgreSQL integer")
+
+fn pg::cstring(data: Bytes, offset: Int) -> Result<(String, Int), String>
+  let end = bytes::index_of_byte(data, 0, offset)
+  if end < 0 { return Err("unterminated PostgreSQL string") }
+  let value = pg::decode_utf8(pg::wire_slice(data, offset, end - offset)?)?
+  Ok((value, end + 1))
+
+fn pg::no_nul(value: String) -> Bool
+  bytes::index_of_byte(bytes(value), 0, 0) < 0
+
+fn pg::put_string(out: BytesBuilder, value: String) -> Unit
+  bytes::push(out, bytes(value))
+  bytes::push_u8(out, 0)
+
+fn pg::put_frame(out: BytesBuilder, kind: Int, body: Bytes) -> Unit
+  bytes::push_u8(out, kind)
+  bytes::push_u32_be(out, body.len() + 4)
+  bytes::push(out, body)
+
+fn pg::write(conn: Conn, data: Bytes, deadline: Int) -> Result<Unit, String>
+  let remaining = deadline - time::mono_ms()
+  if remaining <= 0 { return Err("PostgreSQL write timed out") }
+  net::write_all_timeout(conn.socket, data, remaining)
+
+fn pg::send(conn: Conn, kind: Int, body: Bytes, deadline: Int) -> Result<Unit, String>
+  let out = bytes::builder()
+  pg::put_frame(out, kind, body)
+  pg::write(conn, bytes::finish(out), deadline)
+
+fn pg::component(value: String) -> Result<String, String>
+  url::decode_component(value.replace("+", "%2B"))
+
+pub fn pg::options(address: String) -> Result<Options, String>
+  let schemes = address.split("://")
+  let scheme = pg::need(schemes.get(0), "missing PostgreSQL URL scheme")?
+  if schemes.len() != 2 or (scheme != "postgres" and scheme != "postgresql")
+    return Err("expected a postgres:// URL")
+  let address_parts = List::at(schemes, 1).split("@")
+  if address_parts.len() != 2 { return Err("PostgreSQL URL needs a user and host") }
+  let credentials = List::at(address_parts, 0).split(":")
+  let user = pg::component(List::at(credentials, 0))?
+  let password = pg::component(join(list::drop(credentials, 1), ":"))?
+  let location = url::parse("postgres://" + List::at(address_parts, 1))?
+  if location.fragment != "" { return Err("PostgreSQL URL does not accept a fragment") }
+  let path = bytes(location.path)
+  let database = if path.len() <= 1 { user } else { pg::component(pg::decode_utf8(pg::wire_slice(path, 1, path.len() - 1)?)?)? }
+  let mode = match url::parse_query(location.query).get("sslmode")
+    None => Ok(Prefer)
+    Some("disable") => Ok(Disable)
+    Some("prefer") => Ok(Prefer)
+    Some("require") => Ok(Require)
+    _ => Err("unsupported PostgreSQL sslmode")
+  let sslmode = mode?
+  Ok(Options {
+    host: location.host, port: if location.port == 0 { 5432 } else { location.port },
+    user: user, password: password, database: database, sslmode: sslmode,
+    ca_file: None, timeout_ms: 30000,
+  })
+
+fn pg::state(conn: Conn) -> State
+  match vec::get(conn.state, 0)
+    Some(state) => state
+    None => State { pending: None, notifications: [], status: 73 }
+
+fn pg::save(conn: Conn, pending: Option<Header>, notifications: List<Notification>, status: Int) -> Unit
+  let state = State { pending: pending, notifications: notifications, status: status }
+  if vec::is_empty(conn.state) { vec::push(conn.state, state) }
+  else { vec::set(conn.state, 0, state) }
+
+fn pg::read_part(conn: Conn, length: Int, deadline: Int) -> Result<Option<Bytes>, String>
+  let remaining = deadline - time::mono_ms()
+  if remaining <= 0 { return Ok(None) }
+  match net::read_exact(conn.socket, length, remaining)
+    Ok(Some(value)) => Ok(Some(value))
+    Ok(None) => Err("PostgreSQL server closed the connection")
+    Err("timeout") => Ok(None)
+    Err(e) => Err(e)
+
+fn pg::header(conn: Conn, deadline: Int) -> Result<Option<Header>, String>
+  let state = pg::state(conn)
+  if state.pending != None { return Ok(state.pending) }
+  match pg::read_part(conn, 5, deadline)?
+    None => Ok(None)
+    Some(raw) =>
+      let size = pg::u32(raw, 1)?
+      if size < 4 or size > 4194308 { return Err("invalid PostgreSQL message length") }
+      let kind = pg::need(raw.get(0), "missing PostgreSQL message type")?
+      let header = Some(Header { kind: kind, length: size - 4 })
+      pg::save(conn, header, state.notifications, state.status)
+      Ok(header)
+
+fn pg::read_frame(conn: Conn, deadline: Int) -> Result<Option<Frame>, String>
+  match pg::header(conn, deadline)?
+    None => Ok(None)
+    Some(header) =>
+      let body = if header.length == 0 { Some(bytes::empty()) } else { pg::read_part(conn, header.length, deadline)? }
+      match body
+        None => Ok(None)
+        Some(data) =>
+          let state = pg::state(conn)
+          pg::save(conn, None, state.notifications, state.status)
+          Ok(Some(Frame { kind: header.kind, body: data }))
+
+fn pg::read_required(conn: Conn, deadline: Int) -> Result<Frame, String>
+  pg::need(pg::read_frame(conn, deadline)?, "PostgreSQL read timed out")
+
+fn pg::error_field(body: Bytes, offset: Int, message: String) -> String
+  if offset >= body.len() or body.get(offset) == Some(0) { return message }
+  match pg::cstring(body, offset + 1)
+    Err(_) => "malformed PostgreSQL error"
+    Ok((value, next)) =>
+      let updated = if body.get(offset) == Some(77) { value } else { message }
+      pg::error_field(body, next, updated)
+
+fn pg::error_message(body: Bytes) -> String
+  pg::error_field(body, 0, "PostgreSQL server error")
+
+fn pg::negotiate(conn: Conn, opts: Options, deadline: Int) -> Result<Bool, String>
+  if opts.sslmode == Disable { return Ok(false) }
+  let _ = pg::write(conn, bytes::join([bytes::u32_be(8), bytes::u32_be(80877103)]), deadline)?
+  let answer = pg::need(pg::read_part(conn, 1, deadline)?, "PostgreSQL SSLRequest timed out")?
+  match answer.get(0)
+    Some(83) =>
+      let left = deadline - time::mono_ms()
+      if left <= 0 { return Err("PostgreSQL TLS timed out") }
+      let _ = pg::tls_upgrade(conn.socket.handle, opts.host, opts.ca_file, left)?
+      Ok(true)
+    Some(78) =>
+      if opts.sslmode == Require { Err("PostgreSQL server refused TLS") } else { Ok(false) }
+    _ => Err("invalid PostgreSQL SSLRequest response")
+
+fn pg::auth_message(conn: Conn, code: Int, deadline: Int) -> Result<Bytes, String>
+  let frame = pg::read_required(conn, deadline)?
+  if frame.kind == 69 { return Err(pg::error_message(frame.body)) }
+  if frame.kind != 82 or pg::u32(frame.body, 0)? != code
+    return Err("unexpected PostgreSQL authentication response")
+  pg::wire_slice(frame.body, 4, frame.body.len() - 4)
+
+fn pg::has_scram(body: Bytes, offset: Int, found: Bool) -> Result<Bool, String>
+  let (mechanism, next) = pg::cstring(body, offset)?
+  if mechanism == "" and next == body.len() { return Ok(found) }
+  pg::has_scram(body, next, found or mechanism == "SCRAM-SHA-256")
+
+fn pg::scram_fields(raw: String) -> Result<Map<String, String>, String>
+  var fields: Map<String, String> = Map::new()
+  let parts = raw.split(",")
+  parts.each |part|
+    if part.len() < 3 or text::at(part, 1) != "=" { return Err("malformed PostgreSQL SCRAM attribute") }
+    let key = text::at(part, 0)
+    if key == "m" or fields.get(key) != None { return Err("unsupported PostgreSQL SCRAM attributes") }
+    fields = fields.insert(key, text::slice(part, 2, part.len() - 2))
+  Ok(fields)
+
+fn pg::scram(conn: Conn, password: String, deadline: Int) -> Result<Unit, String>
+  let nonce = crypto::token(24)?
+  // PostgreSQL takes the user from StartupMessage. The SASL name can be empty.
+  let first = "n=,r=" + nonce
+  let hello = "n,," + first
+  let out = bytes::builder()
+  pg::put_string(out, "SCRAM-SHA-256")
+  bytes::push_u32_be(out, bytes(hello).len())
+  bytes::push(out, bytes(hello))
+  let _ = pg::send(conn, 112, bytes::finish(out), deadline)?
+
+  let challenge = pg::auth_message(conn, 11, deadline)?
+  if challenge.len() > 4096 { return Err("PostgreSQL SCRAM challenge is too large") }
+  let server_first = pg::decode_utf8(challenge)?
+  let fields = pg::scram_fields(server_first)?
+  let combined = pg::need(fields.get("r"), "missing PostgreSQL SCRAM nonce")?
+  if not starts_with(combined, nonce) or combined.len() <= nonce.len()
+    return Err("invalid PostgreSQL SCRAM nonce")
+  let salt = encoding::base64_decode(pg::need(fields.get("s"), "missing PostgreSQL SCRAM salt")?)?
+  let rounds = pg::need(text::parse_int(pg::need(fields.get("i"), "missing PostgreSQL SCRAM iteration count")?), "invalid PostgreSQL SCRAM iteration count")?
+  let salted = pg::pbkdf2(password, salt, rounds)?
+  let client_key = crypto::hmac_sha256(salted, bytes("Client Key"))
+  let server_key = crypto::hmac_sha256(salted, bytes("Server Key"))
+  let final = "c=biws,r=" + combined
+  let transcript = bytes(first + "," + server_first + "," + final)
+  let signature = crypto::hmac_sha256(crypto::sha256(client_key), transcript)
+  let proof = bytes::builder()
+  32.times |i|
+    let a = pg::need(client_key.get(i), "invalid PostgreSQL SCRAM key length")?
+    let b = pg::need(signature.get(i), "invalid PostgreSQL SCRAM signature length")?
+    bytes::push_u8(proof, a ^ b)
+  let expected = crypto::hmac_sha256(server_key, transcript)
+  let _ = pg::send(conn, 112, bytes(final + ",p=" + encoding::base64_encode(bytes::finish(proof))), deadline)?
+
+  let payload = pg::auth_message(conn, 12, deadline)?
+  if payload.len() > 4096 { return Err("PostgreSQL SCRAM verifier is too large") }
+  let verifier = pg::scram_fields(pg::decode_utf8(payload)?)?
+  if verifier.get("e") != None { return Err("PostgreSQL SCRAM authentication rejected") }
+  let actual = encoding::base64_decode(pg::need(verifier.get("v"), "missing PostgreSQL SCRAM server signature")?)?
+  if not crypto::secure_eq(actual, expected) { return Err("invalid PostgreSQL SCRAM server signature") }
+  Ok(())
+
+fn pg::ready(conn: Conn, body: Bytes) -> Result<Int, String>
+  let status = pg::need(body.get(0), "missing PostgreSQL transaction status")?
+  if body.len() != 1 or (status != 73 and status != 84 and status != 69)
+    return Err("invalid PostgreSQL transaction status")
+  pg::save(conn, None, pg::state(conn).notifications, status)
+  Ok(status)
+
+fn pg::startup(conn: Conn, opts: Options) -> Result<Unit, String>
+  let deadline = time::mono_ms() + opts.timeout_ms
+  let encrypted = pg::negotiate(conn, opts, deadline)?
+  let startup = bytes::builder()
+  bytes::push_u32_be(startup, 196608)
+  pg::put_string(startup, "user")
+  pg::put_string(startup, opts.user)
+  pg::put_string(startup, "database")
+  pg::put_string(startup, opts.database)
+  pg::put_string(startup, "client_encoding")
+  pg::put_string(startup, "UTF8")
+  bytes::push_u8(startup, 0)
+  let body = bytes::finish(startup)
+  let _ = pg::write(conn, bytes::join([bytes::u32_be(body.len() + 4), body]), deadline)?
+
+  pg::authenticate(conn, opts, deadline, encrypted, false, false)
+
+fn pg::authenticate(conn: Conn, opts: Options, deadline: Int, encrypted: Bool, answered: Bool, authenticated: Bool) -> Result<Unit, String>
+  let frame = pg::read_required(conn, deadline)?
+  match frame.kind
+    69 => Err(pg::error_message(frame.body))
+    82 =>
+      if authenticated { return Err("duplicate PostgreSQL authentication") }
+      match pg::u32(frame.body, 0)?
+        0 =>
+          if frame.body.len() != 4 { return Err("invalid PostgreSQL AuthenticationOk") }
+          pg::authenticate(conn, opts, deadline, encrypted, answered, true)
+        3 =>
+          if answered or frame.body.len() != 4 { return Err("invalid PostgreSQL cleartext request") }
+          if not encrypted and opts.sslmode != Disable
+            return Err("PostgreSQL cleartext password requires TLS or sslmode=disable")
+          let out = bytes::builder()
+          pg::put_string(out, opts.password)
+          let _ = pg::send(conn, 112, bytes::finish(out), deadline)?
+          pg::authenticate(conn, opts, deadline, encrypted, true, false)
+        10 =>
+          if answered or not pg::has_scram(frame.body, 4, false)? { return Err("server does not offer PostgreSQL SCRAM-SHA-256") }
+          let _ = pg::scram(conn, opts.password, deadline)?
+          pg::authenticate(conn, opts, deadline, encrypted, true, false)
+        _ => Err("unsupported PostgreSQL authentication method")
+    90 =>
+      if not authenticated or pg::ready(conn, frame.body)? != 73 { return Err("invalid PostgreSQL startup state") }
+      Ok(())
+    kind if kind == 75 or kind == 78 or kind == 83 => pg::authenticate(conn, opts, deadline, encrypted, answered, authenticated)
+    _ => Err("unexpected PostgreSQL startup message")
+
+pub fn pg::connect(address: String) -> Result<Conn, String>
+  pg::connect_opts(pg::options(address)?)
+
+pub fn pg::connect_opts(opts: Options) -> Result<Conn, String>
+  if opts.timeout_ms <= 0 or opts.timeout_ms > 120000 { return Err("PostgreSQL timeout out of range") }
+  if opts.user == "" or opts.database == "" or not pg::no_nul(opts.user) or not pg::no_nul(opts.database) or not pg::no_nul(opts.password)
+    return Err("invalid PostgreSQL credentials or database name")
+  if bytes(opts.user).len() > 1024 or bytes(opts.database).len() > 1024 or bytes(opts.password).len() > 1024
+    return Err("PostgreSQL credentials or database name are too long")
+  let socket = net::connect_owned(opts.host, opts.port, opts.timeout_ms)?
+  let state: Vec<State> = vec::with_capacity(1)
+  let conn = Conn { socket: socket, timeout_ms: opts.timeout_ms, state: state }
+  match pg::startup(conn, opts)
+    Ok(_) => Ok(conn)
+    Err(error) =>
+      let _ = pg::abort(conn)
+      Err(error)
+
+fn pg::abort(conn: Conn) -> Result<Unit, String>
+  let owned = net::owned_is_open(conn.socket)
+  let _ = net::close(conn.socket)?
+  if owned { vec::clear(conn.state) }
+  Ok(())
+
+pub fn pg::close(conn: Conn) -> Result<Unit, String>
+  if net::owned_is_open(conn.socket)
+    let _ = pg::send(conn, 88, bytes::empty(), time::mono_ms() + 1000)
+  pg::abort(conn)
+
+fn pg::check(conn: Conn) -> Result<Unit, String>
+  if net::owned_is_open(conn.socket) { Ok(()) } else { Err("PostgreSQL connection is closed or belongs to another actor") }
+
+fn pg::parameter(value: Json) -> Result<Bytes, String>
+  let text = match value
+    Text(raw) => raw
+    _ => json::encode(value)
+  if not pg::no_nul(text) { return Err("PostgreSQL text parameter contains a NUL byte") }
+  Ok(bytes(text))
+
+fn pg::extended(sql: String, params: List<Json>) -> Result<Bytes, String>
+  if bytes(sql).len() > 1048576 or not pg::no_nul(sql) { return Err("invalid PostgreSQL statement") }
+  if params.len() > 256 { return Err("too many PostgreSQL parameters") }
+  let parse = bytes::builder()
+  bytes::push_u8(parse, 0)
+  pg::put_string(parse, sql)
+  bytes::push_u16_be(parse, 0)
+  let bind = bytes::builder()
+  bytes::push_zeroes(bind, 4)
+  bytes::push_u16_be(bind, params.len())
+  params.each |value|
+    match value
+      Null => bytes::push_u32_be(bind, 4294967295)
+      _ =>
+        let data = pg::parameter(value)?
+        if bytes::builder_len(bind) + data.len() > 3000000 { return Err("PostgreSQL bind data exceeds limit") }
+        bytes::push_u32_be(bind, data.len())
+        bytes::push(bind, data)
+  bytes::push_u16_be(bind, 0)
+
+  let out = bytes::builder()
+  pg::put_frame(out, 80, bytes::finish(parse)) // Parse unnamed statement
+  pg::put_frame(out, 66, bytes::finish(bind))  // Bind unnamed portal, text formats
+  let describe = bytes::builder()
+  pg::put_string(describe, "P")
+  pg::put_frame(out, 68, bytes::finish(describe))
+  pg::put_frame(out, 69, bytes::zeroes(5))      // Execute with no row limit
+  pg::put_frame(out, 83, bytes::empty())        // Sync
+  Ok(bytes::finish(out))
+
+fn pg::columns(raw: Bytes) -> Result<List<Column>, String>
+  let count = pg::u16(raw, 0)?
+  if count > 256 { return Err("too many PostgreSQL columns") }
+  var offset = 2
+  var columns: List<Column> = []
+  count.times
+    let (name, next) = pg::cstring(raw, offset)?
+    let oid = pg::u32(raw, next + 6)?
+    if pg::u16(raw, next + 16)? != 0 { return Err("unexpected PostgreSQL binary column") }
+    columns = columns.push(Column { name: name, oid: oid })
+    offset = next + 18
+  if offset != raw.len() { return Err("invalid PostgreSQL row description") }
+  Ok(columns)
+
+fn pg::decode_cell(value: String, oid: Int) -> Result<Json, String>
+  match oid
+    16 =>
+      if value == "t" { Ok(Boolean(true)) } else if value == "f" { Ok(Boolean(false)) } else { Err("invalid PostgreSQL boolean") }
+    20 => Ok(Integer(pg::need(text::parse_int(value), "invalid PostgreSQL bigint")?))
+    21 => Ok(Integer(pg::need(text::parse_int(value), "invalid PostgreSQL smallint")?))
+    23 => Ok(Integer(pg::need(text::parse_int(value), "invalid PostgreSQL integer")?))
+    26 => Ok(Integer(pg::need(text::parse_int(value), "invalid PostgreSQL OID")?))
+    700 => match text::parse_float(value) { Some(f) => Ok(Decimal(f)), None => Ok(Text(value)) }
+    701 => match text::parse_float(value) { Some(f) => Ok(Decimal(f)), None => Ok(Text(value)) }
+    114 => json::decode(value)
+    3802 => json::decode(value)
+    _ => Ok(Text(value))
+
+fn pg::row(raw: Bytes, columns: List<Column>) -> Result<Json, String>
+  if pg::u16(raw, 0)? != columns.len() { return Err("PostgreSQL column count changed") }
+  var offset = 2
+  var row: Map<String, Json> = Map::new()
+  columns.each |column|
+    let length = pg::u32(raw, offset)?
+    offset = offset + 4
+    if length == 4294967295
+      row = row.insert(column.name, Null)
+    else
+      let value = pg::decode_utf8(pg::wire_slice(raw, offset, length)?)?
+      row = row.insert(column.name, pg::decode_cell(value, column.oid)?)
+      offset = offset + length
+  if offset != raw.len() { return Err("invalid PostgreSQL row length") }
+  Ok(Object(row))
+
+fn pg::notification(raw: Bytes) -> Result<Notification, String>
+  let pid = pg::u32(raw, 0)?
+  let (channel, offset) = pg::cstring(raw, 4)?
+  let (payload, end) = pg::cstring(raw, offset)?
+  if end != raw.len() { return Err("invalid PostgreSQL notification") }
+  Ok(Notification { pid: pid, channel: channel, payload: payload })
+
+fn pg::enqueue(conn: Conn, body: Bytes) -> Result<Unit, String>
+  let state = pg::state(conn)
+  if state.notifications.len() >= 1024 { return Err("PostgreSQL notification queue is full") }
+  let notification = pg::notification(body)?
+  pg::save(conn, state.pending, state.notifications.push(notification), state.status)
+  Ok(())
+
+struct QueryState
+  columns: List<Column>
+  rows: List<Json>
+  total: Int
+  command: String
+  changes: Int
+  failure: Option<String>
+
+fn pg::responses(conn: Conn, collect: Bool, deadline: Int, state: QueryState) -> Result<Result<Response, String>, String>
+  let frame = pg::read_required(conn, deadline)?
+  var columns = state.columns
+  var rows = state.rows
+  var total = state.total
+  var command = state.command
+  var changes = state.changes
+  var failure = state.failure
+  match frame.kind
+    65 =>
+      let _ = pg::enqueue(conn, frame.body)?
+    67 =>
+      let (tag, end) = pg::cstring(frame.body, 0)?
+      if end != frame.body.len() { return Err("invalid PostgreSQL command tag") }
+      command = tag
+      let parts = tag.split(" ")
+      changes = match text::parse_int(List::at(parts, parts.len() - 1)) { Some(n) => n, None => 0 }
+    68 =>
+      if collect and failure == None
+        total = total + frame.body.len()
+        if total > 16777216 or rows.len() >= 10000
+          failure = Some("PostgreSQL query exceeds result limits")
+        else
+          match pg::row(frame.body, columns)
+            Ok(row) => { rows = rows.push(row) }
+            Err(error) => { failure = Some(error) }
+    69 => { failure = Some(pg::error_message(frame.body)) }
+    84 =>
+      if collect and failure == None
+        total = total + frame.body.len()
+        columns = pg::columns(frame.body)?
+    90 =>
+      let _ = pg::ready(conn, frame.body)?
+      let response = match failure
+        Some(e) => Err(e)
+        None => Ok(Response { rows: rows, changes: changes, command: command })
+      return Ok(response)
+    kind if kind == 49 or kind == 50 or kind == 73 or kind == 78 or kind == 83 or kind == 110 => {}
+    _ => return Err("unsupported PostgreSQL query response")
+  pg::responses(conn, collect, deadline, QueryState {
+    columns: columns, rows: rows, total: total, command: command, changes: changes, failure: failure,
+  })
+
+fn pg::run(conn: Conn, packet: Bytes, collect: Bool) -> Result<Response, String>
+  let _ = pg::check(conn)?
+  let deadline = time::mono_ms() + conn.timeout_ms
+  let result = pg::exchange(conn, packet, collect, deadline)
+  match result
+    Ok(response) => response
+    Err(error) =>
+      let _ = pg::abort(conn)
+      Err(error)
+
+fn pg::exchange(conn: Conn, packet: Bytes, collect: Bool, deadline: Int) -> Result<Result<Response, String>, String>
+  let _ = pg::write(conn, packet, deadline)?
+  let initial = QueryState { columns: [], rows: [], total: 0, command: "", changes: 0, failure: None }
+  pg::responses(conn, collect, deadline, initial)
+
+pub fn pg::exec(conn: Conn, sql: String, params: List<Json>) -> Result<Int, String>
+  let response = pg::run(conn, pg::extended(sql, params)?, false)?
+  Ok(response.changes)
+
+pub fn pg::query(conn: Conn, sql: String, params: List<Json>) -> Result<List<Json>, String>
+  let response = pg::run(conn, pg::extended(sql, params)?, true)?
+  Ok(response.rows)
+
+pub fn pg::query_as<T>(conn: Conn, sql: String, params: List<Json>) -> Result<List<T>, String>
+  let rows = pg::query(conn, sql, params)?
+  Ok(rows.map { json::into<T>(it)? })
+
+// Execute a trusted script with the simple query protocol. Parameters always
+// use the extended protocol, and scripts cannot request COPY streaming.
+pub fn pg::exec_batch(conn: Conn, sql: String) -> Result<Unit, String>
+  if bytes(sql).len() > 1048576 or not pg::no_nul(sql) { return Err("invalid PostgreSQL script") }
+  let body = bytes::builder()
+  pg::put_string(body, sql)
+  let packet = bytes::builder()
+  pg::put_frame(packet, 81, bytes::finish(body))
+  let _ = pg::run(conn, bytes::finish(packet), false)?
+  Ok(())
+
+fn pg::control(conn: Conn, sql: String) -> Result<String, String>
+  let result = pg::run(conn, pg::extended(sql, [])?, false)?
+  Ok(result.command)
+
+pub fn pg::transaction<T>(conn: Conn, body: fn(Conn) -> Result<T, String>) -> Result<T, String>
+  let _ = pg::check(conn)?
+  if pg::state(conn).status != 73 { return Err("PostgreSQL connection already has a transaction") }
+  let _ = pg::control(conn, "BEGIN")?
+  match body(conn)
+    Err(error) =>
+      let _ = pg::control(conn, "ROLLBACK")
+      Err(error)
+    Ok(value) =>
+      if pg::state(conn).status != 84
+        if pg::state(conn).status == 69 { let _ = pg::control(conn, "ROLLBACK") }
+        return Err("PostgreSQL transaction did not complete")
+      match pg::control(conn, "COMMIT")
+        Ok("COMMIT") => Ok(value)
+        Ok(_) => Err("PostgreSQL transaction did not commit")
+        Err(error) =>
+          if pg::state(conn).status != 73 { let _ = pg::control(conn, "ROLLBACK") }
+          Err(error)
+
+pub fn pg::listen(conn: Conn, channel: String) -> Result<Unit, String>
+  if channel == "" or bytes(channel).len() > 63 or not pg::no_nul(channel) { return Err("invalid PostgreSQL notification channel") }
+  let _ = pg::exec(conn, "LISTEN \"" + channel.replace("\"", "\"\"") + "\"", [])?
+  Ok(())
+
+fn pg::wait_notify(conn: Conn, deadline: Int) -> Result<Option<Notification>, String>
+  let state = pg::state(conn)
+  match state.notifications.get(0)
+    Some(value) =>
+      pg::save(conn, state.pending, list::drop(state.notifications, 1), state.status)
+      Ok(Some(value))
+    None => match pg::read_frame(conn, deadline)?
+      None => Ok(None)
+      Some(frame) =>
+        match frame.kind
+          65 => Ok(Some(pg::notification(frame.body)?))
+          69 => Err(pg::error_message(frame.body))
+          kind if kind == 78 or kind == 83 => pg::wait_notify(conn, deadline)
+          _ => Err("unexpected PostgreSQL notification message")
+
+pub fn pg::poll_notify(conn: Conn, timeout_ms: Int) -> Result<Option<Notification>, String>
+  let _ = pg::check(conn)?
+  if timeout_ms < 0 or timeout_ms > 120000 { return Err("PostgreSQL timeout out of range") }
+  match pg::wait_notify(conn, time::mono_ms() + timeout_ms)
+    Ok(value) => Ok(value)
+    Err(error) =>
+      let _ = pg::abort(conn)
+      Err(error)
+
+// Pool callbacks and their results carry the same type parameter. Workers
+// forward the result unchanged and never inspect its payload.
+type Work<T>
+  Run(fn(Conn) -> Result<T, String>, Reply<Result<T, String>>)
+
+type Route
+  Next(Reply<Option<Pid<Work<Unit>>>>)
+
+pub struct Pool
+  supervisor: Pid<SupervisorMsg>
+  routes: Registry<String, Route>
+
+extern fn pg::worker_pid<T>(worker: Pid<Work<Unit>>) -> Pid<Work<T>>
+
+fn pg::reset(conn: Conn) -> Result<Unit, String>
+  let _ = pg::check(conn)?
+  if pg::state(conn).status != 73
+    let _ = pg::control(conn, "ROLLBACK")?
+  let _ = pg::control(conn, "DISCARD ALL")?
+  pg::save(conn, None, [], 73)
+  Ok(())
+
+fn pg::worker_conn(opts: Options, previous: Option<Conn>) -> Result<Conn, String>
+  match previous
+    Some(conn) =>
+      if net::owned_is_open(conn.socket) { Ok(conn) } else { pg::connect_opts(opts) }
+    None => pg::connect_opts(opts)
+
+actor pg::worker(opts: Options, previous: Option<Conn>) receives Work<Unit>
+  receive
+    Run(body, response) =>
+      match pg::worker_conn(opts, previous)
+        Err(error) =>
+          reply(response, Err(error))
+          pg::worker(opts, None)
+        Ok(conn) =>
+          let result = body(conn)
+          let next = match pg::reset(conn)
+            Ok(_) => Some(conn)
+            Err(_) =>
+              let _ = pg::close(conn)
+              None
+          reply(response, result)
+          pg::worker(opts, next)
+
+fn pg::choose_worker(workers: Registry<String, Work<Unit>>, count: Int, index: Int, remaining: Int) -> Option<Pid<Work<Unit>>>
+  if remaining == 0 { return None }
+  match workers.lookup(text(index))
+    Some(worker) => Some(worker)
+    None => pg::choose_worker(workers, count, (index + 1) % count, remaining - 1)
+
+actor pg::route(workers: Registry<String, Work<Unit>>, count: Int, next: Int) receives Route
+  receive
+    Next(response) =>
+      reply(response, pg::choose_worker(workers, count, next, count))
+      pg::route(workers, count, (next + 1) % count)
+
+// Start a fixed number of supervised workers. Each opens its socket on demand,
+// serializes callbacks on that socket and resets the PostgreSQL session afterward.
+pub fn pg::pool_start(opts: Options, max_conns: Int) -> Result<Pool, String>
+  if max_conns < 1 or max_conns > 128 { return Err("PostgreSQL pool size out of range (1..128)") }
+  let workers: Registry<String, Work<Unit>> = Registry::new("PostgreSQL workers")
+  let routes: Registry<String, Route> = Registry::new("PostgreSQL pool route")
+  let children = max_conns.map |index|
+    supervisor::named(workers, text(index), || spawn_link pg::worker(opts, None))
+  let route = supervisor::named(routes, "route", || spawn_link pg::route(workers, max_conns, 0))
+  let settings = SupervisorOpts { strategy: OneForOne, max_restarts: 20, within: 10s }
+  match Supervisor::start(settings, children.push(route))
+    Ok(pid) => Ok(Pool { supervisor: pid, routes: routes })
+    Err(_) => Err("could not start PostgreSQL pool")
+
+fn pg::call_error(error: CallError) -> String
+  match error
+    Timeout => "PostgreSQL pool call timed out"
+    MailboxFull => "PostgreSQL pool mailbox is full"
+    Exited(Panic(why)) => "PostgreSQL pool callback panicked: " + why
+    _ => "PostgreSQL pool actor exited"
+
+// The callback runs on the connection's owner. Connection handles returned
+// from it cannot be used by a caller or by another actor.
+pub fn pg::pool_with<T>(pool: Pool, body: fn(Conn) -> Result<T, String>) -> Result<T, String>
+  let route = pg::need(pool.routes.lookup("route"), "PostgreSQL pool is closed")?
+  let worker = match call(route, Next, 5s)
+    Ok(worker) => pg::need(worker, "PostgreSQL pool has no available workers")
+    Err(error) => Err(pg::call_error(error))
+  let typed: Pid<Work<T>> = pg::worker_pid(worker?)
+  match call(typed, |reply| Run(body, reply), 120s)
+    Ok(result) => result
+    Err(error) => Err(pg::call_error(error))
+
+pub fn pg::pool_close(pool: Pool) -> Unit
+  Supervisor::stop(pool.supervisor)

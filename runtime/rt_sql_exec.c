@@ -179,6 +179,10 @@ V instar_sql_exec(int n, V *args) {
     return sql_exec_common(args[0].i, str(args[1]), (size_t)size(args[1]), args[2], true, false);
 }
 
+V instar_sql_exec_params(int n, V *args) {
+    return instar_sql_exec(n, args);
+}
+
 V instar_sql_exec_batch(int n, V *args) {
     if (n < 2 || args[0].kind != V_INT || args[1].kind != V_STRING) {
         return rt_err(vs("sql::exec_batch expects (handle, sql)"));

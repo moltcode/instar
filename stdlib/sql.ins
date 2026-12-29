@@ -13,12 +13,19 @@ struct SqlPage
   offset: Int
   has_more: Bool
 
+type SqlParam
+  SqlValue(Json)
+  SqlBlob(Bytes)
+
 extern fn instar_sql_open(path: String) -> Result<Int, String>
 extern fn instar_sql_open_readonly(path: String) -> Result<Int, String>
 extern fn instar_sql_close(handle: Int) -> Result<Unit, String>
 extern fn instar_sql_exec(handle: Int, query: String, params: List<Json>) -> Result<Int, String>
 extern fn instar_sql_exec_batch(handle: Int, script: String) -> Result<Unit, String>
 extern fn instar_sql_query(handle: Int, query: String, params: List<Json>) -> Result<List<Json>, String>
+extern fn instar_sql_exec_params(handle: Int, query: String, params: List<SqlParam>) -> Result<Int, String>
+extern fn instar_sql_query_params(handle: Int, query: String, params: List<SqlParam>) -> Result<List<Json>, String>
+extern fn instar_sql_query_blob(handle: Int, query: String, params: List<SqlParam>) -> Result<List<Option<Bytes>>, String>
 extern fn instar_sql_begin(handle: Int) -> Result<Unit, String>
 extern fn instar_sql_commit(handle: Int) -> Result<Unit, String>
 extern fn instar_sql_rollback(handle: Int) -> Result<Unit, String>
@@ -34,6 +41,12 @@ fn sql::f(v: Float) -> Json
   Decimal(v)
 fn sql::null() -> Json
   Null
+
+fn sql::value(v: Json) -> SqlParam
+  SqlValue(v)
+
+fn sql::blob(v: Bytes) -> SqlParam
+  SqlBlob(v)
 
 fn sql::open(path: String) -> Result<SqlDb, String>
   let h = instar_sql_open(path)?
@@ -57,6 +70,17 @@ fn sql::exec_batch(db: SqlDb, script: String) -> Result<Unit, String>
 
 fn sql::query(db: SqlDb, query: String, params: List<Json>) -> Result<List<Json>, String>
   instar_sql_query(db.handle, query, params)
+
+// These entry points accept both scalar and binary parameters. In JSON rows,
+// BLOBs are base64 strings. For raw bytes, select a single column with query_blob.
+fn sql::exec_params(db: SqlDb, query: String, params: List<SqlParam>) -> Result<Int, String>
+  instar_sql_exec_params(db.handle, query, params)
+
+fn sql::query_params(db: SqlDb, query: String, params: List<SqlParam>) -> Result<List<Json>, String>
+  instar_sql_query_params(db.handle, query, params)
+
+fn sql::query_blob(db: SqlDb, query: String, params: List<SqlParam>) -> Result<List<Option<Bytes>>, String>
+  instar_sql_query_blob(db.handle, query, params)
 
 fn sql::query_one(db: SqlDb, query: String, params: List<Json>) -> Result<Option<Json>, String>
   let rows = instar_sql_query(db.handle, query, params)?
@@ -124,8 +148,11 @@ fn sql::transaction<T>(db: SqlDb, body: fn(SqlDb) -> Result<T, String>) -> Resul
   let _ = instar_sql_begin(db.handle)?
   match body(db)
     Ok(val) =>
-      let _ = instar_sql_commit(db.handle)?
-      Ok(val)
+      match instar_sql_commit(db.handle)
+        Ok(_) => Ok(val)
+        Err(e) =>
+          let _ = instar_sql_rollback(db.handle)
+          Err(e)
     Err(e) =>
       let _ = instar_sql_rollback(db.handle)
       Err(e)

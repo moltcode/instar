@@ -155,10 +155,10 @@ void net_write_cleanup(void *ud) {
     free(j);
 }
 
-void net_write_run(NetWriteJob *j) {
+static void net_write_run_timed(NetWriteJob *j, int64_t timeout_ms) {
     rt_hold(net_write_cleanup, j);
     RtNetSlot *s = j->op.slot;
-    int64_t deadline = net_make_deadline(30000);
+    int64_t deadline = net_make_deadline(timeout_ms);
     if (rt_netpoll_lock(&j->op, RT_NET_WRITE, deadline) == 1) {
         j->writing = true;
         j->ok = net_write_all(s, j->data, j->len, deadline);
@@ -168,6 +168,10 @@ void net_write_run(NetWriteJob *j) {
         rt_netpoll_unlock(&j->op);
     }
     if (!j->ok) snprintf(j->err, sizeof(j->err), "socket write failed");
+}
+
+void net_write_run(NetWriteJob *j) {
+    net_write_run_timed(j, 30000);
 }
 
 static void net_read_exact_run(NetReadJob *j, int64_t deadline) {
@@ -246,7 +250,7 @@ V instar_net_read_exact(int n, V *args) {
     return net_read_result(s, (size_t)need, args[2].i, true);
 }
 
-V instar_net_write(int n, V *args) {
+static V net_write(int n, V *args, int64_t timeout_ms) {
     if (n < 2 || args[0].kind != V_INT || (args[1].kind != V_BYTES && args[1].kind != V_STRING)) {
         return rt_err(vs("net::write expects (handle, bytes)"));
     }
@@ -265,10 +269,19 @@ V instar_net_write(int n, V *args) {
         memcpy(job->data, str(args[1]), len);
     }
 
-    net_write_run(job);
+    net_write_run_timed(job, timeout_ms);
     V res = job->ok ? rt_ok(vi((int64_t)len)) : rt_err(vs(job->err));
     rt_release();
     return res;
+}
+
+V instar_net_write(int n, V *args) {
+    return net_write(n, args, 30000);
+}
+
+V instar_net_write_timeout(int n, V *args) {
+    if (n < 3 || args[2].kind != V_INT) return rt_err(vs("net::write_all_timeout expects a timeout"));
+    return net_write(n, args, args[2].i);
 }
 
 V net_write_buf(int64_t handle, NetBuf *out) {

@@ -1,0 +1,62 @@
+// Run trusted SQL scripts in version order inside a database transaction.
+import std::bytes
+import std::json
+import std::pg
+import std::sql
+
+pub struct Migration
+  version: Int
+  name: String
+  sql: String
+
+fn migrate::ordered(migrations: List<Migration>) -> Result<List<Migration>, String>
+  let sorted = migrations.sort { it.version }
+  var last = 0
+  sorted.each |step|
+    if step.version <= last or step.name == "" or bytes::index_of_byte(bytes(step.name), 0, 0) >= 0
+      return Err("invalid or repeated migration version {step.version}")
+    last = step.version
+  Ok(sorted)
+
+fn migrate::already_applied(rows: List<Json>, migration: Migration) -> Result<Bool, String>
+  match rows.get(0)
+    None => Ok(false)
+    Some(row) =>
+      if json::string(row, "name") == Some(migration.name) { Ok(true) }
+      else { Err("migration {migration.version} was applied with a different name") }
+
+fn migrate::sqlite(db: SqlDb, migrations: List<Migration>) -> Result<Int, String>
+  let _ = sql::exec_batch(db, "CREATE TABLE IF NOT EXISTS _instar_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)")?
+  var applied = 0
+  migrations.each |step|
+    let rows = sql::query(db, "SELECT name FROM _instar_migrations WHERE version = ?", [Integer(step.version)])?
+    if not migrate::already_applied(rows, step)?
+      let _ = sql::exec_batch(db, step.sql)?
+      let _ = sql::exec(db, "INSERT INTO _instar_migrations (version, name) VALUES (?, ?)", [Integer(step.version), Text(step.name)])?
+      applied = applied + 1
+  Ok(applied)
+
+fn migrate::postgres(db: pg::Conn, migrations: List<Migration>) -> Result<Int, String>
+  // Take a fresh snapshot after the advisory lock, even if the server's default
+  // isolation level is repeatable read.
+  let _ = pg::exec(db, "SET TRANSACTION ISOLATION LEVEL READ COMMITTED", [])?
+  // Serialize migration writers in this database, including first-time setup.
+  let _ = pg::exec(db, "SELECT pg_advisory_xact_lock(7593412130455901228)", [])?
+  let _ = pg::exec(db, "CREATE TABLE IF NOT EXISTS _instar_migrations (version BIGINT PRIMARY KEY, name TEXT NOT NULL, applied_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP)", [])?
+  var applied = 0
+  migrations.each |step|
+    let rows = pg::query(db, "SELECT name FROM _instar_migrations WHERE version = $1", [Integer(step.version)])?
+    if not migrate::already_applied(rows, step)?
+      let _ = pg::exec_batch(db, step.sql)?
+      let _ = pg::exec(db, "INSERT INTO _instar_migrations (version, name) VALUES ($1, $2)", [Integer(step.version), Text(step.name)])?
+      applied = applied + 1
+  Ok(applied)
+
+// Scripts run inside a transaction and must leave transaction control to this API.
+pub fn migrate::up_sqlite(db: SqlDb, migrations: List<Migration>) -> Result<Int, String>
+  let sorted = migrate::ordered(migrations)?
+  sql::transaction(db, |tx| migrate::sqlite(tx, sorted))
+
+pub fn migrate::up_pg(db: pg::Conn, migrations: List<Migration>) -> Result<Int, String>
+  let sorted = migrate::ordered(migrations)?
+  pg::transaction(db, |tx| migrate::postgres(tx, sorted))

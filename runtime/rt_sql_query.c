@@ -19,6 +19,7 @@ typedef struct SqlQueryJob {
     SqlVal *params;
     int param_count;
     char *params_json; // only for external drivers
+    bool raw_blob;
 
     // SQLite tabular output
     int col_count;
@@ -88,13 +89,21 @@ static void sql_query_worker(void *ud) {
     bool ready = sql_prepare(s->db, j->sql, j->sql_len, j->params, j->param_count, &stmt,
                              j->err, sizeof(j->err));
     if (!stmt) {
-        j->ok = ready;
+        j->ok = ready && !j->raw_blob;
+        if (ready && j->raw_blob)
+            snprintf(j->err, sizeof(j->err), "sql::query_blob requires one BLOB column");
         pthread_mutex_unlock(&s->op_mu);
         return;
     }
 
     int rc = SQLITE_OK;
     int ncols = sqlite3_column_count(stmt);
+    if (j->raw_blob && ncols != 1) {
+        snprintf(j->err, sizeof(j->err), "sql::query_blob requires one BLOB column");
+        sqlite3_finalize(stmt);
+        pthread_mutex_unlock(&s->op_mu);
+        return;
+    }
     if (ncols > RT_SQL_MAX_COLS) {
         snprintf(j->err, sizeof(j->err), "sql column count exceeds limit (%d)", RT_SQL_MAX_COLS);
         sqlite3_finalize(stmt);
@@ -156,6 +165,12 @@ static void sql_query_worker(void *ud) {
 
         for (int c = 0; c < ncols; c++) {
             int ctype = sqlite3_column_type(stmt, c);
+            if (j->raw_blob && ctype != SQLITE_NULL && ctype != SQLITE_BLOB) {
+                snprintf(j->err, sizeof(j->err), "sql::query_blob column is not a BLOB");
+                sqlite3_finalize(stmt);
+                pthread_mutex_unlock(&s->op_mu);
+                return;
+            }
             switch (ctype) {
             case SQLITE_NULL:
                 cells[c].kind = SQL_VAL_NULL;
@@ -215,6 +230,20 @@ static void sql_query_worker(void *ud) {
                     return;
                 }
                 const void *blob = sqlite3_column_blob(stmt, c);
+                if (j->raw_blob) {
+                    cells[c].kind = SQL_VAL_BLOB;
+                    cells[c].len = (size_t)blen;
+                    cells[c].s = malloc(blen > 0 ? (size_t)blen : 1);
+                    if (!cells[c].s || (blen > 0 && !blob)) {
+                        snprintf(j->err, sizeof(j->err), "out of memory");
+                        sqlite3_finalize(stmt);
+                        pthread_mutex_unlock(&s->op_mu);
+                        return;
+                    }
+                    if (blen > 0) memcpy(cells[c].s, blob, (size_t)blen);
+                    j->total_bytes += (size_t)blen + 32;
+                    break;
+                }
                 size_t b64len = 0;
                 char *b64 = sql_b64_encode((const uint8_t *)(blob ? blob : ""),
                                            (size_t)blen, &b64len);
@@ -249,7 +278,7 @@ static void sql_query_worker(void *ud) {
     pthread_mutex_unlock(&s->op_mu);
 }
 
-V instar_sql_query(int n, V *args) {
+static V sql_query(int n, V *args, bool raw_blob) {
     if (n < 3 || args[0].kind != V_INT || args[1].kind != V_STRING || args[2].kind != V_LIST) {
         return rt_err(vs("sql::query expects (handle, sql, params)"));
     }
@@ -260,10 +289,15 @@ V instar_sql_query(int n, V *args) {
     }
     RtSqlSlot *slot = sql_acquire(args[0].i);
     if (!slot) return rt_err(vs("invalid or closed sql handle"));
+    if (raw_blob && slot->ext_drv) {
+        sql_release(slot);
+        return rt_err(vs("external sql drivers do not support raw BLOB results"));
+    }
 
     SqlQueryJob *job = (SqlQueryJob *)calloc(1, sizeof(SqlQueryJob));
     if (!job) { sql_release(slot); return rt_err(vs("out of memory")); }
     job->slot = slot;
+    job->raw_blob = raw_blob;
     rt_hold(sql_query_cleanup, job);
     job->sql = (char *)malloc(sql_len + 1);
     if (!job->sql) { rt_release(); return rt_err(vs("out of memory")); }
@@ -310,6 +344,16 @@ V instar_sql_query(int n, V *args) {
     LmFrame frame = {lm_top, slots, 3};
     lm_top = &frame;
     slots[0] = lm_list_sized(nrows);
+    if (raw_blob) {
+        for (int r = 0; r < nrows; r++) {
+            const SqlVal *cell = &job->rows[r].cells[0];
+            V value = cell->kind == SQL_VAL_NULL
+                ? rt_none() : rt_some(v_bytes((const uint8_t *)cell->s, cell->len));
+            lm_list_put(slots[0], r, value);
+        }
+        rt_release();
+        return lm_return(&frame, rt_ok(slots[0]));
+    }
     slots[1] = lm_list_sized(ncols);
     // Column names are made once and shared by every row.
     for (int c = 0; c < ncols; c++)
@@ -324,4 +368,16 @@ V instar_sql_query(int n, V *args) {
     }
     rt_release();
     return lm_return(&frame, rt_ok(slots[0]));
+}
+
+V instar_sql_query(int n, V *args) {
+    return sql_query(n, args, false);
+}
+
+V instar_sql_query_params(int n, V *args) {
+    return sql_query(n, args, false);
+}
+
+V instar_sql_query_blob(int n, V *args) {
+    return sql_query(n, args, true);
 }

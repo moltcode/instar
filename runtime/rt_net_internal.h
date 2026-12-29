@@ -24,8 +24,10 @@ struct RtNetSlot {
     uint64_t poll_cookie;
     unsigned poll_mask;
     RtNetLane lanes[2];
+    uint64_t owner;
+    RtExitHook *owner_hook;
 
-    // Optional TLS transport, installed before the connection is published.
+    // Optional TLS transport, installed on private or actor-owned sockets.
     ssize_t (*read_transport)(struct RtNetSlot *, uint8_t *, size_t, int64_t);
     bool (*write_transport)(struct RtNetSlot *, const uint8_t *, size_t, int64_t);
     void (*free_transport)(void *);
@@ -45,6 +47,7 @@ struct RtNetSlot {
 int64_t net_alloc_slot(int fd, bool is_listener, bool is_client_ws, uint16_t local_port,
                        char *err, size_t err_cap);
 void net_close_handle(int64_t handle); // 0 is no handle
+bool net_claim_handle(int64_t handle);
 V net_give_handle(int64_t handle);     // Ok(handle). The socket closes if that doesn't fit.
 RtNetSlot *net_acquire(int64_t handle);
 void net_release(RtNetSlot *s);

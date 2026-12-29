@@ -15,8 +15,9 @@ all: libinstarrt.a
 
 $(filter rt_crypto%.o,$(RT_OBJS)): rt_crypto_internal.h ../sodium-cc.sh
 $(filter rt_crypto%.o,$(RT_OBJS)): SODIUM_CC = sh ../sodium-cc.sh --compile
-rt_net_http_client.o: ../tls-cc.sh
-rt_net_http_client.o: TLS_CC = sh ../tls-cc.sh --compile
+rt_net_http_client.o rt_pg_tls.o: ../tls-cc.sh
+rt_net_http_client.o rt_pg_tls.o: TLS_CC = sh ../tls-cc.sh --compile
+rt_pg_tls.o: rt_net_internal.h rt_netpoll.h
 rt_csprng.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_fs.o rt_sys_rand.o rt_sys_uuid.o: rt_csprng.h
 rt_os_builtin.o: capture.inc
 rt_fs_builtin.o rt_os_builtin.o rt_net_ws_frame.o rt_sql_query.o rt_value.o: ../utf8.h

@@ -296,7 +296,7 @@ V instar_net_accept(int n, V *args) {
     return res;
 }
 
-V instar_net_connect(int n, V *args) {
+static V net_connect(int n, V *args, bool owned) {
     if (n < 3 || args[0].kind != V_STRING || args[1].kind != V_INT || args[2].kind != V_INT) {
         return rt_err(vs("net::connect expects (host, port, timeout_ms)"));
     }
@@ -314,10 +314,26 @@ V instar_net_connect(int n, V *args) {
     if (!rt_dirty_submit_owned(net_connect_worker, net_connect_cleanup, job)) {
         return rt_err(vs("dirty pool overloaded"));
     }
-    V res = job->ok ? rt_ok(vi(job->handle)) : rt_err(vs(job->err));
-    job->handle = 0; // the program has it now
+    V res;
+    if (!job->ok) {
+        res = rt_err(vs(job->err));
+    } else {
+        // Construct the result before installing the exit hook, while the job
+        // still owns the socket if allocation terminates the actor.
+        res = rt_ok(vi(job->handle));
+        if (!owned || net_claim_handle(job->handle)) job->handle = 0;
+        else res = rt_err(vs("could not claim actor-owned socket"));
+    }
     rt_release();
     return res;
+}
+
+V instar_net_connect(int n, V *args) {
+    return net_connect(n, args, false);
+}
+
+V instar_net_connect_owned(int n, V *args) {
+    return net_connect(n, args, true);
 }
 
 typedef struct NetUnixListenJob {

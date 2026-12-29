@@ -55,6 +55,7 @@ test: all selfhost $(BENCH_RUNNER)
 	$(MAKE) bin/test-search
 	./bin/test-search
 	python3 tests/https_fixture.py sh tests/check.sh
+	python3 -B tests/pg_mock.py ./instar test tests/pg.ins
 	sh tests/native_link.sh
 	sh tests/workspace.sh
 	python3 tests/world.py

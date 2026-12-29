@@ -46,6 +46,8 @@ bool sql_extract_params(V list, SqlVal **out_params, int *out_count, char *err, 
 
     for (int i = 0; i < n; i++) {
         V item = at(roots[0], i);
+        if ((is_tag(item, "SqlValue") || is_tag(item, "SqlBlob")) && size(item) == 1)
+            item = at(item, 0);
         if (item.kind == V_UNIT || is_tag(item, "Null")) {
             arr[i].kind = SQL_VAL_NULL;
         } else if (is_tag(item, "Boolean") && size(item) == 1) {
@@ -142,10 +144,26 @@ fail:
 
 // The parameters as JSON text, for an external driver.
 bool sql_params_json(V list, char **out, char *err, size_t err_cap) {
+    V roots[2] = {list, VUNIT};
+    LmFrame frame = {lm_top, roots, 2};
+    lm_top = &frame;
+    int count = size(list);
+    roots[1] = lm_list_sized(count);
+    for (int i = 0; i < count; i++) {
+        V item = at(roots[0], i);
+        if (is_tag(item, "SqlValue")) item = at(item, 0);
+        if (item.kind == V_BYTES || is_tag(item, "SqlBlob")) {
+            snprintf(err, err_cap, "external sql drivers do not support BLOB parameters");
+            lm_top = frame.prev;
+            return false;
+        }
+        lm_list_put(roots[1], i, item);
+    }
     V enc;
-    const char *why = lm_json_try_encode(tag("Array", 1, &list), &enc);
+    const char *why = lm_json_try_encode(tag("Array", 1, &roots[1]), &enc);
     *out = why ? NULL : strndup(str(enc), (size_t)size(enc));
     if (!*out) snprintf(err, err_cap, "sql params: %s", why ? why : "out of memory");
+    lm_top = frame.prev;
     return *out != NULL;
 }
 

@@ -27,9 +27,10 @@ struct RtNetSlot {
     uint64_t owner;
     RtExitHook *owner_hook;
 
-    // Optional TLS transport, installed on private or actor-owned sockets.
+    // Optional TLS transport (or context for a TLS listener), installed on private or actor-owned sockets.
     ssize_t (*read_transport)(struct RtNetSlot *, uint8_t *, size_t, int64_t);
     bool (*write_transport)(struct RtNetSlot *, const uint8_t *, size_t, int64_t);
+    void (*finish_transport)(struct RtNetSlot *);
     void (*free_transport)(void *);
     void *transport;
 

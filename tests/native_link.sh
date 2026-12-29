@@ -15,6 +15,7 @@ cat > "$work/core.ins" <<'INS'
 import std::compress
 import std::crypto
 import std::http
+import std::net
 import std::pg
 import std::rand
 import std::uuid
@@ -26,6 +27,9 @@ fn unused() -> String
 fn unused_http() -> Result<HttpResp, String>
   http::get("https://localhost/")
 
+fn unused_tls() -> Result<TcpListener, String>
+  http::serve_tls("127.0.0.1", 0, "unused.pem", "unused.key", |conn, req| ())
+
 fn unused_compression() -> Result<Bytes, String>
   compress::gzip(bytes("unused"))
 
@@ -36,6 +40,9 @@ fn main() -> Unit
   assert(uuid::is_valid(uuid::v4()))
   assert(instar_ws_accept(0, "dGhlIHNhbXBsZSBub25jZQ==") == Err("cannot upgrade this HTTP connection"))
   assert(http::send_text(TcpConn { handle: 0 }, 200, "unused") == Err("invalid or closed socket handle"))
+  match http::serve("127.0.0.1", 0, |conn, req| ())
+    Ok(listener) => assert(http::shutdown(listener, 1000) == Ok(()))
+    Err(error) => panic(error)
   assert(rand::int(1, 2) == Ok(1))
 INS
 ./instar build "$work/core.ins" -o "$work/core"
@@ -46,7 +53,7 @@ if grep -Eq 'libsodium|libz\.' "$work/core.deps"; then
     exit 1
 fi
 if grep -Eq 'lib(ssl|crypto)[.]' "$work/core.deps"; then
-    echo 'unexpected OpenSSL dependency for HTTP server, WebSocket and unused HTTP client' >&2
+    echo 'unexpected OpenSSL dependency for plain HTTP server, WebSocket and unused TLS' >&2
     exit 1
 fi
 
@@ -74,6 +81,19 @@ deps "$work/http-client" > "$work/http-client.deps"
 grep -q 'libssl[.]' "$work/http-client.deps"
 grep -q 'libcrypto[.]' "$work/http-client.deps"
 echo 'PASS native binaries link OpenSSL only for reachable HTTP client calls'
+
+cat > "$work/tls-server.ins" <<'INS'
+import std::http
+
+fn main() -> Unit
+  assert(http::serve_tls("127.0.0.1", 0, "", "", |conn, req| ()) == Err("could not load TLS certificate chain"))
+INS
+./instar build "$work/tls-server.ins" -o "$work/tls-server"
+"$work/tls-server"
+deps "$work/tls-server" > "$work/tls-server.deps"
+grep -q 'libssl[.]' "$work/tls-server.deps"
+grep -q 'libcrypto[.]' "$work/tls-server.deps"
+echo 'PASS native binaries link OpenSSL for reachable TLS servers'
 
 cat > "$work/ws-client.ins" <<'INS'
 import std::ws

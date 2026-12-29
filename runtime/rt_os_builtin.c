@@ -15,9 +15,11 @@
 V B_os_capture(V command, V args) { return capture_command(command, args); }
 
 V B_eprint(V v) {
+    flockfile(stderr);
     if (v.kind == V_STRING) fwrite(str(v), 1, (size_t)size(v), stderr);
     else show(stderr, v);
     fputc('\n', stderr);
+    funlockfile(stderr);
     return VUNIT;
 }
 

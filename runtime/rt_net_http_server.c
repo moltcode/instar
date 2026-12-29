@@ -263,8 +263,10 @@ V instar_http_finish(int n, V *args) {
     if (!s) return vb(false);
     pthread_mutex_lock(&rt_net_mu);
     bool reuse = s->http_parent && !s->http_parent->closing && s->http_keep && s->http_complete;
+    bool finished = !reuse && s->http_complete;
     if (reuse) s->http_active = false;
     pthread_mutex_unlock(&rt_net_mu);
+    if (finished && s->finish_transport) s->finish_transport(s);
     net_release(s);
     return vb(reuse);
 }

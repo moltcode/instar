@@ -247,6 +247,9 @@ fn web_handle(conn: TcpConn, req: HttpReq, router: WebRouter) -> Unit
 pub fn web::serve(host: String, port: Int, router: WebRouter) -> Result<TcpListener, String>
   http::serve(host, port, |conn, req| web_handle(conn, req, router))
 
+pub fn web::serve_tls(host: String, port: Int, cert_pem_path: String, key_pem_path: String, router: WebRouter) -> Result<TcpListener, String>
+  http::serve_tls(host, port, cert_pem_path, key_pem_path, |conn, req| web_handle(conn, req, router))
+
 pub fn web::cookies(req: HttpReq) -> Map<String, String>
   var result: Map<String, String> = {}
   let header = http::header(req, "cookie").unwrap_or("")

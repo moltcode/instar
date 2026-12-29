@@ -669,6 +669,8 @@ struct RtEngine {
 
     bool use_vclock;
     _Atomic int64_t vclock_ms;
+    int64_t started_ms;
+    _Atomic uint64_t metrics_pid;
 
     _Atomic bool running;
     _Atomic bool shutting_down;

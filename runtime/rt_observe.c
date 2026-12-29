@@ -162,6 +162,29 @@ V rt_sys_workers(void) {
     return vi(rt_worker_count());
 }
 
+V std_metrics_runtime_uptime_ms(int n, V *args) {
+    (void)n;
+    (void)args;
+    return vi(rt_engine ? rt_now_ms() - rt_engine->started_ms : 0);
+}
+
+V std_metrics_registry_owner(int n, V *args) {
+    (void)n;
+    (void)args;
+    uint64_t pid = atomic_load_explicit(&rt_engine->metrics_pid, memory_order_acquire);
+    return pid && rt_slot_lookup_live(pid) ? rt_some(v_pid_make(pid)) : rt_none();
+}
+
+V std_metrics_claim_registry(int n, V *args) {
+    (void)n;
+    uint64_t seen = atomic_load_explicit(&rt_engine->metrics_pid, memory_order_acquire);
+    do {
+        if (seen && rt_slot_lookup_live(seen)) return v_pid_make(seen);
+    } while (!atomic_compare_exchange_weak_explicit(&rt_engine->metrics_pid, &seen, (uint64_t)args[0].i,
+                                                    memory_order_acq_rel, memory_order_acquire));
+    return args[0];
+}
+
 V rt_sys_processes(void) {
     RtEngine *eng = rt_engine;
     if (!eng) return v_list(0, NULL);

@@ -25,6 +25,12 @@ done
 ./instar test tests/html.ins
 ./instar test tests/web.ins
 ./instar test tests/live.ins
+./instar test tests/operability.ins
+cat tests/operability.ins > "$work/operability.ins"
+printf '\nfn main() -> Unit { operability_fixture() }\n' >> "$work/operability.ins"
+./instar build "$work/operability.ins" -o "$work/operability"
+python3 tests/https_fixture.py --operability "$work/operability"
+./instar fmt --check stdlib/log.ins stdlib/metrics.ins tests/operability.ins
 ./instar fmt --check stdlib/live.ins tests/live.ins
 ./instar build tests/web.ins -o "$work/web-drain"
 python3 tests/https_fixture.py --drain "$work/web-drain"

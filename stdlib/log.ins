@@ -1,0 +1,106 @@
+// One structured event per stderr line. Default level is info, default format is JSON.
+import std::http
+import std::json
+import std::list
+import std::map
+import std::text
+import std::time
+import std::url
+import std::uuid
+import std::web
+
+pub type LogLevel
+  Debug
+  Info
+  Warn
+  Error
+
+pub type LogFormat
+  LogJson
+  Logfmt
+
+pub struct Logger
+  minimum: LogLevel
+  format: LogFormat
+  fields: Map<String, Json>
+
+pub fn log::logger() -> Logger
+  let minimum = match text::lower_ascii(text::trim(env::get("INSTAR_LOG_LEVEL").unwrap_or("")))
+    "debug" => Debug
+    "warn" => Warn
+    "error" => Error
+    _ => Info
+  let format = match text::lower_ascii(text::trim(env::get("INSTAR_LOG_FORMAT").unwrap_or("")))
+    "logfmt" => Logfmt
+    _ => LogJson
+  Logger { minimum: minimum, format: format, fields: {} }
+
+pub fn log::fields(pairs: List<(String, Json)>) -> Map<String, Json>
+  var fields: Map<String, Json> = {}
+  pairs.each { fields = fields.insert(it.0, it.1) }
+  fields
+
+// Return an independent logger. Event fields override scope fields with the same key.
+pub fn log::with_fields(logger: Logger, fields: Map<String, Json>) -> Logger
+  { ..logger, fields: map::merge(logger.fields, fields) }
+
+fn log_priority(level: LogLevel) -> Int
+  match level
+    Debug => 0
+    Info => 1
+    Warn => 2
+    Error => 3
+
+fn log_level_name(level: LogLevel) -> String
+  match level
+    Debug => "debug"
+    Info => "info"
+    Warn => "warn"
+    Error => "error"
+
+fn logfmt_value(value: Json) -> String
+  match value
+    Array(_) => json::encode(Text(json::encode(value)))
+    Object(_) => json::encode(Text(json::encode(value)))
+    _ => json::encode(value)
+
+fn logfmt_key(key: String) -> String
+  if key == "" { "%" } else { url::encode_component(key) }
+
+pub fn log::write(logger: Logger, level: LogLevel, message: String, fields: Map<String, Json>) -> Unit
+  if log_priority(level) < log_priority(logger.minimum) { return () }
+  let event = map::merge(logger.fields, fields)
+    .insert("time", Text(time::now_iso()))
+    .insert("level", Text(log_level_name(level)))
+    .insert("message", Text(message))
+  let line = match logger.format
+    LogJson => json::encode(Object(event))
+    Logfmt => text::join(map::entries(event).map { logfmt_key(it.key) + "=" + logfmt_value(it.value) }, " ")
+  eprint(line)
+
+fn log_request_id(req: HttpReq) -> String
+  let supplied = http::header(req, "x-request-id").unwrap_or("")
+  let raw = bytes(supplied)
+  if raw.len() > 0 and raw.len() <= 128 and List::build(raw.len(), |i| raw.get(i).unwrap_or(0)).all { it >= 33 and it <= 126 }
+    supplied
+  else
+    uuid::v4()
+
+fn log_http(logger: Logger, request: web::WebRequest, next: fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  let id = log_request_id(request.http)
+  let req = { ..request.http, headers: json::put(request.http.headers, "x-request-id", Text(id)) }
+  let started = time::mono_ms()
+  let response = next({ ..request, http: req })
+  log::write(logger, Info, "http request", {
+    "method": Text(req.method),
+    "path": Text(req.path),
+    "status": Integer(response.status),
+    "duration_ms": Integer(time::mono_ms() - started),
+    "request_id": Text(id),
+  })
+  if response.headers.any { text::lower_ascii(it.0) == "x-request-id" } { return response }
+  web::with_header(response, "X-Request-Id", id)
+
+pub fn log::middleware() -> fn(web::WebRequest, fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  let logger = log::logger()
+  return |request, next| log_http(logger, request, next)

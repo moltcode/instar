@@ -8,6 +8,13 @@
 #include <time.h>
 
 // Time & ISO-8601 UTC Formatting / Parsing (std::time)
+V instar_sys_time_epoch_ms(int n, V *args) {
+    (void)n; (void)args;
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return vi((int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000);
+}
+
 V instar_sys_time_mono_ns(int n, V *args) {
     (void)n; (void)args;
     struct timespec ts;

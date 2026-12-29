@@ -322,6 +322,7 @@ int rt_run_with(V (*main_fn)(V *, V *), const RtConfig *cfg) {
     eng->slot_idx_mask = (1U << eng->slot_idx_bits) - 1U;
     eng->use_vclock = eff.virtual_clock;
     atomic_init(&eng->vclock_ms, 0);
+    atomic_init(&eng->metrics_pid, 0);
     atomic_init(&eng->running, true);
     atomic_init(&eng->shutting_down, false);
     atomic_init(&eng->root_exit_code, 0);
@@ -344,6 +345,7 @@ int rt_run_with(V (*main_fn)(V *, V *), const RtConfig *cfg) {
 
     rt_engine = eng;
     rt_sched = &eng->workers[0];
+    eng->started_ms = rt_now_ms();
 
     int page_cap = 64 / (int)eng->worker_count;
     if (page_cap < 8) page_cap = 8;

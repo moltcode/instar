@@ -59,7 +59,7 @@ typedef struct TlsTransport {
     pthread_mutex_t mutex;
 } TlsTransport;
 
-typedef enum { TLS_CONNECT, TLS_READ, TLS_WRITE, TLS_SHUTDOWN } TlsOperation;
+typedef enum { TLS_CONNECT, TLS_ACCEPT, TLS_READ, TLS_WRITE, TLS_SHUTDOWN } TlsOperation;
 
 // Keep the OpenSSL call and its error on the same thread and serialize access
 // to the SSL object. A socket wait never holds the mutex.
@@ -79,6 +79,7 @@ static int tls_call(TlsTransport *tls, TlsOperation op, void *data, int len, int
     int n;
     switch (op) {
         case TLS_CONNECT: n = SSL_connect(tls->ssl); break;
+        case TLS_ACCEPT: n = SSL_accept(tls->ssl); break;
         case TLS_READ: n = SSL_read(tls->ssl, data, len); break;
         case TLS_WRITE: n = SSL_write(tls->ssl, data, len); break;
         default: n = SSL_shutdown(tls->ssl); break;
@@ -130,6 +131,25 @@ static bool tls_write(RtNetSlot *s, const uint8_t *src, size_t len, int64_t dead
     return true;
 }
 
+static TlsTransport *tls_transport_new(SSL_CTX *ctx, int fd) {
+    TlsTransport *tls = calloc(1, sizeof(*tls));
+    if (!tls) return NULL;
+    tls->ssl = SSL_new(ctx);
+    if (!tls->ssl || !SSL_set_fd(tls->ssl, fd) || pthread_mutex_init(&tls->mutex, NULL)) {
+        SSL_free(tls->ssl);
+        free(tls);
+        return NULL;
+    }
+    return tls;
+}
+
+static void tls_install(RtNetSlot *slot, TlsTransport *tls) {
+    slot->transport = tls;
+    slot->read_transport = tls_read;
+    slot->write_transport = tls_write;
+    slot->free_transport = tls_free;
+}
+
 static bool tls_open(RtNetSlot *slot, const char *host, int64_t deadline, char *err, size_t err_cap) {
     ERR_clear_error();
     SSL_CTX *ctx = SSL_CTX_new(TLS_client_method());
@@ -141,16 +161,13 @@ static bool tls_open(RtNetSlot *slot, const char *host, int64_t deadline, char *
     }
     SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
     SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
-    SSL *ssl = SSL_new(ctx);
+    TlsTransport *tls = tls_transport_new(ctx, slot->fd);
     SSL_CTX_free(ctx);
-    TlsTransport *tls = calloc(1, sizeof(*tls));
-    if (!ssl || !tls || !SSL_set_fd(ssl, slot->fd) || pthread_mutex_init(&tls->mutex, NULL)) {
+    if (!tls) {
         snprintf(err, err_cap, "TLS socket setup failed");
-        SSL_free(ssl);
-        free(tls);
         return false;
     }
-    tls->ssl = ssl;
+    SSL *ssl = tls->ssl;
     uint8_t address[16];
     bool ip = inet_pton(AF_INET, host, address) == 1 || inet_pton(AF_INET6, host, address) == 1;
     X509_VERIFY_PARAM *verify = SSL_get0_param(ssl);
@@ -168,10 +185,7 @@ static bool tls_open(RtNetSlot *slot, const char *host, int64_t deadline, char *
     while (!tls_timed_out(deadline)) {
         int error;
         if (tls_call(tls, TLS_CONNECT, NULL, 0, &error) == 1) {
-            slot->transport = tls;
-            slot->read_transport = tls_read;
-            slot->write_transport = tls_write;
-            slot->free_transport = tls_free;
+            tls_install(slot, tls);
             return true;
         }
         int retry = tls_retry(slot, error, deadline);
@@ -193,6 +207,127 @@ static bool tls_open(RtNetSlot *slot, const char *host, int64_t deadline, char *
 fail:
     tls_free(tls);
     return false;
+}
+
+typedef struct TlsListenJob {
+    int64_t listener;
+    char *cert;
+    char *key;
+    const char *error;
+} TlsListenJob;
+
+static void tls_ctx_free(void *ctx) { SSL_CTX_free(ctx); }
+
+static int tls_no_password(char *buf, int size, int rwflag, void *ud) {
+    (void)buf;
+    (void)size;
+    (void)rwflag;
+    (void)ud;
+    return 0;
+}
+
+static void tls_listen_cleanup(void *ud) {
+    TlsListenJob *job = ud;
+    net_close_handle(job->listener);
+    free(job->cert);
+    free(job->key);
+    free(job);
+}
+
+static void tls_listen_run(void *ud) {
+    TlsListenJob *job = ud;
+    SSL_CTX *ctx = SSL_CTX_new(TLS_server_method());
+    if (!ctx || !SSL_CTX_set_min_proto_version(ctx, TLS1_2_VERSION)) {
+        job->error = "TLS server setup failed";
+    } else {
+        SSL_CTX_set_options(ctx, SSL_OP_NO_RENEGOTIATION);
+        SSL_CTX_set_default_passwd_cb(ctx, tls_no_password);
+        if (SSL_CTX_use_certificate_chain_file(ctx, job->cert) != 1)
+            job->error = "could not load TLS certificate chain";
+        else if (SSL_CTX_use_PrivateKey_file(ctx, job->key, SSL_FILETYPE_PEM) != 1 ||
+                 SSL_CTX_check_private_key(ctx) != 1)
+            job->error = "could not load a TLS private key matching the certificate";
+    }
+    if (!job->error) {
+        RtNetSlot *s = net_acquire(job->listener);
+        pthread_mutex_lock(&rt_net_mu);
+        if (s && s->is_listener && !s->closing && !s->transport) {
+            s->transport = ctx;
+            s->free_transport = tls_ctx_free;
+            ctx = NULL;
+        } else {
+            job->error = "invalid or closed TLS listener";
+        }
+        pthread_mutex_unlock(&rt_net_mu);
+        net_release(s);
+    }
+    SSL_CTX_free(ctx);
+}
+
+V instar_http_tls_configure(int n, V *args) {
+    if (n != 3 || args[0].kind != V_INT) return rt_err(vs("expected TLS listener and PEM paths"));
+    if (!rt_c_string(args[1]) || !rt_c_string(args[2])) {
+        net_close_handle(args[0].i);
+        return rt_err(vs("invalid TLS certificate or key path"));
+    }
+    TlsListenJob *job = calloc(1, sizeof(*job));
+    if (!job) {
+        net_close_handle(args[0].i);
+        return rt_err(vs("out of memory"));
+    }
+    job->listener = args[0].i;
+    job->cert = strdup(str(args[1]));
+    job->key = strdup(str(args[2]));
+    if (!job->cert || !job->key) {
+        tls_listen_cleanup(job);
+        return rt_err(vs("out of memory"));
+    }
+    if (!rt_dirty_submit_owned(tls_listen_run, tls_listen_cleanup, job))
+        return rt_err(vs("dirty pool overloaded"));
+    V result = job->error ? rt_err(vs(job->error)) : rt_ok(VUNIT);
+    if (!job->error) job->listener = 0;
+    rt_release();
+    return result;
+}
+
+static void tls_release_slot(void *slot) { net_release(slot); }
+
+static void tls_finish(RtNetSlot *s) {
+    int error;
+    if (!s->closing) (void)tls_call(s->transport, TLS_SHUTDOWN, NULL, 0, &error);
+}
+
+V instar_http_tls_handshake(int n, V *args) {
+    if (n != 3 || args[0].kind != V_INT || args[1].kind != V_INT || args[2].kind != V_INT)
+        return vb(false);
+    RtNetSlot *listener = net_acquire(args[0].i);
+    RtNetSlot *conn = net_acquire(args[1].i);
+    TlsTransport *tls = NULL;
+    if (listener && listener->is_listener && listener->transport && conn && !conn->is_listener && !conn->transport)
+        tls = tls_transport_new(listener->transport, conn->fd);
+    net_release(listener);
+    if (!tls) {
+        net_release(conn);
+        return vb(false);
+    }
+
+    // The HTTP owner has attached this slot and installed its exit hook. No
+    // handler can read or write it until the handshake has completed.
+    tls_install(conn, tls);
+    conn->finish_transport = tls_finish;
+    rt_hold(tls_release_slot, conn);
+    int64_t deadline = net_make_deadline(args[2].i);
+    bool ok = false;
+    while (!conn->closing && !tls_timed_out(deadline)) {
+        int error;
+        if (tls_call(tls, TLS_ACCEPT, NULL, 0, &error) == 1) {
+            ok = true;
+            break;
+        }
+        if (tls_retry(conn, error, deadline) != 1) break;
+    }
+    rt_release();
+    return vb(ok);
 }
 
 enum { HTTP_MAX_BINARY_BODY = 64 << 20 };

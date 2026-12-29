@@ -1,0 +1,202 @@
+// Per-process Prometheus registry. Updates and snapshots are serialized by one actor.
+import std::list
+import std::map
+import std::math
+import std::result
+import std::text
+import std::time
+import std::web
+
+type Metric
+  MetricCounter(Int)
+  MetricGauge(Float)
+  MetricHistogram(List<Int>, Int, Float)
+
+type MetricUpdate
+  MetricAdd(Int)
+  MetricSet(Float)
+  MetricObserve(Float)
+
+type MetricMessage
+  MetricWrite(String, MetricUpdate, Reply<Result<Unit, String>>)
+  MetricHttp(Float, Reply<Unit>)
+  MetricSnapshot(Reply<Map<String, Metric>>)
+  MetricStop
+
+extern fn metrics::runtime_uptime_ms() -> Int
+extern fn metrics::registry_owner() -> Option<Pid<MetricMessage>>
+extern fn metrics::claim_registry(pid: Pid<MetricMessage>) -> Pid<MetricMessage>
+
+fn metric_limits() -> List<Float>
+  [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0]
+
+fn metric_empty_histogram() -> Metric
+  MetricHistogram(List::build(metric_limits().len(), |i| 0), 0, 0.0)
+
+fn metric_next(metric: Metric, update: MetricUpdate) -> Result<Metric, String>
+  match (metric, update)
+    (MetricCounter(total), MetricAdd(delta)) =>
+      if delta > 9223372036854775807 - total { return Err("counter overflow") }
+      Ok(MetricCounter(total + delta))
+    (MetricGauge(_), MetricSet(value)) => Ok(MetricGauge(value))
+    (MetricHistogram(buckets, count, sum), MetricObserve(value)) =>
+      let next_sum = sum + value
+      if count == 9223372036854775807 or math::is_inf(next_sum) { return Err("histogram overflow") }
+      let next_buckets = list::indexed(metric_limits()).map |bucket|
+        list::at(buckets, bucket.index) + (if value <= bucket.value { 1 } else { 0 })
+      Ok(MetricHistogram(next_buckets, count + 1, next_sum))
+    _ => Err("metric already registered with a different type")
+
+fn metric_initial(update: MetricUpdate) -> Metric
+  match update
+    MetricAdd(_) => MetricCounter(0)
+    MetricSet(_) => MetricGauge(0.0)
+    MetricObserve(_) => metric_empty_histogram()
+
+fn metric_write(state: Map<String, Metric>, name: String, update: MetricUpdate) -> Result<Map<String, Metric>, String>
+  let previous = match state.get(name)
+    Some(metric) => metric
+    None =>
+      if state.len() >= 4096 { return Err("metric registry is full") }
+      metric_initial(update)
+  let metric = metric_next(previous, update)?
+  Ok(state.insert(name, metric))
+
+actor metric_registry(state: Map<String, Metric>) receives MetricMessage
+  receive
+    MetricWrite(name, update, r) =>
+      match metric_write(state, name, update)
+        Ok(updated) =>
+          reply(r, Ok(()))
+          metric_registry(updated)
+        Err(error) =>
+          reply(r, Err(error))
+          metric_registry(state)
+    MetricHttp(seconds, r) =>
+      let counted = metric_write(state, "instar_http_requests_total", MetricAdd(1)).unwrap_or(state)
+      let observed = metric_write(counted, "instar_http_request_duration_seconds", MetricObserve(seconds)).unwrap_or(counted)
+      reply(r, ())
+      metric_registry(observed)
+    MetricSnapshot(r) =>
+      reply(r, state)
+      metric_registry(state)
+    MetricStop => stop
+
+fn metric_owner() -> Pid<MetricMessage>
+  match metrics::registry_owner()
+    Some(pid) => pid
+    None =>
+      let candidate = spawn metric_registry({
+        "instar_http_requests_total": MetricCounter(0),
+        "instar_http_request_duration_seconds": metric_empty_histogram(),
+      })
+      let owner = metrics::claim_registry(candidate)
+      if owner != candidate { let _ = send(candidate, MetricStop); }
+      owner
+
+fn metric_name_start(byte: Int) -> Bool
+  byte == 95 or (byte >= 65 and byte <= 90) or (byte >= 97 and byte <= 122)
+
+fn metric_name_valid(name: String) -> Bool
+  let raw = bytes(name)
+  raw.len() > 0 and raw.len() <= 200 and metric_name_start(raw.get(0).unwrap_or(0)) and
+    List::build(raw.len(), |i| raw.get(i).unwrap_or(0)).all { metric_name_start(it) or (it >= 48 and it <= 57) }
+
+fn metric_update(name: String, update: MetricUpdate) -> Result<Unit, String>
+  if not metric_name_valid(name) or starts_with(name, "instar_") or
+    ends_with(name, "_bucket") or ends_with(name, "_count") or ends_with(name, "_sum")
+    return Err("invalid or reserved metric name")
+  match call(metric_owner(), |r| MetricWrite(name, update, r), 5s)
+    Ok(result) => result
+    Err(_) => Err("metric registry unavailable")
+
+// Counter names should end in _total. An increment of zero registers an empty counter.
+pub fn metrics::counter(name: String, delta: Int) -> Result<Unit, String>
+  if delta < 0 { return Err("counter increment must be non-negative") }
+  metric_update(name, MetricAdd(delta))
+
+pub fn metrics::gauge(name: String, value: Float) -> Result<Unit, String>
+  if math::is_nan(value) or math::is_inf(value) { return Err("gauge value must be finite") }
+  metric_update(name, MetricSet(value))
+
+// Observe a latency in seconds. Cumulative buckets span 5 ms through 10 s, then +Inf.
+pub fn metrics::observe(name: String, seconds: Float) -> Result<Unit, String>
+  if seconds < 0.0 or math::is_nan(seconds) or math::is_inf(seconds)
+    return Err("latency must be finite and non-negative")
+  metric_update(name, MetricObserve(seconds))
+
+fn metric_type(output: TextBuilder, name: String, kind: String) -> Unit
+  text::push_line(output, "# TYPE " + name + " " + kind)
+
+fn metric_render(output: TextBuilder, name: String, metric: Metric) -> Unit
+  match metric
+    MetricCounter(value) =>
+      metric_type(output, name, "counter")
+      text::push_line(output, "{name} {value}")
+    MetricGauge(value) =>
+      metric_type(output, name, "gauge")
+      text::push_line(output, "{name} {value}")
+    MetricHistogram(buckets, count, sum) =>
+      metric_type(output, name, "histogram")
+      list::indexed(metric_limits()).each |bucket|
+        let total = list::at(buckets, bucket.index)
+        text::push_line(output, name + "_bucket{" + "le=\"{bucket.value}\"" + "} {total}")
+      text::push_line(output, name + "_bucket{" + "le=\"+Inf\"" + "} {count}")
+      text::push_line(output, name + "_sum {sum}")
+      text::push_line(output, name + "_count {count}")
+
+fn metric_runtime_gauge(output: TextBuilder, name: String, value: Int) -> Unit
+  metric_type(output, name, "gauge")
+  text::push_line(output, "{name} {value}")
+
+fn metric_render_runtime(output: TextBuilder) -> Unit
+  let processes = sys::processes()
+  var live = 0
+  var heap = 0
+  var mailbox = 0
+  processes.each |pid|
+    match sys::info(pid)
+      Some(info) =>
+        live = live + 1
+        heap = heap + info.heap_bytes
+        mailbox = mailbox + info.mailbox_len
+      None => ()
+  metric_runtime_gauge(output, "instar_actors_live", live)
+  metric_runtime_gauge(output, "instar_sched_workers", sys::workers())
+  metric_runtime_gauge(output, "instar_heap_bytes", heap)
+  metric_runtime_gauge(output, "instar_uptime_ms", metrics::runtime_uptime_ms())
+  metric_runtime_gauge(output, "instar_mailbox_messages", mailbox)
+
+fn metric_snapshot() -> Result<Map<String, Metric>, String>
+  match call(metric_owner(), |r| MetricSnapshot(r), 5s)
+    Ok(state) => Ok(state)
+    Err(_) => Err("metric registry unavailable")
+
+fn metric_render_all(state: Map<String, Metric>) -> String
+  let output = text::builder()
+  metric_render_runtime(output)
+  map::entries(state).each { metric_render(output, it.key, it.value) }
+  text::finish(output)
+
+pub fn metrics::render_prometheus() -> String
+  let empty: Map<String, Metric> = {}
+  metric_render_all(metric_snapshot().unwrap_or(empty))
+
+fn metric_response(request: web::WebRequest) -> web::WebResponse
+  match metric_snapshot()
+    Ok(state) => web::binary(200, "text/plain; version=0.0.4; charset=utf-8", bytes(metric_render_all(state)))
+    Err(error) => web::text(503, error)
+
+// Mount with web::route(WebGet, "/metrics", metrics::handler()).
+pub fn metrics::handler() -> fn(web::WebRequest) -> web::WebResponse
+  metric_response
+
+fn metric_http(request: web::WebRequest, next: fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  let start = time::mono_ns()
+  let response = next(request)
+  let seconds = (time::mono_ns() - start).to_float() / 1000000000.0
+  let _ = call(metric_owner(), |r| MetricHttp(seconds, r), 5s)
+  response
+
+pub fn metrics::middleware() -> fn(web::WebRequest, fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  metric_http

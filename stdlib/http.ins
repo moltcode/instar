@@ -45,6 +45,8 @@ extern fn instar_http_send_file(handle: Int, path: String, content_type: String,
 extern fn instar_http_attach(listener: Int, conn: Int) -> Bool
 extern fn instar_http_finish(conn: Int) -> Bool
 extern fn instar_http_shutdown(listener: Int, timeout_ms: Int) -> Result<Unit, String>
+extern fn instar_http_tls_configure(listener: Int, cert_pem_path: String, key_pem_path: String) -> Result<Unit, String>
+extern fn instar_http_tls_handshake(listener: Int, conn: Int, timeout_ms: Int) -> Bool
 extern fn instar_http_sse_start(handle: Int, extra_headers: String) -> Result<Unit, String>
 extern fn instar_http_sse_send(handle: Int, event: String, data: String) -> Result<Unit, String>
 extern fn instar_http_client_request(
@@ -182,8 +184,9 @@ actor http_start_conn(
   conn: TcpConn,
   handler: fn(TcpConn, HttpReq) -> Unit,
   idle_timeout_ms: Int,
+  prepare: fn(TcpListener, TcpConn, Int) -> Bool,
 ) receives HttpConnMsg
-  if instar_http_attach(listener.handle, conn.handle)
+  if instar_http_attach(listener.handle, conn.handle) and prepare(listener, conn, idle_timeout_ms)
     http_conn_actor(conn, handler, idle_timeout_ms)
   else
     let _ = net::close(conn)
@@ -193,12 +196,13 @@ actor http_accept_loop(
   listener: TcpListener,
   handler: fn(TcpConn, HttpReq) -> Unit,
   idle_timeout_ms: Int,
+  prepare: fn(TcpListener, TcpConn, Int) -> Bool,
 ) receives HttpConnMsg
   match net::accept(listener, -1)
     Ok(Some(conn)) =>
-      let _ = spawn http_start_conn(listener, conn, handler, idle_timeout_ms)
-      http_accept_loop(listener, handler, idle_timeout_ms)
-    Ok(None) => http_accept_loop(listener, handler, idle_timeout_ms)
+      let _ = spawn http_start_conn(listener, conn, handler, idle_timeout_ms, prepare)
+      http_accept_loop(listener, handler, idle_timeout_ms, prepare)
+    Ok(None) => http_accept_loop(listener, handler, idle_timeout_ms, prepare)
     Err(_) => stop
 
 fn http::serve_with_idle_timeout(
@@ -209,11 +213,28 @@ fn http::serve_with_idle_timeout(
 ) -> Result<TcpListener, String>
   if idle_timeout_ms <= 0 { return Err("HTTP idle timeout must be positive") }
   let listener = net::listen(host, port)?
-  let _ = spawn http_accept_loop(listener, handler, idle_timeout_ms)
+  let _ = spawn http_accept_loop(listener, handler, idle_timeout_ms, |server, conn, timeout| true)
   Ok(listener)
 
 fn http::serve(host: String, port: Int, handler: fn(TcpConn, HttpReq) -> Unit) -> Result<TcpListener, String>
   http::serve_with_idle_timeout(host, port, 15000, handler)
+
+fn http_prepare_tls(listener: TcpListener, conn: TcpConn, timeout_ms: Int) -> Bool
+  instar_http_tls_handshake(listener.handle, conn.handle, timeout_ms)
+
+// The certificate PEM contains the server certificate followed by any
+// intermediates. The key PEM must be readable without a passphrase.
+fn http::serve_tls(
+  host: String,
+  port: Int,
+  cert_pem_path: String,
+  key_pem_path: String,
+  handler: fn(TcpConn, HttpReq) -> Unit,
+) -> Result<TcpListener, String>
+  let listener = net::listen(host, port)?
+  let _ = instar_http_tls_configure(listener.handle, cert_pem_path, key_pem_path)?
+  let _ = spawn http_accept_loop(listener, handler, 15000, http_prepare_tls)
+  Ok(listener)
 
 // Stop accepting, close idle connections, and give running handlers time to
 // finish. An expired deadline closes their sockets and returns an error.

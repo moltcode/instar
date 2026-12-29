@@ -1,0 +1,105 @@
+import std::cli
+import std::http
+import std::json
+import std::list
+import std::log
+import std::metrics
+import std::signal
+import std::task
+import std::web
+import std::ws
+
+fn operability_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(error) => panic(error)
+
+fn operability_id(req: web::WebRequest) -> web::WebResponse
+  web::text(200, http::header(req.http, "x-request-id").unwrap_or(""))
+
+fn operability_router() -> web::WebRouter
+  let router = web::use(web::use(web::router(), metrics::middleware()), log::middleware())
+  let with_id = web::add(router, operability_ok(web::route(web::WebMethod::WebGet, "/id", operability_id)))
+  web::add(with_id, operability_ok(web::route(web::WebMethod::WebGet, "/metrics", metrics::handler())))
+
+fn operability_cert() -> String
+  env::get("INSTAR_TEST_TLS_CERT").unwrap_or("")
+
+fn operability_key() -> String
+  env::get("INSTAR_TEST_TLS_KEY").unwrap_or("")
+
+test operability_app_metric_types_and_buckets
+  assert(metrics::counter("jobs_total", 2) == Ok(()))
+  assert(metrics::counter("jobs_total", 3) == Ok(()))
+  assert(metrics::counter("jobs_total", -1) == Err("counter increment must be non-negative"))
+  assert(metrics::gauge("jobs_total", 1.0) == Err("metric already registered with a different type"))
+  assert(metrics::gauge("queue_depth", 12.5) == Ok(()))
+  assert(metrics::gauge("queue_depth", -1.5) == Ok(()))
+  assert(metrics::observe("job_duration_seconds", 0.25) == Ok(()))
+  assert(metrics::observe("job_duration_seconds", 12.0) == Ok(()))
+  assert(metrics::observe("job_duration_seconds", -1.0) == Err("latency must be finite and non-negative"))
+  assert(metrics::counter("instar_heap_bytes", 1) == Err("invalid or reserved metric name"))
+  assert(metrics::counter("job_duration_seconds_count", 1) == Err("invalid or reserved metric name"))
+  assert(metrics::counter("bad\nmetric", 1) == Err("invalid or reserved metric name"))
+  let sample = metrics::render_prometheus()
+  assert(sample.contains("# TYPE jobs_total counter\njobs_total 5\n"))
+  assert(sample.contains("# TYPE queue_depth gauge\nqueue_depth -1.5\n"))
+  assert(sample.contains("# TYPE job_duration_seconds histogram\n"))
+  assert(sample.contains("job_duration_seconds_bucket{" + "le=\"0.25\"} 1\n"))
+  assert(sample.contains("job_duration_seconds_bucket{" + "le=\"+Inf\"} 2\n"))
+  assert(sample.contains("job_duration_seconds_sum 12.25\njob_duration_seconds_count 2\n"))
+
+fn operability_counter() -> Unit
+  50.times { assert(metrics::counter("parallel_total", 1) == Ok(())) }
+
+test operability_concurrent_metrics
+  let tasks = List::build(8, |i| task::async(operability_counter))
+  assert(task::await_all(tasks, 5s).all { it == Ok(()) })
+  assert(metrics::render_prometheus().contains("parallel_total 400\n"))
+
+test operability_web_tls_and_bad_credentials
+  if operability_cert() == "" { return () }
+  let missing = http::serve_tls("127.0.0.1", 0, operability_cert() + ".missing", operability_key(), |conn, req| ())
+  assert(missing == Err("could not load TLS certificate chain"))
+  let wrong_key = env::get("INSTAR_TEST_TLS_WRONG_KEY").unwrap_or("")
+  let mismatched = http::serve_tls("127.0.0.1", 0, operability_cert(), wrong_key, |conn, req| ())
+  assert(mismatched == Err("could not load a TLS private key matching the certificate"))
+  let server = operability_ok(web::serve_tls("127.0.0.1", 0, operability_cert(), operability_key(), operability_router()))
+  let response = operability_ok(http::get("https://localhost:{server.port}/id"))
+  assert(response.status == 200 and response.body.len() == 36)
+  assert(http::resp_header(response, "x-request-id") == Some(response.body))
+  operability_ok(http::shutdown(server, 3000))
+
+fn operability_echo(conn: TcpConn, req: HttpReq) -> Unit
+  let socket = operability_ok(ws::accept(conn, req))
+  match operability_ok(ws::recv(socket, 3000))
+    WsText(text) => operability_ok(ws::send_text(socket, text))
+    WsBinary(data) => operability_ok(ws::send_binary(socket, data))
+    _ => panic("expected WebSocket payload")
+  operability_ok(ws::close(socket))
+
+fn operability_handle(conn: TcpConn, req: HttpReq, router: web::WebRouter) -> Unit
+  if req.path == "/ws" and req.is_ws_upgrade
+    operability_echo(conn, req)
+  else
+    operability_ok(web::send(conn, web::dispatch(router, req)))
+
+fn operability_log() -> Unit
+  let base = log::logger()
+  let scoped = log::with_fields(base, log::fields([("service", Text("fixture")), ("attempt", Integer(2))]))
+  log::write(scoped, log::LogLevel::Debug, "debug event", {})
+  log::write(scoped, log::LogLevel::Info, "a \"quote\"\nand a slash \\", {
+    "attempt": Integer(3), "ok": Boolean(true), "label name": Text("two words"), "level": Text("overridden"),
+  })
+  log::write(scoped, log::LogLevel::Warn, "warn event", {})
+  log::write(base, log::LogLevel::Error, "error event", {})
+
+fn operability_fixture() -> Unit
+  if args().contains("--log") { return operability_log() }
+  operability_ok(signal::trap_shutdown())
+  assert(metrics::counter("fixture_requests_total", 4) == Ok(()))
+  let router = operability_router()
+  let handler: fn(TcpConn, HttpReq) -> Unit = |conn, req| operability_handle(conn, req, router)
+  let server = operability_ok(http::serve_tls("127.0.0.1", 0, operability_cert(), operability_key(), handler))
+  operability_ok(cli::write_stdout_bytes(bytes("{server.port}\n")))
+  operability_ok(http::shutdown_on_signal(server, 3000))

@@ -24,6 +24,8 @@ done
 ./instar test tests/vec_text_builder.ins
 ./instar test tests/html.ins
 ./instar test tests/web.ins
+./instar test tests/live.ins
+./instar fmt --check stdlib/live.ins tests/live.ins
 ./instar build tests/web.ins -o "$work/web-drain"
 python3 tests/https_fixture.py --drain "$work/web-drain"
 ./instar fmt --check stdlib/web.ins tests/web.ins

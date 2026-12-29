@@ -1,0 +1,326 @@
+// Server-rendered pages and one reactive state machine per WebSocket connection.
+import std::html
+import std::http
+import std::json
+import std::list
+import std::net
+import std::pubsub
+import std::text
+import std::web
+import std::ws
+
+// Mount runs for the initial HTTP page and for each new WebSocket. PubSub
+// messages reach handle_info as (event, payload).
+pub struct LiveView<S>
+  title: String
+  ws_path: String
+  mount: fn(HttpReq) -> S
+  handle_event: fn(S, String, Json) -> S
+  handle_info: fn(S, String, (String, Json)) -> S
+  render: fn(S) -> html::Html
+  topics: Option<List<String>>
+
+pub struct LiveServer
+  listener: TcpListener
+  bus: PubSub
+
+// Client messages are {event, payload}. Forms send text fields, with repeated
+// values grouped into arrays. Other controls send value, name, checked, and
+// key when available. The browser morphs each HTML snapshot into the page.
+pub fn live::client_js() -> String
+  "(() => {
+  const root = document.getElementById('instar-live')
+  if (!root) return
+  const url = new URL(root.dataset.ws, location.href)
+  if (url.origin !== location.origin) return
+  url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.search = location.search
+  let socket, delay = 250, active
+  const edited = new WeakSet()
+
+  function children(parent, fresh) {
+    const keyed = new Map()
+    for (const node of parent.children) if (node.id) keyed.set(node.id, node)
+    let cursor = parent.firstChild
+    for (const next of fresh.childNodes) {
+      const old = next.id ? keyed.get(next.id) : cursor?.id ? null : cursor
+      if (next.id) keyed.delete(next.id)
+      if (old && old.nodeType === next.nodeType && old.nodeName === next.nodeName &&
+          old.namespaceURI === next.namespaceURI) {
+        if (old !== cursor) parent.insertBefore(old, cursor)
+        morph(old, next)
+        cursor = old.nextSibling
+      } else parent.insertBefore(next.cloneNode(true), cursor)
+    }
+    while (cursor) {
+      const stale = cursor
+      cursor = cursor.nextSibling
+      stale.remove()
+    }
+  }
+
+  function morph(old, next) {
+    if (old.nodeType !== 1) {
+      if (old.data !== next.data) old.data = next.data
+      return
+    }
+    const input = old instanceof HTMLInputElement
+    const select = old instanceof HTMLSelectElement
+    const field = input || select || old instanceof HTMLTextAreaElement
+    const keep = field && (old === active || edited.has(old))
+    const values = keep && select ? [...old.selectedOptions].map(o => o.value) : []
+    const value = keep ? old.value : next.value
+    const checked = keep ? old.checked : next.checked
+    for (const a of old.getAttributeNames()) if (!next.hasAttribute(a)) old.removeAttribute(a)
+    for (const a of next.attributes) if (old.getAttribute(a.name) !== a.value)
+      old.setAttributeNS(a.namespaceURI, a.name, a.value)
+    children(old, next)
+    if (select && keep) {
+      for (const o of old.options) o.selected = values.includes(o.value)
+    } else if (select && old.multiple) {
+      for (let i = 0; i < old.options.length; i++) old.options[i].selected = next.options[i].selected
+    } else if (field && !(input && old.type === 'file') && old.value !== value) old.value = value
+    if (input && old.checked !== checked) old.checked = checked
+  }
+
+  function connect() {
+    socket = new WebSocket(url)
+    socket.onmessage = e => {
+      const html = JSON.parse(e.data).html
+      if (typeof html !== 'string') return
+      delay = 250
+      const fragment = document.createElement('template')
+      fragment.innerHTML = html
+      active = document.activeElement
+      const start = active?.selectionStart, end = active?.selectionEnd, dir = active?.selectionDirection
+      children(root, fragment.content)
+      if (root.contains(active)) {
+        if (active !== document.activeElement) active.focus({'preventScroll': true})
+        if (start != null && active.selectionStart != null) active.setSelectionRange(start, end, dir)
+      }
+      active = null
+    }
+    socket.onclose = () => {
+      setTimeout(connect, delay)
+      delay = Math.min(delay * 2, 5000)
+    }
+  }
+
+  function fields(form, submitter) {
+    const data = Object.create(null)
+    for (const [key, value] of new FormData(form, submitter)) {
+      if (typeof value !== 'string') continue
+      const prior = data[key]
+      data[key] = prior === undefined ? value : [].concat(prior, value)
+    }
+    return data
+  }
+
+  for (const kind of ['input', 'change']) root.addEventListener(kind, e => edited.add(e.target))
+  for (const kind of ['click', 'submit', 'change', 'keydown']) {
+    const attr = 'ins-' + kind
+    root.addEventListener(kind, e => {
+      const el = e.target.closest('[' + attr + ']')
+      if (!el || !root.contains(el) || socket?.readyState !== WebSocket.OPEN) return
+      const event = el.getAttribute(attr)
+      if (!event) return
+      if (kind === 'click' || kind === 'submit') e.preventDefault()
+      const payload = el instanceof HTMLFormElement ? fields(el, e.submitter) :
+        {'value': el.getAttribute('ins-value') ?? el.value ?? '', 'name': el.name, 'checked': el.checked}
+      if (kind === 'keydown') payload.key = e.key
+      socket.send(JSON.stringify({'event': event, 'payload': payload}))
+    })
+  }
+  connect()
+})()
+"
+
+pub fn live::page<S>(view: LiveView<S>, req: HttpReq) -> web::WebResponse
+  let mount = view.mount
+  let render = view.render
+  let root = html::div([html::attr("id", "instar-live"), html::attr("data-ws", view.ws_path)], [render(mount(req))])
+  let document = html::document(view.title, [html::meta([html::attr("charset", "utf-8")])], [
+    root, html::script([], [html::raw(live::client_js())]),
+  ])
+  web::with_header(web::html(200, document), "Cache-Control", "no-store")
+
+type LiveInput
+  LiveBrowser(String, Json)
+  LiveBroadcast(String, String, Json)
+
+// The closure keeps the view's concrete S private to the tab actor.
+struct LiveTurn
+  markup: String
+  update: fn(LiveInput) -> LiveTurn
+
+fn live_turn<S>(view: LiveView<S>, state: S) -> LiveTurn
+  let render = view.render
+  LiveTurn {
+    markup: html::render(render(state)),
+    update: |input| live_turn(view, live_next(view, state, input)),
+  }
+
+fn live_next<S>(view: LiveView<S>, state: S, input: LiveInput) -> S
+  let event_handler = view.handle_event
+  let info_handler = view.handle_info
+  match input
+    LiveBrowser(event, payload) => event_handler(state, event, payload)
+    LiveBroadcast(topic, event, payload) => info_handler(state, topic, (event, payload))
+
+type LiveSessionMsg
+  LiveUpdate(LiveInput, Reply<Result<Unit, String>>)
+  LiveStop(Reply<Unit>)
+
+actor live_bridge(tab: Pid<LiveSessionMsg>) receives PubSubEvent
+  receive
+    PubSubBroadcast(topic, event, payload) =>
+      match call(tab, |r| LiveUpdate(LiveBroadcast(topic, event, payload), r), 30s)
+        Ok(Ok(_)) => live_bridge(tab)
+        Err(Timeout) =>
+          kill(tab)
+          stop
+        _ => stop
+
+fn live_subscribe(bus: PubSub, bridge: Pid<PubSubEvent>, topics: List<String>, index: Int) -> Result<Unit, String>
+  if index == topics.len() { return Ok(()) }
+  let _ = pubsub::subscribe(bus, list::at(topics, index), bridge)?
+  live_subscribe(bus, bridge, topics, index + 1)
+
+fn live_cleanup(conn: WsConn, bridge: Option<Pid<PubSubEvent>>) -> Unit
+  match bridge
+    Some(pid) =>
+      unlink(pid)
+      kill(pid)
+    None => ()
+  let _ = ws::close(conn)
+
+fn live_snapshot(conn: WsConn, markup: String) -> Result<Unit, String>
+  ws::send_text(conn, json::encode(Object({ "html": Text(markup) })))
+
+actor live_tab(conn: WsConn, turn: LiveTurn, bridge: Option<Pid<PubSubEvent>>) receives LiveSessionMsg
+  receive
+    LiveUpdate(input, result) =>
+      let update = turn.update
+      let next = update(input)
+      let sent = if next.markup == turn.markup { Ok(()) } else { live_snapshot(conn, next.markup) }
+      reply(result, sent)
+      match sent
+        Ok(_) => live_tab(conn, next, bridge)
+        Err(_) =>
+          live_cleanup(conn, bridge)
+          stop
+    LiveStop(done) =>
+      live_cleanup(conn, bridge)
+      reply(done, ())
+      stop
+
+actor live_start(
+  conn: WsConn, begin: fn() -> LiveTurn, bus: PubSub, topics: List<String>,
+) receives LiveSessionMsg
+  let bridge = if topics.len() == 0 { None } else { Some(spawn_link live_bridge(self())) }
+  let ready = match bridge
+    Some(pid) => live_subscribe(bus, pid, topics, 0)
+    None => Ok(())
+  match ready
+    Ok(_) =>
+      let turn = begin()
+      match live_snapshot(conn, turn.markup)
+        Ok(_) => live_tab(conn, turn, bridge)
+        Err(_) =>
+          live_cleanup(conn, bridge)
+          stop
+    Err(_) =>
+      live_cleanup(conn, bridge)
+      stop
+
+fn live_decode(raw: String) -> Result<LiveInput, String>
+  if bytes(raw).len() > 65536 { return Err("Live event exceeds 64 KiB") }
+  let data = json::decode(raw)?
+  match (json::string(data, "event"), json::get(data, "payload"))
+    (Some(event), Some(payload)) if event != "" => Ok(LiveBrowser(event, payload))
+    _ => Err("invalid Live event")
+
+// Keep the HTTP connection actor parked on the socket. The tab actor can send
+// updates while that read is pending. Each browser event waits for its turn.
+fn live_read(conn: WsConn, tab: Pid<LiveSessionMsg>) -> Unit
+  let next = match ws::recv(conn, -1)
+    Ok(WsText(raw)) =>
+      match live_decode(raw)
+        Ok(input) =>
+          match call(tab, |r| LiveUpdate(input, r), 30s)
+            Ok(Ok(_)) => true
+            _ => false
+        Err(_) => false
+    Ok(WsPing(payload)) =>
+      match ws::send_pong(conn, payload)
+        Ok(_) => true
+        Err(_) => false
+    Ok(WsPong(_)) => true
+    _ => false
+  if next { live_read(conn, tab) }
+
+fn live_valid_path(path: String) -> Bool
+  starts_with(path, "/") and not starts_with(path, "//") and
+    not (path.contains("?") or path.contains("#") or path.contains("\\")) and
+    text::chars(path).all { it >= "!" and it <= "~" }
+
+fn live_same_origin(req: HttpReq) -> Bool
+  match http::header(req, "sec-fetch-site")
+    Some(site) if site != "same-origin" => return false
+    _ => ()
+  match http::header(req, "origin")
+    None => true
+    Some(origin) =>
+      let host = text::lower_ascii(http::header(req, "host").unwrap_or(""))
+      let source = text::lower_ascii(origin)
+      host != "" and (source == "http://" + host or source == "https://" + host)
+
+// Call inside an HTTP handler. Its request supplies mount's cookies, query,
+// and headers. Browser upgrades must have an Origin matching the public Host.
+pub fn live::attach<S>(conn: TcpConn, req: HttpReq, view: LiveView<S>, bus: PubSub) -> Unit
+  if not live_valid_path(view.ws_path) or req.path != view.ws_path
+    let _ = http::send_text(conn, 404, "Not Found")
+    return ()
+  if not req.is_ws_upgrade
+    let _ = http::send_text(conn, 400, "Expected WebSocket upgrade")
+    return ()
+  if not live_same_origin(req)
+    let _ = http::send_text(conn, 403, "Forbidden")
+    return ()
+  match ws::accept(conn, req)
+    Ok(socket) =>
+      let mount = view.mount
+      let tab = spawn_link live_start(socket, || live_turn(view, mount(req)), bus, view.topics.unwrap_or([]))
+      live_read(socket, tab)
+      // Let the tab send the close frame before HTTP reclaims the socket.
+      match call(tab, |r| LiveStop(r), 30s)
+        Ok(_) => ()
+        Err(_) =>
+          unlink(tab)
+          kill(tab)
+          let _ = net::close(conn)
+    Err(_) =>
+      let _ = http::send_text(conn, 400, "Invalid WebSocket upgrade")
+
+fn live_handle<S>(conn: TcpConn, req: HttpReq, path: String, view: LiveView<S>, bus: PubSub) -> Unit
+  if req.path == view.ws_path and (req.is_ws_upgrade or req.path != path)
+    live::attach(conn, req, view, bus)
+  else if req.path == path and (req.method == "GET" or req.method == "HEAD")
+    let _ = web::send(conn, live::page(view, req))
+  else
+    let _ = http::send_text(conn, 404, "Not Found")
+
+pub fn live::serve<S>(host: String, port: Int, path: String, view: LiveView<S>) -> Result<LiveServer, String>
+  if not live_valid_path(path) or not live_valid_path(view.ws_path)
+    return Err("Live paths must be local absolute paths without query or fragment")
+  let bus = pubsub::start()
+  match http::serve(host, port, |conn, req| live_handle(conn, req, path, view, bus))
+    Ok(listener) => Ok(LiveServer { listener: listener, bus: bus })
+    Err(error) =>
+      pubsub::shutdown(bus)
+      Err(error)
+
+pub fn live::shutdown(server: LiveServer, timeout_ms: Int) -> Result<Unit, String>
+  let closed = http::shutdown(server.listener, timeout_ms)
+  pubsub::shutdown(server.bus)
+  closed

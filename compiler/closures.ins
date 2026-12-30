@@ -1,0 +1,149 @@
+// Find a literal through grouping parentheses, but never through a tuple
+// or a call on the grouped value.
+fn lambda_literal(s: Buffer, start: Int, end: Int) -> Int {
+  var first=start;
+  var last=end;
+  while item(s,first)=="(" {
+    if item(s,last-1)!=")" || argument_end_at(s,first+1)!=last-1 {return -1;};
+    first=first+1;
+    last=last-1;
+  };
+  if !has("| ||",item(s,first)) {return -1;};
+  if item(s,end)==")" && argument_end_at(s,first)!=last {return -1;};
+  return first;
+}
+fn inferred_lambda_type(s: Buffer, start: Int) -> String {
+  let back=pos(s);
+  seek(s,start);
+  let params=buffer();
+  if eat(s,"|") {
+    while !eat(s,"|") {
+      if !eat(s,"_") {ident(s,false);};
+      push(params,hole(s));
+      if peek(s)!="|" {need(s,",");};
+    };
+  } else {need(s,"||");};
+  push(params,hole(s));
+  seek(s,back);
+  return combine("fn",join(params,","));
+}
+fn immediate_closure(s: Buffer, o: Buffer, want: String, statement: Bool, start: Int, call: Int) -> String {
+  let typ=inferred_lambda_type(s,start);
+  let params=split(inner(typ));
+  let arity=len(params)-1;
+  let ret=item(params,arity);
+  truncate(params,arity);
+  let init=len(o);
+  line(o,"");
+  seek(s,call+1);
+  let args=buffer();
+  parse_args(s,o,params,args,buffer());
+  let end=pos(s);
+  infer_context(s,context_before(s,want,statement,end),ret);
+  seek(s,start);
+  let code=buffer();
+  let f=closure_expr(s,code,typ,"",false);
+  if peek(s)!=")" {bad(s,"expected the end of the closure");};
+  set(o,init,join(code,""));
+  seek(s,end);
+  return invoke_closure(s,o,f,ret,args);
+}
+
+// The call is checked in the live scope. The initializer sees the bindings
+// that were visible before the let, even if the call follows a shadowing let.
+fn freeze_locals(s: Buffer, id: String) -> Unit {
+  let bindings=subbuffer(s,"lambda_locals:"+id);
+  var scope=lookup(s,"scope");
+  while scope!="" {
+    let names=split(lookup(s,"bindings:"+scope));
+    var i=0;
+    while i<len(names) {
+      let n=item(names,i);
+      if lookup(bindings,n)=="" {
+        let v=lookup(s,scope+":"+n);
+        put(bindings,n,v);
+        push(bindings,n);
+      };
+      i=i+1;
+    };
+    scope=visible_parent(s,scope);
+  };
+}
+fn defer_local_closure(s: Buffer, o: Buffer, name: String, declaration: Int) -> Bool {
+  let start=pos(s);
+  let next=statement_end(s,start);
+  var end=next;
+  if item(s,end-1)==";" {end=end-1;};
+  let lambda=lambda_literal(s,start,end);
+  if lambda<0 {return false;};
+  require_preemptible(s,"closures");
+  let typ=inferred_lambda_type(s,lambda);
+  if arg(typ,1)=="" {
+    // A zero-argument literal needs no call-site information.
+    let v=statement_value(s,o,typ);
+    bind_local(s,name,load(s,o,ty(s,v),v),text(declaration));
+    end_statement(s);
+    return true;
+  };
+  let v=slot(s,typ);
+  let id=fresh(s);
+  let scope=lookup(s,"scope");
+  put(s,"lambda_start:"+id,text(lambda));
+  put(s,"lambda_end:"+id,text(end-(lambda-start)));
+  if lambda==start {put(s,"lambda_statement:"+id,"yes");};
+  put(s,"lambda_slot:"+id,v);
+  put(s,"lambda_line:"+id,text(len(o)));
+  put(s,"lambda_scope:"+id,scope);
+  put(s,"pending_lambda:"+v,id);
+  let pending="local_lambdas:"+scope;
+  put(s,pending,join_names(lookup(s,pending),id));
+  freeze_locals(s,id);
+  line(o,"");
+  put(s,"busy","yes");
+  bind_local(s,name,v,text(declaration));
+  seek(s,next);
+  return true;
+}
+fn check_local_closure(s: Buffer, id: String) -> Unit {
+  let back=pos(s);
+  let frozen=lookup(s,"frozen_scope");
+  let bindings=subbuffer(s,"lambda_locals:"+id);
+  let v=lookup(s,"lambda_slot:"+id);
+  open_scope(s);
+  put(s,"frozen_scope",lookup(s,"scope"));
+  var i=0;
+  while i<len(bindings) {
+    let n=item(bindings,i);
+    bind_local(s,n,lookup(bindings,n),"");
+    i=i+1;
+  };
+  seek(s,num(lookup(s,"lambda_start:"+id)));
+  let code=buffer();
+  closure_expr(s,code,ty(s,v),v,lookup(s,"lambda_statement:"+id)!="");
+  if pos(s)!=num(lookup(s,"lambda_end:"+id)) {bad(s,"expected the end of the closure");};
+  put(s,"lambda_init:"+id,join(code,""));
+  put(s,"pending_lambda:"+v,"");
+  close_scope(s);
+  put(s,"frozen_scope",frozen);
+  seek(s,back);
+}
+fn finish_local_closures(s: Buffer, o: Buffer) -> Unit {
+  let pending="local_lambdas:"+lookup(s,"scope");
+  let registered=lookup(s,pending);
+  if registered=="" {return ();};
+  let ids=split(registered);
+  var i=0;
+  while i<len(ids) {
+    let id=item(ids,i);
+    if lookup(s,"lambda_init:"+id)=="" {
+      let typ=ty(s,lookup(s,"lambda_slot:"+id));
+      if open_callback_inputs(s,typ) {
+        problem(s,num(lookup(s,"lambda_start:"+id)),"L003","add a function type annotation to this closure");
+      };
+      check_local_closure(s,id);
+    };
+    set(o,num(lookup(s,"lambda_line:"+id)),lookup(s,"lambda_init:"+id));
+    i=i+1;
+  };
+  put(s,pending,"");
+}

@@ -110,6 +110,10 @@ fn enclosing_scope(id: String) -> String {
   if id=="1" {return "";};
   return text(num(id)-1);
 }
+fn visible_parent(s: Buffer, id: String) -> String {
+  if lookup(s,"frozen_scope")==id {return "";};
+  return enclosing_scope(id);
+}
 fn close_scope(s: Buffer) -> Unit {
   let id=lookup(s,"scope");
   let key="bindings:"+id;
@@ -148,7 +152,7 @@ fn find_binding(s: Buffer, n: String, want_scope: Bool) -> String {
       if want_scope {return id;};
       return v;
     };
-    id=enclosing_scope(id);
+    id=visible_parent(s,id);
   };
   return "";
 }
@@ -312,7 +316,7 @@ fn emit_scalars(s: Buffer, start: Int) -> Unit {
 fn spend(s: Buffer) -> Unit {
   if lookup(s,"live")!="" {problem(s,pos(s)-1,"L102","live reply at transition, reply exactly once on every normal path");};
 }
-fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
+fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, statement: Bool) -> String {
   require_preemptible(s,"closures");
   let t=resolve(s,want);
   if outer(t)!="fn" {bad(s,"add a function type annotation to this closure");};
@@ -352,7 +356,10 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   if i!=arity {bad(s,"expected "+text(arity)+" closure parameters");};
   let saved_ret=lookup(s,"result");
   put(s,"result",item(params,arity));
-  let result=expression(s,code,item(params,arity),false);
+  var result="";
+  if statement {result=statement_value(s,code,item(params,arity));} else {
+    result=expression(s,code,item(params,arity),false);
+  };
   if index_of(resolve(s,t),"?")>=0 {still_open(s,t);};
   put(s,"result",saved_ret);
   close_scope(s);
@@ -392,7 +399,10 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   put(s,"slots",text(n));
   put(s,"scalars",text(scalars));
   put(s,"arg_slots",args);
-  return temp(s,o,t,"closure("+id+","+text(len(captures))+","+values(s,captures)+","+text(arity)+")");
+  let init="closure("+id+","+text(len(captures))+","+values(s,captures)+","+text(arity)+")";
+  if destination=="" {return temp(s,o,t,init);};
+  line(o,assign(s,destination,init));
+  return destination;
 }
 // The driver calls the compiler's own entry point. Everything else is private, see entry.h.
 fn linkage(n: String) -> String {

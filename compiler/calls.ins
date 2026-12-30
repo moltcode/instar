@@ -122,7 +122,14 @@ fn indirect_call(s: Buffer, o: Buffer, x: String) -> String {
   truncate(params,len(params)-1);
   let a=buffer();
   parse_args(s,o,params,a,buffer());
-  return temp(s,o,ret,"invoke("+x+","+text(len(a))+","+values(s,a)+")");
+  let pending=lookup(s,"pending_lambda:"+x);
+  if pending!="" && lookup(s,"lambda_scope:"+pending)==lookup(s,"scope") {
+    check_local_closure(s,pending);
+  };
+  return invoke_closure(s,o,x,ret,a);
+}
+fn invoke_closure(s: Buffer, o: Buffer, f: String, ret: String, args: Buffer) -> String {
+  return temp(s,o,ret,"invoke("+f+","+text(len(args))+","+values(s,args)+")");
 }
 fn method(s: Buffer, n: String, t: String, at: Int) -> String {
   let caller=lookup(s,"fn");

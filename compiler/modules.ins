@@ -366,6 +366,6 @@ fn local_spellings(s: Buffer, names: Buffer, callable: Bool) -> Unit {
       if v!="__error" && (!callable || outer(ty(s,v))=="fn") {push(names,name);};
       i=i+1;
     };
-    scope=enclosing_scope(scope);
+    scope=visible_parent(s,scope);
   };
 }

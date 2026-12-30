@@ -1,0 +1,82 @@
+import std::text
+
+struct InferredNode
+  path: String
+  depth: Int
+  hint: Option<String>
+
+fn immediate_closures() -> Unit {
+  let label = "  hello "
+  assert(Some((|value| text::trim(value))(label)) == Some("hello"))
+  assert(((|x, suffix| text(x.0 + x.1) + suffix))((2, 3), "!") == "5!")
+  assert((|| 7)() == 7)
+  let hint: Option<String> = (|| None)()
+  assert(hint == None)
+  assert((|node| node.path)(InferredNode { path: "notes", depth: 1 }).len() == 5)
+  assert((|_, suffix| suffix)(3, "yes") == "yes")
+  assert((|value,| value)(3) == 3)
+  assert((|x| x + 2)((|y| y * 2)(3)) == 8)
+  var counter = 4
+  let observed = (|x, y| (counter, x, y))(
+    { counter = counter + 3; counter },
+    { counter = counter * 2; counter },
+  )
+  assert(observed == (4, 7, 14) and counter == 14)
+}
+
+fn local_closures() -> Unit {
+  var captured = "old"
+  let prefix = "#"
+  let format = |value, suffix| prefix + captured + text(value) + suffix
+  captured = "new"
+  let prefix = 5
+  let arg = prefix * 2
+  assert(format(arg, "!") == "#old10!")
+  assert(format(arg + 1, "?") == "#old11?")
+
+  let make = |path, depth, hint| InferredNode { path, depth, hint }
+  assert(make("notes", 2, None).hint == None)
+  assert(make("draft", 1, Some("todo")).path == "draft")
+  let apply = |x| x + 1
+  let apply = (|x| apply(x) + 2)
+  // This inner call supplies a type for the previous binding before shadowing.
+  assert(apply(4) == 7)
+}
+
+fn local_initialization() -> Unit {
+  let inc = |x| x + 1
+  let x = inc(3)
+  let inc = |value| value + "?"
+  assert(inc("yes") == "yes?" and x == 4)
+  let make = |pair| pair.0 + pair.1
+  let result = make((6, 7))
+  assert(result == 13)
+  let explicit: fn(String) -> Int = |value| value.len()
+  assert(explicit("hello") == 5)
+  let constant = || 42
+  assert(constant() == 42)
+}
+
+fn nested_local_closures() -> Unit {
+  let outer = |x| {
+    let twice = |value| x + value + value
+    twice(4)
+  }
+  assert(outer(3) == 11)
+  let name = "outer"
+  let inner = {
+    let name = "inner"
+    let format = |suffix| name + suffix
+    format("!")
+  }
+  assert(inner == "inner!" and name == "outer")
+}
+
+fn exercise_inferred_closures() -> Unit
+  immediate_closures()
+  local_closures()
+  local_initialization()
+  nested_local_closures()
+
+test inferred_closures
+  exercise_inferred_closures()

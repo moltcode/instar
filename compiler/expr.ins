@@ -176,15 +176,19 @@ fn map_ahead(s: Buffer) -> Bool {
 // Find the first outer comma or closing parenthesis, ignoring lambda
 // parameters and explicit type arguments as well as bracketed expressions.
 fn argument_end(s: Buffer) -> Int {
-  var i=pos(s);
+  return argument_end_at(s,pos(s));
+}
+fn argument_end_at(s: Buffer, from: Int) -> Int {
+  var i=from;
   var depth=0;
   while i<len(s) {
     let t=item(s,i);
     if depth==0 {
       if t=="," || t==")" {return i;};
-      if t=="|" && (i==pos(s) || precedence(item(s,i-1))>0) && identifier(item(s,i+1)) {
+      if t=="|" && (i==from || precedence(item(s,i-1))>0) && identifier(item(s,i+1)) {
         var end=i+2;
         while item(s,end)=="," && identifier(item(s,end+1)) {end=end+2;};
+        if item(s,end)=="," && item(s,end+1)=="|" {end=end+1;};
         if item(s,end)=="|" {i=end;};
       };
       if t=="<" && identifier(item(s,i-1)) {
@@ -225,6 +229,14 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   if t=="" {bad(s,"expected expression");};
   if eat(s,"(") {
     if eat(s,")"){return "VUNIT";};
+    let start=pos(s);
+    if lookup(s,"guard")=="" && callback_ahead(s) {
+      let end=after_delimiter(s,start);
+      if item(s,end)=="(" && (!statement || !line_break(s,end)) {
+        let lambda=lambda_literal(s,start,end-1);
+        if lambda>=0 {return immediate_closure(s,o,want,statement,lambda,end);};
+      };
+    };
     let context=delimited_context(s,want,statement,pos(s));
     if item(s,argument_end(s))=="," {return tuple_expr(s,o,context);};
     let v=parse_expr(s,o,1,context,tail,false);need(s,")");return v;
@@ -283,7 +295,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   if t=="nonpreemptive" && item(s,pos(s)+1)=="{" {take(s);return nonpreemptive_expr(s,o,want,statement);};
   if eat(s,"with") {return with_expr(s,o,want,tail,statement);};
   if eat(s,"match") || eat(s,"receive") {return cases(s,o,want,tail,t=="receive",statement);};
-  if t=="|" || t=="||" {return closure_expr(s,o,want);};
+  if t=="|" || t=="||" {return closure_expr(s,o,want,"",false);};
   if eat(s,"[") {
     require_preemptible(s,"list literals");
     let a=buffer();
@@ -608,6 +620,9 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   if eat(s,":") {t=read_type(s);validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));};
   need(s,"=");
   if service {service_result(s,o,t);return ();};
+  if !mutable && t=="" && n!="_" && callback_ahead(s) {
+    if defer_local_closure(s,o,n,binding_at) {return ();};
+  };
   // Nothing else can be bound by {}, so it is a map, whose type follows from its use. More can
   // come after it, as in {} == seen, so that is only the type of the first part.
   var first=t;
@@ -747,6 +762,7 @@ fn block_rest(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
       if step!="next" {result=step;};
     };
   };
+  finish_local_closures(s,o);
   close_scope(s);
   return result;
 }

@@ -11,6 +11,47 @@ printf '\nfn main() -> Unit { exercise_contextual_closures(); exercise_local_sha
 ./instar build --target js "$work/wave64d.ins" -o "$work/wave64d.mjs"
 "$NODE_BIN" "$work/wave64d.mjs"
 ./instar test tests/wave64d.ins
+./instar test tests/wave64g.ins
+cat tests/wave64g.ins > "$work/wave64g.ins"
+printf '\nfn main() -> Unit { exercise_inferred_closures(); }\n' >> "$work/wave64g.ins"
+./instar build --target js "$work/wave64g.ins" -o "$work/wave64g.mjs"
+"$NODE_BIN" "$work/wave64g.mjs"
+./instar emit "$work/wave64g.ins" > "$work/wave64g.c"
+"${CC:-cc}" -std=c11 -I. -O0 -Werror -Wframe-larger-than=49151 -c "$work/wave64g.c" -o "$work/wave64g.o"
+echo 'PASS inferred IIFEs and local closures on native and JS with C frames below 48 KiB'
+
+cat > "$work/wave64g-invalid.ins" <<'INSTAR'
+fn main() -> Unit
+  let unused = |value| value
+  ()
+INSTAR
+if ./instar check "$work/wave64g-invalid.ins" > "$work/error" 2>&1; then
+  echo 'expected an unconstrained local closure to require a type annotation' >&2
+  exit 1
+fi
+grep -F 'add a function type annotation to this closure' "$work/error"
+cat > "$work/wave64g-invalid.ins" <<'INSTAR'
+fn main() -> Unit
+  let identity = |value| value
+  assert(identity(4) == 4)
+  let _ = identity("wrong")
+INSTAR
+if ./instar check "$work/wave64g-invalid.ins" > "$work/error" 2>&1; then
+  echo 'expected later calls to use the inferred first-call signature' >&2
+  exit 1
+fi
+grep -F 'expected Int, found String' "$work/error"
+cat > "$work/wave64g-invalid.ins" <<'INSTAR'
+type Message { Item(Int) }
+actor wait_item() receives Message {
+  receive { Item(n) if (|value| value)(n) == 1 => stop, _ => wait_item() }
+}
+INSTAR
+if ./instar check "$work/wave64g-invalid.ins" > "$work/error" 2>&1; then
+  echo 'expected a receive guard to reject an IIFE' >&2
+  exit 1
+fi
+grep -F 'guards allow only total scalar tests' "$work/error"
 
 # Exercise the same package and DTOs on both backends, including recursive
 # descriptors, generic evidence and signed Int values above 2^53.

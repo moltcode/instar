@@ -81,7 +81,9 @@ fn update_window_layout(window: Window, frame: ui::Frame, handlers: Map<String, 
 
 fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
   let current = self.context.window()
-  let source = current.unwrap_or(window("", width, height))
+  let source = match current
+    Some(window) => window
+    None => Window { ..window("", width, height), active_focus: self.context.active }
   let mouse_window = Some(frame_window(source, controls))
   self.context.current_window.set(mouse_window)
   let root = self.context.app_state.root.render(self.context)

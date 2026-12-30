@@ -18,6 +18,7 @@ pub struct Window
   pointer: Ref<Point<Pixels>>
   animation_requested: Ref<Bool>
   modifier_state: Ref<Modifiers>
+  active_focus: Ref<Option<FocusHandle>>
   action_routes: Ref<Option<ActionRoutes>>
   layouts: Ref<Map<Int, AnyElement>>
   placed_layouts: Ref<Map<String, Bounds<Pixels>>>
@@ -28,7 +29,7 @@ pub fn window(title: String, width: Int, height: Int) -> Window
   Window { title, width, height, scale: 1.0, rem: px(16.0), mask: None,
     mouse_listeners: Ref::new<List<MouseEventListener>>([]), handle: None,
     pointer: Ref::new(position(0, 0)), animation_requested: Ref::new(false), modifier_state: Ref::new(modifiers(0)),
-    action_routes: Ref::new<Option<ActionRoutes>>(None),
+    active_focus: Ref::new<Option<FocusHandle>>(None), action_routes: Ref::new<Option<ActionRoutes>>(None),
     layouts: new_layouts(), placed_layouts: new_placed_layouts(), element_states: Ref::new<Map<String, GlobalValue>>({}), quads: vec::new() }
 
 pub fn Window::window_handle(self) -> AnyWindowHandle
@@ -138,6 +139,15 @@ pub fn Window::on_mouse_event(self, listener: MouseEventListener) -> Unit
 pub fn Window::viewport_size(self) -> Size<Pixels>
   size(px(self.width.to_float()), px(self.height.to_float()))
 
+pub struct WindowBounds
+  viewport: Bounds<Pixels>
+
+pub fn Window::window_bounds(self) -> WindowBounds
+  WindowBounds { viewport: bounds(position(0, 0), self.viewport_size()) }
+
+pub fn WindowBounds::get_bounds(self) -> Bounds<Pixels>
+  self.viewport
+
 pub fn Window::rem_size(self) -> Pixels
   self.rem
 
@@ -148,7 +158,7 @@ pub struct ContentMask
   bounds: Bounds<Pixels>
 
 pub fn Window::content_mask(self) -> ContentMask
-  let viewport = ContentMask { bounds: bounds(position(0, 0), self.viewport_size()) }
+  let viewport = ContentMask { bounds: self.window_bounds().get_bounds() }
   self.mask.unwrap_or(viewport)
 
 pub fn Window::with_content_mask<T>(self, mask: Option<ContentMask>, work: fn(Window) -> T) -> T
@@ -175,14 +185,14 @@ pub fn App::window_appearance(self) -> WindowAppearance
   if gpui::shell_dark_appearance() { Dark } else { Light }
 
 pub fn Window::focus(self, handle: FocusHandle, cx: Context) -> Unit
-  cx.focus(Some(handle))
+  cx.set_focus(self.active_focus, Some(handle))
 
 pub fn Window::dispatch_action(self, action: dyn Action, app: App) -> Bool
   let cx = Context { ..app.context, current_window: Ref::new(Some(self)), propagating: Ref::new(true) }
   let model = cx.as_app()
   let id = action.action_id()
   match self.action_routes.get()
-    Some(routes) => dispatch_action_at(routes.listeners, focused_keys(routes.frame, cx.active.get()), id, model)
+    Some(routes) => dispatch_action_at(routes.listeners, focused_keys(routes.frame, cx.focus_cell().get()), id, model)
     None => model.dispatch(id)
 
 pub struct WindowOptions
@@ -355,7 +365,7 @@ pub fn App::dispatch_key(self, scene: Scene, event: KeyDownEvent) -> Bool
     Some(window) => window.modifier_state.set(event.modifiers)
     None => ()
   let cx = Context { ..self.context, current_window: Ref::new(scene.mouse_window), propagating: Ref::new(true) }
-  let keys = focused_keys(scene.frame, cx.active.get())
+  let keys = focused_keys(scene.frame, cx.focus_cell().get())
   for id in keys.listeners
     match scene.listeners[id]
       Some(listener) =>
@@ -364,7 +374,7 @@ pub fn App::dispatch_key(self, scene: Scene, event: KeyDownEvent) -> Bool
           None => ()
       None => ()
     if not cx.propagating.get() { return true }
-  match cx.app_state.keymap.get().resolve_in(cx.active.get(), keys.contexts, event.keystroke)
+  match cx.app_state.keymap.get().resolve_in(cx.focus_cell().get(), keys.contexts, event.keystroke)
     Some(action) => dispatch_action_at(scene.listeners, keys, action, cx.as_app())
     None => false
 
@@ -648,7 +658,7 @@ fn run_shot(window: Window, model: App) -> Result<Unit, String>
     None => ()
   match env::get("INSTAR_UI_LAYOUT")
     Some(path) =>
-      let focus = match state.app.context.active.get()
+      let focus = match state.app.context.focus_cell().get()
         Some(handle) => handle.id
         None => ""
       let layout = ShotLayout { width, height, focus, revision: state.app.context.revision.get(),

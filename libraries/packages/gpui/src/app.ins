@@ -75,12 +75,23 @@ pub fn Context::window(self) -> Option<Window>
 pub fn Context::stop_propagation(self) -> Unit
   self.propagating.set(false)
 
+pub fn FocusHandle::is_focused(self, window: Window) -> Bool
+  window.active_focus.get() == Some(self)
+
+fn Context::focus_cell(self) -> Ref<Option<FocusHandle>>
+  match self.window()
+    Some(window) => window.active_focus
+    None => self.active
+
 pub fn Context::focused(self, handle: FocusHandle) -> Bool
-  self.active.get() == Some(handle)
+  self.focus_cell().get() == Some(handle)
 
 pub fn Context::focus(self, handle: Option<FocusHandle>) -> Unit
-  if self.active.get() != handle
-    self.active.set(handle)
+  self.set_focus(self.focus_cell(), handle)
+
+fn Context::set_focus(self, active: Ref<Option<FocusHandle>>, handle: Option<FocusHandle>) -> Unit
+  if active.get() != handle
+    active.set(handle)
     self.notify()
 
 pub fn Context::notify(self) -> Unit
@@ -198,6 +209,9 @@ pub fn app<R: Render>(root: R) -> App
 pub fn Context::as_app(self) -> App
   App { context: self }
 
+pub fn App::as_context(self) -> Context
+  self.context
+
 pub fn App::notify(self) -> Unit
   self.context.notify()
 
@@ -245,6 +259,6 @@ pub fn App::key_down(self, stroke: Keystroke) -> Bool
   self.key_down_in([], stroke)
 
 fn App::key_down_in(self, contexts: List<String>, stroke: Keystroke) -> Bool
-  match self.context.app_state.keymap.get().resolve_in(self.context.active.get(), contexts, stroke)
+  match self.context.app_state.keymap.get().resolve_in(self.context.focus_cell().get(), contexts, stroke)
     Some(action) => self.dispatch(action)
     None => false

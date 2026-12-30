@@ -18,7 +18,7 @@ struct OpenWindow
 
 fn make_window_handle(window: Window, cx: Context) -> AnyWindowHandle
   let handle = AnyWindowHandle { id: gpui::next_id(), context: cx, closing: Ref::new(false) }
-  let registered = Window { ..window, handle: Some(handle), pointer: Ref::new(window.mouse_position()),
+  let registered = Window { ..window, handle: Some(handle), active_focus: cx.active, pointer: Ref::new(window.mouse_position()),
     animation_requested: Ref::new(false), mouse_listeners: Ref::new<List<MouseEventListener>>([]), quads: vec::new() }
   cx.current_window.set(Some(registered))
   handle

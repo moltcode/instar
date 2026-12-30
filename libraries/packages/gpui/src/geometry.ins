@@ -26,6 +26,9 @@ pub fn bound_rect(self: Bounds<Pixels>) -> ui::Rect
 fn rect_bounds(rect: ui::Rect) -> Bounds<Pixels>
   bounds(point(px(rect.x.to_float()), px(rect.y.to_float())), size(px(rect.w.to_float()), px(rect.h.to_float())))
 
+pub fn Bounds::new<T>(origin: Point<T>, size: Size<T>) -> Bounds<T>
+  bounds(origin, size)
+
 pub fn Bounds::left(self: Bounds<Pixels>) -> Pixels
   self.origin.x
 

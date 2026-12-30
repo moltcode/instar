@@ -18,6 +18,9 @@ pub fn modifiers(bits: Int) -> Modifiers
   Modifiers { shift: bits % 2 != 0, control: bits / 2 % 2 != 0,
     alt: bits / 4 % 2 != 0, platform: bits / 8 % 2 != 0, function: bits / 32 % 2 != 0 }
 
+pub fn Modifiers::default() -> Modifiers
+  modifiers(0)
+
 pub fn Modifiers::number_of_modifiers(self) -> Int
   let shift = if self.shift { 1 } else { 0 }
   let control = if self.control { 1 } else { 0 }

@@ -28,17 +28,17 @@ fn r64e_split_any_helper_source() -> String
 
 fn r64e_assign_recv_code(recv_code: String, rhs: String) -> String
   if recv_code == "_"
-    return "let _ = " + rhs
+    return if rhs == "None" or rhs == "[]" { "()" } else { "let _ = " + rhs }
   if ends_with(recv_code, ".get()")
     let base = r64f_drop_suffix(recv_code, 6)
     return base + ".set(" + rhs + ")"
   if r64g_is_illegal_assign_lhs(recv_code)
-    return "let _ = " + rhs
+    return if rhs == "None" or rhs == "[]" { "()" } else { "let _ = " + rhs }
   recv_code + " = " + rhs
 
 fn r64e_assign_recv_ast(recv_ast: Json, recv_code: String, rhs: String, self_ty: String, st: R2State, pre: List<String>) -> R2ExprOut
   if recv_code == "_"
-    return r2_expr_ok_pre(st, "let _ = " + rhs, pre)
+    return r2_expr_ok_pre(st, if rhs == "None" or rhs == "[]" { "()" } else { "let _ = " + rhs }, pre)
   if ends_with(recv_code, ".get()")
     let base = r64f_drop_suffix(recv_code, 6)
     return r2_expr_ok_pre(st, base + ".set(" + rhs + ")", pre)
@@ -678,11 +678,7 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let is_map_f = r_eff_kind == "map" or r_eff_kind == "Map"
     let is_list_f = r_eff_kind == "list" or r_eff_kind == "List"
     let r_read_f = if r2_j_str(recv, "kind") == "field" and not ends_with(r_code, ".get()")
-      match r2_j_get(recv, "receiver")
-        Some(rfv) =>
-          let rfk = r3_base_type_name(r3_infer_expr_kind(rfv, self_ty, s_f))
-          if rfk != "" and r3_is_mut_field(rfk, r2_safe_field(r2_j_str(recv, "name")), s_f) { r_code + ".get()" } else { r_code }
-        None => r_code
+      if r64k_is_mut_field_any(recv, r_code, self_ty, s_f) { r_code + ".get()" } else { r_code }
     else
       r_code
     let rhs_f = if mname == "push" and ac_f.len() == 1 and is_str_f

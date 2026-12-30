@@ -679,3 +679,70 @@ test v3_w64j_pub_crate_reexport_and_collision_safe_fn
   assert(src_a.contains("a_m_dup_fn") or src_c.contains("c_m_dup_fn"))
   assert(not src_c.contains("b::helper_x("))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64k_utf8_helpers_and_alias_qualify
+  let lib_rs = "pub type NoteAlias = String;\npub fn edit_note(s: &mut String) -> String \u007b s.replace_range(0..2, \"…\"); \"Edit note…\".get(0..4).unwrap_or(\"\").to_string() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64k-utf8-", "w64k_utf8", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let hsrc = match fs::read_file(path::join(out_dir, "src/rs2ins_helpers.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("rs_str_replace_range("))
+  assert(src.contains("rs_str_get("))
+  assert(hsrc.contains("let n = text::chars(s).len()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64k_refcell_assign_replace_nested_read_and_default
+  let lib_rs = "use std::cell::RefCell;\npub struct Inner \u007b pub flag: bool \u007d\npub struct Holder \u007b notice: RefCell<Option<String>>, inner: RefCell<Inner> \u007d\nimpl Holder \u007b pub fn new() -> Self \u007b Self \u007b notice: RefCell::new(None), inner: RefCell::new(Inner \u007b flag: true \u007d) \u007d \u007d pub fn set_notice(&self, v: Option<String>) \u007b *self.notice.borrow_mut() = v; \u007d pub fn is_on(&self) -> bool \u007b self.inner.borrow().flag \u007d pub fn flip(&self) \u007b self.inner.borrow_mut().flag = false; \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64k-ref-", "w64k_ref", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains(".get().set("))
+  assert(src.contains("self.notice.set(v)"))
+  assert(src.contains("self.inner.get().flag.get()"))
+  assert(src.contains("self.inner.get().flag.set(false)"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64k_derive_default_array_format_const_and_or_insert
+  let lib_rs = "use std::collections::BTreeMap;\npub const BASE: &str = \"/opt\";\n#[derive(Clone, Default)]\npub enum Mode \u007b #[default] Idle, Busy \u007d\n#[derive(Clone, Default)]\npub struct Metrics \u007b pub counts: [usize; 4], pub mode: Mode \u007d\npub fn path_of(name: &str) -> String \u007b format!(\"\u007bBASE\u007d/\u007bname\u007d\") \u007d\npub fn bump(m: &mut BTreeMap<String, Metrics>, k: String) -> usize \u007b m.entry(k).or_insert_with(Metrics::default).counts.len() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64k-def-", "w64k_def", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("const_base()"))
+  assert(not src.contains("\u007bc_base\u007d"))
+  assert(not src.contains("(Metrics::default)()"))
+  assert(src.contains("[0, 0, 0, 0]"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64k_bytes_peek_matches_let_else_ref_and_helpers
+  let lib_rs = "use std::sync::atomic::\u007bAtomicI64, Ordering\u007d;\nuse serde_json::Value;\npub fn has_hdr(b: &[u8]) -> bool \u007b b.starts_with(b\"OK\") \u007d\npub fn count_bt(s: &str) -> usize \u007b s.matches('`').count() \u007d\npub fn first_pair(xs: &[(usize, char)]) -> usize \u007b let mut it = xs.iter().peekable(); let Some(&(_, c)) = it.peek() else \u007b return 0 \u007d; if c == 'a' \u007b 1 \u007d else \u007b 2 \u007d \u007d\npub fn swap_val(a: &AtomicI64) -> i64 \u007b a.swap(0, Ordering::SeqCst) \u007d\npub fn put_flag(v: &mut Value) \u007b if let Some(b) = v.as_bool() \u007b let _ = b; \u007d \u007d\npub fn radix_div(s: &str, n: usize) -> usize \u007b usize::from_str_radix(s, 16).unwrap_or(0) + n.div_ceil(4) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64k-ops-", "w64k_ops", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("rs_bytes_starts_with("))
+  assert(src.contains("list::drop(text::split("))
+  assert(src.contains("list::first("))
+  assert(not src.contains("let Some("))
+  assert(src.contains("let _sw_"))
+  assert(src.contains("rs_parse_int_radix("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64k_gpui_bounds_set_map_assign_and_tuple_sort
+  let lib_rs = "use std::collections::BTreeSet;\nuse std::collections::BTreeMap;\nuse gpui::\u007bBounds, Modifiers, Pixels, Point, Size, StyledText\u007d;\npub fn top_of(b: Bounds<Pixels>) -> Pixels \u007b b.top() \u007d\npub fn mk_bounds(p: Point<Pixels>, sz: Size<Pixels>) -> Bounds<Pixels> \u007b Bounds::new(p, sz) \u007d\npub fn def_mods() -> Modifiers \u007b Modifiers::default() \u007d\npub fn has_k(s: &BTreeSet<String>, k: &str) -> bool \u007b s.contains(k) \u007d\npub fn set_k(m: &mut BTreeMap<String, i64>) \u007b m.insert(\"a\".to_string(), 1); \u007d\npub fn sort_pairs(mut xs: Vec<(i64, i64)>) -> Vec<(i64, i64)> \u007b xs.sort(); xs \u007d\npub fn opt_keep(o: Option<i64>) -> Option<i64> \u007b o.filter(|x| *x > 0) \u007d\npub fn run_text(st: StyledText) -> StyledText \u007b st.with_runs(vec![]) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64k-gpui-", "w64k_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".origin.y"))
+  assert(src.contains("gpui::Bounds::new("))
+  assert(src.contains("gpui::Modifiers::default()"))
+  assert(src.contains("set::has("))
+  assert(src.contains("rs_sort_by("))
+  assert(src.contains("_optf_"))
+  assert(src.contains("_wr_"))
+  let _ = os::capture("rm", ["-rf", root])

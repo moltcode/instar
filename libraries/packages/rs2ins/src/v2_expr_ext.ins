@@ -67,7 +67,7 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
         let stmt = "let " + tmp + " = if " + r_code + "\n" + r2_indent(text::join(bo.prelude + ["Some(" + bo.code + ")"], "\n"), 2) + "\nelse\n  None"
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
       None => return None
-  if mname == "filter" and (r3_infer_expr_kind(recv, self_ty, st) == "option" or r64f_is_option_temp(r_code) or r64f_is_option_map_expr(recv, self_ty, st) or (r2_j_str(recv, "kind") == "method_call" and r2_j_str(recv, "name") == "map" and (match r2_j_get(recv, "receiver") { Some(mr) => r3_infer_expr_kind(mr, self_ty, st) == "option", None => false })) or not r2_is_iter_expr(recv))
+  if mname == "filter" and r64k_is_option_for_filter(recv, r_code, self_ty, st)
     let (tmp, s1) = r2_fresh_temp(st, "_optf")
     let elem_k = r3_infer_opt_inner_kind(recv, self_ty, s1.var_kinds, s1)
     match r2_inline_closure1_k(a0, "_ov", elem_k, self_ty, s1)
@@ -164,20 +164,39 @@ fn r2_is_iter_expr(ex: Json) -> Bool
 
 fn r2_pat_extract_let_else(pat: Json) -> (String, String, String)
   let pk = r2_j_str(pat, "kind")
+  if pk == "ref"
+    return match r2_j_get(pat, "subpat")
+      Some(sub) => r2_pat_extract_let_else(sub)
+      None => ("", "", "")
   if pk == "tuple_struct"
     let segs = r2_join_path(pat, "path")
     let tag = r2_last_seg(segs)
     let elems = r2_j_arr(pat, "elems")
     if elems.len() == 1
-      let inner = List::at(elems, 0)
+      let raw_in = List::at(elems, 0)
+      let inner = if r2_j_str(raw_in, "kind") == "ref"
+        match r2_j_get(raw_in, "subpat")
+          Some(sub) => sub
+          None => raw_in
+      else
+        raw_in
       if r2_j_str(inner, "kind") == "ident"
         let v = r2_safe_ident(r2_j_str(inner, "name"))
         return (v, tag + "(" + v + ")", v)
       if r2_j_str(inner, "kind") == "tuple"
         var names: List<String> = []
+        var bind_names: List<String> = []
         for e in r2_j_arr(inner, "elems")
-          names = names + [if r2_j_str(e, "kind") == "ident" { r2_safe_ident(r2_j_str(e, "name")) } else { "_" }]
+          if r2_j_str(e, "kind") == "ident"
+            let vn = r2_safe_ident(r2_j_str(e, "name"))
+            names = names + [vn]
+            bind_names = bind_names + [vn]
+          else
+            names = names + ["_"]
         let tup = "(" + text::join(names, ", ") + ")"
+        if bind_names.len() == 1
+          let b1 = List::at(bind_names, 0)
+          return (b1, tag + "(" + tup + ")", b1)
         return (tup, tag + "(" + tup + ")", tup)
   if pk == "tuple"
     let elems = r2_j_arr(pat, "elems")
@@ -559,7 +578,8 @@ fn r2_lower_method_opt_ext(recv_code: String, method: String, acodes: List<Strin
         return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_filter_map(" + recv_code + ", |_x| _x)", apre))
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::list"), "list::flatten(" + recv_code + ")", apre))
     let (tmp, st2) = r2_fresh_temp(st1, "_flat")
-    let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_inner) => _inner\n  None => None"
+    let none_arm = if recv_code.contains("rs_json_as_array") or recv_code.contains("list::") { "[]" } else { "None" }
+    let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_inner) => _inner\n  None => " + none_arm
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
   if method == "then" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_then")
@@ -710,11 +730,16 @@ fn r2_impl_params_ok(g_opt: Option<Json>, receiver_code: String) -> Bool
       true
 
 fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
-  if r2_j_str(left, "kind") == "method_call" and r2_j_str(left, "name") == "get" and r2_j_arr(left, "args").len() == 0
-    match r2_j_get(left, "receiver")
+  let left_u = if r2_j_str(left, "kind") == "deref"
+    match r2_j_get(left, "expr") { Some(in_) => in_, None => left }
+  else
+    left
+  if r2_j_str(left_u, "kind") == "method_call" and ["get", "borrow_mut", "borrow"].contains(r2_j_str(left_u, "name")) and r2_j_arr(left_u, "args").len() == 0
+    match r2_j_get(left_u, "receiver")
       Some(r_ex) =>
         let ro = r2_lower_expr(r_ex, self_ty, st, false)
-        return Some(r2_expr_ok_pre(ro.state, ro.code + ".set(" + rhs_code + ")", pre + ro.prelude))
+        let rbase = if ends_with(ro.code, ".get()") { text::slice(ro.code, 0, ro.code.len() - 6) } else { ro.code }
+        return Some(r2_expr_ok_pre(ro.state, rbase + ".set(" + rhs_code + ")", pre + ro.prelude))
       None => ()
   match r3_expr_is_self_field(left)
     Some(fname) =>

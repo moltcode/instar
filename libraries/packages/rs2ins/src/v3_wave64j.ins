@@ -33,7 +33,7 @@ fn r64j_helper_source() -> String
     "    _ => None",
     "",
     "fn rs_str_replace_range(s: String, start: Int, end: Int, repl: String) -> String",
-    "  let n = s.len()",
+    "  let n = text::chars(s).len()",
     "  let a = if start < 0 \u007b 0 \u007d else if start > n \u007b n \u007d else \u007b start \u007d",
     "  let b = if end < a \u007b a \u007d else if end > n \u007b n \u007d else \u007b end \u007d",
     "  text::slice(s, 0, a) + repl + text::slice(s, b, n - b)",
@@ -284,6 +284,17 @@ fn r64j_nested_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String
   ""
 
 fn r64j_infer_unwrap_or_default(recv: Json, r_code: String, self_ty: String, st: R2State) -> String
+  let rc_od = r64c_strip_parens(r_code)
+  match st.map_val_types.get("__opt_tmp__::" + rc_od)
+    Some(ov) =>
+      if ov == "string" or ov == "String" { return "\"\"" }
+      if ov == "list" or ov == "List" { return "[]" }
+      if ov == "map" or ov == "Map" { return "Map::new()" }
+      if ov == "set" or ov == "Set" { return "set::empty()" }
+      if ov == "bool" or ov == "Bool" { return "false" }
+      if ov == "float" or ov == "Float" { return "0.0" }
+      if ov == "int" or ov == "Int" { return "0" }
+    None => ()
   if r_code.contains("rs_json_as_object") or r_code.contains(".as_object()")
     return "Map::new()"
   if r_code.contains("rs_json_as_str") or r_code.contains("rs_str_get(") or r_code.contains("rs_text(")
@@ -353,7 +364,19 @@ fn r64j_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
         None => ()
   if mname == "sort" and margs.len() == 0 and r64i_is_list_expr(recv, r_eff_kind, r_code, self_ty, st)
     let s_srt = R2State { ..st, needs_sort_helper: true }
-    let srt_expr = "rs_sort_by(" + r_code + ", |_a, _b| (if _a < _b \u007b -1 \u007d else if _a > _b \u007b 1 \u007d else \u007b 0 \u007d))"
+    let ek_srt = r64e_infer_iter_elem_kind(recv, r_code, self_ty, st)
+    let rv_srt = if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1
+      match st.var_types.get(r2_safe_ident(List::at(r2_join_path(recv, "path"), 0)))
+        Some(vt) => vt
+        None => ""
+    else
+      ""
+    let is_tup_srt = ek_srt == "range" or starts_with(ek_srt, "(") or starts_with(ek_srt, "Tuple<") or starts_with(rv_srt, "List<(") or starts_with(rv_srt, "List<Tuple<")
+    let cmp_srt = if is_tup_srt
+      "|_a, _b| (if _a.0 != _b.0 \u007b if _a.0 < _b.0 \u007b -1 \u007d else \u007b 1 \u007d \u007d else if _a.1 < _b.1 \u007b -1 \u007d else if _a.1 > _b.1 \u007b 1 \u007d else \u007b 0 \u007d)"
+    else
+      "|_a, _b| (if _a < _b \u007b -1 \u007d else if _a > _b \u007b 1 \u007d else \u007b 0 \u007d)"
+    let srt_expr = "rs_sort_by(" + r_code + ", " + cmp_srt + ")"
     return Some(r64e_assign_recv_ast(recv, r_code, srt_expr, self_ty, s_srt, r_pre))
   if mname == "flatten" and margs.len() == 0
     let fl_recv = if r2_j_str(recv, "kind") == "method_call" and ["iter", "into_iter", "iter_mut"].contains(r2_j_str(recv, "name"))
@@ -480,11 +503,11 @@ fn r64j_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
         None =>
           if r2_j_str(a0, "kind") == "range"
             if r2_j_is_some(a0, "left") and not r2_j_is_some(a0, "right")
-              return Some(r2_expr_ok_pre(s1, "rs_str_get(" + r_code + ", " + ac0 + ", " + r_code + ".len())", r_pre + ap))
+              return Some(r2_expr_ok_pre(s1, "rs_str_get(" + r_code + ", " + ac0 + ", text::chars(" + r_code + ").len())", r_pre + ap))
             if r2_j_is_some(a0, "right") and not r2_j_is_some(a0, "left")
               return Some(r2_expr_ok_pre(s1, "rs_str_get(" + r_code + ", 0, " + ac0 + ")", r_pre + ap))
           else
-            return Some(r2_expr_ok_pre(s1, "(if (" + ac0 + ") >= 0 and (" + ac0 + ") < " + r_code + ".len() \u007b Some(text::slice(" + r_code + ", " + ac0 + ", 1)) \u007d else \u007b None \u007d)", r_pre + ap))
+            return Some(r2_expr_ok_pre(s1, "rs_str_get(" + r_code + ", " + ac0 + ", (" + ac0 + ") + 1)", r_pre + ap))
   if mname == "flat_map" and margs.len() == 1
     let a0_fm = List::at(margs, 0)
     if r2_j_str(a0_fm, "kind") == "closure" and r2_j_arr(a0_fm, "params").len() == 1

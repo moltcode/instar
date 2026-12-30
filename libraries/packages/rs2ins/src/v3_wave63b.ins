@@ -80,6 +80,12 @@ fn r3b_bytes_helper_source() -> String
     "    Some(s) => s",
     "    None => bytes::empty()",
     "",
+    "fn rs_bytes_starts_with(data: Bytes, pfx: Bytes) -> Bool",
+    "  if pfx.len() > data.len() \u007b return false \u007d",
+    "  match slice(data, 0, pfx.len())",
+    "    Some(s) => s == pfx",
+    "    None => false",
+    "",
     "fn rs_list_take_while<T>(xs: List<T>, pred: fn(T) -> Bool) -> List<T>",
     "  var out: List<T> = []",
     "  for x in xs",
@@ -328,6 +334,18 @@ fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<Strin
                   if r2_j_str(fr, "kind") == "path" and r2_join_path(fr, "path").len() == 1
                     cur = cur.insert(r2_safe_ident(List::at(r2_join_path(fr, "path"), 0)), true)
                 None => ()
+            else if r2_j_str(t, "kind") == "tuple"
+              for ta in r2_j_arr(t, "args")
+                let ta0 = if r2_j_str(ta, "kind") == "deref" or r2_j_str(ta, "kind") == "ref" { match r2_j_get(ta, "expr") { Some(x) => x, None => ta } } else { ta }
+                if r2_j_str(ta0, "kind") == "path" and r2_join_path(ta0, "path").len() == 1
+                  cur = cur.insert(r2_safe_ident(List::at(r2_join_path(ta0, "path"), 0)), true)
+                else if r2_j_str(ta0, "kind") == "field"
+                  match r2_j_get(ta0, "receiver")
+                    Some(fr0) =>
+                      let fr = if r2_j_str(fr0, "kind") == "deref" or r2_j_str(fr0, "kind") == "ref" { match r2_j_get(fr0, "expr") { Some(x) => x, None => fr0 } } else { fr0 }
+                      if r2_j_str(fr, "kind") == "path" and r2_join_path(fr, "path").len() == 1
+                        cur = cur.insert(r2_safe_ident(List::at(r2_join_path(fr, "path"), 0)), true)
+                    None => ()
             else if r2_j_str(t, "kind") == "index"
               match r2_j_get(t, "receiver")
                 Some(ir0) =>
@@ -705,7 +723,7 @@ fn r3b_read_bytes_expr(r_code: String, st: R2State) -> String
 
 fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
   if r_code == "_"
-    return "let _ = " + rhs
+    return if rhs == "None" or rhs == "[]" { "()" } else { "let _ = " + rhs }
   if ends_with(r_code, ".get()")
     let base = text::slice(r_code, 0, r_code.len() - 6)
     return base + ".set(" + rhs + ")"

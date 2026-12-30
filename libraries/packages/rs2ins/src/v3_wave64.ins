@@ -746,6 +746,31 @@ fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R
           cur = bo.state
           (bo.code, bo.prelude)
         None => ("0", [])
+    else if r2_j_str(a0, "kind") == "path" and r2_last_seg(r2_join_path(a0, "path")) == "default"
+      let ps = r2_join_path(a0, "path")
+      let d_ty = if ps.len() >= 2 { r3_resolve_type_name(List::at(ps, ps.len() - 2), cur) } else { "" }
+      let d_bty = if ps.len() >= 2 { r3_base_type_name(List::at(ps, ps.len() - 2)) } else { "" }
+      let d_res = if d_ty != ""
+        match cur.type_default_exprs.get(d_ty)
+          Some(de) => de
+          None =>
+            match cur.type_default_exprs.get(d_bty)
+              Some(de2) => de2
+              None =>
+                if cur.inherent_methods.get(d_ty + "::default_default") == Some(true)
+                  d_ty + "::default_default()"
+                else if cur.inherent_methods.get(d_bty + "::default_default") == Some(true)
+                  d_bty + "::default_default()"
+                else
+                  ""
+      else
+        ""
+      if d_res != ""
+        (d_res, [])
+      else
+        let vo = r2_lower_expr(a0, self_ty, cur, false)
+        cur = vo.state
+        ("(" + vo.code + ")()", vo.prelude)
     else
       let vo = r2_lower_expr(a0, self_ty, cur, false)
       cur = vo.state
@@ -798,6 +823,13 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
       let base_b = text::slice(ro.code, 0, ro.code.len() - 6)
       return Some(r2_expr_ok_pre(sb, base_b + ".set(rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre_b))
     return Some(r2_expr_ok_pre(sb, ro.code + " = rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre_b))
+  let is_map_idx = r3_infer_expr_kind(recv, self_ty, io.state) == "map" or (r2_j_str(idx_ex, "kind") == "lit" and r2_j_str(match r2_j_get(idx_ex, "lit") { Some(l) => l, None => idx_ex }, "kind") == "str")
+  if is_map_idx
+    let all_pre_m = pre + ro.prelude + io.prelude
+    if ends_with(ro.code, ".get()")
+      let base_m = text::slice(ro.code, 0, ro.code.len() - 6)
+      return Some(r2_expr_ok_pre(io.state, base_m + ".set(" + ro.code + ".insert(" + io.code + ", " + rhs_code + "))", all_pre_m))
+    return Some(r2_expr_ok_pre(io.state, ro.code + " = " + ro.code + ".insert(" + io.code + ", " + rhs_code + ")", all_pre_m))
   let s1 = R2State { ..io.state, needs_list_set_helper: true }
   let all_pre = pre + ro.prelude + io.prelude
   if ends_with(ro.code, ".get()")

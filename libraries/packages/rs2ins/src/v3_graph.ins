@@ -929,24 +929,37 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
       Err(_) => ()
 
   // Pass 1e: refresh synthesized struct defaults with final mut_fields from Pass 1d.
+  var base_defs: Map<String, String> = Map::new()
+  for dk0 in map::keys(cat.type_default_exprs)
+    match cat.type_default_exprs.get(dk0)
+      Some(dv0) =>
+        if not starts_with(dv0, dk0 + " \u007b")
+          base_defs = base_defs.insert(dk0, dv0)
+      None => ()
   var s_def = r2_new_state(opts)
-  s_def = R2State { ..s_def, crate_mode: true, crate_types: cat.type_home, mut_fields: cat.mut_fields, field_kinds: cat.field_kinds, serde_structs: cat.serde_structs, type_aliases: cat.type_aliases, type_default_exprs: Map::new() }
-  for m in mods
-    let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
-    match fs::read_file(jf)
-      Ok(raw) =>
-        match json::decode(raw)
-          Ok(mj) =>
-            let base = r3_base_mod_path(r2_j_str(mj, "path"))
-            let (t_ren, _f, _c, _gs, _ma) = r3_build_mod_renames(base, cat)
-            var s_m = R2State { ..s_def, mod_path: base, type_renames: t_ren }
-            for it in r2_j_arr(mj, "items")
-              if r2_j_str(it, "kind") == "struct"
-                let sn = r3_resolve_decl_type(r2_j_str(it, "name"), s_m)
-                s_m = r64b_synthesize_struct_default(it, sn, s_m)
-            s_def = R2State { ..s_def, type_default_exprs: s_m.type_default_exprs }
-          Err(_) => ()
-      Err(_) => ()
+  s_def = R2State { ..s_def, crate_mode: true, crate_types: cat.type_home, mut_fields: cat.mut_fields, field_kinds: cat.field_kinds, serde_structs: cat.serde_structs, type_aliases: cat.type_aliases, type_default_exprs: base_defs }
+  var d_pass = 0
+  while d_pass < 3
+    let prev_def_n = map::keys(s_def.type_default_exprs).len()
+    for m in mods
+      let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
+      match fs::read_file(jf)
+        Ok(raw) =>
+          match json::decode(raw)
+            Ok(mj) =>
+              let base = r3_base_mod_path(r2_j_str(mj, "path"))
+              let (t_ren, _f, _c, _gs, _ma) = r3_build_mod_renames(base, cat)
+              var s_m = R2State { ..s_def, mod_path: base, type_renames: t_ren }
+              for it in r2_j_arr(mj, "items")
+                if r2_j_str(it, "kind") == "struct"
+                  let sn = r3_resolve_decl_type(r2_j_str(it, "name"), s_m)
+                  s_m = r64b_synthesize_struct_default(it, sn, s_m)
+              s_def = R2State { ..s_def, type_default_exprs: s_m.type_default_exprs }
+            Err(_) => ()
+        Err(_) => ()
+    if map::keys(s_def.type_default_exprs).len() == prev_def_n
+      break
+    d_pass = d_pass + 1
   var merged_defs = cat.type_default_exprs
   for dk in map::keys(s_def.type_default_exprs)
     let cur_v = match merged_defs.get(dk)
@@ -1095,7 +1108,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
       helper_imports = helper_imports + ["import std::text"]
     if not helper_imports.contains("import std::json")
       helper_imports = helper_imports + ["import std::json"]
-    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source() + r64i_helper_source() + r64j_helper_source()]
+    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source() + r64i_helper_source() + r64j_helper_source() + r64k_helper_source()]
   let stub_src = r64i_emit_missing_stubs(missing_stubs)
   if stub_src != ""
     helper_parts = helper_parts + [stub_src]

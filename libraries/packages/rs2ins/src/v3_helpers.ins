@@ -171,7 +171,7 @@ fn r3_gpui_type_list() -> List<String>
     "TextHighlight", "AnyWindowHandle", "WindowHandle",
     "Task", "Hitbox", "TextSystem", "ListOffset", "ClipboardString",
     "ClipboardEntry", "EventKey", "LineHeightValue", "ShapedLine",
-    "WrappedLine"
+    "WrappedLine", "ContentMask", "WindowBounds"
   ]
 
 fn r3_gpui_fn_list() -> List<String>
@@ -710,6 +710,10 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       Some(inner) =>
         let ik = r3_infer_expr_kind(inner, self_ty, st)
         if ik == "bytes" { return "bytes" }
-        if ik == "option" or ik == "result" { return "" }
+        if ik == "option" or ik == "result"
+          let oik = r3_infer_opt_inner_kind(inner, self_ty, st.var_kinds, st)
+          if oik != "" and oik != "option" and oik != "result"
+            return oik
+          return r64j_nested_opt_inner_kind(inner, self_ty, st.var_kinds, st)
       None => ()
   ""

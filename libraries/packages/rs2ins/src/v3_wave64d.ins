@@ -110,7 +110,9 @@ fn r64d_interp_format(fmt_code: String, arg_parts: List<String>, st: R2State) ->
     var val_code = ""
     var is_dbg_non_scalar = false
     if ph_name != "" and not r64d_is_digits(ph_name)
-      val_code = r2_safe_ident(ph_name)
+      val_code = match cur_st.consts.get(ph_name)
+        Some(cfn) => cfn + "()"
+        None => r2_safe_ident(ph_name)
       match cur_st.var_kinds.get(val_code)
         Some(vk) =>
           let disp = r64d_format_display_code(val_code, vk, cur_st)

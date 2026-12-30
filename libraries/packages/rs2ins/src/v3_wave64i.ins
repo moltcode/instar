@@ -16,7 +16,8 @@ fn r64i_helper_source() -> String
   let lines = [
     "",
     "fn rs_str_get(s: String, start: Int, end: Int) -> Option<String>",
-    "  if start >= 0 and end >= start and end <= s.len()",
+    "  let n = text::chars(s).len()",
+    "  if start >= 0 and end >= start and end <= n",
     "    Some(text::slice(s, start, end - start))",
     "  else",
     "    None",

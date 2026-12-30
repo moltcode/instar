@@ -407,6 +407,10 @@ fn r64h_default_for_ty(ty_code: String, st: R2State) -> Option<String>
   if starts_with(t, "Map<") { return Some("Map::new()") }
   if starts_with(t, "Set<") { return Some("set::empty()") }
   if starts_with(t, "Option<") { return Some("None") }
+  if starts_with(t, "Ref<") and ends_with(t, ">") and t.len() > 5
+    return match r64h_default_for_ty(r64f_drop_suffix(r64f_drop_prefix(t, 4), 1), st)
+      Some(inner_de) => Some("Ref::new(" + inner_de + ")")
+      None => None
   if t == "gpui::Modifiers" or t == "Modifiers" { return Some("gpui::modifiers(0)") }
   match st.type_default_exprs.get(r3_base_type_name(t))
     Some(de) =>
@@ -784,13 +788,19 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
   if p0n == "" or cx_name == "" or map::keys(st.cx_param_kinds).len() == 0
     return body_lines
   var tcx_fns: List<String> = []
+  var tcx_methods: List<String> = []
   for fk in map::keys(st.cx_param_kinds)
     match st.cx_param_kinds.get(fk)
       Some(spec) =>
-        if spec.contains(":tcx") and not fk.contains("::")
-          tcx_fns = tcx_fns + [fk]
+        if spec.contains(":tcx")
+          if not fk.contains("::")
+            tcx_fns = tcx_fns + [fk]
+          else
+            let mn = r2_last_seg(text::split(fk, "::"))
+            if mn != "" and not tcx_methods.contains(mn)
+              tcx_methods = tcx_methods + [mn]
       None => ()
-  if tcx_fns.len() == 0
+  if tcx_fns.len() == 0 and tcx_methods.len() == 0
     return body_lines
   var out: List<String> = []
   for ln in body_lines
@@ -802,6 +812,16 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
       let pat2 = fn_n + "(" + p0n + ", " + cx_name + ")"
       if cur.contains(pat2)
         cur = text::replace(cur, pat2, fn_n + "(" + p0n + ", " + cx_name + ".typed(" + p0n + "_e))")
+    for mn in tcx_methods
+      let mp1 = p0n + "." + mn + "(" + cx_name + ")"
+      if cur.contains(mp1)
+        cur = text::replace(cur, mp1, p0n + "." + mn + "(" + cx_name + ".typed(" + p0n + "_e))")
+      let mp2 = p0n + "." + mn + "(" + cx_name + ","
+      if cur.contains(mp2)
+        cur = text::replace(cur, mp2, p0n + "." + mn + "(" + cx_name + ".typed(" + p0n + "_e),")
+      let mp3 = "." + mn + "("
+      if cur.contains(p0n + mp3) and cur.contains(", " + cx_name + ")")
+        cur = text::replace(cur, ", " + cx_name + ")", ", " + cx_name + ".typed(" + p0n + "_e))")
     out = out + [cur]
   out
 

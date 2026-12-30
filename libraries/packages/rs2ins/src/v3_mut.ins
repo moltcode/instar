@@ -393,6 +393,23 @@ fn r3_scan_crate_local_muts(items: List<Json>, st: R2State) -> R2State
   var cur = st
   for item in items
     let kind = r2_j_str(item, "kind")
+    if kind == "struct"
+      let raw_s = r2_j_str(item, "name")
+      let s_res = r3_resolve_type_name(raw_s, cur)
+      for f in r2_j_arr(item, "fields")
+        let fname = match r2_j_opt_str(f, "name")
+          Some(n) => r2_safe_field(n)
+          None => ""
+        if fname != ""
+          match r2_j_get(f, "ty")
+            Some(ft) =>
+              let ftn = r2_j_str(ft, "name")
+              let fsp = r2_j_str(ft, "smart_ptr")
+              if fsp == "refcell" or ftn == "RefCell"
+                cur = r3_record_mut_field(s_res, fname, cur)
+                if raw_s != s_res
+                  cur = r3_record_mut_field(raw_s, fname, cur)
+            None => ()
     if kind == "impl"
       let owner = match r2_j_get(item, "self_ty")
         Some(st_j) => r3_resolve_type_name(r2_j_str(st_j, "name"), cur)

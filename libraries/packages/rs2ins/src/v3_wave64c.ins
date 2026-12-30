@@ -248,6 +248,8 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
     return Some(r2_expr_ok_pre(sg, "gpui::canvas(|_c| [])", apre))
   if (joined == "env::args" or joined == "std::env::args") and acodes.len() == 0
     return Some(r2_expr_ok_pre(st1, "args()", apre))
+  if (joined == "process::exit" or joined == "std::process::exit") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(r2_add_import(st1, "std::cli"), "cli::exit(" + arg_str + ")", apre))
   if (joined == "Command::new" or joined == "std::process::Command::new") and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, arg_str, apre))
   if segs.len() == 2 and List::at(segs, 0).len() == 1 and last == "byte_size"
@@ -305,25 +307,29 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     if r_code == "self" { return None }
     if r_eff_kind == "list" and (r2_j_str(recv_ast, "kind") == "method_call" or starts_with(r_code, "text::chars(") or st.var_kinds.get(r_code) == Some("list"))
       return Some(r2_expr_ok_pre(r2_add_import(st, "std::text"), "text::join(" + r_code + ", \"\")", r_pre))
-    if r_eff_kind == "string" or r_eff_kind == "String" or st.var_types.get(r_code) == Some("String")
+    if r_eff_kind == "string" or r_eff_kind == "String" or st.var_types.get(r_code) == Some("String") or st.var_kinds.get(r_code) == Some("string")
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
     if r_code.contains(".to_string(") or ends_with(r_code, ".label()") or ends_with(r_code, ".trim()") or starts_with(r_code, "\"")
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
     if r2_j_str(recv_ast, "kind") == "field"
+      let fname_as = r2_safe_field(r2_j_str(recv_ast, "name"))
       match r2_j_get(recv_ast, "receiver")
         Some(frv) =>
           let frk = r3_infer_expr_kind(frv, self_ty, st)
-          let fname_as = r2_safe_field(r2_j_str(recv_ast, "name"))
           if r64e_lookup_field_kind(frk, fname_as, st) == Some("string")
             return Some(r2_expr_ok_pre(st, r_code, r_pre))
         None => ()
+      if r64f_field_is_string_unambiguous(fname_as, st)
+        return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "as_slice" and margs.len() == 0
     if r_eff_kind == "list" or r_eff_kind == "bytes" or r_eff_kind == "string" or starts_with(r_code, "_inc_b_") or r2_j_str(recv_ast, "kind") == "field"
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "split_ascii_whitespace" and margs.len() == 0
     return Some(r2_expr_ok_pre(st, "split_words(" + r_code + ")", r_pre))
-  if mname == "to_int" and margs.len() == 0 and (r_eff_kind == "int" or st.var_types.get(r_code) == Some("Int") or r2_looks_int_expr(r_code) or ends_with(r_code, ".len_lines()"))
-    return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "to_int" and margs.len() == 0
+    let ti_clean = r64c_strip_parens(r_code)
+    if r_eff_kind == "int" or st.var_types.get(ti_clean) == Some("Int") or r2_looks_int_expr(ti_clean) or r64c_is_int_math_expr(ti_clean, st) or ends_with(ti_clean, ".len_lines()") or (not ti_clean.contains(".") and (ti_clean.contains(" - ") or ti_clean.contains(" + "))) or (ends_with(ti_clean, " - 1") or ends_with(ti_clean, " + 1"))
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "to_string" and margs.len() == 0 and r_eff_kind != ""
     let disp_ts = r64d_format_display_code(r_code, r_eff_kind, st)
     if disp_ts != r_code
@@ -350,8 +356,13 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     let stmt = "var " + ptmp + " = None\nvar _fi = 0\nfor _fc in text::chars(" + r_code + ")\n  if [_fc].any(" + List::at(ac_fn, 0) + ")\n    " + ptmp + " = Some(_fi)\n    break\n  _fi = _fi + 1"
     return Some(r2_expr_ok_pre(s_p, ptmp, r_pre + ap_fn + [stmt]))
   if mname == "extend" and margs.len() == 1
+    let a0_ex = List::at(margs, 0)
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let rhs = List::at(ac, 0)
+    if r3_infer_expr_kind(a0_ex, self_ty, s1) == "option" or r64f_is_option_temp(rhs) or r64f_is_option_map_expr(a0_ex, self_ty, s1)
+      let upd_ex = r64e_assign_recv_ast(recv_ast, r_code, r_code + " + [_ex]", self_ty, s1, [])
+      let m_stmt = "match " + rhs + "\n  Some(_ex) =>\n    " + upd_ex.code + "\n  None => ()"
+      return Some(r2_expr_ok_pre(upd_ex.state, m_stmt, r_pre + ap + upd_ex.prelude))
     return Some(r64e_assign_recv_ast(recv_ast, r_code, r_code + " + (" + rhs + ")", self_ty, s1, r_pre + ap))
   if mname == "clear" and margs.len() == 0
     let vt_opt = st.var_types.get(r_code)
@@ -365,9 +376,7 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
       let base = r64c_strip_ref_call_target(r_code)
       if base != ""
         return Some(r2_expr_ok_pre(s1, base + ".set(" + empty_v + ")", r_pre))
-      if r2_j_str(recv_ast, "kind") == "field"
-        return Some(r64b_lower_field_assign_fallback(recv_ast, empty_v, self_ty, s1, r_pre))
-      return Some(r2_expr_ok_pre(s1, r_code + " = " + empty_v, r_pre))
+      return Some(r64e_assign_recv_ast(recv_ast, r_code, empty_v, self_ty, s1, r_pre))
   if mname == "cmp" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let rhs = List::at(ac, 0)
@@ -418,7 +427,7 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     if idx_c == "0" and base != ""
       return Some(r2_expr_ok_pre(s1, base + ".set(list::drop(" + r_code + ", 1))", r_pre + ap))
     if idx_c == "0"
-      return Some(r2_expr_ok_pre(s1, r_code + " = list::drop(" + r_code + ", 1)", r_pre + ap))
+      return Some(r64e_assign_recv_ast(recv_ast, r_code, "list::drop(" + r_code + ", 1)", self_ty, s1, r_pre + ap))
   if mname == "args" and margs.len() == 1 and starts_with(r_code, "\"") and ends_with(r_code, "\"")
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     return Some(r2_expr_ok_pre(s1, "os::capture(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))

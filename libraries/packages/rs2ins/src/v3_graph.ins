@@ -959,6 +959,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
   var need_sort = false
   var need_hex = false
   var need_split_any = false
+  var need_position = false
   var need_gpui = has_gpui
   var written = 0
   for m in mods
@@ -1035,6 +1036,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               need_list_set = true
             if final_st.needs_hex_helper { need_hex = true }
             if final_st.needs_split_any_helper { need_split_any = true }
+            if final_st.needs_position_helper { need_position = true }
             if final_st.needs_gpui_import { need_gpui = true }
             total_stats = r3_merge_stats(total_stats, res.stats)
             all_diags = all_diags + res.diagnostics
@@ -1070,6 +1072,12 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
     if not need_hex
       helper_imports = helper_imports + ["import std::text"]
     helper_parts = helper_parts + [r64e_split_any_helper_source()]
+  if need_position
+    if not need_lru and not need_bytes
+      helper_imports = helper_imports + ["import std::list"]
+    if not need_hex and not need_split_any
+      helper_imports = helper_imports + ["import std::text"]
+    helper_parts = helper_parts + [r64f_position_helper_source()]
   if helper_parts.len() > 0
     let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
     match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)

@@ -504,7 +504,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           if last == "Some" { return "option" }
           if last == "Ok" or last == "Err" { return "result" }
           if last == "px" or last == "rems" { return "gpui::Pixels" }
-          if last == "hsla" { return "gpui::Hsla" }
+          if last == "hsla" or last == "black" or last == "white" or last == "transparent_black" { return "gpui::Hsla" }
           if last == "rgb" or last == "rgba"
             return if st.expected_ret_ty == "gpui::Hsla" or st.expected_ret_ty == "Hsla" { "gpui::Hsla" } else { "gpui::Rgba" }
           if last == "element_id" { return "gpui::ElementId" }
@@ -518,15 +518,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
               if p == "HashSet" or p == "BTreeSet" or p == "FxHashSet" or p == "AHashSet" or p == "IndexSet" { return "set" }
               if p == "Vec" { return "list" }
               if p == "String" or p == "SharedString" { return "string" }
-          if segs.len() >= 2
-            let dkey = text::replace(List::at(segs, 0), "-", "_") + "::" + r2_safe_fn_name(last)
-            match st.dep_fn_ret_kinds.get(dkey)
-              Some(dtag) => return dtag
-              None => ()
-          match st.fn_ret_kinds.get(r2_safe_fn_name(last))
-            Some(tag) => return tag
-            None => ()
-          match st.dep_fn_ret_kinds.get(r2_safe_fn_name(last))
+          match r64f_lookup_free_fn_ret_kind(segs, last, st)
             Some(dtag) => return dtag
             None => ()
       None => ()
@@ -671,10 +663,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
         Some(rv) =>
           let rvk = r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st))
           if rvk != ""
-            match st.fn_ret_kinds.get(rvk + "::" + r2_safe_member_name(m))
-              Some(rt) => return rt
-              None => ()
-            match st.dep_fn_ret_kinds.get(rvk + "::" + r2_safe_member_name(m))
+            match r64f_lookup_fn_ret_kind(rvk, m, st)
               Some(rt) => return rt
               None => ()
         None => ()
@@ -692,11 +681,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       Some(rv) =>
         let rvk = r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st))
         if rvk != ""
-          let mk = rvk + "::" + r2_safe_member_name(m)
-          match st.fn_ret_kinds.get(mk)
-            Some(rt) => return rt
-            None => ()
-          match st.dep_fn_ret_kinds.get(mk)
+          match r64f_lookup_fn_ret_kind(rvk, m, st)
             Some(rt) => return rt
             None => ()
       None => ()

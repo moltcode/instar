@@ -374,6 +374,9 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
     let arg0 = List::at(ac, 0)
     if ak == "gpui::ElementId" or ak == "ElementId" or starts_with(arg0, "gpui::element_id(")
       return Some(r2_expr_ok_pre(s1, r_code + ".id(" + arg0 + ")", r_pre + ap))
+    if r64f_is_elem_id_tuple_code(arg0)
+      let (eid_c, eid_pre, s_eid) = r64f_wrap_elem_id_tuple(arg0, s1)
+      return Some(r2_expr_ok_pre(s_eid, r_code + ".id(" + eid_c + ")", r_pre + ap + eid_pre))
     if ak == "string" or starts_with(arg0, "\"") or starts_with(arg0, "SharedString")
       return Some(r2_expr_ok_pre(r2_add_import(s1, "gpui"), r_code + ".id(gpui::element_id(" + arg0 + "))", r_pre + ap))
     return Some(r2_expr_ok_pre(r2_add_import(s1, "gpui"), r_code + ".id(gpui::element_id(" + arg0 + "))", r_pre + ap))
@@ -391,14 +394,15 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
   if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink" or mname == "fill") and st.needs_gpui_import
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink") and ac.len() == 1
-      let ck = r3_infer_expr_kind(List::at(margs, 0), self_ty, s1)
+      let a0_c = List::at(margs, 0)
       let c0 = List::at(ac, 0)
-      if ck == "gpui::Hsla" or ck == "Hsla"
+      if r64f_expr_is_hsla(a0_c, self_ty, s1) or r64f_code_is_hsla_in_pre(c0, r_pre + ap, s1)
         return Some(r2_expr_ok_pre(s1, r_code + "." + mname + "((" + c0 + ").to_rgba())", r_pre + ap))
     if mname == "fill" and ac.len() == 3
-      let ck = r3_infer_expr_kind(List::at(margs, 1), self_ty, s1)
-      if ck == "gpui::Hsla" or ck == "Hsla"
-        return Some(r2_expr_ok_pre(s1, r_code + ".fill(" + List::at(ac, 0) + ", (" + List::at(ac, 1) + ").to_rgba(), " + List::at(ac, 2) + ")", r_pre + ap))
+      let a1_c = List::at(margs, 1)
+      let c1 = List::at(ac, 1)
+      if r64f_expr_is_hsla(a1_c, self_ty, s1) or r64f_code_is_hsla_in_pre(c1, r_pre + ap, s1)
+        return Some(r2_expr_ok_pre(s1, r_code + ".fill(" + List::at(ac, 0) + ", (" + c1 + ").to_rgba(), " + List::at(ac, 2) + ")", r_pre + ap))
   if (mname == "contains" or mname == "starts_with") and margs.len() == 1 and r_eff_kind == "string"
     let a0 = List::at(margs, 0)
     if r2_j_str(a0, "kind") == "path" and text::join(r2_join_path(a0, "path"), "::").contains("char::is_")
@@ -431,10 +435,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
       return Some(r2_expr_ok_pre(st, r_code + " = \"\"", r_pre))
   if mname == "push_back" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    if ends_with(r_code, ".get()")
-      let base = text::slice(r_code, 0, r_code.len() - 6)
-      return Some(r2_expr_ok_pre(s1, base + ".set(" + r_code + " + [" + List::at(ac, 0) + "])", r_pre + ap))
-    return Some(r2_expr_ok_pre(s1, r_code + " = " + r_code + " + [" + List::at(ac, 0) + "]", r_pre + ap))
+    return Some(r2_expr_ok_pre(s1, r64e_assign_recv_code(r_code, r_code + " + [" + List::at(ac, 0) + "]"), r_pre + ap))
   if mname == "pop_front" and margs.len() == 0 and r_eff_kind != "lru"
     let (tmp, s1) = r2_fresh_temp(r2_add_import(st, "std::list"), "_pf")
     let upd = if ends_with(r_code, ".get()")
@@ -458,18 +459,12 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st_sb)
     let s2 = R2State { ..s1, var_kinds: saved_sb_vk, needs_list_set_helper: true, needs_sort_helper: true }
     let sorted = "rs_sort_by(" + r_code + ", " + List::at(ac, 0) + ")"
-    if ends_with(r_code, ".get()")
-      let base = text::slice(r_code, 0, r_code.len() - 6)
-      return Some(r2_expr_ok_pre(s2, base + ".set(" + sorted + ")", r_pre + ap))
-    return Some(r2_expr_ok_pre(s2, r_code + " = " + sorted, r_pre + ap))
+    return Some(r2_expr_ok_pre(s2, r64e_assign_recv_code(r_code, sorted), r_pre + ap))
   if mname == "sort_by_key" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let s2 = R2State { ..s1, needs_list_set_helper: true, needs_sort_helper: true }
     let sorted = "rs_sort_by_key(" + r_code + ", " + List::at(ac, 0) + ")"
-    if ends_with(r_code, ".get()")
-      let base = text::slice(r_code, 0, r_code.len() - 6)
-      return Some(r2_expr_ok_pre(s2, base + ".set(" + sorted + ")", r_pre + ap))
-    return Some(r2_expr_ok_pre(s2, r_code + " = " + sorted, r_pre + ap))
+    return Some(r2_expr_ok_pre(s2, r64e_assign_recv_code(r_code, sorted), r_pre + ap))
   if mname == "get_or_insert_with" and margs.len() == 1
     let a0 = List::at(margs, 0)
     if r2_j_str(a0, "kind") != "closure"
@@ -593,12 +588,7 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
   var dfrk = cat.dep_fn_ret_kinds
   for k in map::keys(frk)
     dfrk = match frk.get(k)
-      Some(v) =>
-        let cur_m = dfrk.insert(k, v)
-        if k.contains("::")
-          cur_m.insert(pkg_key + "::" + k, v)
-        else
-          cur_m
+      Some(v) => dfrk.insert(k, v).insert(pkg_key + "::" + k, v)
       None => dfrk
   let dfk_raw = r64b_json_str_map(doc, "field_kinds")
   var dfk = cat.dep_field_kinds

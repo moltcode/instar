@@ -302,7 +302,10 @@ test v3_w64e_assign_set_tuple_index_deref_and_brace_for
   assert(src.contains("rs_list_set("))
   assert(not src.contains("f[i] ="))
   assert(not src.contains("\n  _ = "))
-  assert(src.contains("for _pit in argv \u007b"))
+  assert(src.contains("rs_position(argv,"))
+  assert(not src.contains("var _pos_"))
+  let braced_for = r64e_brace_lines(["for x in xs", "  if x == 1", "    break"])
+  assert(braced_for.len() == 1 and List::at(braced_for, 0).contains("for x in xs \u007b if x == 1 \u007b break \u007d \u007d"))
   let _ = os::capture("rm", ["-rf", root])
 
 test v3_w64e_split_any_str_array_trim_mem_take_and_rc
@@ -372,4 +375,80 @@ test v3_w64e_cross_crate_inline_const_enum_and_super_dep
   assert(src.contains("dep_e::Kind::Alpha"))
   assert(src.contains("dep_e::pair(1, 2)"))
   assert(not src.contains(".as_str()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64f_hsla_and_cross_crate_ok_guard
+  let root = match fs::temp_dir("rs2ins-w64f-x-")
+    Ok(d) => d
+    Err(_) =>
+      assert(false)
+      return ()
+  let dep_dir = path::join(root, "pal_f")
+  let app_dir = path::join(root, "ui_f")
+  v3b_mkdir_p(path::join(dep_dir, "src"))
+  v3b_mkdir_p(path::join(app_dir, "src"))
+  let _ = fs::write_file(path::join(dep_dir, "Cargo.toml"), "[package]\nname = \"pal_f\"\nversion = \"0.1.0\"\n")
+  let _ = fs::write_file(path::join(dep_dir, "src/lib.rs"), "use gpui::\u007bHsla, hsla\u007d;\npub struct Pal \u007b pub dark: bool \u007d\nimpl Pal \u007b pub fn ok(&self) -> Hsla \u007b hsla(0.3, 0.5, 0.5, 1.0) \u007d pub fn ink(&self) -> Hsla \u007b hsla(0.0, 0.0, 0.1, 1.0) \u007d \u007d\npub fn swatch() -> Hsla \u007b hsla(0.5, 0.5, 0.5, 1.0) \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "Cargo.toml"), "[package]\nname = \"ui_f\"\nversion = \"0.1.0\"\n[dependencies]\npal_f = \u007b path = \"../pal_f\" \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "src/lib.rs"), "use gpui::\u007bDiv, IntoElement, black, div, Styled\u007d;\nuse pal_f::Pal;\npub fn card(p: Pal, flag: bool) -> Div \u007b let col = if flag \u007b p.ok() \u007d else \u007b pal_f::swatch() \u007d; div().bg(black().opacity(0.2)).text_color(p.ink()).border_color(col) \u007d\npub fn badge(p: Pal) -> impl IntoElement \u007b div().bg(p.ok()) \u007d\n")
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let d_ast = path::join(root, "d_ast")
+  let a_ast = path::join(root, "a_ast")
+  let d_out = path::join(root, "d_pkg")
+  let a_out = path::join(root, "a_pkg")
+  assert(match os::capture(bin, [dep_dir, "--split-modules", d_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match os::capture(bin, [app_dir, "--split-modules", a_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match rs2ins::lower_crate_dir(d_ast, d_out, rs2ins::wave5_options()) { Ok(_) => true, Err(_) => false })
+  let deps_m = Map::new().insert("pal_f", d_out)
+  assert(match rs2ins::lower_crate_dir_with_deps(a_ast, a_out, rs2ins::wave5_options(), "", deps_m) { Ok(_) => true, Err(_) => false })
+  let src = match fs::read_file(path::join(a_out, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("p.ok()"))
+  assert(not src.contains("_okopt_"))
+  assert(src.contains(".bg((gpui::black().opacity(0.2)).to_rgba())"))
+  assert(src.contains(".text_color((p.ink()).to_rgba())"))
+  assert(src.contains(".bg((p.ok()).to_rgba())"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64f_iterator_opt_filter_bytes_and_lift
+  let lib_rs = "pub struct Item \u007b pub id: i64 \u007d\npub struct S \u007b pub items: Vec<Item>, pub buf: String \u007d\nimpl S \u007b pub fn live(&self) -> impl Iterator<Item = &Item> \u007b self.items.iter() \u007d pub fn nl(&mut self) \u007b self.buf.push('\\n'); \u007d \u007d\npub fn non_empty(o: Option<&str>) -> Option<&str> \u007b o.map(str::trim).filter(|s| !s.is_empty()) \u007d\npub fn lead_digits(s: &str) -> usize \u007b s.bytes().take_while(|b| *b >= b'0').count() \u007d\npub fn clamp_p(x: i64) -> i64 \u007b x = x + 1; x \u007d\npub fn grow(xs: Vec<i64>) -> Vec<i64> \u007b let mut out = Vec::new(); for x in xs \u007b out.push(x); \u007d out \u007d\npub fn quit() \u007b std::process::exit(0); \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64f-mod-", "w64f_mod", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("-> List<Item>"))
+  assert(not src.contains("-> Iterator"))
+  assert(src.contains("self.buf.set(self.buf.get() + \"\\n\")"))
+  assert(not src.contains(".keep \u007b"))
+  assert(src.contains("rs_bytes_to_list("))
+  assert(src.contains("var x = x"))
+  assert(src.contains("var out: List<Int> = []"))
+  assert(src.contains("cli::exit(0)"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64f_multiline_closure_and_assign_lifts
+  let lib_rs = "pub struct Cfg \u007b pub n: i64 \u007d\nimpl Cfg \u007b pub fn reset(mut self) -> Cfg \u007b self = Cfg \u007b n: 0 \u007d; self \u007d \u007d\npub fn run_cb(x: Option<i64>, f: impl Fn(i64) -> i64) -> i64 \u007b let g = |v| match x \u007b Some(a) => a + v, None => v \u007d; f(g(1)) \u007d\npub fn flag_flip(b: bool) -> bool \u007b let m = b; if true \u007b let _ = m; \u007d let mut r = m; r = false; r \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64f-cl-", "w64f_cl", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("var self = self"))
+  assert(src.contains("|v| \u007b ") and src.contains("match x \u007b"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64f_pass2_math_bytes_replace_ext_and_gpui
+  let lib_rs = "use gpui::\u007bApp, Entity, MouseButton\u007d;\npub fn strip_ws(s: &str) -> String \u007b s.replace([' ', '\\t'], \"\") \u007d\npub fn clamp_i(n: i64, hi: i64) -> i64 \u007b n.clamp(0, hi) \u007d\npub fn part(xs: &[i64], k: i64) -> usize \u007b xs.partition_point(|x| *x < k) \u007d\npub fn ci(s: &str) -> Option<(usize, char)> \u007b s.char_indices().nth(2) \u007d\npub fn is_digits(s: &str) -> bool \u007b s.bytes().all(|b| b >= b'0') \u007d\npub fn btn() -> MouseButton \u007b MouseButton::Left \u007d\npub fn upd_ent(e: &Entity<i64>, cx: &mut App) \u007b e.update(cx, |v, _cx| *v = 1); \u007d\npub fn ext_opt(mut xs: Vec<i64>, o: Option<i64>) -> Vec<i64> \u007b xs.extend(o); xs \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64f2-", "w64f2", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("rs_replace_any("))
+  assert(src.contains("math::clamp(n, 0, hi)"))
+  assert(src.contains("rs_partition_point("))
+  assert(src.contains("rs_char_indices(s).get(2)"))
+  assert(src.contains("rs_bytes_to_list(s.bytes()).all("))
+  assert(src.contains("gpui::MouseButton::Left"))
+  assert(src.contains("e.update(cx.context, |v|"))
+  assert(src.contains("Some(_ex) =>"))
   let _ = os::capture("rm", ["-rf", root])

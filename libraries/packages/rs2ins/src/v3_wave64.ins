@@ -763,9 +763,9 @@ fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R
       None => def_code
   else
     def_code
-  let upd = r64e_assign_recv_code(mo.code, mo.code + ".insert(" + ko.code + ", " + eff_def + ")")
-  let stmt = "var " + ev + " = match " + mo.code + ".get(" + ko.code + ")\n  Some(_ev_v) => _ev_v\n  None =>\n    " + upd + "\n    " + eff_def
-  Some(r2_expr_ok_pre(s1, ev, mo.prelude + ko.prelude + def_pre + [stmt]))
+  let upd_ao = r64e_assign_recv_ast(map_ex, mo.code, mo.code + ".insert(" + ko.code + ", " + eff_def + ")", self_ty, s1, [])
+  let stmt = "var " + ev + " = match " + mo.code + ".get(" + ko.code + ")\n  Some(_ev_v) => _ev_v\n  None =>\n    " + upd_ao.code + "\n    " + eff_def
+  Some(r2_expr_ok_pre(upd_ao.state, ev, mo.prelude + ko.prelude + def_pre + upd_ao.prelude + [stmt]))
 
 fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
   if r2_j_str(left, "kind") != "index"

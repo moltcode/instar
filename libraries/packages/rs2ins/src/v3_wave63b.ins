@@ -689,7 +689,7 @@ fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
     return base + ".set(" + rhs + ")"
   if r3b_is_bytes_ref_var(r_code, st)
     return r_code + ".set(" + rhs + ")"
-  r_code + " = " + rhs
+  r64e_assign_recv_code(r_code, rhs)
 
 fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State, recv_ast: Json) -> Option<R2ExprOut>
   let is_bytes_recv = rkind == "bytes" or r3b_is_bytes_ref_var(r_code, st)
@@ -710,7 +710,8 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
     return Some(r2_expr_ok_pre(R2State { ..st, needs_bytes_helper: true }, r3b_assign_bytes_expr(r_code, "rs_bytes_drop_first(" + rv + ")", st), r_pre))
   if mname == "take_while" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, "rs_list_take_while(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+    let (tw_recv, s2) = r64f_wrap_bytes_list_arg(r_code, R2State { ..s1, needs_bytes_helper: true })
+    return Some(r2_expr_ok_pre(s2, "rs_list_take_while(" + tw_recv + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "map" and margs.len() == 1 and is_bytes_recv
     let a0 = List::at(margs, 0)
     if r2_j_str(a0, "kind") == "closure"
@@ -745,7 +746,7 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
     return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, "rs_bytes_get(" + rv + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "push" and margs.len() == 1 and rkind == "string"
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    return Some(r2_expr_ok_pre(s1, r_code + " = " + r_code + " + " + List::at(ac, 0), r_pre + ap))
+    return Some(r2_expr_ok_pre(s1, r64e_assign_recv_code(r_code, r_code + " + " + List::at(ac, 0)), r_pre + ap))
   if mname == "push" and margs.len() == 1 and is_bytes_recv
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, r3b_assign_bytes_expr(r_code, "rs_bytes_push_u8(" + rv + ", " + List::at(ac, 0) + ")", s1), r_pre + ap))

@@ -67,7 +67,7 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
         let stmt = "let " + tmp + " = if " + r_code + "\n" + r2_indent(text::join(bo.prelude + ["Some(" + bo.code + ")"], "\n"), 2) + "\nelse\n  None"
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
       None => return None
-  if mname == "filter" and (r3_infer_expr_kind(recv, self_ty, st) == "option" or not r2_is_iter_expr(recv))
+  if mname == "filter" and (r3_infer_expr_kind(recv, self_ty, st) == "option" or r64f_is_option_temp(r_code) or r64f_is_option_map_expr(recv, self_ty, st) or not r2_is_iter_expr(recv))
     let (tmp, s1) = r2_fresh_temp(st, "_optf")
     let elem_k = r3_infer_opt_inner_kind(recv, self_ty, s1.var_kinds, s1)
     match r2_inline_closure1_k(a0, "_ov", elem_k, self_ty, s1)
@@ -80,39 +80,17 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
         let stmt = "let " + tmp + " = match " + r_code + "\n  Some(_ov) => if (" + List::at(ac, 0) + ")(_ov) \u007b Some(_ov) \u007d else \u007b None \u007d\n  None => None"
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + ap + [stmt]))
   if mname == "find_map"
-    let (tmp, s1) = r2_fresh_temp(st, "_fm")
-    match r2_inline_closure1(a0, "_fm_it", self_ty, s1)
-      Some((cpre, ccode, s2)) =>
-        let clean_pre = r2_rewrite_loop_try(cpre)
-        let body = text::join(clean_pre + ["match " + ccode + "\n  Some(_fm_v) =>\n    " + tmp + " = Some(_fm_v)\n    break\n  None => ()"], "\n")
-        let stmt = "var " + tmp + " = None\nfor _fm_it in " + r_code + "\n" + r2_indent(body, 2)
-        return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
-      None => return None
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"))
+    return Some(r2_expr_ok_pre(s1, "rs_find_map(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "filter_map"
-    let (tmp, s1) = r2_fresh_temp(st, "_flt")
-    match r2_inline_closure1(a0, "_flt_it", self_ty, s1)
-      Some((cpre, ccode, s2)) =>
-        let clean_pre = r2_rewrite_loop_try(cpre)
-        let body = text::join(clean_pre + ["match " + ccode + "\n  Some(_flt_v) =>\n    " + tmp + " = " + tmp + " + [_flt_v]\n  None => ()"], "\n")
-        let stmt = "var " + tmp + " = []\nfor _flt_it in " + r_code + "\n" + r2_indent(body, 2)
-        return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
-      None => return None
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"))
+    return Some(r2_expr_ok_pre(s1, "rs_filter_map(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "position"
-    let (tmp, s1) = r2_fresh_temp(st, "_pos")
-    match r2_inline_closure1(a0, "_pit", self_ty, s1)
-      Some((cpre, ccode, s2)) =>
-        let body = text::join(cpre + ["if " + ccode + "\n  " + tmp + " = Some(_pi)\n  break", "_pi = _pi + 1"], "\n")
-        let stmt = "var " + tmp + " = None\nvar _pi = 0\nfor _pit in " + r_code + "\n" + r2_indent(body, 2)
-        return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
-      None => return None
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"))
+    return Some(r2_expr_ok_pre(s1, "rs_position(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "rposition"
-    let (tmp, s1) = r2_fresh_temp(st, "_rpos")
-    match r2_inline_closure1(a0, "_rpit", self_ty, s1)
-      Some((cpre, ccode, s2)) =>
-        let body = text::join(cpre + ["if " + ccode + "\n  " + tmp + " = Some(_rpi)", "_rpi = _rpi + 1"], "\n")
-        let stmt = "var " + tmp + " = None\nvar _rpi = 0\nfor _rpit in " + r_code + "\n" + r2_indent(body, 2)
-        return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
-      None => return None
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"))
+    return Some(r2_expr_ok_pre(s1, "rs_rposition(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "is_none_or"
     let (tmp, s1) = r2_fresh_temp(st, "_ino")
     let tkind_ino = r3_infer_opt_inner_kind(recv, self_ty, st.var_kinds, st)
@@ -595,21 +573,13 @@ fn r2_lower_method_opt_ext(recv_code: String, method: String, acodes: List<Strin
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Ok(_v) => Ok(_v)\n  Err(_e) => Err((" + arg_str + ")(_e))"
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
   if method == "find_map" and acodes.len() == 1
-    let (tmp, st2) = r2_fresh_temp(st1, "_fm")
-    let stmt = "var " + tmp + " = None\nfor _fm_it in " + recv_code + "\n  match (" + arg_str + ")(_fm_it)\n    Some(_fm_v) =>\n      " + tmp + " = Some(_fm_v)\n      break\n    None => ()"
-    return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_find_map(" + recv_code + ", " + arg_str + ")", apre))
   if method == "filter_map" and acodes.len() == 1
-    let (tmp, st2) = r2_fresh_temp(st1, "_flt")
-    let stmt = "var " + tmp + " = []\nfor _flt_it in " + recv_code + "\n  match (" + arg_str + ")(_flt_it)\n    Some(_flt_v) =>\n      " + tmp + " = " + tmp + " + [_flt_v]\n    None => ()"
-    return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_filter_map(" + recv_code + ", " + arg_str + ")", apre))
   if method == "position" and acodes.len() == 1
-    let (tmp, st2) = r2_fresh_temp(st1, "_pos")
-    let stmt = "var " + tmp + " = None\nvar _pi = 0\nfor _pit in " + recv_code + "\n  if (" + arg_str + ")(_pit)\n    " + tmp + " = Some(_pi)\n    break\n  _pi = _pi + 1"
-    return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_position(" + recv_code + ", " + arg_str + ")", apre))
   if method == "rposition" and acodes.len() == 1
-    let (tmp, st2) = r2_fresh_temp(st1, "_rpos")
-    let stmt = "var " + tmp + " = None\nvar _rpi = 0\nfor _rpit in " + recv_code + "\n  if (" + arg_str + ")(_rpit)\n    " + tmp + " = Some(_rpi)\n  _rpi = _rpi + 1"
-    return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_rposition(" + recv_code + ", " + arg_str + ")", apre))
   if method == "split_once" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_so")
     let stmt = "let " + tmp + " = match " + recv_code + ".find(" + arg_str + ")\n  Some(_i) => Some((text::slice(" + recv_code + ", 0, _i), text::slice(" + recv_code + ", _i + " + arg_str + ".len(), " + recv_code + ".len() - _i - " + arg_str + ".len())))\n  None => None"
@@ -903,10 +873,7 @@ fn r3_lower_typed_method(recv: Json, rkind: String, r_code: String, r_pre: List<
   if rkind == "list" and mname == "retain" and margs.len() == 1
     match r64_lower_keep_brace(r_code, margs, self_ty, st)
       Some(ko) =>
-        if ends_with(r_code, ".get()")
-          let base = text::slice(r_code, 0, r_code.len() - 6)
-          return Some(r2_expr_ok_pre(ko.state, base + ".set(" + ko.code + ")", r_pre + ko.prelude))
-        return Some(r2_expr_ok_pre(ko.state, r_code + " = " + ko.code, r_pre + ko.prelude))
+        return Some(r64e_assign_recv_ast(recv, r_code, ko.code, self_ty, ko.state, r_pre + ko.prelude))
       None => ()
   if rkind == "list" and mname == "map" and margs.len() == 1 and starts_with(st.expected_ret_ty, "Result<List<")
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)

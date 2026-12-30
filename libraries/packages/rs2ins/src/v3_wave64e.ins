@@ -94,9 +94,21 @@ fn r64e_lower_self_deref_any(l: Json, r: Json, self_ty: String, st: R2State) -> 
   None
 
 fn r64e_lower_str_array_method(recv_ast: Json, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if mname == "replace" and margs.len() == 2
+    let a0_r = List::at(margs, 0)
+    let a0_ri = if r2_j_str(a0_r, "kind") == "ref"
+      match r2_j_get(a0_r, "expr")
+        Some(in_) => in_
+        None => a0_r
+    else
+      a0_r
+    if r2_j_str(a0_ri, "kind") == "array"
+      let (ac_r, ap_r, s_r) = r2_lower_args(margs, self_ty, st)
+      let s_r2 = r2_add_import(r2_add_import(R2State { ..s_r, needs_position_helper: true }, "std::list"), "std::text")
+      return Some(r2_expr_ok_pre(s_r2, "rs_replace_any(" + r_code + ", " + List::at(ac_r, 0) + ", " + List::at(ac_r, 1) + ")", r_pre + ap_r))
   if margs.len() != 1
     return None
-  if not ["ends_with", "starts_with", "contains", "split"].contains(mname)
+  if not ["ends_with", "starts_with", "contains", "split", "trim_matches", "trim_start_matches", "trim_end_matches"].contains(mname)
     return None
   let a0 = List::at(margs, 0)
   let a0_inner = if r2_j_str(a0, "kind") == "ref"
@@ -118,6 +130,9 @@ fn r64e_lower_str_array_method(recv_ast: Json, r_code: String, r_pre: List<Strin
   if mname == "split"
     let s2 = r2_add_import(R2State { ..s1, needs_split_any_helper: true }, "std::text")
     return Some(r2_expr_ok_pre(s2, "rs_split_any(" + r_code + ", " + arr_c + ")", r_pre + ap))
+  if mname == "trim_matches" or mname == "trim_start_matches" or mname == "trim_end_matches"
+    let s2 = r2_add_import(r2_add_import(R2State { ..s1, needs_position_helper: true }, "std::list"), "std::text")
+    return Some(r2_expr_ok_pre(s2, "rs_replace_any(" + r_code + ", " + arr_c + ", \"\")", r_pre + ap))
   None
 
 fn r64e_lower_mem_take(args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
@@ -182,18 +197,29 @@ fn r64e_lower_entity_read_or_update(r_eff_kind: String, r_code: String, r_pre: L
     return None
   let base_k = r3_base_type_name(r_eff_kind)
   let is_ent = base_k == "gpui::Entity" or base_k == "Entity" or ends_with(r_code, ".input") or ends_with(r_code, ".buf") or r_code == "buf"
-  if mname == "read" and margs.len() == 1 and is_ent
-    let a0 = List::at(margs, 0)
-    let ak = r3_infer_expr_kind(a0, self_ty, st)
-    if ak == "gpui::App" or ak == "App" or ak == "gpui::Context" or ak == "Context" or ak == "gpui::TypedContext" or ak == "TypedContext" or (r2_j_str(a0, "kind") == "path" and r2_last_seg(r2_join_path(a0, "path")) == "cx")
-      return Some(r2_expr_ok_pre(st, r_code + ".read()", r_pre))
-  if mname == "update" and margs.len() == 2 and is_ent
+  if mname == "read" and margs.len() == 1
     let a0 = List::at(margs, 0)
     let ak = r3_base_type_name(r3_infer_expr_kind(a0, self_ty, st))
-    if ak == "gpui::TypedContext" or ak == "TypedContext"
-      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-      let c0 = List::at(ac, 0)
-      return Some(r2_expr_ok_pre(s1, r_code + ".update(" + c0 + ".app, " + List::at(ac, 1) + ")", r_pre + ap))
+    let is_cx = ak == "gpui::App" or ak == "App" or ak == "gpui::Context" or ak == "Context" or ak == "gpui::TypedContext" or ak == "TypedContext" or (r2_j_str(a0, "kind") == "path" and r2_last_seg(r2_join_path(a0, "path")) == "cx")
+    if is_cx and (is_ent or base_k == "") and st.inherent_methods.get(base_k + "::read") != Some(true)
+      return Some(r2_expr_ok_pre(st, r_code + ".read()", r_pre))
+  if mname == "update" and margs.len() == 2
+    let a0 = List::at(margs, 0)
+    let a1 = List::at(margs, 1)
+    let ak = r3_base_type_name(r3_infer_expr_kind(a0, self_ty, st))
+    let is_cx_u = ak == "gpui::TypedContext" or ak == "TypedContext" or ak == "gpui::App" or ak == "App" or ak == "gpui::Context" or ak == "Context" or (r2_j_str(a0, "kind") == "path" and r2_last_seg(r2_join_path(a0, "path")) == "cx")
+    let is_weak = base_k == "gpui::WeakEntity" or base_k == "WeakEntity"
+    if is_cx_u and (is_ent or is_weak or (r2_j_str(a1, "kind") == "closure" and r2_j_arr(a1, "params").len() == 2))
+      let co0 = r2_lower_expr(a0, self_ty, st, false)
+      let cx_arg = if ak == "gpui::TypedContext" or ak == "TypedContext" { co0.code + ".app" } else if ak == "gpui::App" or ak == "App" { co0.code + ".context" } else { co0.code }
+      match r64f_drop_second_closure_param(a1, self_ty, co0.state)
+        Some((cl1, cl_pre, s_cl)) =>
+          return Some(r2_expr_ok_pre(s_cl, r_code + ".update(" + cx_arg + ", " + cl1 + ")", r_pre + co0.prelude + cl_pre))
+        None =>
+          let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+          let c0 = List::at(ac, 0)
+          let eff_c0 = if ak == "gpui::TypedContext" or ak == "TypedContext" { c0 + ".app" } else if ak == "gpui::App" or ak == "App" { c0 + ".context" } else { c0 }
+          return Some(r2_expr_ok_pre(s1, r_code + ".update(" + eff_c0 + ", " + List::at(ac, 1) + ")", r_pre + ap))
   None
 
 fn r64e_lookup_field_kind(owner: String, field: String, st: R2State) -> Option<String>
@@ -563,19 +589,41 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
   match r64e_lower_str_array_method(recv, r_code, r_pre, mname, margs, self_ty, st)
     Some(out) => return Some(out)
     None => ()
+  if mname == "partition_point" and margs.len() == 1
+    let (ac_pp, ap_pp, s_pp) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text"))
+    return Some(r2_expr_ok_pre(s_pp, "rs_partition_point(" + r_code + ", " + List::at(ac_pp, 0) + ")", r_pre + ap_pp))
+  if mname == "char_indices" and margs.len() == 0
+    let s_ci = r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text")
+    return Some(r2_expr_ok_pre(s_ci, "rs_char_indices(" + r_code + ")", r_pre))
+  if mname == "nth" and margs.len() == 1 and (r_eff_kind == "list" or starts_with(r_code, "rs_char_indices(") or starts_with(r_code, "text::chars("))
+    let (ac_n, ap_n, s_n) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::list"))
+    return Some(r2_expr_ok_pre(s_n, r_code + ".get(" + List::at(ac_n, 0) + ")", r_pre + ap_n))
+  if ["all", "any", "map", "filter", "keep", "find", "count", "fold"].contains(mname) and (ends_with(r_code, ".bytes()") or r_code == "rs_bytes")
+    let (br_c, s_br) = r64f_wrap_bytes_list_arg(r_code, st)
+    let (ac_b, ap_b, s_b) = r2_lower_args(margs, self_ty, s_br)
+    let m_b = if mname == "filter" { "keep" } else { mname }
+    return Some(r2_expr_ok_pre(s_b, br_c + "." + m_b + "(" + text::join(ac_b, ", ") + ")", r_pre + ap_b))
   if mname == "collect" and margs.len() == 0 and r64e_is_collect_to_string(recv, r_code, ex, st)
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::text"), "text::join(" + r_code + ", \"\")", r_pre))
-  if r2_j_str(recv, "kind") == "field" and margs.len() >= 1 and ["push", "push_str", "insert", "extend_from_slice"].contains(mname) and r_eff_kind != "lru" and r_eff_kind != "set" and r_eff_kind != "Ref" and ["map", "list", "string", "bytes", ""].contains(r_eff_kind)
+  if r2_j_str(recv, "kind") == "field" and margs.len() >= 1 and ["push", "push_str", "insert", "extend_from_slice"].contains(mname) and r_eff_kind != "lru" and r_eff_kind != "set" and r_eff_kind != "Ref" and ["map", "Map", "list", "List", "string", "String", "bytes", ""].contains(r_eff_kind)
     let (ac_f, ap_f, s_f) = r2_lower_args(margs, self_ty, st)
     let fa_str = text::join(ac_f, ", ")
-    let rhs_f = if mname == "push" and ac_f.len() == 1 and r_eff_kind != "string"
+    let is_str_f = r_eff_kind == "string" or r_eff_kind == "String"
+    let is_map_f = r_eff_kind == "map" or r_eff_kind == "Map"
+    let is_list_f = r_eff_kind == "list" or r_eff_kind == "List"
+    let rhs_f = if mname == "push" and ac_f.len() == 1 and is_str_f
+      r_code + " + " + fa_str
+    else if mname == "push" and ac_f.len() == 1
       r_code + " + [" + fa_str + "]"
-    else if mname == "insert" and ac_f.len() == 2 and r_eff_kind == "map"
+    else if mname == "insert" and ac_f.len() == 2 and is_map_f
       r_code + ".insert(" + fa_str + ")"
+    else if mname == "insert" and ac_f.len() == 2 and is_list_f
+      "rs_list_insert(" + r_code + ", " + fa_str + ")"
     else if (mname == "push_str" or mname == "extend_from_slice") and ac_f.len() == 1
       r_code + " + " + fa_str
     else
       ""
     if rhs_f != ""
-      return Some(r64e_assign_recv_ast(recv, r_code, rhs_f, self_ty, s_f, r_pre + ap_f))
+      let s_f2 = if starts_with(rhs_f, "rs_list_insert(") { r2_add_import(r2_add_import(R2State { ..s_f, needs_position_helper: true }, "std::list"), "std::text") } else { s_f }
+      return Some(r64e_assign_recv_ast(recv, r_code, rhs_f, self_ty, s_f2, r_pre + ap_f))
   None

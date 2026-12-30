@@ -122,6 +122,7 @@ struct R2State
   needs_sort_helper: Bool
   needs_hex_helper: Bool
   needs_split_any_helper: Bool
+  needs_position_helper: Bool
   needs_gpui_import: Bool
   dep_pkgs: Map<String, Bool>
   dep_types: Map<String, String>
@@ -258,6 +259,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     needs_sort_helper: false,
     needs_hex_helper: false,
     needs_split_any_helper: false,
+    needs_position_helper: false,
     needs_gpui_import: false,
     dep_pkgs: Map::new(),
     dep_types: Map::new(),

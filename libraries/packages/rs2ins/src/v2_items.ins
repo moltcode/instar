@@ -487,10 +487,11 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       else
         (tup_pi + mut_param_inits + bl, s_b)
     None => (["()"], cur)
-  let body_lines_eff = if ret_code != "Unit" and r64d_block_ends_with_infinite_loop(body_lines)
-    body_lines + ["panic(\"loop exited\")"]
+  let body_lines_lifted = r64f_lift_assigned_locals(r64f_param_names_from_sig(sig), body_lines)
+  let body_lines_eff = if ret_code != "Unit" and r64d_block_ends_with_infinite_loop(body_lines_lifted)
+    body_lines_lifted + ["panic(\"loop exited\")"]
   else
-    body_lines
+    body_lines_lifted
   let body_text = if body_lines_eff.len() == 0 { "()" } else { text::join(body_lines_eff, "\n") }
   var fn_out: List<String> = st2.hoisted_items
   if is_async
@@ -772,6 +773,8 @@ fn r2_helpers(st: R2State) -> List<String>
     out = out + [r64d_hex_helper_source()]
   if not st.crate_mode and st.needs_split_any_helper
     out = out + [r64e_split_any_helper_source()]
+  if not st.crate_mode and st.needs_position_helper
+    out = out + [r64f_position_helper_source()]
   for k in map::keys(st.dyn_stubs)
     out = out + ["// Wave 4 opaque stub for dyn Trait\nstruct " + k + " {}"]
   out

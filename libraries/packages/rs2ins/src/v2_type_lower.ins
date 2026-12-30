@@ -153,6 +153,9 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       if raw.contains("Term")
         return R2TypeOut { code: "List<(String, Term)>", state: st }
       return R2TypeOut { code: "List<Json>", state: r2_add_import(st, "std::json") }
+    match r64f_lower_iterator_impl_type(raw, st)
+      Some(ito) => return ito
+      None => ()
     let raw_tname = r2_first_trait_name(bounds)
     let tname_safe = r2_safe_type_name(raw_tname)
     if tname_safe == "IntoElement"

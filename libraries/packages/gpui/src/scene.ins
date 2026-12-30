@@ -1,8 +1,13 @@
 import std::list
 import std::math
 import std::option
+import std::text
 import std::vec
 import ui
+
+struct ActionRoutes
+  frame: ui::Frame
+  listeners: Map<String, Listeners>
 
 pub struct Scene
   frame: ui::Frame
@@ -23,7 +28,7 @@ fn frame_window(window: Window, controls: ui::Interaction) -> Window
   match controls.mouse
     Some((x, y)) => window.pointer.set(position(x, y))
     None => ()
-  Window { ..window, mouse_listeners: Ref::new<List<MouseEventListener>>([]), quads: vec::new() }
+  Window { ..window, mouse_listeners: Ref::new<List<MouseEventListener>>([]), layouts: new_layouts(), quads: vec::new() }
 
 fn tooltip_paint(frame: ui::Frame, scene_window: Option<Window>, app: App, handlers: Map<String, Listeners>,
     input: ui::Interaction, viewport: ui::Rect, mask: ui::Rect) -> List<ui::Paint>
@@ -61,9 +66,18 @@ fn apply_scroll_requests(handles: List<ScrollHandle>, input: ui::Interaction) ->
       None => ()
   next
 
+fn update_window_layout(window: Window, frame: ui::Frame, handlers: Map<String, Listeners>) -> Unit
+  var placed: Map<String, Bounds<Pixels>> = {}
+  for entry in frame.nodes
+    if entry.id.starts_with("$layout:")
+      placed = placed.insert(entry.id, rect_bounds(ui::rect(entry.x, entry.y, entry.w, entry.h)))
+  window.placed_layouts.set(placed)
+  window.action_routes.set(Some(ActionRoutes { frame, listeners: handlers }))
+
 fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
   let current = self.context.window()
-  let mouse_window = current.map(|window| frame_window(window, controls))
+  let source = current.unwrap_or(window("", width, height))
+  let mouse_window = Some(frame_window(source, controls))
   self.context.current_window.set(mouse_window)
   let root = self.context.app_state.root.render(self.context)
   let handles = root.scroll_handles()
@@ -84,6 +98,9 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
   let tips = tooltip_paint(frame, mouse_window, self, handlers, input, viewport, mask)
   let quads = mouse_window.map_or([], |window| window.quads.to_list())
   let frame = ui::Frame { ..frame, paint: frame.paint + quads + tips }
+  match mouse_window
+    Some(window) => update_window_layout(window, frame, handlers)
+    None => ()
   self.context.current_window.set(current)
   for handle in handles
     handle.limit.set(0)

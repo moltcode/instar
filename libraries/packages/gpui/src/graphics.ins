@@ -194,3 +194,27 @@ pub fn Canvas::paint_path(self, path: PaintPath, color: Hsla) -> ui::Paint
   ui::Paint { kind: 7, box: bound_rect(self.bounds), clip: self.clip, fill: color.to_rgba().packed(),
     stroke: 0, stroke_width: pixel_int(path.stroke_width.f0 * 1000.0),
     radius: 0, blur: 0, label: path.data, size: 0 }
+
+pub struct LinearColorStop
+  color: Hsla
+  position: Float
+
+pub struct LinearGradient
+  angle: Float
+  first: LinearColorStop
+  last: LinearColorStop
+
+pub fn linear_color_stop(color: Hsla, position: Float) -> LinearColorStop
+  LinearColorStop { color, position: math::clamp_f(position, 0.0, 1.0) }
+
+pub fn linear_gradient(angle: Float, first: LinearColorStop, last: LinearColorStop) -> LinearGradient
+  if first.position <= last.position
+    LinearGradient { angle, first, last }
+  else
+    LinearGradient { angle, first: last, last: first }
+
+fn gradient_paint(gradient: LinearGradient) -> ui::GradientPaint
+  let angle = gradient.angle - 360.0 * math::floor(gradient.angle / 360.0)
+  ui::GradientPaint { angle: pixel_int(angle * 1000.0), first: gradient.first.color.to_rgba().packed(),
+    last: gradient.last.color.to_rgba().packed(), start: pixel_int(gradient.first.position * 1000.0),
+    end_at: pixel_int(gradient.last.position * 1000.0) }

@@ -72,6 +72,9 @@ pub fn render_once<R: RenderOnce>(value: R, cx: AppContext) -> AnyElement
 pub trait Focusable
   fn focus_handle(self) -> FocusHandle
 
+pub fn Entity::focus_handle<T: Focusable>(self: Entity<T>) -> FocusHandle
+  self.read().focus_handle()
+
 pub fn Context::focus_view<V: Focusable>(self, view: V) -> Unit
   self.focus(Some(view.focus_handle()))
 
@@ -100,6 +103,9 @@ pub struct ClipboardItem
 
 pub fn clipboard_item(text: String) -> ClipboardItem
   ClipboardItem { text, contents: [ClipboardText(ClipboardString { text, metadata: None })] }
+
+pub fn ClipboardItem::new_string(text: String) -> ClipboardItem
+  clipboard_item(text)
 
 pub fn ClipboardItem::from_entries(entries: List<ClipboardEntry>) -> ClipboardItem
   var text = ""
@@ -226,6 +232,9 @@ pub struct ListState
 pub fn list_state(id: String, count: Int, row_height: Int) -> ListState
   ListState { scroll: scroll_handle(id), count: Ref::new(math::max(0, count)),
     row_height: math::max(1, row_height), following_tail: Ref::new(false) }
+
+pub fn ListState::viewport_bounds(self) -> Bounds<Pixels>
+  self.scroll.bounds()
 
 pub fn ListState::item_count(self) -> Int
   self.count.get()

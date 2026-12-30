@@ -423,6 +423,7 @@ test audit_context_clipboard_and_list_queries
   state.follow_tail(true, model.context)
   let first = model.scene(100, 40, ui::interaction())
   assert(state.is_following_tail() and state.logical_scroll_top().item_ix == 8)
+  assert(state.viewport_bounds().size.height == px(40.0))
   assert(state.bounds_for_item(-1) == None and state.bounds_for_item(7) == None)
   match state.bounds_for_item(9)
     Some(area) => assert(area.bottom() == px(40.0))
@@ -585,3 +586,113 @@ test window_frame_paints_quads_and_hover_tooltips
   assert(hover.frame.paint.any(|command| command.kind == 2 and command.label == "tooltip"))
   let pressed = window.scene(model, ui::Interaction { ..input, pressed: true })
   assert(pressed.frame.paint.len() == 1)
+
+
+struct BuilderView
+  log: Ref<List<String>>
+  focus: FocusHandle
+
+impl Focusable for BuilderView
+  fn focus_handle(self) -> FocusHandle
+    self.focus
+
+impl Render for BuilderView
+  fn render(self, cx: Context) -> AnyElement
+    let log = self.log
+    let focus = self.focus
+    let child = div().id(element_id("focused")).track_focus(focus).h(20.0)
+      .on_action("apply", |_| log.update(|items| items + ["child"]))
+      .on_mouse_down_for(Right, |event, window, cx| {
+        assert(window.modifiers().shift and event.modifiers.shift)
+        log.update(|items| items + ["right"])
+        cx.stop_propagation()
+      })
+    div().on_action("apply", |_| log.update(|items| items + ["root"]))
+      .on_mouse_down(Right, |event, window, cx| log.update(|items| items + ["parent mouse"]))
+      .child(child).into_any_element()
+
+test remaining_builder_event_routing
+  let log = Ref::new<List<String>>([])
+  let focus = focus_handle("builder")
+  let view = BuilderView { log, focus }
+  assert(entity(view).focus_handle().id == focus.id)
+  let model = app(view).bind(None, keystroke("enter"), "apply")
+  let window = window("builders", 100, 40)
+  model.context.current_window.set(Some(window))
+  let initial = desktop(model, 100, 40)
+  let left = initial.platform(2, 2, 2, 4096, "")
+  assert(log.get().len() == 0)
+  let right = left.platform(2, 2, 2, 4096 + 16 + 1, "")
+  assert(log.get() == ["right"])
+  let _ = right.platform(5, 0, 0, 2, "enter")
+  assert(log.get() == ["right", "child"] and window.modifiers().control)
+  let action: dyn Action = AppReadyAction { name: "apply" }
+  assert(window.dispatch_action(action, model) and log.get() == ["right", "child", "child"])
+
+struct RequestView
+  saved: Ref<Option<LayoutId>>
+
+impl Render for RequestView
+  fn render(self, cx: Context) -> AnyElement
+    match cx.window()
+      Some(window) =>
+        let child = window.request_element_layout(div().w(13.0).h(8.0))
+        let parent = window.request_layout(div().h(12.0).get_style(), [child], cx)
+        self.saved.set(Some(child))
+        div().child(window.layout_element(parent)).into_any_element()
+      None => div().into_any_element()
+
+test window_layout_and_element_state
+  let saved = Ref::new<Option<LayoutId>>(None)
+  let model = app(RequestView { saved })
+  let first = window("one", 40, 40)
+  let second = window("two", 40, 40)
+  let key = element_state_key<Int>()
+  let root = GlobalElementId { path: [element_id("a"), element_id("bc")] }
+  let other = GlobalElementId { path: [element_id("ab"), element_id("c")] }
+  let advance: fn(Option<Int>, Window) -> (Int, Int) = |value, window| {
+    let next = value.unwrap_or(0) + 1
+    return (next, next)
+  }
+  assert(first.with_element_state(root, key, advance) == 1)
+  let _ = first.scene(model, ui::interaction())
+  let layout = saved.get().unwrap_or_else(|| panic("missing request"))
+  assert(first.layout_bounds(layout).map_or(false, |area| area.size.width == px(13.0)))
+  assert(first.with_element_state(root, key, advance) == 2)
+  assert(first.with_element_state(other, key, advance) == 1)
+  assert(second.with_element_state(root, key, advance) == 1)
+  let _ = first.scene(model, ui::interaction())
+  assert(first.layout_bounds(layout) == None)
+
+test remaining_builder_layout_and_paint
+  let start = linear_color_stop(hsla(0.0, 1.0, 0.5, 1.0), 0.2)
+  let end_at = linear_color_stop(hsla(2.0 / 3.0, 1.0, 0.5, 1.0), 0.9)
+  let band = div().id(element_id("band")).absolute().bottom_0().left(px(5.0)).right(px(7.0)).h(10.0)
+    .pr(px(4.0)).rounded_t(px(4.0)).rounded_b(px(1.0)).border_l_1().border_r_1()
+    .bg(linear_gradient(90.0, start, end_at))
+  let text = div().min_w(px(28.0)).w(10.0).h(15.0).text_ellipsis().child("abcdefghijklmnop")
+    .id(element_id("text"))
+  let hover = div().id(element_id("hover")).absolute().right_0().top_0().w(6.0).h(8.0)
+    .opacity(0.0).group_hover("card", |node| node.opacity(1.0)).bg(Rgba::white())
+  let root = div().group("card").rounded_clip(px(5.0)).child(band).child(text).child(hover)
+  let input = ui::Interaction { ..ui::interaction(), mouse: Some((3, 20)) }
+  let frame = ui::layout(root.as_node(), 80, 40, input, |value, size| text::chars(value).len() * 5)
+  assert(frame.nodes.any(|node| node.id == "band" and node.x == 5 and node.y == 30 and node.w == 68))
+  assert(frame.nodes.any(|node| node.id == "text" and node.w == 28))
+  assert(frame.paint.any(|command| command.kind == 2 and command.label.contains("…")))
+  assert(frame.paint.any(|command| command.kind == 8 and command.blur == 90000 and command.radius < 0))
+  assert(frame.paint.any(|command| command.fill == Rgba::white().packed() and command.box.x == 74 and command.clip.w < 80))
+  let full = div().id(element_id("full")).absolute().left_0().top_0().min_w_full().w(5.0).h(5.0)
+  let frame = ui::layout(div().child(full).as_node(), 80, 40, ui::interaction(), |value, size| 0)
+  assert(frame.nodes.any(|node| node.id == "full" and node.w == 80))
+
+test remaining_value_helpers
+  let first = px(3.5)
+  let second = px(2.0)
+  assert(first.add(second) == px(5.5) and first.sub(second) == px(1.5))
+  assert(second.min(first) == second and second.max(first) == first)
+  assert(second.lt(first) and second.le(second) and not first.lt(second))
+  assert(ClipboardItem::new_string("copy").text == "copy")
+  let model = app(RequestView { saved: Ref::new<Option<LayoutId>>(None) })
+  let task = model.to_async().background_executor().spawn_task(|| 42)
+  assert(asset_ok(task.result(2s)) == 42)

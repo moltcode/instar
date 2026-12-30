@@ -91,11 +91,16 @@ pub struct Flow
   min_height: Option<HeightLimit>
   max_height: Option<HeightLimit>
   max_width: Option<HeightLimit>
+  min_width: Option<HeightLimit>
   wrap: Bool
   scroll_y: Bool
   scroll_x: Bool
   absolute: Bool
   top_offset: Int
+  top_set: Bool
+  left_offset: Option<Int>
+  right_offset: Option<Int>
+  bottom_offset: Option<Int>
   width_fraction: Option<Float>
   height_fraction: Option<Float>
   align: Alignment
@@ -110,8 +115,8 @@ pub struct Flow
 pub fn flow() -> Flow
   let zero = insets(0, 0, 0, 0)
   Flow { padding: zero, margin: zero, width_fraction: None, height_fraction: None,
-    min_height: None, max_height: None, max_width: None, wrap: false, scroll_y: false, scroll_x: false,
-    absolute: false, top_offset: 0,
+    min_height: None, max_height: None, max_width: None, min_width: None, wrap: false, scroll_y: false, scroll_x: false,
+    absolute: false, top_offset: 0, top_set: false, left_offset: None, right_offset: None, bottom_offset: None,
     align: DefaultAlign, justify: JustifyStart, clip_children: true, flex_fixed: false, flex_zero: false,
     min_width_zero: false, max_width_full: false, relative_position: false }
 
@@ -134,11 +139,18 @@ pub struct Decoration
   opacity: Float
   border_top: Int
   border_bottom: Int
+  border_left: Int
+  border_right: Int
+  rounding_top: Option<Int>
+  rounding_bottom: Option<Int>
+  rounded_clip: Bool
+  ellipsis: Bool
 
 pub fn decoration() -> Decoration
   Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
     text_color: None, font_weight: None, font_family: None, round_full: false, line_spacing: None,
-    line_limit: None, opacity: 1.0, border_top: 0, border_bottom: 0 }
+    line_limit: None, opacity: 1.0, border_top: 0, border_bottom: 0, border_left: 0, border_right: 0, rounding_top: None, rounding_bottom: None,
+    rounded_clip: false, ellipsis: false }
 
 pub struct TextSpan
   value: String
@@ -163,7 +175,17 @@ pub struct Shadow
   spread: Int
   color: Int
 
+pub struct GradientPaint
+  angle: Int
+  first: Int
+  last: Int
+  start: Int
+  end_at: Int
+
 pub struct Node
+  gradient: Option<GradientPaint>
+  group: String
+  group_hover: List<(String, fn(Node) -> Node)>
   kind: Widget
   children: List<Node>
   label: String
@@ -202,7 +224,7 @@ pub struct Node
 
 fn node(kind: Widget, children: List<Node>, label: String) -> Node
   Node {
-    kind, children, label, placeholder: "", click_id: "", input_id: "", scroll_id: "",
+    gradient: None, group: "", group_hover: [], kind, children, label, placeholder: "", click_id: "", input_id: "", scroll_id: "",
     spacing: 0, padding: 0, width: -1, height: -1, weight: 0, font_px: 15,
     fill: 0, ink: rgb(33, 42, 67), over: 0, hint: rgb(86, 97, 124), stroke: 0,
     stroke_width: 0, rounding: 0, blur: 0, shade: 0, flow: flow(), decoration: decoration(),

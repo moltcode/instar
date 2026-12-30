@@ -232,6 +232,7 @@ static Instance shape(UiDraw d) {
         .box = vector_rect(d.box), .clip = vector_rect(d.clip),
         .fill = vector_color(d.fill), .stroke = vector_color(d.stroke),
         .flags = {d.kind, d.radius, d.border, d.blur},
+        .uv = {d.kind == UI_GRADIENT ? d.size : 0, 0, 0, 0},
     };
 }
 
@@ -392,7 +393,7 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
             }
         } else if (d.box.w > 0 && d.box.h > 0) {
             Instance item = shape(d);
-            if (d.kind >= UI_SVG) {
+            if (d.kind >= UI_SVG && d.kind <= UI_PATH) {
                 NSString *source = [[[NSString alloc] initWithBytes:d.label length:d.length
                                                            encoding:NSUTF8StringEncoding] autorelease];
                 if (!source.length) continue;
@@ -561,11 +562,13 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
     ui_post(self.actor, kind, (int)floor(point.x), (int)floor(point.y), delta, "", 0);
 }
 
+- (void)flagsChanged:(NSEvent *)event {
+    ui_post(self.actor, UI_MODIFIERS, 0, 0, modifiers(event), "", 0);
+}
 - (void)mouseMoved:(NSEvent *)event { [self postMouse:event kind:UI_POINTER delta:modifiers(event)]; }
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)mouseExited:(NSEvent *)event {
-    (void)event;
-    ui_post(self.actor, UI_LEAVE, 0, 0, 0, "", 0);
+    ui_post(self.actor, UI_LEAVE, 0, 0, modifiers(event), "", 0);
 }
 - (void)postButton:(NSEvent *)event kind:(int)kind {
     int flags = MIN(event.buttonNumber, 15) | (modifiers(event) << 4) | ((int)MIN(event.clickCount, 255) << 12);
@@ -583,9 +586,10 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 - (void)scrollWheel:(NSEvent *)event {
     double delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 24);
     int movement = (int)lround(-delta);
-    if (movement) [self postMouse:event kind:UI_WHEEL delta:movement];
     double horizontal = event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 24);
     int movementX = (int)lround(-horizontal);
+    if (movement || movementX) ui_post(self.actor, UI_MODIFIERS, 0, 0, modifiers(event), "", 0);
+    if (movement) [self postMouse:event kind:UI_WHEEL delta:movement];
     if (movementX) [self postMouse:event kind:UI_WHEEL_X delta:movementX];
 }
 

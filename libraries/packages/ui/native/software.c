@@ -181,10 +181,22 @@ static void shape(Surface s, UiDraw d) {
     int x1 = (int)fminf(s.width, ceilf(fminf(d.clip.x + d.clip.w, d.box.x + d.box.w + spread) * s.scale));
     int y1 = (int)fminf(s.height, ceilf(fminf(d.clip.y + d.clip.h, d.box.y + d.box.h + spread) * s.scale));
     float radius = fminf(d.radius, fminf(d.box.w, d.box.h) / 2);
+    float radius_top = radius, radius_bottom = radius;
+    if (d.radius < 0) {
+        int packed = (int)(-1 - d.radius);
+        radius_top = packed % 1000;
+        radius_bottom = packed / 1000;
+    }
+    bool gradient = d.kind == UI_GRADIENT;
+    float angle = d.blur * (3.14159265358979323846f / 180000.f);
+    float direction_x = gradient ? sinf(angle) : 0;
+    float direction_y = gradient ? -cosf(angle) : 0;
+    float extent = fabsf(direction_x) * d.box.w + fabsf(direction_y) * d.box.h;
     UiColor fill = ui_color(d.fill), stroke = ui_color(d.stroke);
     for (int y = y0; y < y1; y++) {
         for (int x = x0; x < x1; x++) {
-            float edge = distance(d.box, radius, (x + .5f) / s.scale, (y + .5f) / s.scale);
+            float px = (x + .5f) / s.scale, py = (y + .5f) / s.scale;
+            float edge = distance(d.box, py < d.box.y + d.box.h / 2 ? radius_top : radius_bottom, px, py);
             uint8_t *dst = s.rgba + ((size_t)y * s.width + x) * 4;
             if (d.kind == UI_SHADOW) {
                 float a = unit(1 - edge / spread);
@@ -192,6 +204,21 @@ static void shape(Surface s, UiDraw d) {
                 continue;
             }
             float outer = unit(.5f - edge * s.scale);
+            if (gradient) {
+                float projection = (px - d.box.x - d.box.w / 2) * direction_x +
+                                   (py - d.box.y - d.box.h / 2) * direction_y;
+                float position = (projection / extent + .5f) * 1000;
+                float t = d.size > d.border ? unit((position - d.border) / (d.size - d.border)) : position >= d.size;
+                float first = (1 - t) * fill.a, last = t * stroke.a;
+                float alpha = first + last;
+                if (alpha > 0) {
+                    UiColor color = {(first * fill.r + last * stroke.r) / alpha,
+                                     (first * fill.g + last * stroke.g) / alpha,
+                                     (first * fill.b + last * stroke.b) / alpha, alpha};
+                    over(dst, color, outer);
+                }
+                continue;
+            }
             float inner = unit(.5f - (edge + d.border) * s.scale);
             // The border and fill occupy disjoint coverage of the same pixel.
             float a = inner * fill.a, b = (outer - inner) * stroke.a;
@@ -424,7 +451,7 @@ bool ui_rasterize(uint8_t *rgba, int width, int height, int scale, const UiDraw 
         UiDraw draw = draws[i];
         if (draw.kind == UI_TEXT) {
             if (!label(s, draw)) return false;
-        } else if (draw.kind >= UI_SVG) {
+        } else if (draw.kind >= UI_SVG && draw.kind <= UI_PATH) {
             asset(s, draw);
         } else {
             shape(s, draw);

@@ -109,7 +109,7 @@ static UiDraw *commands(V geometry, V labels, size_t *count) {
                 return NULL;
             }
         }
-        if (d[0] < UI_RECT || d[0] > UI_PATH ||
+        if (d[0] < UI_RECT || d[0] > UI_GRADIENT ||
             (d[0] == UI_TEXT && (d[14] < 1 || d[14] > 256 || d[13] < 0)) ||
             (d[0] == UI_SHADOW && d[13] <= 0)) {
             free(draws);

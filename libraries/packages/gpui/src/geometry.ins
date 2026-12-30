@@ -123,3 +123,21 @@ pub struct ElementId
 pub fn element_id(value: SharedString) -> ElementId
   assert(value != "")
   ElementId { value }
+
+pub fn Pixels::add(self, other: Pixels) -> Pixels
+  px(self.f0 + other.f0)
+
+pub fn Pixels::sub(self, other: Pixels) -> Pixels
+  px(self.f0 - other.f0)
+
+pub fn Pixels::min(self, other: Pixels) -> Pixels
+  if self.le(other) { self } else { other }
+
+pub fn Pixels::max(self, other: Pixels) -> Pixels
+  if self.le(other) { other } else { self }
+
+pub fn Pixels::lt(self, other: Pixels) -> Bool
+  self.f0 < other.f0
+
+pub fn Pixels::le(self, other: Pixels) -> Bool
+  self.f0 <= other.f0

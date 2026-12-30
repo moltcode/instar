@@ -56,6 +56,7 @@ pub struct Style
   padding_px: Float
   radius_px: Float
   background: Rgba
+  gradient: Option<LinearGradient>
   border_width: Int
   border_color: Rgba
   width_px: Float
@@ -69,7 +70,7 @@ pub struct Style
 
 pub fn style() -> Style
   Style { display: Block, direction: Column, gap_px: 0.0, padding_px: 0.0, radius_px: 0.0,
-    background: rgba(0, 0, 0, 0), border_width: 0, border_color: rgb(165, 179, 200),
+    background: rgba(0, 0, 0, 0), gradient: None, border_width: 0, border_color: rgb(165, 179, 200),
     width_px: -1.0, height_px: -1.0, grow_weight: 0, flow: ui::flow(), decoration: ui::decoration(),
     shadow_size: 0, shadow_color: Rgba::transparent_black(), shadows: [] }
 
@@ -82,9 +83,11 @@ pub struct Div
   events: Listeners
   probes: List<String>
   key_scope: String
+  group_name: String
+  group_styles: List<(String, fn(Div) -> Div)>
 
 pub fn div() -> Div
-  Div { style: style(), children: [], scroll_handle: None, focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "" }
+  Div { style: style(), children: [], scroll_handle: None, focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "", group_name: "", group_styles: [] }
 
 pub type CursorStyle
   CursorDefault
@@ -128,6 +131,21 @@ fn cursor_code(cursor: CursorStyle) -> Int
     CursorResizeUpLeftDownRight => 7
     CursorResizeUpRightDownLeft => 8
 
+pub trait BackgroundValue
+  fn apply_background(self, style: Style) -> Style
+
+impl BackgroundValue for Rgba
+  fn apply_background(self, style: Style) -> Style
+    Style { ..style, background: self, gradient: None }
+
+impl BackgroundValue for Hsla
+  fn apply_background(self, style: Style) -> Style
+    self.to_rgba().apply_background(style)
+
+impl BackgroundValue for LinearGradient
+  fn apply_background(self, style: Style) -> Style
+    Style { ..style, gradient: Some(self), background: Rgba::transparent_black() }
+
 pub trait Styled
   fn with_style(self, style: Style) -> Self
   fn get_style(self) -> Style
@@ -143,8 +161,8 @@ pub trait Styled
   fn p(self, pixels: Float) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, padding_px: pixels, flow: ui::Flow { ..current.flow, padding: ui::insets(0, 0, 0, 0) } })
-  fn bg(self, color: Rgba) -> Self
-    self.with_style(Style { ..self.get_style(), background: color })
+  fn bg<B: BackgroundValue>(self, color: B) -> Self
+    self.with_style(color.apply_background(self.get_style()))
   fn bg_hsla(self, color: Hsla) -> Self
     self.bg(color.to_rgba())
   fn text_color_hsla(self, color: Hsla) -> Self
@@ -153,7 +171,7 @@ pub trait Styled
     self.border_color(color.to_rgba())
   fn rounded(self, pixels: Float) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, radius_px: pixels, decoration: ui::Decoration { ..current.decoration, round_full: false } })
+    self.with_style(Style { ..current, radius_px: pixels, decoration: ui::Decoration { ..current.decoration, round_full: false, rounding_top: None, rounding_bottom: None } })
   fn rounded_full(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, round_full: true } })
@@ -178,7 +196,7 @@ pub trait Styled
     self.with_style(Style { ..current, grow_weight: 1, flow: ui::Flow { ..current.flow, flex_fixed: false, flex_zero: true } })
   fn min_w_0(self) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, min_width_zero: true } })
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, min_width_zero: true, min_width: None } })
   fn relative(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, relative_position: true, absolute: false } })
@@ -414,7 +432,70 @@ pub fn Div::truncate(self) -> Div
 
 pub fn Div::top(self, pixels: Pixels) -> Div
   let style = self.style
-  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, top_offset: pixel_int(pixels.f0) } })
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, top_offset: pixel_int(pixels.f0), top_set: true } })
+
+pub fn Div::left(self, pixels: Pixels) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, left_offset: Some(pixel_int(pixels.f0)) } })
+
+pub fn Div::right(self, pixels: Pixels) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, right_offset: Some(pixel_int(pixels.f0)) } })
+
+pub fn Div::left_0(self) -> Div
+  self.left(px(0.0))
+
+pub fn Div::right_0(self) -> Div
+  self.right(px(0.0))
+
+pub fn Div::top_0(self) -> Div
+  self.top(px(0.0))
+
+pub fn Div::bottom_0(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, bottom_offset: Some(0) } })
+
+pub fn Div::pr(self, pixels: Pixels) -> Div
+  let style = self.style
+  let padding = ui::Insets { ..padding_edges(style), right: math::max(0, pixel_int(pixels.f0)) }
+  self.with_style(Style { ..style, padding_px: 0.0, flow: ui::Flow { ..style.flow, padding } })
+
+pub fn Div::min_w<W: HeightValue>(self, value: W) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, min_width: value.height_limit(), min_width_zero: false } })
+
+pub fn Div::min_w_full(self) -> Div
+  self.min_w(relative(1.0))
+
+pub fn Div::rounded_t(self, pixels: Pixels) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, round_full: false, rounding_top: Some(pixel_int(pixels.f0)) } })
+
+pub fn Div::rounded_b(self, pixels: Pixels) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, round_full: false, rounding_bottom: Some(pixel_int(pixels.f0)) } })
+
+pub fn Div::rounded_clip(self, pixels: Pixels) -> Div
+  let style = self.rounded(pixels.f0).overflow_hidden().style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, rounded_clip: true } })
+
+pub fn Div::text_ellipsis(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, ellipsis: true } })
+
+pub fn Div::group(self, name: SharedString) -> Div
+  Div { ..self, group_name: name }
+
+pub fn Div::group_hover(self, name: SharedString, apply: fn(Div) -> Div) -> Div
+  Div { ..self, group_styles: self.group_styles + [(name, apply)] }
+
+pub fn Div::border_l_1(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, border_left: 1 } })
+
+pub fn Div::border_r_1(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, border_right: 1 } })
 
 pub fn Div::max_w<W: HeightValue>(self, value: W) -> Div
   let style = self.style
@@ -487,8 +568,39 @@ pub fn Div::on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Div
 pub fn Div::track_focus(self, focus: FocusHandle) -> Div
   Div { ..self, focus_id: focus.id }
 
+pub fn Div::on_action(self, action: String, handler: fn(Context) -> Unit) -> Div
+  let events = self.events
+  let id = if events.id == "" { "$action:{gpui::next_id()}" } else { events.id }
+  Div { ..self, events: Listeners { ..events, id, actions: events.actions.insert(action, handler) } }
+
+pub fn Div::on_mouse_down(self, button: MouseButton, handler: fn(MouseDownEvent, Window, Context) -> Unit) -> Div
+  let events = self.events
+  let id = if events.id == "" { "$mouse:{gpui::next_id()}" } else { events.id }
+  Div { ..self, events: Listeners { ..events, id, mouse_down: events.mouse_down + [(button, handler)] } }
+
 pub fn Div::on_click(self, action: String) -> Div
   Div { ..self, click_id: action }
+
+// Apply group hover paint styles once clipped group bounds are known.
+fn hover_styles(value: Div) -> List<(String, fn(ui::Node) -> ui::Node)>
+  let base = div().with_style(value.style)
+  value.group_styles.map(|entry| {
+    let apply = entry.1
+    let next = apply(base).style
+    let change: fn(ui::Node) -> ui::Node = |node| {
+      let local = base.style.decoration
+      let refinement = next.decoration
+      ui::Node { ..node,
+        fill: if next.background != base.style.background { next.background.packed() } else { node.fill },
+        gradient: if next.gradient == base.style.gradient { node.gradient } else { next.gradient.map(|gradient| gradient_paint(gradient)) },
+        ink: if refinement.text_color != local.text_color { refinement.text_color.unwrap_or(node.ink) } else { node.ink },
+        stroke: if next.border_color == base.style.border_color { node.stroke } else { next.border_color.packed() },
+        rounding: if next.radius_px == base.style.radius_px { node.rounding } else { pixel_int(next.radius_px) },
+        decoration: ui::Decoration { ..node.decoration,
+          opacity: if refinement.opacity != local.opacity { refinement.opacity } else { node.decoration.opacity } } }
+    }
+    return (entry.0, change)
+  })
 
 impl Element for Div
   fn as_node(self) -> ui::Node
@@ -500,7 +612,8 @@ impl Element for Div
     let scroll_id = match self.scroll_handle
       Some(handle) => handle.id
       None => self.events.id
-    let sized = ui::Node { ..layout, shadows, probes: self.probes, key_scope: self.key_scope, key_listener: listener_handles_key(self.events),
+    let sized = ui::Node { ..layout, shadows, group: self.group_name, group_hover: hover_styles(self),
+      gradient: style.gradient.map(|gradient| gradient_paint(gradient)), probes: self.probes, key_scope: self.key_scope, key_listener: listener_handles_key(self.events),
       width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
       height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) },
       flow: ui::Flow { ..style.flow, wrap: style.display == Flex and style.flow.wrap },

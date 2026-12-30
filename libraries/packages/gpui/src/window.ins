@@ -17,12 +17,19 @@ pub struct Window
   handle: Option<AnyWindowHandle>
   pointer: Ref<Point<Pixels>>
   animation_requested: Ref<Bool>
+  modifier_state: Ref<Modifiers>
+  action_routes: Ref<Option<ActionRoutes>>
+  layouts: Ref<Map<Int, AnyElement>>
+  placed_layouts: Ref<Map<String, Bounds<Pixels>>>
+  element_states: Ref<Map<String, GlobalValue>>
   quads: Vec<ui::Paint>
 
 pub fn window(title: String, width: Int, height: Int) -> Window
   Window { title, width, height, scale: 1.0, rem: px(16.0), mask: None,
     mouse_listeners: Ref::new<List<MouseEventListener>>([]), handle: None,
-    pointer: Ref::new(position(0, 0)), animation_requested: Ref::new(false), quads: vec::new() }
+    pointer: Ref::new(position(0, 0)), animation_requested: Ref::new(false), modifier_state: Ref::new(modifiers(0)),
+    action_routes: Ref::new<Option<ActionRoutes>>(None),
+    layouts: new_layouts(), placed_layouts: new_placed_layouts(), element_states: Ref::new<Map<String, GlobalValue>>({}), quads: vec::new() }
 
 pub fn Window::window_handle(self) -> AnyWindowHandle
   match self.handle
@@ -31,6 +38,87 @@ pub fn Window::window_handle(self) -> AnyWindowHandle
 
 pub fn Window::mouse_position(self) -> Point<Pixels>
   self.pointer.get()
+
+pub fn Window::modifiers(self) -> Modifiers
+  self.modifier_state.get()
+
+fn new_layouts() -> Ref<Map<Int, AnyElement>>
+  Ref::new<Map<Int, AnyElement>>({})
+
+fn new_placed_layouts() -> Ref<Map<String, Bounds<Pixels>>>
+  Ref::new<Map<String, Bounds<Pixels>>>({})
+
+fn layout_probe(index: Int) -> String
+  "$layout:{index}"
+
+struct RequestedLayout
+  index: Int
+  element: AnyElement
+
+impl Element for RequestedLayout
+  fn as_node(self) -> ui::Node
+    let node = self.element.as_node()
+    ui::Node { ..node, probes: node.probes + [layout_probe(self.index)] }
+
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.element.prepare(controls)
+
+  fn listeners(self) -> List<Listeners>
+    self.element.listeners()
+
+  fn scroll_handles(self) -> List<ScrollHandle>
+    self.element.scroll_handles()
+
+pub fn Window::request_element_layout<E: Element>(self, element: E) -> LayoutId
+  let index = 0 - gpui::next_id() - 1
+  let child = any_element(RequestedLayout { index, element: any_element(element) })
+  self.layouts.update(|layouts| layouts.insert(index, child))
+  LayoutId { index }
+
+pub fn Window::request_layout(self, style: Style, children: List<LayoutId>, cx: AppContext) -> LayoutId
+  let nodes = children.map(|id| self.layout_element(id))
+  self.request_element_layout(div().with_style(style).children(nodes))
+
+pub fn Window::layout_element(self, id: LayoutId) -> AnyElement
+  match self.layouts.get()[id.index]
+    Some(element) => element
+    None => panic("layout ID does not belong to this window frame")
+
+pub fn Window::layout_bounds(self, id: LayoutId) -> Option<Bounds<Pixels>>
+  self.placed_layouts.get()[layout_probe(id.index)]
+
+// Use one stable key per state type and call site. The complete element path
+// separates sibling instances, and each window owns its own state.
+pub struct ElementStateKey<T>
+  read_value: fn(Window, String) -> Option<T>
+  write_value: fn(Window, String, T) -> Unit
+
+fn read_element_state<T>(window: Window, path: String) -> Option<T>
+  match window.element_states.get()[path]
+    Some(value) =>
+      let item: T = gpui::restore_global(value)
+      Some(item)
+    None => None
+
+pub fn element_state_key<T>() -> ElementStateKey<T>
+  let slot = gpui::next_id()
+  let read: fn(Window, String) -> Option<T> = |window, path| read_element_state(window, "{slot}:" + path)
+  let write: fn(Window, String, T) -> Unit = |window, path, item| {
+    let value = gpui::erase_global(item)
+    window.element_states.update(|states| states.insert("{slot}:" + path, value))
+  }
+  ElementStateKey { read_value: read, write_value: write }
+
+pub fn Window::with_element_state<T, R>(self, id: GlobalElementId, key: ElementStateKey<T>,
+    work: fn(Option<T>, Window) -> (T, R)) -> R
+  var path = ""
+  for part in id.path
+    path = path + "{bytes(part.value).len()}:" + part.value
+  let read = key.read_value
+  let write = key.write_value
+  let (next, result) = work(read(self, path), self)
+  write(self, path, next)
+  result
 
 pub fn Window::request_animation_frame(self) -> Unit
   self.animation_requested.set(true)
@@ -88,7 +176,12 @@ pub fn Window::focus(self, handle: FocusHandle, cx: Context) -> Unit
   cx.focus(Some(handle))
 
 pub fn Window::dispatch_action(self, action: dyn Action, app: App) -> Bool
-  app.dispatch(action.action_id())
+  let cx = Context { ..app.context, current_window: Ref::new(Some(self)), propagating: Ref::new(true) }
+  let model = cx.as_app()
+  let id = action.action_id()
+  match self.action_routes.get()
+    Some(routes) => dispatch_action_at(routes.listeners, focused_keys(routes.frame, cx.active.get()), id, model)
+    None => model.dispatch(id)
 
 pub struct WindowOptions
   window: Window
@@ -124,9 +217,11 @@ fn Scene::mouse_phase(self, event: WindowMouseEvent, phase: DispatchPhase, cx: C
     None => ()
 
 fn Scene::dispatch_mouse<T>(self, event: WindowMouseEvent, model: App, fallback: T, handle: fn(App) -> T) -> T
-  let cx = Context { ..model.context, propagating: Ref::new(true) }
+  let cx = Context { ..model.context, propagating: Ref::new(true), current_window: Ref::new(self.mouse_window) }
   match self.mouse_window
-    Some(window) => window.pointer.set(event.position())
+    Some(window) =>
+      window.pointer.set(event.position())
+      window.modifier_state.set(event.modifiers())
     None => ()
   self.mouse_phase(event, Capture, cx)
   if not cx.propagating.get() { return fallback }
@@ -159,6 +254,12 @@ fn mouse_down(model: App, scene: Scene, hits: List<ui::Hit>, event: MouseDownEve
     i = i - 1
     match scene.listeners[hits[i].element]
       Some(listener) =>
+        match model.context.window()
+          Some(window) =>
+            for (button, handler) in listener.mouse_down
+              if button == event.button { handler(event, window, model.context) }
+              if not model.context.propagating.get() { return () }
+          None => ()
         match listener.down
           Some(handler) =>
             handler(event, model.context)
@@ -180,7 +281,7 @@ fn click_at(model: App, scene: Scene, hits: List<ui::Hit>, event: ClickEvent) ->
           None => ()
       None => ()
     if hit.click != "" and event.button == Left
-      let _ = model.dispatch(hit.click)
+      let _ = dispatch_action_at(scene.listeners, hit.keys, hit.click, model)
       return ()
 
 fn move_at(model: App, scene: Scene, x: Int, y: Int, event: MouseMoveEvent) -> Unit
@@ -235,24 +336,43 @@ fn Desktop::redraw(self) -> Desktop
   Desktop { ..self, scene, controls: scene.controls, revision: self.revision + 1,
     model_revision: self.app.context.revision.get(), global_revision: self.app.context.app_state.global_revision.get() }
 
+fn dispatch_action_at(listeners: Map<String, Listeners>, keys: ui::KeyRoute, id: String, app: App) -> Bool
+  for listener_id in keys.listeners
+    match listeners[listener_id]
+      Some(listener) =>
+        match listener.actions[id]
+          Some(handler) =>
+            handler(app.context)
+            return true
+          None => ()
+      None => ()
+  app.dispatch(id)
+
 pub fn App::dispatch_key(self, scene: Scene, event: KeyDownEvent) -> Bool
-  let keys = focused_keys(scene, self.context.active.get())
+  match scene.mouse_window
+    Some(window) => window.modifier_state.set(event.modifiers)
+    None => ()
+  let cx = Context { ..self.context, current_window: Ref::new(scene.mouse_window), propagating: Ref::new(true) }
+  let keys = focused_keys(scene.frame, cx.active.get())
   for id in keys.listeners
     match scene.listeners[id]
       Some(listener) =>
         match listener.key
-          Some(handler) => handler(event, self.context)
+          Some(handler) => handler(event, cx)
           None => ()
       None => ()
-  self.key_down_in(keys.contexts, event.keystroke)
+    if not cx.propagating.get() { return true }
+  match cx.app_state.keymap.get().resolve_in(cx.active.get(), keys.contexts, event.keystroke)
+    Some(action) => dispatch_action_at(scene.listeners, keys, action, cx.as_app())
+    None => false
 
-fn focused_keys(scene: Scene, focus: Option<FocusHandle>) -> ui::KeyRoute
+fn focused_keys(frame: ui::Frame, focus: Option<FocusHandle>) -> ui::KeyRoute
   match focus
     Some(handle) =>
-      for target in scene.frame.hits
+      for target in frame.hits
         if target.input == handle.id { return target.keys }
     None => ()
-  scene.frame.root_keys
+  frame.root_keys
 
 fn Desktop::key(self, value: String, flags: Int) -> Desktop
   let before = self.app.context.revision.get()
@@ -326,7 +446,7 @@ fn Desktop::button_up(self, x: Int, y: Int, flags: Int) -> Desktop
 
 fn Desktop::wheel(self, x: Int, y: Int, delta: Int, horizontal: Bool) -> Desktop
   let motion = if horizontal { position(delta, 0) } else { position(0, delta) }
-  let event = PointerScroll(ScrollEvent { position: position(x, y), delta: motion, modifiers: modifiers(0) })
+  let event = PointerScroll(ScrollEvent { position: position(x, y), delta: motion, modifiers: self.scene.mouse_window.map_or(modifiers(0), |window| window.modifiers()) })
   let wheel = if horizontal { WheelHorizontal(x, y, delta) } else { Wheel(x, y, delta) }
   let input = ui::Interaction { ..self.controls, mouse: Some((x, y)) }
   let controls = self.scene.dispatch_mouse(event, self.app, input,
@@ -357,6 +477,11 @@ fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String)
     8 =>
       self.app.context.clipboard.set(if x == 0 { None } else { Some(clipboard_item(value)) })
       self
+    10 =>
+      match self.scene.mouse_window
+        Some(window) => window.modifier_state.set(modifiers(delta))
+        None => ()
+      self.redraw()
     _ => self
 
 fn Desktop::cursor(self) -> Int

@@ -78,11 +78,17 @@ static void resize(int w, int h) {
 static void pointer_button(XButtonEvent *event, bool down) {
     unsigned button = event->button;
     if (button == Button4 || button == Button5) {
-        if (down) post(UI_WHEEL, event->x, event->y, button == Button4 ? -36 : 36);
+        if (down) {
+            post(UI_MODIFIERS, 0, 0, modifiers(event->state));
+            post(UI_WHEEL, event->x, event->y, button == Button4 ? -36 : 36);
+        }
         return;
     }
     if (button == 6 || button == 7) {
-        if (down) post(UI_WHEEL_X, event->x, event->y, button == 6 ? -36 : 36);
+        if (down) {
+            post(UI_MODIFIERS, 0, 0, modifiers(event->state));
+            post(UI_WHEEL_X, event->x, event->y, button == 6 ? -36 : 36);
+        }
         return;
     }
     int id = button == Button1 ? 0 : button == Button3 ? 1 : button == Button2 ? 2 : (int)(button & 15);
@@ -129,6 +135,12 @@ static void paste(void) {
     }
 }
 
+static void post_modifier_state(void) {
+    XkbStateRec state;
+    if (XkbGetState(shell.display, XkbUseCoreKbd, &state) == Success)
+        post(UI_MODIFIERS, 0, 0, modifiers(state.mods));
+}
+
 static void key_down(XKeyEvent *event) {
     char text[64];
     KeySym symbol = NoSymbol;
@@ -149,6 +161,7 @@ static void key_down(XKeyEvent *event) {
     unsigned code = event->keycode & 255;
     int flags = modifiers(state) | (shell.held_keys[code] ? 16 : 0);
     shell.held_keys[code] = true;
+    if (IsModifierKey(symbol)) post_modifier_state();
     if ((state & ControlMask) && length == 1) {
         switch (text[0]) {
         case 'v': paste(); break;
@@ -303,18 +316,23 @@ bool ui_pump(void) {
         case Expose: if (!event.xexpose.count) repaint(); break;
         case ConfigureNotify: resize(event.xconfigure.width, event.xconfigure.height); break;
         case MotionNotify: post(UI_POINTER, event.xmotion.x, event.xmotion.y, modifiers(event.xmotion.state)); break;
-        case LeaveNotify: post(UI_LEAVE, 0, 0, 0); break;
+        case LeaveNotify: post(UI_LEAVE, 0, 0, modifiers(event.xcrossing.state)); break;
         case ButtonPress: pointer_button(&event.xbutton, true); break;
         case ButtonRelease: pointer_button(&event.xbutton, false); break;
         case FocusIn:
             if (shell.input_context) XSetICFocus(shell.input_context);
+            post_modifier_state();
             break;
         case FocusOut:
+            post(UI_MODIFIERS, 0, 0, 0);
             if (shell.input_context) XUnsetICFocus(shell.input_context);
             memset(shell.held_keys, 0, sizeof(shell.held_keys));
             break;
         case KeyPress: key_down(&event.xkey); break;
-        case KeyRelease: shell.held_keys[event.xkey.keycode & 255] = false; break;
+        case KeyRelease:
+            shell.held_keys[event.xkey.keycode & 255] = false;
+            if (IsModifierKey(XLookupKeysym(&event.xkey, 0))) post_modifier_state();
+            break;
         case SelectionRequest: selection_request(&event.xselectionrequest); break;
         case SelectionNotify: selection_notify(&event.xselection); break;
         case SelectionClear: clipboard_clear(); break;

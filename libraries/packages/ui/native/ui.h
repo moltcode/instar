@@ -8,8 +8,8 @@
 typedef struct { float x, y, w, h; } UiRect;
 typedef struct { float r, g, b, a; } UiColor;
 
-enum { UI_RECT, UI_SHADOW, UI_TEXT, UI_SVG, UI_SVG_PATH, UI_IMAGE, UI_RGBA_IMAGE, UI_PATH };
-enum { UI_RESIZE, UI_POINTER, UI_PRESS, UI_WHEEL, UI_INSERT, UI_KEY, UI_LEAVE, UI_RELEASE, UI_WHEEL_X = 9 };
+enum { UI_RECT, UI_SHADOW, UI_TEXT, UI_SVG, UI_SVG_PATH, UI_IMAGE, UI_RGBA_IMAGE, UI_PATH, UI_GRADIENT };
+enum { UI_RESIZE, UI_POINTER, UI_PRESS, UI_WHEEL, UI_INSERT, UI_KEY, UI_LEAVE, UI_RELEASE, UI_WHEEL_X = 9, UI_MODIFIERS };
 
 typedef struct {
     int kind;

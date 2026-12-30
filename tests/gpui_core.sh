@@ -16,6 +16,40 @@ trap 'exit 1' HUP INT TERM
 "$tool" ui shot "$work/demo" --input counter=return --click activity --input activity=return --click theme \
     --out "$work/dark.png" --layout "$work/dark.json"
 
+mkdir -p "$work/paint/src"
+cat > "$work/paint/instar.toml" <<'MANIFEST'
+[package]
+name = "gpui_paint"
+version = "0.1.0"
+
+[dependencies]
+gpui = { path = "../../../libraries/packages/gpui" }
+ui = { path = "../../../libraries/packages/ui" }
+MANIFEST
+cat > "$work/paint/src/main.ins" <<'INSTAR'
+import gpui
+
+struct Sample {}
+
+impl gpui::Render for Sample
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    let red = gpui::linear_color_stop(gpui::hsla(0.0, 1.0, 0.5, 1.0), 0.25)
+    let blue = gpui::linear_color_stop(gpui::hsla(2.0 / 3.0, 1.0, 0.5, 1.0), 0.75)
+    let gradient = gpui::div().absolute().left_0().top_0().size(40.0).rounded_t(gpui::px(10.0))
+      .bg(gpui::linear_gradient(90.0, red, blue))
+    let clip = gpui::div().absolute().right_0().top_0().size(40.0).rounded_clip(gpui::px(10.0))
+      .child(gpui::div().size_full().bg(gpui::rgb(0, 255, 0)))
+    gpui::div().bg(gpui::Rgba::black()).child(gradient).child(clip).into_any_element()
+
+fn main() -> Unit
+  match gpui::app(Sample {}).run(gpui::window_options("Paint", 80, 40))
+    Ok(_) => ()
+    Err(reason) => panic(reason)
+INSTAR
+"$tool" pkg sync "$work/paint"
+"$tool" build "$work/paint" -o "$work/paint-demo"
+"$tool" ui shot "$work/paint-demo" --out "$work/paint.png"
+
 python3 - "$work" <<'PY'
 import json
 from pathlib import Path
@@ -26,7 +60,7 @@ import zlib
 root = Path(sys.argv[1])
 
 
-def capture(name):
+def capture(name, width=720, height=356):
     data = (root / (name + ".png")).read_bytes()
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     at, chunks = 8, []
@@ -34,14 +68,14 @@ def capture(name):
         size, tag = struct.unpack_from(">I4s", data, at)
         body = data[at + 8:at + 8 + size]
         if tag == b"IHDR":
-            assert struct.unpack(">IIBBBBB", body) == (720, 356, 8, 6, 0, 0, 0)
+            assert struct.unpack(">IIBBBBB", body) == (width, height, 8, 6, 0, 0, 0)
         elif tag == b"IDAT":
             chunks.append(body)
         at += 12 + size
     raw = zlib.decompress(b"".join(chunks))
-    stride = 720 * 4 + 1
-    assert len(raw) == stride * 356
-    assert all(raw[y * stride] == 0 for y in range(356))
+    stride = width * 4 + 1
+    assert len(raw) == stride * height
+    assert all(raw[y * stride] == 0 for y in range(height))
 
     def pixel(x, y):
         i = y * stride + 1 + x * 4
@@ -91,5 +125,14 @@ assert dark(520, 201) == (35, 45, 65, 255)
 counter = [(x, y) for x in range(215, 250) for y in range(130, 166)]
 assert sum(light(x, y)[0] < 128 for x, y in counter) > 40
 assert sum(light(x, y) != count(x, y) for x, y in counter) > 40
-print("PASS GPUI pixel goldens, glyphs, clipping, focus, shortcut actions and theme")
+_, paint = capture("paint", 80, 40)
+assert paint(0, 0) == (0, 0, 0, 255)
+assert paint(0, 39) == (255, 0, 0, 255)
+assert paint(4, 20) == (255, 0, 0, 255)
+r, g, b, a = paint(20, 20)
+assert 115 <= r <= 132 and g == 0 and 123 <= b <= 140 and a == 255
+assert paint(35, 20) == (0, 0, 255, 255)
+assert paint(40, 0) == (0, 0, 0, 255)
+assert paint(60, 20) == (0, 255, 0, 255)
+print("PASS GPUI pixel goldens, glyphs, clipping, focus, shortcut actions, theme and gradients")
 PY

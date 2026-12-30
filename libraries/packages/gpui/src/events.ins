@@ -106,6 +106,14 @@ fn WindowMouseEvent::position(self) -> Point<Pixels>
     PointerExit(event) => event.position
     PointerScroll(event) => event.position
 
+fn WindowMouseEvent::modifiers(self) -> Modifiers
+  match self
+    PointerDown(event) => event.modifiers
+    PointerUp(event) => event.modifiers
+    PointerMove(event) => event.modifiers
+    PointerExit(event) => event.modifiers
+    PointerScroll(event) => event.modifiers
+
 pub struct KeyDownEvent
   keystroke: Keystroke
   modifiers: Modifiers
@@ -118,14 +126,16 @@ pub struct Listeners
   move: Option<fn(MouseMoveEvent, Context) -> Unit>
   key: Option<fn(KeyDownEvent, Context) -> Unit>
   tooltip: Option<fn(Window, App) -> AnyView>
+  mouse_down: List<(MouseButton, fn(MouseDownEvent, Window, Context) -> Unit)>
+  actions: Map<String, fn(Context) -> Unit>
 
 fn listeners(id: String) -> Listeners
-  Listeners { id, click: None, down: None, move: None, key: None, tooltip: None }
+  Listeners { id, click: None, down: None, move: None, key: None, tooltip: None, mouse_down: [], actions: {} }
 
 fn listener_handles_key(events: Listeners) -> Bool
   match events.key
     Some(_) => true
-    None => false
+    None => events.actions.len() > 0
 
 fn listener_clickable(events: Listeners) -> Bool
   match events.click
@@ -171,6 +181,57 @@ pub fn Stateful<T>::truncate(self) -> Stateful<T>
 pub fn Stateful<T>::top(self, pixels: Pixels) -> Stateful<T>
   Stateful { value: self.value.top(pixels) }
 
+pub fn Stateful<T>::left(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.left(pixels) }
+
+pub fn Stateful<T>::right(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.right(pixels) }
+
+pub fn Stateful<T>::left_0(self) -> Stateful<T>
+  Stateful { value: self.value.left_0() }
+
+pub fn Stateful<T>::right_0(self) -> Stateful<T>
+  Stateful { value: self.value.right_0() }
+
+pub fn Stateful<T>::top_0(self) -> Stateful<T>
+  Stateful { value: self.value.top_0() }
+
+pub fn Stateful<T>::bottom_0(self) -> Stateful<T>
+  Stateful { value: self.value.bottom_0() }
+
+pub fn Stateful<T>::pr(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.pr(pixels) }
+
+pub fn Stateful<T>::min_w<W: HeightValue>(self, value: W) -> Stateful<T>
+  Stateful { value: self.value.min_w(value) }
+
+pub fn Stateful<T>::min_w_full(self) -> Stateful<T>
+  Stateful { value: self.value.min_w_full() }
+
+pub fn Stateful<T>::rounded_t(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.rounded_t(pixels) }
+
+pub fn Stateful<T>::rounded_b(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.rounded_b(pixels) }
+
+pub fn Stateful<T>::rounded_clip(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.rounded_clip(pixels) }
+
+pub fn Stateful<T>::text_ellipsis(self) -> Stateful<T>
+  Stateful { value: self.value.text_ellipsis() }
+
+pub fn Stateful<T>::group(self, name: SharedString) -> Stateful<T>
+  Stateful { value: self.value.group(name) }
+
+pub fn Stateful<T>::group_hover(self, name: SharedString, apply: fn(Div) -> Div) -> Stateful<T>
+  Stateful { value: self.value.group_hover(name, apply) }
+
+pub fn Stateful<T>::border_l_1(self) -> Stateful<T>
+  Stateful { value: self.value.border_l_1() }
+
+pub fn Stateful<T>::border_r_1(self) -> Stateful<T>
+  Stateful { value: self.value.border_r_1() }
+
 pub fn Stateful<T>::max_w<W: HeightValue>(self, value: W) -> Stateful<T>
   Stateful { value: self.value.max_w(value) }
 
@@ -206,6 +267,12 @@ pub fn Stateful<T>::tooltip(self, build: fn(Window, App) -> AnyView) -> Stateful
 
 pub fn Stateful<T>::map<U>(self, apply: fn(Stateful<T>) -> U) -> U
   apply(self)
+
+pub fn Stateful<T>::on_action(self, id: String, handler: fn(Context) -> Unit) -> Stateful<T>
+  Stateful { value: self.value.on_action(id, handler) }
+
+pub fn Stateful<T>::on_mouse_down_for(self, button: MouseButton, handler: fn(MouseDownEvent, Window, Context) -> Unit) -> Stateful<T>
+  Stateful { value: self.value.on_mouse_down(button, handler) }
 
 pub fn Stateful<T>::into_any_element(self) -> AnyElement
   any_element(self.value)

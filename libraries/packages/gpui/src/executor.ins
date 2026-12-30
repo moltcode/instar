@@ -66,6 +66,9 @@ pub struct AsyncApp
 pub fn App::to_async(self) -> AsyncApp
   AsyncApp { app: self }
 
+pub fn AsyncApp::background_executor(self) -> BackgroundExecutor
+  self.app.background_executor()
+
 pub fn AsyncApp::update<T>(self, work: fn(App) -> T) -> T
   work(self.app)
 
@@ -78,7 +81,7 @@ pub struct AsyncWindowContext
   window: AnyWindowHandle
 
 pub fn AsyncWindowContext::background_executor(self) -> BackgroundExecutor
-  self.app.app.background_executor()
+  self.app.background_executor()
 
 pub fn AsyncWindowContext::update<T>(self, work: fn(Window, App) -> T) -> Result<T, String>
   match self.window.snapshot()

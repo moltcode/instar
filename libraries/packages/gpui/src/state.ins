@@ -15,6 +15,9 @@ pub struct TypedContext<T>
 pub fn Context::typed<T>(self, item: Entity<T>) -> TypedContext<T>
   TypedContext { app: self, entity: item }
 
+pub fn TypedContext<T>::as_context(self) -> Context
+  self.app
+
 pub fn TypedContext<T>::as_app(self) -> App
   self.app.as_app()
 
@@ -295,10 +298,25 @@ pub fn ListState::bounds_for_item(self, index: Int) -> Option<Bounds<Pixels>>
 pub struct gpui::Task<T>
   wait_for_result: fn(Duration) -> Result<T, String>
   cancel_work: fn() -> Unit
+  detach_work: fn() -> Unit
+
+actor discard_task_result(wait: fn() -> Unit) receives (Unit, Unit)
+  wait()
+  stop
 
 pub fn spawn_task<T>(apply: fn() -> T) -> gpui::Task<T>
   let job = task::async(apply)
-  gpui::Task { wait_for_result: |timeout| task::await(job, timeout), cancel_work: || task::cancel(job) }
+  let discard: fn() -> Unit = || {
+    // The task holder keeps its result until awaited or until its owner exits.
+    let _ = task::await(job, Duration::ms(9223372036854775807))
+  }
+  let detach: fn() -> Unit = || { let _ = spawn discard_task_result(discard) }
+  gpui::Task { wait_for_result: |timeout| task::await(job, timeout),
+    cancel_work: || task::cancel(job), detach_work: detach }
+
+pub fn gpui::Task<T>::detach(self) -> Unit
+  let detach = self.detach_work
+  detach()
 
 pub fn gpui::Task<T>::result(self, timeout: Duration) -> Result<T, String>
   let wait = self.wait_for_result

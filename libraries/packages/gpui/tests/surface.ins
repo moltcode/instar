@@ -157,6 +157,26 @@ test task_result
   let job = spawn_task(|| 42)
   assert(job.result(2s) == Ok(42))
 
+type DetachedTaskMessage
+  DetachedTaskDone(Int)
+  DetachedTaskRead(Reply<Int>)
+
+actor detached_task_probe() receives DetachedTaskMessage
+  receive
+    DetachedTaskDone(value) => detached_task_completed(value)
+    _ => defer
+
+actor detached_task_completed(value: Int) receives DetachedTaskMessage
+  receive
+    DetachedTaskRead(reply_to) => { reply(reply_to, value); stop }
+    _ => defer
+
+test detached_background_work_completes
+  let probe = spawn detached_task_probe()
+  let job = spawn_task(|| send(probe, DetachedTaskDone(42)))
+  job.detach()
+  assert(call(probe, DetachedTaskRead, 2s) == Ok(42))
+
 fn asset_ok<T>(result: Result<T, String>) -> T
   match result
     Ok(value) => value
@@ -243,6 +263,18 @@ test globals_foreground_and_window_handles
   let cancelled = model.spawn_task(|cx| trace.set(99))
   cancelled.cancel()
   assert(cancelled.result(2s) == Err("task cancelled") and trace.get() == 10)
+  model.spawn_task(|cx| {
+    let callback = cx.as_context().as_app().global(key)
+    trace.set(callback(5))
+  }).detach()
+  assert(trace.get() == 10)
+  model.foreground_executor().run_pending()
+  assert(trace.get() == 12)
+  let _ = model.new(|cx| {
+    let callback = cx.as_context().as_app().global(key)
+    assert(callback(6) == 13)
+    root
+  })
   let background = model.background_executor()
   assert(background.spawn_task(|| 42).result(2s) == Ok(42))
   let start = background.now()
@@ -267,7 +299,11 @@ test globals_foreground_and_window_handles
   let dispatch: dyn Action = AppReadyAction { name: "refresh" }
   let bound = model.on_typed_action(dispatch, |cx| trace.set(11))
   assert(options.window.dispatch_action(dispatch, bound) and trace.get() == 11)
-  let async_child = options.window.spawn_task(model, handle, |cx| cx.update(|window, app| window.height))
+  let async_child = options.window.spawn_task(model, handle, |cx| {
+    let callback = cx.as_context().as_app().global(key)
+    assert(callback(7) == 14)
+    cx.update(|window, app| window.height)
+  })
   assert(asset_ok(async_child.result(2s)) == Ok(100))
   let second = model.open_window(options, |window, cx| root)
   assert(model.active_window().map_or(-1, |open| open.window_id()) == handle.window_id())

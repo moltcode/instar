@@ -58,13 +58,17 @@ pub fn ForegroundExecutor::spawn_task<T>(self, work: fn() -> T) -> gpui::Task<T>
   let cancel: fn() -> Unit = || {
     if task_pending(outcome.get()) { outcome.set(Some(Err("task cancelled"))) }
   }
-  gpui::Task { wait_for_result: wait, cancel_work: cancel }
+  // The executor queue already owns the work and runs it on a foreground turn.
+  gpui::Task { wait_for_result: wait, cancel_work: cancel, detach_work: || () }
 
 pub struct AsyncApp
   app: App
 
 pub fn App::to_async(self) -> AsyncApp
   AsyncApp { app: self }
+
+pub fn AsyncApp::as_context(self) -> Context
+  self.app.context
 
 pub fn AsyncApp::background_executor(self) -> BackgroundExecutor
   self.app.background_executor()
@@ -79,6 +83,9 @@ pub fn App::spawn_task<T>(self, work: fn(AsyncApp) -> T) -> gpui::Task<T>
 pub struct AsyncWindowContext
   app: AsyncApp
   window: AnyWindowHandle
+
+pub fn AsyncWindowContext::as_context(self) -> Context
+  self.app.as_context()
 
 pub fn AsyncWindowContext::background_executor(self) -> BackgroundExecutor
   self.app.background_executor()

@@ -149,7 +149,7 @@ fn r64g_resolve_struct_lit_type(segs: List<String>, raw_last: String, fields: Li
   let (base_t, s_init) = match r3_bind_gpui_type(raw_last, st)
     Some((gt, sg)) => (gt, sg)
     None => (r3_resolve_type_name(raw_last, st), st)
-  // Guard against a dep import (e.g. molt_model::Pos) hijacking a local struct literal with different fields.
+  // Guard against a dep import (e.g. dep_pkg::Pos) hijacking a local struct literal with different fields.
   if base_t.contains("::") and fields.len() > 0 and s_init.known_types.get(raw_last) != None
     var matches_dep = false
     var matches_local = false

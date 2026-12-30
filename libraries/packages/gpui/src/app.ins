@@ -17,8 +17,12 @@ pub fn keystroke(key: String) -> Keystroke
 
 pub struct KeyBinding
   scope: Option<FocusHandle>
+  key_context: Option<String>
   stroke: Keystroke
   action: String
+
+pub fn KeyBinding::new(stroke: Keystroke, action: String, key_context: Option<String>) -> KeyBinding
+  KeyBinding { scope: None, key_context, stroke, action }
 
 pub struct Keymap
   bindings: List<KeyBinding>
@@ -27,18 +31,32 @@ pub fn keymap() -> Keymap
   Keymap { bindings: [] }
 
 pub fn Keymap::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> Keymap
-  Keymap { bindings: [KeyBinding { scope, stroke, action }] + self.bindings }
+  Keymap { bindings: [KeyBinding { scope, key_context: None, stroke, action }] + self.bindings }
 
 pub fn Keymap::resolve(self, focus: Option<FocusHandle>, stroke: Keystroke) -> Option<String>
+  self.resolve_in(focus, [], stroke)
+
+fn Keymap::resolve_in(self, focus: Option<FocusHandle>, contexts: List<String>, stroke: Keystroke) -> Option<String>
   var fallback: Option<String> = None
+  var contextual: Option<String> = None
+  var depth = contexts.len()
   for binding in self.bindings
     if binding.stroke.key != stroke.key { continue }
     match binding.scope
       Some(handle) if focus == Some(handle) => return Some(binding.action)
-      None if fallback == None =>
-        fallback = Some(binding.action)
+      None =>
+        match binding.key_context
+          Some(scope) =>
+            for index in 0..depth
+              if contexts[index] == scope
+                depth = index
+                contextual = Some(binding.action)
+                break
+          None if fallback == None =>
+            fallback = Some(binding.action)
+          None => ()
       _ => ()
-  fallback
+  if contextual == None { fallback } else { contextual }
 
 pub struct Context
   active: Ref<Option<FocusHandle>>
@@ -85,9 +103,10 @@ pub fn Context::read_from_clipboard(self) -> Option<ClipboardItem>
 
 pub struct Entity<T>
   cell: Ref<Option<T>>
+  event_observers: Ref<List<EventObserver>>
 
 pub fn entity<T>(value: T) -> Entity<T>
-  Entity { cell: Ref::new(Some(value)) }
+  Entity { cell: Ref::new(Some(value)), event_observers: Ref::new<List<EventObserver>>([]) }
 
 pub fn Entity<T>::read(self) -> T
   match self.cell.get()
@@ -120,7 +139,8 @@ pub fn AnyView::render(self, cx: Context) -> AnyElement
 pub struct App
   context: Context
   root: AnyView
-  keymap: Keymap
+  keymap: Ref<Keymap>
+  quitting: Ref<Bool>
   actions: Map<String, fn(Context) -> Unit>
   globals: Ref<Map<Int, GlobalValue>>
   global_revision: Ref<Int>
@@ -134,12 +154,26 @@ fn context(window: Ref<Option<Window>>) -> Context
     clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) }
 
 pub fn app<R: Render>(root: R) -> App
-  App { root: any_view(root), keymap: keymap(), actions: {}, context: context(Ref::new<Option<Window>>(None)),
+  App { root: any_view(root), keymap: Ref::new(keymap()), quitting: Ref::new(false), actions: {}, context: context(Ref::new<Option<Window>>(None)),
     globals: Ref::new<Map<Int, GlobalValue>>({}), global_revision: Ref::new(0), foreground: foreground_executor(),
     pending_windows: Ref::new<List<OpenWindow>>([]), windows: Ref::new<List<AnyWindowHandle>>([]) }
 
 pub fn App::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> App
-  App { ..self, keymap: self.keymap.bind(scope, stroke, action) }
+  App { ..self, keymap: Ref::new(self.keymap.get().bind(scope, stroke, action)) }
+
+pub fn App::bind_keys(self, bindings: List<KeyBinding>) -> Unit
+  self.keymap.update(|keymap| Keymap { bindings: list::reverse(bindings) + keymap.bindings })
+
+pub fn App::quit(self) -> Unit
+  self.quitting.set(true)
+  for handle in self.window_handles()
+    handle.close()
+
+pub fn App::write_to_clipboard(self, item: ClipboardItem) -> Unit
+  self.context.write_to_clipboard(item)
+
+pub fn App::read_from_clipboard(self) -> Option<ClipboardItem>
+  self.context.read_from_clipboard()
 
 pub fn App::on_action(self, id: String, handler: fn(Context) -> Unit) -> App
   App { ..self, actions: self.actions.insert(id, handler) }
@@ -152,6 +186,9 @@ pub fn App::dispatch(self, id: String) -> Bool
     None => false
 
 pub fn App::key_down(self, stroke: Keystroke) -> Bool
-  match self.keymap.resolve(self.context.active.get(), stroke)
+  self.key_down_in([], stroke)
+
+fn App::key_down_in(self, contexts: List<String>, stroke: Keystroke) -> Bool
+  match self.keymap.get().resolve_in(self.context.active.get(), contexts, stroke)
     Some(action) => self.dispatch(action)
     None => false

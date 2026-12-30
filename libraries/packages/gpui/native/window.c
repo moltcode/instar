@@ -1,5 +1,13 @@
 #include "instar_ffi.h"
 
+bool ui_dark_appearance(void);
+
+V gpui_shell_dark_appearance(int argc, V *args) {
+    (void)argc;
+    (void)args;
+    return instar_ffi_bool(ui_dark_appearance());
+}
+
 // Reuse the UI package's FFI bridge and its Platform message wire format.
 V ui_native_open(int argc, V *args);
 V ui_native_select(int argc, V *args);

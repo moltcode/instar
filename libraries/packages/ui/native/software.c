@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #include "ui.h"
 
 #include <cairo.h>
@@ -5,6 +6,10 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
+#include <stdio.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 typedef struct {
     double x, y, width, height;
@@ -102,6 +107,35 @@ static void font(cairo_t *ctx, float size, int weight, const char *family, size_
                           weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     free(name);
     cairo_set_font_size(ctx, size);
+}
+
+bool ui_add_font(const uint8_t *data, size_t length) {
+    // Cairo's FreeType backend opens this file by name when it first uses the face.
+    static void *fontconfig;
+    if (!fontconfig) fontconfig = dlopen("libfontconfig.so.1", RTLD_LAZY | RTLD_LOCAL);
+    if (!fontconfig) return false;
+    int (*add_file)(void *, const unsigned char *) = NULL;
+    *(void **)&add_file = dlsym(fontconfig, "FcConfigAppFontAddFile");
+    if (!add_file) return false;
+    int fd = memfd_create("instar-font", MFD_CLOEXEC);
+    if (fd < 0) return false;
+    while (length > 0) {
+        ssize_t wrote = write(fd, data, length);
+        if (wrote < 0 && errno == EINTR) continue;
+        if (wrote <= 0) { close(fd); return false; }
+        data += wrote;
+        length -= (size_t)wrote;
+    }
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    if (add_file(NULL, (const unsigned char *)path)) return true;
+    close(fd);
+    return false;
+}
+
+bool ui_dark_appearance(void) {
+    const char *theme = getenv("GTK_THEME");
+    return theme && strcasestr(theme, "dark") != NULL;
 }
 
 int64_t ui_measure_text(const char *value, size_t length, int size, int weight,

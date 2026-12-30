@@ -1,5 +1,6 @@
 import std::list
 import std::option
+import std::time
 
 pub struct BackgroundExecutor {}
 
@@ -8,6 +9,10 @@ pub fn App::background_executor(self) -> BackgroundExecutor
 
 pub fn BackgroundExecutor::spawn_task<T>(self, work: fn() -> T) -> gpui::Task<T>
   spawn_task(work)
+
+// Nanoseconds on the monotonic clock.
+pub fn BackgroundExecutor::now(self) -> Int
+  time::mono_ns()
 
 pub struct ForegroundExecutor
   pending: Ref<List<fn() -> Unit>>
@@ -69,6 +74,9 @@ pub struct AsyncWindowContext
   app: AsyncApp
   window: AnyWindowHandle
 
+pub fn AsyncWindowContext::background_executor(self) -> BackgroundExecutor
+  self.app.app.background_executor()
+
 pub fn AsyncWindowContext::update<T>(self, work: fn(Window, App) -> T) -> Result<T, String>
   match self.window.snapshot()
     Some(window) => Ok(work(window, self.app.app))
@@ -127,3 +135,16 @@ pub fn App::global<T>(self, key: GlobalKey<T>) -> T
   match self.try_global(key)
     Some(value) => value
     None => panic("global has not been set")
+
+pub fn App::has_global<T>(self, key: GlobalKey<T>) -> Bool
+  match self.try_global(key)
+    Some(_) => true
+    None => false
+
+pub fn App::default_global<T>(self, key: GlobalKey<T>, make_default: fn() -> T) -> T
+  match self.try_global(key)
+    Some(value) => value
+    None =>
+      let value = make_default()
+      self.set_global(key, value)
+      value

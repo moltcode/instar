@@ -189,6 +189,13 @@ V ui_native_clipboard(int argc, V *args) {
     return instar_ffi_unit();
 }
 
+V ui_native_add_font(int argc, V *args) {
+    if (argc != 1) return instar_ffi_bool(false);
+    size_t length;
+    const uint8_t *data = instar_ffi_as_bytes(args[0], &length);
+    return instar_ffi_bool(length > 0 && ui_add_font(data, length));
+}
+
 V ui_native_text_width(int argc, V *args) {
     if (argc != 5) return instar_ffi_int(0);
     int64_t size = instar_ffi_as_int(args[1]);

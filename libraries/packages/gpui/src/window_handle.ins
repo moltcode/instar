@@ -56,7 +56,7 @@ impl Render for WindowRoot
 
 pub fn App::open_window<T: Render>(self, options: WindowOptions, build: fn(Window, Context) -> T) -> WindowHandle<T>
   let current = Ref::new<Option<Window>>(None)
-  let cx = context(current)
+  let cx = Context { ..context(current), clipboard: self.context.clipboard, pending_clipboard: self.context.pending_clipboard }
   let handle = make_window_handle(options.window, cx)
   let root = entity(build(options.window, cx))
   let draw: fn(Context) -> AnyElement = |cx| root.read().render(cx)

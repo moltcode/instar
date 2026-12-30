@@ -1,3 +1,5 @@
+import std::list
+import std::option
 import std::math
 import std::text
 import std::vec
@@ -40,6 +42,7 @@ pub struct StyledText
   value: SharedString
   style: TextStyle
   highlights: List<TextHighlight>
+  runs: List<TextRun>
 
 pub struct TextHighlight
   start_byte: Int
@@ -47,7 +50,7 @@ pub struct TextHighlight
   style: HighlightStyle
 
 pub fn StyledText::new(value: SharedString) -> StyledText
-  StyledText { value, style: text_style(), highlights: [] }
+  StyledText { value, style: text_style(), highlights: [], runs: [] }
 
 pub fn StyledText::with_style(self, style: TextStyle) -> StyledText
   StyledText { ..self, style }
@@ -60,7 +63,7 @@ pub fn StyledText::with_highlights(self, highlights: List<TextHighlight>) -> Res
     if text::slice_utf8(self.value, span.start_byte, span.end_byte) == None
       return Err("text highlight splits a UTF-8 character or exceeds the text")
     end = span.end_byte
-  Ok(StyledText { ..self, highlights })
+  Ok(StyledText { ..self, highlights, runs: [] })
 
 fn text_span(value: String, style: TextStyle, mark: HighlightStyle) -> ui::TextSpan
   let slant = match mark.font_style.unwrap_or(style.font.style)
@@ -76,21 +79,33 @@ fn text_span(value: String, style: TextStyle, mark: HighlightStyle) -> ui::TextS
 fn text_piece(value: String, start: Int, end: Int) -> String
   text::slice_utf8(value, start, end).unwrap_or("")
 
+fn styled_spans(self: StyledText) -> List<ui::TextSpan>
+  if self.runs.len() != 0
+    return run_spans(self.value, self.runs, self.style)
+  let spans: Vec<ui::TextSpan> = vec::new()
+  let plain = highlight_style()
+  var cursor = 0
+  for span in self.highlights
+    if span.start_byte > cursor
+      spans.push(text_span(text_piece(self.value, cursor, span.start_byte), self.style, plain))
+    spans.push(text_span(text_piece(self.value, span.start_byte, span.end_byte), self.style, span.style))
+    cursor = span.end_byte
+  let length = bytes(self.value).len()
+  if cursor < length
+    spans.push(text_span(text_piece(self.value, cursor, length), self.style, plain))
+  spans.to_list()
+
 impl Element for StyledText
   fn as_node(self) -> ui::Node
-    let spans: Vec<ui::TextSpan> = vec::new()
-    let plain = highlight_style()
-    var cursor = 0
-    for span in self.highlights
-      if span.start_byte > cursor
-        spans.push(text_span(text_piece(self.value, cursor, span.start_byte), self.style, plain))
-      spans.push(text_span(text_piece(self.value, span.start_byte, span.end_byte), self.style, span.style))
-      cursor = span.end_byte
-    let length = bytes(self.value).len()
-    if cursor < length
-      spans.push(text_span(text_piece(self.value, cursor, length), self.style, plain))
     let node = ui::text(self.value).size(pixel_int(self.style.font_size.f0))
-    ui::Node { ..node, spans: spans.to_list() }
+    ui::Node { ..node, spans: styled_spans(self) }
+
+pub fn StyledText::into_any_element(self) -> AnyElement
+  any_element(self)
+
+pub fn StyledText::with_runs(self, runs: List<TextRun>) -> Result<StyledText, String>
+  validate_runs(self.value, runs)?
+  Ok(StyledText { ..self, runs, highlights: [] })
 
 pub struct InteractiveText
   text: StyledText
@@ -110,3 +125,247 @@ impl Element for InteractiveText
       decoration: ui::Decoration { ..node.decoration, cursor: if clickable { cursor_code(CursorPointingHand) } else { 0 } } }
   fn listeners(self) -> List<Listeners>
     [self.events]
+
+pub struct UnderlineStyle
+  thickness: Pixels
+  color: Option<Hsla>
+  wavy: Bool
+
+pub struct StrikethroughStyle
+  thickness: Pixels
+  color: Option<Hsla>
+
+// Run lengths and text indices count UTF-8 bytes.
+pub struct TextRun
+  len: Int
+  font: Font
+  color: Hsla
+  background_color: Option<Hsla>
+  underline: Option<UnderlineStyle>
+  strikethrough: Option<StrikethroughStyle>
+
+fn validate_runs(value: String, runs: List<TextRun>) -> Result<Unit, String>
+  var cursor = 0
+  let length = bytes(value).len()
+  for run in runs
+    if run.len <= 0 or run.len > length - cursor or text::slice_utf8(value, cursor, cursor + run.len) == None
+      return Err("text run splits a UTF-8 character or exceeds the text")
+    cursor = cursor + run.len
+  if runs.len() != 0 and cursor != length
+    return Err("text runs do not cover the text")
+  Ok(())
+
+fn run_spans(value: String, runs: List<TextRun>, style: TextStyle) -> List<ui::TextSpan>
+  if runs.len() == 0 { return [text_span(value, style, highlight_style())] }
+  var cursor = 0
+  let spans: Vec<ui::TextSpan> = vec::new()
+  for run in runs
+    let part = text_piece(value, cursor, cursor + run.len)
+    let base = TextStyle { ..style, color: run.color, font: run.font }
+    let marks = HighlightStyle { ..highlight_style(), background_color: run.background_color,
+      underline: run.underline != None, strikethrough: run.strikethrough != None }
+    spans.push(text_span(part, base, marks))
+    cursor = cursor + run.len
+  spans.to_list()
+
+fn slice_spans(spans: List<ui::TextSpan>, start: Int, end: Int) -> List<ui::TextSpan>
+  let selected: Vec<ui::TextSpan> = vec::new()
+  var cursor = 0
+  for span in spans
+    let next = cursor + bytes(span.value).len()
+    let left = math::max(start, cursor)
+    let right = math::min(end, next)
+    if left < right
+      selected.push(ui::TextSpan { ..span, value: text_piece(span.value, left - cursor, right - cursor) })
+    if next >= end { break }
+    cursor = next
+  selected.to_list()
+
+fn span_width(span: ui::TextSpan, font_size: Int) -> Int
+  ui::styled_text_width(span.value, font_size, span.weight, span.family, span.slant)
+
+pub struct TextSystem {}
+
+pub fn App::text_system(self) -> TextSystem
+  TextSystem {}
+
+pub fn Window::text_system(self) -> TextSystem
+  TextSystem {}
+
+pub type FontId = Font
+
+pub fn TextSystem::resolve_font(self, font: Font) -> FontId
+  font
+
+pub fn TextSystem::advance(self, font: FontId, font_size: Pixels, character: String) -> Result<Size<Pixels>, String>
+  if text::chars(character).len() != 1 { return Err("text advance expects one character") }
+  let style = TextStyle { ..text_style(), font, font_size }
+  let width = span_width(text_span(character, style, highlight_style()), font_pixels(font_size))
+  Ok(size(px(width.to_float()), font_size))
+
+pub fn TextSystem::add_fonts(self, fonts: List<Bytes>) -> Result<Unit, String>
+  for data in fonts
+    if not ui::add_font(data) { return Err("could not register font data") }
+  Ok(())
+
+fn font_pixels(font_size: Pixels) -> Int
+  math::clamp(pixel_int(font_size.f0), 1, 256)
+
+pub struct ShapedLine
+  value: SharedString
+  spans: List<ui::TextSpan>
+  width: Pixels
+  font_size: Int
+  cell_width: Option<Pixels>
+
+fn shaped_line(value: SharedString, spans: List<ui::TextSpan>, font_size: Int) -> ShapedLine
+  var width = 0
+  for span in spans
+    width = width + span_width(span, font_size)
+  ShapedLine { value, spans, width: px(width.to_float()), font_size, cell_width: None }
+
+pub fn ShapedLine::len(self) -> Int
+  bytes(self.value).len()
+
+fn ShapedLine::advance_between(self, start: Int, end: Int) -> Int
+  let spans = slice_spans(self.spans, start, end)
+  var width = 0
+  for span in spans
+    match self.cell_width
+      Some(cell) =>
+        let count = text::chars(span.value).len()
+        width = width + pixel_int(cell.f0 * count.to_float())
+      None =>
+        width = width + span_width(span, self.font_size)
+  width
+
+pub fn ShapedLine::x_for_index(self, index: Int) -> Pixels
+  px(self.advance_between(0, math::clamp(index, 0, self.len())).to_float())
+
+pub fn TextSystem::shape_line(self, value: SharedString, font_size: Pixels, runs: List<TextRun>, force_width: Option<Pixels>) -> ShapedLine
+  let style = TextStyle { ..text_style(), font_size }
+  let spans = match validate_runs(value, runs)
+    Ok(_) => run_spans(value, runs, style)
+    Err(_) => run_spans(value, [], style)
+  let line = shaped_line(value, spans, font_pixels(font_size))
+  match force_width
+    Some(cell) =>
+      let fixed = ShapedLine { ..line, cell_width: Some(px(math::max_f(0.0, cell.f0))) }
+      ShapedLine { ..fixed, width: fixed.x_for_index(fixed.len()) }
+    None => line
+
+pub struct WrappedLine
+  unwrapped_layout: ShapedLine
+  boundaries: List<Int>
+
+pub fn WrappedLine::len(self) -> Int
+  self.unwrapped_layout.len()
+
+pub fn WrappedLine::wrap_boundaries(self) -> List<Int>
+  self.boundaries
+
+fn wrap_line(line: ShapedLine, width: Option<Pixels>) -> WrappedLine
+  let limit = match width
+    Some(value) => math::max(1, pixel_int(value.f0))
+    None => return WrappedLine { unwrapped_layout: line, boundaries: [] }
+  if line.width.f0 <= limit.to_float() { return WrappedLine { unwrapped_layout: line, boundaries: [] } }
+  let characters = text::chars(line.value)
+  let offsets: Vec<Int> = vec::new()
+  offsets.push(0)
+  for character in characters
+    offsets.push(offsets[offsets.len() - 1] + bytes(character).len())
+  let boundaries: Vec<Int> = vec::new()
+  var start = 0
+  while start < characters.len()
+    var end = start + 1
+    var word_break = start
+    while end < characters.len()
+      if line.advance_between(offsets[start], offsets[end + 1]) > limit { break }
+      if characters[end - 1] == " " or characters[end - 1] == "\t"
+        word_break = end
+      end = end + 1
+    if end < characters.len()
+      if word_break > start { end = word_break }
+      boundaries.push(offsets[end])
+    start = end
+  WrappedLine { unwrapped_layout: line, boundaries: boundaries.to_list() }
+
+pub fn WrappedLine::position_for_index(self, index: Int, height: Pixels) -> Option<Point<Pixels>>
+  let line = self.unwrapped_layout
+  if text::slice_utf8(line.value, index, index) == None { return None }
+  var row = 0
+  var start = 0
+  for boundary in self.boundaries
+    if index < boundary { break }
+    start = boundary
+    row = row + 1
+  Some(point(px(line.advance_between(start, index).to_float()), px(row.to_float() * height.f0)))
+
+pub fn WrappedLine::closest_index_for_position(self, at: Point<Pixels>, height: Pixels) -> Result<Int, Int>
+  if at.y.f0 < 0.0 { return Err(0) }
+  let row = math::floor(at.y.f0 / math::max_f(1.0, height.f0)).to_int()
+  let line = self.unwrapped_layout
+  if row > self.boundaries.len() { return Err(line.len()) }
+  let start = if row == 0 { 0 } else { self.boundaries[row - 1] }
+  let end = if row == self.boundaries.len() { line.len() } else { self.boundaries[row] }
+  if at.x.f0 < 0.0 { return Err(start) }
+  var index = start
+  var left = 0.0
+  for character in text::chars(text_piece(line.value, start, end))
+    let next = index + bytes(character).len()
+    let right = line.advance_between(start, next).to_float()
+    if at.x.f0 < (left + right) / 2.0 { return Ok(index) }
+    index = next
+    left = right
+  if at.x.f0 > left { Err(end) } else { Ok(end) }
+
+struct TextLayoutLine
+  start: Int
+  top: Int
+  line: WrappedLine
+
+fn shape_lines(value: SharedString, spans: List<ui::TextSpan>, font_size: Int, wrap_width: Option<Pixels>) -> List<WrappedLine>
+  var start = 0
+  let shaped: Vec<WrappedLine> = vec::new()
+  for hard_line in text::split(value, "\n")
+    let end = start + bytes(hard_line).len()
+    shaped.push(wrap_line(shaped_line(hard_line, slice_spans(spans, start, end), font_size), wrap_width))
+    start = end + 1
+  shaped.to_list()
+
+pub fn TextSystem::shape_text(self, value: SharedString, font_size: Pixels, runs: List<TextRun>,
+    wrap_width: Option<Pixels>, max_lines: Option<Int>) -> Result<List<WrappedLine>, String>
+  validate_runs(value, runs)?
+  let style = TextStyle { ..text_style(), font_size }
+  let lines = shape_lines(value, run_spans(value, runs, style), font_pixels(font_size), wrap_width)
+  let limit = match max_lines
+    Some(limit) => limit
+    None => return Ok(lines)
+  let visible: Vec<WrappedLine> = vec::new()
+  var remaining = limit
+  for line in lines
+    if remaining <= 0 { break }
+    let boundaries = list::take(line.boundaries, remaining - 1)
+    visible.push(WrappedLine { ..line, boundaries })
+    remaining = remaining - boundaries.len() - 1
+  Ok(visible.to_list())
+
+pub fn StyledText::layout(self) -> TextLayout
+  self.layout_in(None)
+
+pub fn StyledText::layout_in(self, wrap_width: Option<Pixels>) -> TextLayout
+  let font = font_pixels(self.style.font_size)
+  let row_height = ui::line_height(font)
+  let lines: Vec<TextLayoutLine> = vec::new()
+  var start = 0
+  var top = 0
+  var width = 0
+  for line in shape_lines(self.value, styled_spans(self), font, wrap_width)
+    lines.push(TextLayoutLine { start, top, line })
+    var left = 0
+    for end in line.boundaries + [line.len()]
+      width = math::max(width, line.unwrapped_layout.advance_between(left, end))
+      left = end
+    start = start + line.len() + 1
+    top = top + (line.boundaries.len() + 1) * row_height
+  TextLayout { width, height: top, baseline: font, value: self.value, row_height, lines: lines.to_list() }

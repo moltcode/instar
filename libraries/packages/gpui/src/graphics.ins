@@ -1,4 +1,5 @@
 import std::encoding
+import std::result
 import std::math
 import std::text
 import ui
@@ -71,6 +72,9 @@ pub fn RenderImage::new(width: Int, height: Int, rgba: Bytes) -> Result<RenderIm
 
 pub fn RenderImage::size(self) -> Size<Pixels>
   size(px(self.width.to_float()), px(self.height.to_float()))
+
+pub fn RenderImage::as_bytes(self) -> Bytes
+  encoding::hex_decode(self.encoded).unwrap_or(bytes(""))
 
 pub trait StyledImage
   fn object_fit(self, fit: ObjectFit) -> Self

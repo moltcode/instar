@@ -127,6 +127,17 @@ pub fn text_width(value: String, size: Int) -> Int
 pub fn frame(root: Node, width: Int, height: Int, input: Interaction) -> Frame
   layout_with_font(root, width, height, input, ui::native_text_width)
 
+extern fn ui::native_add_font(data: Bytes) -> Bool
+
+pub fn add_font(data: Bytes) -> Bool
+  ui::native_add_font(data)
+
+pub fn styled_text_width(value: String, size: Int, weight: Int, family: String, slant: Int) -> Int
+  ui::native_text_width(value, size, weight, family, slant)
+
+pub fn frame_with_mask(root: Node, width: Int, height: Int, input: Interaction, mask: Rect) -> Frame
+  layout_with_clip(root, width, height, input, ui::native_text_width, mask)
+
 pub fn geometry(commands: List<Paint>) -> List<List<Int>>
   commands.map(|p| [
     p.kind, p.box.x, p.box.y, p.box.w, p.box.h, p.clip.x, p.clip.y, p.clip.w, p.clip.h,

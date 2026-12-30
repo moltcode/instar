@@ -1,15 +1,23 @@
 import std::list
 import std::math
 import std::option
+import std::vec
 import ui
 
 pub struct Scene
   frame: ui::Frame
   viewport: ui::Rect
+  clip: ui::Rect
   listeners: Map<String, Listeners>
   controls: ui::Interaction
 
 pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> Scene
+  let mask = match self.context.window()
+    Some(window) => window.mask
+    None => None
+  self.scene_in(width, height, controls, mask)
+
+fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
   let root = self.root.render(self.context)
   let handles = root.scroll_handles()
   var offsets = controls.offsets
@@ -31,10 +39,15 @@ pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> S
         offsets = offsets.insert(handle.id, offset)
         handle.requested.set(None)
       None => ()
-  let frame = ui::frame(root.as_node(), width, height, ui::Interaction { ..input, offsets })
+  let viewport = ui::rect(0, 0, width, height)
+  let mask = match content_mask
+    Some(value) => bound_rect(value.bounds)
+    None => viewport
+  let frame = ui::frame_with_mask(root.as_node(), width, height, ui::Interaction { ..input, offsets }, mask)
   for handle in handles
     handle.limit.set(0)
     handle.position.set(0)
+    handle.viewport.set(None)
   for hit in frame.hits
     if hit.scroll != ""
       let offset = math::clamp(offsets[hit.scroll].unwrap_or(0), 0, hit.scroll_limit)
@@ -43,11 +56,42 @@ pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> S
         if handle.id == hit.scroll
           handle.limit.set(hit.scroll_limit)
           handle.position.set(offset)
-  Scene { frame, viewport: ui::rect(0, 0, width, height), listeners: handlers,
+          handle.viewport.set(Some((hit.bounds, hit.box)))
+  Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers,
     controls: ui::Interaction { ..controls, offsets } }
 
+pub struct GlobalElementId
+  path: List<ElementId>
+
+pub fn GlobalElementId::child(self, id: ElementId) -> GlobalElementId
+  GlobalElementId { path: self.path + [id] }
+
+pub struct LayoutId
+  index: Int
+
+pub struct Hitbox
+  bounds: Bounds<Pixels>
+  item: GlobalElementId
+
+pub fn Scene::layout_id(self, id: ElementId) -> Option<LayoutId>
+  for index in 0..self.frame.nodes.len()
+    if self.frame.nodes[index].id == id.value { return Some(LayoutId { index }) }
+  None
+
+pub fn Scene::layout_bounds(self, id: LayoutId) -> Option<Bounds<Pixels>>
+  if id.index < 0 or id.index >= self.frame.nodes.len() { return None }
+  let entry = self.frame.nodes[id.index]
+  Some(rect_bounds(ui::rect(entry.x, entry.y, entry.w, entry.h)))
+
+pub fn Scene::hitbox(self, id: ElementId) -> Option<Hitbox>
+  for hit in self.frame.hits
+    if hit.element == id.value
+      let path = hit.path.map(|value| element_id(value))
+      return Some(Hitbox { bounds: rect_bounds(hit.box), item: GlobalElementId { path } })
+  None
+
 pub fn Scene::quad(self, area: Bounds<Pixels>, clip: Bounds<Pixels>, color: Rgba, radius: Float) -> Scene
-  let paint = ui::Paint { kind: 0, box: bound_rect(area), clip: self.viewport.clip(bound_rect(clip)),
+  let paint = ui::Paint { kind: 0, box: bound_rect(area), clip: self.clip.clip(bound_rect(clip)),
     fill: color.packed(), stroke: 0, stroke_width: 0, radius: math::max(0, pixel_int(radius)),
     blur: 0, label: "", size: 0 }
   Scene { ..self, frame: ui::Frame { ..self.frame, paint: self.frame.paint + [paint] } }
@@ -57,16 +101,55 @@ pub struct TextLayout
   height: Int
   baseline: Int
   value: String
+  row_height: Int
+  lines: List<TextLayoutLine>
 
 pub fn layout_text(value: String, font_size: Int) -> TextLayout
-  let font = math::clamp(font_size, 1, 256)
-  TextLayout { width: ui::text_width(value, font), height: ui::line_height(font), baseline: font, value }
+  StyledText::new(value).with_style(TextStyle { ..text_style(), font_size: px(font_size.to_float()) }).layout()
+
+pub fn TextLayout::line_height(self) -> Pixels
+  px(self.row_height.to_float())
+
+pub fn TextLayout::position_for_index(self, index: Int) -> Option<Point<Pixels>>
+  for entry in self.lines
+    if index >= entry.start and index <= entry.start + entry.line.len()
+      match entry.line.position_for_index(index - entry.start, self.line_height())
+        Some(at) => return Some(point(at.x, px(at.y.f0 + entry.top.to_float())))
+        None => return None
+  None
+
+pub fn TextLayout::index_for_position(self, at: Point<Pixels>) -> Result<Int, Int>
+  for entry in self.lines
+    let top = entry.top.to_float()
+    let height = ((entry.line.boundaries.len() + 1) * self.row_height).to_float()
+    if at.y.f0 < top + height
+      let local = point(at.x, px(at.y.f0 - top))
+      return match entry.line.closest_index_for_position(local, self.line_height())
+        Ok(index) => Ok(entry.start + index)
+        Err(index) => Err(entry.start + index)
+  Err(bytes(self.value).len())
 
 pub fn Scene::draw_text(self, origin: Point<Pixels>, clip: Bounds<Pixels>, text: TextLayout, ink: Rgba) -> Scene
-  let box = ui::rect(pixel_int(origin.x.as_float()), pixel_int(origin.y.as_float()) + text.baseline, text.width, text.height)
-  let paint = ui::Paint { kind: 2, box, clip: self.viewport.clip(bound_rect(clip)), fill: ink.packed(),
-    stroke: 0, stroke_width: 0, radius: 0, blur: 0, label: text.value, size: text.baseline }
-  Scene { ..self, frame: ui::Frame { ..self.frame, paint: self.frame.paint + [paint] } }
+  let commands: Vec<ui::Paint> = vec::new()
+  let mask = self.clip.clip(bound_rect(clip))
+  let x = pixel_int(origin.x.f0)
+  let y = pixel_int(origin.y.f0)
+  for entry in text.lines
+    let line = entry.line.unwrapped_layout
+    let ends = entry.line.boundaries + [line.len()]
+    var left = 0
+    for row in 0..ends.len()
+      var at = x
+      let baseline = y + entry.top + row * text.row_height + text.baseline
+      for span in slice_spans(line.spans, left, ends[row])
+        let width = span_width(span, line.font_size)
+        let box = ui::rect(at, baseline, width, text.row_height)
+        commands.push(ui::Paint { kind: 2, box, clip: mask, fill: ink.packed(),
+          stroke: 0, stroke_width: span.weight, radius: span.slant, blur: bytes(span.family).len(),
+          label: span.family + span.value, size: line.font_size })
+        at = at + width
+      left = ends[row]
+  Scene { ..self, frame: ui::Frame { ..self.frame, paint: self.frame.paint + commands.to_list() } }
 
 pub fn Scene::capture(self, path: String, scale: Int) -> Result<Unit, String>
   ui::capture(path, self.viewport.w, self.viewport.h, scale, self.frame)

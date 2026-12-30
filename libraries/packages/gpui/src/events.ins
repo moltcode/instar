@@ -11,10 +11,11 @@ pub struct Modifiers
   control: Bool
   alt: Bool
   platform: Bool
+  function: Bool
 
 pub fn modifiers(bits: Int) -> Modifiers
   Modifiers { shift: bits % 2 != 0, control: bits / 2 % 2 != 0,
-    alt: bits / 4 % 2 != 0, platform: bits / 8 % 2 != 0 }
+    alt: bits / 4 % 2 != 0, platform: bits / 8 % 2 != 0, function: bits / 32 % 2 != 0 }
 
 fn button_from_code(code: Int) -> MouseButton
   match code
@@ -35,10 +36,17 @@ pub struct MouseDownEvent
   modifiers: Modifiers
   count: Int
 
+pub fn MouseDownEvent::click_count(self) -> Int
+  self.count
+
 pub struct MouseMoveEvent
   position: Point<Pixels>
   modifiers: Modifiers
   dragging: Bool
+  button: Option<MouseButton>
+
+pub fn MouseMoveEvent::pressed_button(self) -> Option<MouseButton>
+  self.button
 
 pub struct KeyDownEvent
   keystroke: Keystroke
@@ -54,6 +62,11 @@ pub struct Listeners
 
 fn listeners(id: String) -> Listeners
   Listeners { id, click: None, down: None, move: None, key: None }
+
+fn listener_handles_key(events: Listeners) -> Bool
+  match events.key
+    Some(_) => true
+    None => false
 
 fn listener_clickable(events: Listeners) -> Bool
   match events.click
@@ -72,6 +85,12 @@ pub fn Stateful<T>::children(self, children: List<AnyElement>) -> Stateful<T>
 
 pub fn Stateful<T>::track_focus(self, focus: FocusHandle) -> Stateful<T>
   Stateful { value: self.value.track_focus(focus) }
+
+pub fn Stateful<T>::probe(self, name: SharedString) -> Stateful<T>
+  Stateful { value: self.value.probe(name) }
+
+pub fn Stateful<T>::key_context(self, name: SharedString) -> Stateful<T>
+  Stateful { value: self.value.key_context(name) }
 
 pub fn Stateful<T>::into_any_element(self) -> AnyElement
   any_element(self.value)
@@ -103,7 +122,7 @@ impl<T> Interactive for Stateful<T>
     Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, move: Some(handler) } } }
 
   fn on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Stateful<Div>
-    Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, key: Some(handler) } } }
+    Stateful { value: self.value.on_key_down(handler) }
 
 impl<T> Styled for Stateful<T>
   fn with_style(self, style: Style) -> Stateful<T>

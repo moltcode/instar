@@ -1,3 +1,4 @@
+import ui
 import std::task
 import std::list
 import std::math
@@ -13,6 +14,15 @@ pub struct TypedContext<T>
 
 pub fn Context::typed<T>(self, item: Entity<T>) -> TypedContext<T>
   TypedContext { app: self, entity: item }
+
+pub fn TypedContext<T>::entity(self) -> Entity<T>
+  self.entity
+
+pub fn TypedContext<T>::write_to_clipboard(self, item: ClipboardItem) -> Unit
+  self.app.write_to_clipboard(item)
+
+pub fn TypedContext<T>::read_from_clipboard(self) -> Option<ClipboardItem>
+  self.app.read_from_clipboard()
 
 pub fn TypedContext<T>::read(self) -> T
   self.entity.read()
@@ -60,21 +70,89 @@ struct Observer
   subscription: Subscription
   on_notify: fn() -> Unit
 
+pub struct ClipboardString
+  text: String
+  metadata: Option<String>
+
+pub type ClipboardEntry
+  ClipboardText(ClipboardString)
+  ClipboardImage(RenderImage)
+  ClipboardPaths(List<String>)
+
 pub struct ClipboardItem
   text: String
+  contents: List<ClipboardEntry>
 
 pub fn clipboard_item(text: String) -> ClipboardItem
-  ClipboardItem { text }
+  ClipboardItem { text, contents: [ClipboardText(ClipboardString { text, metadata: None })] }
+
+pub fn ClipboardItem::from_entries(entries: List<ClipboardEntry>) -> ClipboardItem
+  var text = ""
+  for entry in entries
+    match entry
+      ClipboardText(value) =>
+        text = text + value.text
+      _ => ()
+  ClipboardItem { text, contents: entries }
+
+pub fn ClipboardItem::entries(self) -> List<ClipboardEntry>
+  self.contents
+
+struct EventObserver
+  slot: Int
+  subscription: Subscription
+  receive_event: fn(GlobalValue, Context) -> Unit
+
+// A key keeps its slot inside typed callbacks, so subscription and emission
+// agree on the payload type.
+pub struct EventKey<E>
+  attach: fn(Ref<List<EventObserver>>, fn(E, Context) -> Unit) -> Subscription
+  deliver: fn(Ref<List<EventObserver>>, E, Context) -> Unit
+
+pub fn event_key<E>() -> EventKey<E>
+  let slot = gpui::next_id()
+  let attach: fn(Ref<List<EventObserver>>, fn(E, Context) -> Unit) -> Subscription =
+    |observers, handler| subscribe_event(observers, slot, handler)
+  let deliver: fn(Ref<List<EventObserver>>, E, Context) -> Unit =
+    |observers, event, cx| dispatch_event(observers, slot, event, cx)
+  EventKey { attach, deliver }
+
+fn subscribe_event<E>(observers: Ref<List<EventObserver>>, slot: Int, handler: fn(E, Context) -> Unit) -> Subscription
+  let subscription = Subscription { active: Ref::new(true) }
+  let receive_event: fn(GlobalValue, Context) -> Unit = |value, cx| {
+    let event: E = gpui::restore_global(value)
+    handler(event, cx)
+  }
+  let observer = EventObserver { slot, subscription, receive_event }
+  observers.update(|items| items + [observer])
+  subscription
+
+fn dispatch_event<E>(observers: Ref<List<EventObserver>>, slot: Int, event: E, cx: Context) -> Unit
+  let value = gpui::erase_global(event)
+  for observer in observers.get()
+    if observer.slot == slot and observer.subscription.active.get()
+      let receive_event = observer.receive_event
+      receive_event(value, cx)
+  observers.update(|items| items.filter(|item| item.subscription.active.get()))
+
+pub fn TypedContext<T>::subscribe<E>(self, key: EventKey<E>, handler: fn(E, Context) -> Unit) -> Subscription
+  let attach = key.attach
+  attach(self.entity.event_observers, handler)
+
+pub fn TypedContext<T>::emit<E>(self, key: EventKey<E>, event: E) -> Unit
+  let deliver = key.deliver
+  deliver(self.entity.event_observers, event, self.app)
 
 pub struct WeakEntity<T>
   cell: Ref<Option<T>>
+  event_observers: Ref<List<EventObserver>>
 
 pub fn Entity<T>::downgrade(self) -> WeakEntity<T>
-  WeakEntity { cell: self.cell }
+  WeakEntity { cell: self.cell, event_observers: self.event_observers }
 
 pub fn WeakEntity<T>::upgrade(self) -> Option<Entity<T>>
   match self.cell.get()
-    Some(_) => Some(Entity { cell: self.cell })
+    Some(_) => Some(Entity { cell: self.cell, event_observers: self.event_observers })
     None => None
 
 // Ref is actor-local and has no GC weak reference primitive. Releasing the
@@ -83,6 +161,9 @@ pub fn Entity<T>::release(self, cx: AppContext) -> Unit
   match self.cell.get()
     Some(_) =>
       self.cell.set(None)
+      for observer in self.event_observers.get()
+        observer.subscription.cancel()
+      self.event_observers.set([])
       cx.notify()
     None => ()
 
@@ -91,10 +172,12 @@ pub struct ScrollHandle
   position: Ref<Int>
   limit: Ref<Int>
   requested: Ref<Option<Int>>
+  viewport: Ref<Option<(ui::Rect, ui::Rect)>>
 
 pub fn scroll_handle(id: String) -> ScrollHandle
   assert(id != "")
-  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), requested: Ref::new<Option<Int>>(None) }
+  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), requested: Ref::new<Option<Int>>(None),
+    viewport: Ref::new<Option<(ui::Rect, ui::Rect)>>(None) }
 
 pub fn ScrollHandle::offset(self) -> Int
   self.position.get()
@@ -110,16 +193,18 @@ pub struct ListState
   scroll: ScrollHandle
   count: Ref<Int>
   row_height: Int
+  following_tail: Ref<Bool>
 
 pub fn list_state(id: String, count: Int, row_height: Int) -> ListState
   ListState { scroll: scroll_handle(id), count: Ref::new(math::max(0, count)),
-    row_height: math::max(1, row_height) }
+    row_height: math::max(1, row_height), following_tail: Ref::new(false) }
 
 pub fn ListState::reset(self, count: Int, cx: AppContext) -> Unit
   self.count.set(math::max(0, count))
   self.scroll.scroll_to(0, cx)
 
 pub fn ListState::scroll_to(self, index: Int, cx: AppContext) -> Unit
+  self.following_tail.set(false)
   let row = math::clamp(index, 0, math::max(0, self.count.get() - 1))
   self.scroll.scroll_to(row * self.row_height, cx)
 
@@ -128,6 +213,31 @@ pub fn ListState::visible_range(self, viewport: Int) -> (Int, Int)
   let first = offset / self.row_height
   let last = (offset + math::max(0, viewport) + self.row_height - 1) / self.row_height
   (math::min(first, self.count.get()), math::min(last, self.count.get()))
+
+pub struct ListOffset
+  item_ix: Int
+  offset_in_item: Pixels
+
+pub fn ListState::logical_scroll_top(self) -> ListOffset
+  let offset = self.scroll.offset()
+  ListOffset { item_ix: math::min(self.count.get(), offset / self.row_height),
+    offset_in_item: px((offset % self.row_height).to_float()) }
+
+pub fn ListState::is_following_tail(self) -> Bool
+  self.following_tail.get()
+
+pub fn ListState::follow_tail(self, enabled: Bool, cx: AppContext) -> Unit
+  self.following_tail.set(enabled)
+  cx.notify()
+
+pub fn ListState::bounds_for_item(self, index: Int) -> Option<Bounds<Pixels>>
+  if index < 0 or index >= self.count.get() { return None }
+  match self.scroll.viewport.get()
+    Some((bounds, visible)) =>
+      let row = ui::rect(bounds.x, bounds.y + index * self.row_height - self.scroll.offset(), bounds.w, self.row_height)
+      let clipped = row.clip(visible)
+      if clipped.w > 0 and clipped.h > 0 { Some(rect_bounds(row)) } else { None }
+    None => None
 
 pub struct gpui::Task<T>
   wait_for_result: fn(Duration) -> Result<T, String>

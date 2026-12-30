@@ -11,9 +11,10 @@ pub struct Window
   height: Int
   scale: Float
   rem: Pixels
+  mask: Option<ContentMask>
 
 pub fn window(title: String, width: Int, height: Int) -> Window
-  Window { title, width, height, scale: 1.0, rem: px(16.0) }
+  Window { title, width, height, scale: 1.0, rem: px(16.0), mask: None }
 
 pub fn Window::viewport_size(self) -> Size<Pixels>
   size(px(self.width.to_float()), px(self.height.to_float()))
@@ -23,6 +24,36 @@ pub fn Window::rem_size(self) -> Pixels
 
 pub fn Window::scale_factor(self) -> Float
   self.scale
+
+pub struct ContentMask
+  bounds: Bounds<Pixels>
+
+pub fn Window::content_mask(self) -> ContentMask
+  let viewport = ContentMask { bounds: bounds(position(0, 0), self.viewport_size()) }
+  self.mask.unwrap_or(viewport)
+
+pub fn Window::with_content_mask<T>(self, mask: Option<ContentMask>, work: fn(Window) -> T) -> T
+  match mask
+    Some(next) =>
+      let current = bound_rect(self.content_mask().bounds)
+      let clip = current.clip(bound_rect(next.bounds))
+      work(Window { ..self, mask: Some(ContentMask { bounds: rect_bounds(clip) }) })
+    None => work(self)
+
+pub fn Window::scene(self, app: App, input: ui::Interaction) -> Scene
+  let cx = Context { ..app.context, current_window: Ref::new(Some(self)) }
+  App { ..app, context: cx }.scene_in(self.width, self.height, input, self.mask)
+
+pub type WindowAppearance
+  Light
+  Dark
+  VibrantLight
+  VibrantDark
+
+extern fn gpui::shell_dark_appearance() -> Bool
+
+pub fn App::window_appearance(self) -> WindowAppearance
+  if gpui::shell_dark_appearance() { Dark } else { Light }
 
 pub fn Window::focus(self, handle: FocusHandle, cx: Context) -> Unit
   cx.focus(Some(handle))
@@ -148,18 +179,23 @@ fn Desktop::redraw(self) -> Desktop
     model_revision: self.app.context.revision.get(), global_revision: self.app.global_revision.get() }
 
 pub fn App::dispatch_key(self, scene: Scene, event: KeyDownEvent) -> Bool
-  match self.context.active.get()
-    Some(focus) =>
+  let keys = focused_keys(scene, self.context.active.get())
+  for id in keys.listeners
+    match scene.listeners[id]
+      Some(listener) =>
+        match listener.key
+          Some(handler) => handler(event, self.context)
+          None => ()
+      None => ()
+  self.key_down_in(keys.contexts, event.keystroke)
+
+fn focused_keys(scene: Scene, focus: Option<FocusHandle>) -> ui::KeyRoute
+  match focus
+    Some(handle) =>
       for target in scene.frame.hits
-        if target.input == focus.id
-          match scene.listeners[target.element]
-            Some(listener) =>
-              match listener.key
-                Some(handler) => handler(event, self.context)
-                None => ()
-            None => ()
+        if target.input == handle.id { return target.keys }
     None => ()
-  self.key_down(event.keystroke)
+  scene.frame.root_keys
 
 fn Desktop::key(self, value: String, flags: Int) -> Desktop
   let before = self.app.context.revision.get()
@@ -195,7 +231,7 @@ extern fn gpui::shell_present(geometry: List<List<Int>>, labels: List<String>) -
 
 fn Desktop::pointer(self, x: Int, y: Int, flags: Int) -> Desktop
   let mouse = Some((x, y))
-  let event = MouseMoveEvent { position: position(x, y), modifiers: modifiers(flags), dragging: self.controls.pressed }
+  let event = MouseMoveEvent { position: position(x, y), modifiers: modifiers(flags), dragging: self.controls.pressed, button: self.pressed_button }
   move_at(self.app, self.scene, x, y, event)
   Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse } }.redraw()
 
@@ -204,7 +240,7 @@ fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
   let button = flags % 16
   focus_at(self.app, hits)
   mouse_down(self.app, self.scene, hits, MouseDownEvent { position: position(x, y),
-    button: button_from_code(button), modifiers: modifiers(flags / 16), count: math::max(1, flags / 256) })
+    button: button_from_code(button), modifiers: modifiers(flags / 16), count: math::max(1, flags / 4096) })
   Desktop { ..self, pressed_targets: hits, pressed_button: Some(button_from_code(button)),
     controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: true } }.redraw()
 
@@ -218,7 +254,7 @@ fn Desktop::button_up(self, x: Int, y: Int, flags: Int) -> Desktop
   if self.pressed_button == Some(button)
     let hits = at_pointer(self.scene, x, y).filter(|hit| self.pressed_targets.any(|old| same_target(old, hit)))
     click_at(self.app, self.scene, hits, ClickEvent { position: position(x, y),
-      button, modifiers: modifiers(flags / 16), count: math::max(1, flags / 256) })
+      button, modifiers: modifiers(flags / 16), count: math::max(1, flags / 4096) })
   Desktop { ..self, pressed_targets: [], pressed_button: None,
     controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: false } }.redraw()
 
@@ -296,10 +332,13 @@ fn LiveWindow::present(self) -> Result<LiveWindow, String>
     Err(_) => return Err("GPUI window did not provide its events")
   var state = self.desktop
   let system = gpui::shell_pasteboard()
-  if system != self.clipboard
+  if system != self.clipboard and state.app.context.pending_clipboard.get() == None
     match system
       Some(value) =>
-        state = state.platform(8, 1, 0, 0, value)
+        match state.app.context.read_from_clipboard()
+          Some(item) if item.text == value => ()
+          _ =>
+            state = state.platform(8, 1, 0, 0, value)
       None =>
         state = state.platform(8, 0, 0, 0, "")
   for event in events
@@ -321,6 +360,7 @@ fn LiveWindow::present(self) -> Result<LiveWindow, String>
 fn present_windows(model: App, live: Ref<List<LiveWindow>>) -> Result<Unit, String>
   while live.get().len() > 0 or model.pending_windows.get().len() > 0
     model.foreground.run_pending()
+    if model.quitting.get() { return Ok(()) }
     let requests = model.pending_windows.get()
     model.pending_windows.set([])
     for request in requests
@@ -359,7 +399,11 @@ fn Desktop::shot_step(self, spec: String) -> Result<Desktop, String>
         if id != "" and (hit.click == id or hit.input == id or hit.element == id)
           let x = hit.box.x + hit.box.w / 2
           let y = hit.box.y + hit.box.h / 2
-          return Ok(self.platform(2, x, y, 256, "").platform(7, x, y, 256, ""))
+          return Ok(self.platform(2, x, y, 4096, "").platform(7, x, y, 4096, ""))
+      for node in self.scene.frame.nodes
+        if id != "" and node.id == id
+          return Ok(self.platform(2, node.x + node.w / 2, node.y + node.h / 2, 4096, "")
+            .platform(7, node.x + node.w / 2, node.y + node.h / 2, 4096, ""))
       Err("ui shot: missing click target {id}")
     "input:" + chord =>
       let parts = text::split(chord, "=")

@@ -114,6 +114,38 @@ static CTLineRef text_line(const char *value, size_t length, float size, int wei
     return line;
 }
 
+bool ui_add_font(const uint8_t *data, size_t length) {
+    CFDataRef bytes = CFDataCreate(kCFAllocatorDefault, data, length);
+    if (!bytes) return false;
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData(bytes);
+    CGFontRef font = provider ? CGFontCreateWithDataProvider(provider) : NULL;
+    CFErrorRef error = NULL;
+    // Font descriptors created from in-memory data have no URL for process registration.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    bool ok = font && CTFontManagerRegisterGraphicsFont(font, &error);
+#pragma clang diagnostic pop
+    if (error) {
+        ok = CFErrorGetCode(error) == kCTFontManagerErrorAlreadyRegistered;
+        CFRelease(error);
+    }
+    if (font) CGFontRelease(font);
+    if (provider) CGDataProviderRelease(provider);
+    CFRelease(bytes);
+    return ok;
+}
+
+bool ui_dark_appearance(void) {
+    @autoreleasepool {
+        if ([NSApp effectiveAppearance]) {
+            NSString *match = [[NSApp effectiveAppearance] bestMatchFromAppearancesWithNames:
+                @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+            return [match isEqualToString:NSAppearanceNameDarkAqua];
+        }
+        return [[[NSUserDefaults standardUserDefaults] stringForKey:@"AppleInterfaceStyle"] isEqualToString:@"Dark"];
+    }
+}
+
 int64_t ui_measure_text(const char *value, size_t length, int size, int weight,
                         const char *family, size_t family_len, int slant) {
     if (!length) return 0;
@@ -491,7 +523,8 @@ static int modifiers(NSEvent *event) {
     return !!(flags & NSEventModifierFlagShift) |
         (!!(flags & NSEventModifierFlagControl) << 1) |
         (!!(flags & NSEventModifierFlagOption) << 2) |
-        (!!(flags & NSEventModifierFlagCommand) << 3);
+        (!!(flags & NSEventModifierFlagCommand) << 3) |
+        (!!(flags & NSEventModifierFlagFunction) << 5);
 }
 
 static void post_modified_text(uint64_t pid, int kind, NSString *value, int flags) {
@@ -535,7 +568,7 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
     ui_post(self.actor, UI_LEAVE, 0, 0, 0, "", 0);
 }
 - (void)postButton:(NSEvent *)event kind:(int)kind {
-    int flags = MIN(event.buttonNumber, 15) | (modifiers(event) << 4) | ((int)MIN(event.clickCount, 255) << 8);
+    int flags = MIN(event.buttonNumber, 15) | (modifiers(event) << 4) | ((int)MIN(event.clickCount, 255) << 12);
     [self postMouse:event kind:kind delta:flags];
 }
 - (void)mouseDown:(NSEvent *)event { [self postButton:event kind:UI_PRESS]; }

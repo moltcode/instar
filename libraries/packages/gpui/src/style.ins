@@ -18,17 +18,36 @@ pub struct AnyElement
 pub fn any_element<E: Element>(element: E) -> AnyElement
   AnyElement { element }
 
-pub fn AnyElement::as_node(self) -> ui::Node
-  self.element.as_node()
+impl Element for AnyElement
+  fn as_node(self) -> ui::Node
+    self.element.as_node()
 
-pub fn AnyElement::prepare(self, controls: ui::Interaction) -> Unit
-  self.element.prepare(controls)
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.element.prepare(controls)
 
-pub fn AnyElement::listeners(self) -> List<Listeners>
-  self.element.listeners()
+  fn listeners(self) -> List<Listeners>
+    self.element.listeners()
 
-pub fn AnyElement::scroll_handles(self) -> List<ScrollHandle>
-  self.element.scroll_handles()
+  fn scroll_handles(self) -> List<ScrollHandle>
+    self.element.scroll_handles()
+
+pub fn AnyElement::into_any_element(self) -> AnyElement
+  self
+
+pub struct BoxShadow
+  color: Hsla
+  offset: Point<Pixels>
+  blur_radius: Pixels
+  spread_radius: Pixels
+
+pub fn BoxShadow::new(x: Pixels, y: Pixels, color: Hsla) -> BoxShadow
+  BoxShadow { color, offset: point(x, y), blur_radius: px(0.0), spread_radius: px(0.0) }
+
+pub fn BoxShadow::blur_radius(self, radius: Pixels) -> BoxShadow
+  BoxShadow { ..self, blur_radius: radius }
+
+pub fn BoxShadow::spread_radius(self, radius: Pixels) -> BoxShadow
+  BoxShadow { ..self, spread_radius: radius }
 
 pub struct Style
   display: Display
@@ -46,12 +65,13 @@ pub struct Style
   decoration: ui::Decoration
   shadow_size: Int
   shadow_color: Rgba
+  shadows: List<BoxShadow>
 
 pub fn style() -> Style
   Style { display: Block, direction: Column, gap_px: 0.0, padding_px: 0.0, radius_px: 0.0,
     background: rgba(0, 0, 0, 0), border_width: 0, border_color: rgb(165, 179, 200),
     width_px: -1.0, height_px: -1.0, grow_weight: 0, flow: ui::flow(), decoration: ui::decoration(),
-    shadow_size: 0, shadow_color: Rgba::transparent_black() }
+    shadow_size: 0, shadow_color: Rgba::transparent_black(), shadows: [] }
 
 pub struct Div
   style: Style
@@ -59,9 +79,11 @@ pub struct Div
   focus_id: String
   click_id: String
   events: Listeners
+  probes: List<String>
+  key_scope: String
 
 pub fn div() -> Div
-  Div { style: style(), children: [], focus_id: "", click_id: "", events: listeners("") }
+  Div { style: style(), children: [], focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "" }
 
 pub type CursorStyle
   CursorDefault
@@ -140,6 +162,18 @@ pub trait Styled
   fn grow(self) -> Self
     self.with_style(Style { ..self.get_style(), grow_weight: 1 })
 
+  fn flex_none(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, grow_weight: 0, flow: ui::Flow { ..current.flow, flex_fixed: true, flex_zero: false } })
+  fn flex_1(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, grow_weight: 1, flow: ui::Flow { ..current.flow, flex_fixed: false, flex_zero: true } })
+  fn min_w_0(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, min_width_zero: true } })
+  fn relative(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, relative_position: true } })
   fn flex_row(self) -> Self
     self.flex()
   fn flex_grow(self, weight: Int) -> Self
@@ -166,6 +200,34 @@ pub trait Styled
     let y = math::max(0, pixel_int(pixels))
     let padding = ui::Insets { top: y, bottom: y, left: pads.left + all, right: pads.right + all }
     self.with_style(Style { ..current, padding_px: 0.0, flow: ui::Flow { ..current.flow, padding } })
+  fn pt(self, pixels: Pixels) -> Self
+    let current = self.get_style()
+    let pads = padding_edges(current)
+    self.with_style(Style { ..current, padding_px: 0.0, flow: ui::Flow { ..current.flow,
+      padding: ui::Insets { ..pads, top: math::max(0, pixel_int(pixels.f0)) } } })
+  fn pb(self, pixels: Pixels) -> Self
+    let current = self.get_style()
+    let pads = padding_edges(current)
+    self.with_style(Style { ..current, padding_px: 0.0, flow: ui::Flow { ..current.flow,
+      padding: ui::Insets { ..pads, bottom: math::max(0, pixel_int(pixels.f0)) } } })
+  fn px_(self, pixels: Pixels) -> Self
+    self.px(pixels.f0)
+  fn py_(self, pixels: Pixels) -> Self
+    self.py(pixels.f0)
+  fn mt(self, pixels: Pixels) -> Self
+    let current = self.get_style()
+    let margin = current.flow.margin
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, margin: ui::Insets { ..margin, top: pixel_int(pixels.f0) } } })
+  fn mx(self, pixels: Pixels) -> Self
+    let current = self.get_style()
+    let margin = current.flow.margin
+    let x = pixel_int(pixels.f0)
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, margin: ui::Insets { ..margin, left: x, right: x } } })
+  fn my(self, pixels: Pixels) -> Self
+    let current = self.get_style()
+    let margin = current.flow.margin
+    let y = pixel_int(pixels.f0)
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, margin: ui::Insets { ..margin, top: y, bottom: y } } })
   fn size(self, pixels: Float) -> Self
     self.w(pixels).h(pixels)
   fn width(self, length: Length, rem_size: Pixels) -> Self
@@ -180,6 +242,14 @@ pub trait Styled
     self.width(Definite(relative(1.0)), px(16.0))
   fn h_full(self) -> Self
     self.height(Definite(relative(1.0)), px(16.0))
+  fn size_full(self) -> Self
+    self.w_full().h_full()
+  fn max_w_full(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, max_width_full: true } })
+  fn line_height<L: LineHeightValue>(self, value: L) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, line_spacing: Some(value.line_spacing()) } })
   fn items(self, align: ui::Alignment) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, align } })
@@ -206,6 +276,8 @@ pub trait Styled
     self.with_style(Style { ..self.get_style(), border_width: pixels })
   fn shadow(self, blur: Float, color: Rgba) -> Self
     self.with_style(Style { ..self.get_style(), shadow_size: pixel_int(blur), shadow_color: color })
+  fn box_shadows(self, shadows: List<BoxShadow>) -> Self
+    self.with_style(Style { ..self.get_style(), shadows })
   fn overflow_hidden(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: true } })
@@ -233,6 +305,24 @@ pub trait Styled
   fn role(self, role: Role) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, role: role_name(role) } })
+
+pub trait LineHeightValue
+  fn line_spacing(self) -> ui::LineSpacing
+
+impl LineHeightValue for Pixels
+  fn line_spacing(self) -> ui::LineSpacing
+    LinePixels(self.f0)
+
+impl LineHeightValue for DefiniteLength
+  fn line_spacing(self) -> ui::LineSpacing
+    match self
+      Fraction(value) => LineRatio(value)
+      Absolute(value) => LinePixels(value.to_pixels(px(16.0)).f0)
+
+fn padding_edges(style: Style) -> ui::Insets
+  let pads = style.flow.padding
+  let all = math::max(0, pixel_int(style.padding_px))
+  ui::insets(pads.top + all, pads.right + all, pads.bottom + all, pads.left + all)
 
 fn dimensions(length: Length, rem_size: Pixels) -> (Float, Option<Float>)
   match length
@@ -272,6 +362,17 @@ pub fn Div::into_any_element(self) -> AnyElement
 pub fn Div::id(self, id: ElementId) -> Stateful<Div>
   Stateful { value: Div { ..self, events: Listeners { ..self.events, id: id.value } } }
 
+pub fn Div::probe(self, name: SharedString) -> Div
+  if name == "" { self } else { Div { ..self, probes: self.probes + [name] } }
+
+pub fn Div::key_context(self, name: SharedString) -> Div
+  Div { ..self, key_scope: name }
+
+pub fn Div::on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Div
+  let events = self.events
+  let id = if events.id == "" { "$key:{gpui::next_id()}" } else { events.id }
+  Div { ..self, events: Listeners { ..events, id, key: Some(handler) } }
+
 pub fn Div::track_focus(self, focus: FocusHandle) -> Div
   Div { ..self, focus_id: focus.id }
 
@@ -283,7 +384,9 @@ impl Element for Div
     let style = self.style
     let children = self.children.map(|child| child.as_node())
     let layout = if style.display == Flex and style.direction == Row { ui::row(children) } else { ui::col(children) }
-    let sized = ui::Node { ..layout,
+    let shadows = style.shadows.map(|layer| ui::Shadow { x: pixel_int(layer.offset.x.f0), y: pixel_int(layer.offset.y.f0),
+      blur: math::max(0, pixel_int(layer.blur_radius.f0)), spread: pixel_int(layer.spread_radius.f0), color: layer.color.to_rgba().packed() })
+    let sized = ui::Node { ..layout, shadows, probes: self.probes, key_scope: self.key_scope, key_listener: listener_handles_key(self.events),
       width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
       height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) },
       flow: style.flow, decoration: style.decoration, element_id: self.events.id, clickable: listener_clickable(self.events) }
@@ -352,7 +455,10 @@ pub fn gpui::list(state: ListState, height: Pixels, row: fn(Int) -> AnyElement) 
   for index in 0..state.count.get()
     let item = row(index)
     rows.push(div().h(state.row_height.to_float()).role(ListItemRole).children([item]).into_any_element())
-  tracked_scroll(state.scroll, pixel_int(height.f0), div().role(ListRole).children(rows.to_list()))
+  let viewport = math::max(0, pixel_int(height.f0))
+  if state.following_tail.get()
+    state.scroll.requested.set(Some(math::max(0, state.count.get() * state.row_height - viewport)))
+  tracked_scroll(state.scroll, viewport, div().role(ListRole).children(rows.to_list()))
 
 pub fn TextElement::into_any_element(self) -> AnyElement
   any_element(self)

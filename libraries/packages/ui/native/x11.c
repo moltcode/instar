@@ -92,7 +92,7 @@ static void pointer_button(XButtonEvent *event, bool down) {
         shell.last_x = event->x;
         shell.last_y = event->y;
     }
-    int flags = id | (modifiers(event->state) << 4) | (shell.clicks << 8);
+    int flags = id | (modifiers(event->state) << 4) | (shell.clicks << 12);
     post(down ? UI_PRESS : UI_RELEASE, event->x, event->y, flags);
 }
 

@@ -88,11 +88,21 @@ pub struct Flow
   align: Alignment
   justify: Justify
   clip_children: Bool
+  flex_fixed: Bool
+  flex_zero: Bool
+  min_width_zero: Bool
+  max_width_full: Bool
+  relative_position: Bool
 
 pub fn flow() -> Flow
   let zero = insets(0, 0, 0, 0)
   Flow { padding: zero, margin: zero, width_fraction: None, height_fraction: None,
-    align: DefaultAlign, justify: JustifyStart, clip_children: true }
+    align: DefaultAlign, justify: JustifyStart, clip_children: true, flex_fixed: false, flex_zero: false,
+    min_width_zero: false, max_width_full: false, relative_position: false }
+
+pub type LineSpacing
+  LinePixels(Float)
+  LineRatio(Float)
 
 pub struct Decoration
   active: Option<Int>
@@ -102,10 +112,11 @@ pub struct Decoration
   text_size: Option<Int>
   text_color: Option<Int>
   font_weight: Option<Int>
+  line_spacing: Option<LineSpacing>
 
 pub fn decoration() -> Decoration
   Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
-    text_color: None, font_weight: None }
+    text_color: None, font_weight: None, line_spacing: None }
 
 pub struct TextSpan
   value: String
@@ -122,6 +133,13 @@ pub struct AnchorLayout
   right: Bool
   bottom: Bool
   margin: Option<Int>
+
+pub struct Shadow
+  x: Int
+  y: Int
+  blur: Int
+  spread: Int
+  color: Int
 
 pub struct Node
   kind: Widget
@@ -155,6 +173,10 @@ pub struct Node
   deferred: Bool
   spans: List<TextSpan>
   painter: Option<fn(Rect, Rect) -> List<Paint>>
+  shadows: List<Shadow>
+  probes: List<String>
+  key_scope: String
+  key_listener: Bool
 
 fn node(kind: Widget, children: List<Node>, label: String) -> Node
   Node {
@@ -162,7 +184,7 @@ fn node(kind: Widget, children: List<Node>, label: String) -> Node
     spacing: 0, padding: 0, width: -1, height: -1, weight: 0, font_px: 15,
     fill: 0, ink: rgb(33, 42, 67), over: 0, hint: rgb(86, 97, 124), stroke: 0,
     stroke_width: 0, rounding: 0, blur: 0, shade: 0, flow: flow(), decoration: decoration(),
-    element_id: "", clickable: false, font_weight: 400, anchor: None, deferred: false, spans: [], painter: None,
+    element_id: "", clickable: false, font_weight: 400, anchor: None, deferred: false, spans: [], painter: None, shadows: [], probes: [], key_scope: "", key_listener: false,
   }
 
 pub fn col(children: List<Node>) -> Node

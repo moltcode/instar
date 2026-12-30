@@ -43,6 +43,8 @@ char *ui_copy_path(UiDraw draw);
 void ui_cursor(int cursor);
 char *ui_pasteboard(size_t *length);
 void ui_clipboard(const char *value, size_t length);
+bool ui_add_font(const uint8_t *data, size_t length);
+bool ui_dark_appearance(void);
 int64_t ui_measure_text(const char *value, size_t length, int size, int weight, const char *family, size_t family_len, int slant);
 
 #endif

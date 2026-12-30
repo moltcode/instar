@@ -32,8 +32,7 @@ fn close_windows(app: gpui::App, main_drawn: Ref<Bool>, child_drawn: Ref<Bool>) 
   assert(main_drawn.get() and child_drawn.get())
   let windows = app.window_handles()
   assert(windows.len() == 2 and windows[0].id != windows[1].id)
-  for window in windows
-    window.close()
+  app.quit()
 
 fn next_turn(app: gpui::App, main_drawn: Ref<Bool>, child_drawn: Ref<Bool>) -> Unit
   let _ = app.spawn_task(|async_app| async_app.update(|cx| close_windows(cx, main_drawn, child_drawn)))
@@ -44,6 +43,13 @@ fn main() -> Unit
   let app = gpui::app(Panel { name: "Main", rendered: main_drawn })
   let child = app.open_window(gpui::window_options("Inspector", 220, 160),
     |window, cx| Panel { name: "Inspector", rendered: child_drawn })
+  let _ = match child.into_any().snapshot()
+    Some(window) =>
+      window.spawn_task(app, child.into_any(), |cx| {
+        let start = cx.background_executor().now()
+        assert(cx.background_executor().now() >= start)
+      })
+    None => panic("missing inspector window before starting the event loop")
   let _ = app.spawn_task(|async_app| async_app.update(|cx| next_turn(cx, main_drawn, child_drawn)))
   match app.run(gpui::window_options("Main", 360, 240))
     Ok(_) => ()

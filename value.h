@@ -52,6 +52,7 @@ static inline V vi(int64_t i) { return (V){V_INT, .i = i}; }
 static inline V vb(bool b) { return (V){V_BOOL, .i = b}; }
 static inline V vf(double f) { return (V){V_FLOAT, .f = f}; }
 static inline V vd(int64_t ms) { return (V){V_DURATION, .i = ms}; }
+static inline V B_Duration_ms(V number) { return vd(number.i); }
 // The same, stored through a pointer. In a debug build each call of the ones above takes stack
 // space in its caller, which adds up over a long list literal.
 static inline void lm_put_vi(V *to, int64_t i) { *to = vi(i); }

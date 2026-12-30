@@ -146,6 +146,7 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"panic","","String","Never");
   api(s,"print","T","T","Unit");
   api(s,"sleep","","Duration","Unit");
+  api(s,"Duration::ms","","Int","Duration");
   api(s,"bytes","","String","Bytes");
   api(s,"utf8","","Bytes","Option<String>");
   api(s,"slice","","Bytes,Int,Int","Option<Bytes>");

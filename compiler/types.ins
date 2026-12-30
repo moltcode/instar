@@ -190,7 +190,40 @@ fn read_type(s: Buffer) -> String {
     while eat(s,",") && !has("> >> >=",peek(s)) {push(a,read_type(s));};
     if !close_angle(s){bad(s,"expected '>'");};
   };
+  if lookup(s,"alias_at:"+n)!="" && !named(vars,n) {
+    if len(a)>0 {bad(s,"type alias "+n+" takes no type arguments");};
+    return alias_target(s,n);
+  };
   return combine(n,join(a,","));
+}
+// Register the RHS position before reading signatures so aliases can refer to
+// types or other aliases declared later, including in imported modules.
+fn alias_target(s: Buffer, n: String) -> String {
+  let cached=lookup(s,"alias_target:"+n);
+  if cached!="" {return cached;};
+  if lookup(s,"reading_alias:"+n)!="" {bad(s,"cyclic type alias "+n);};
+  let back=pos(s);
+  let home=lookup(s,"module");
+  let vars=lookup(s,"generics");
+  let owner=lookup(s,"self_type");
+  let caller=lookup(s,"fn");
+  put(s,"reading_alias:"+n,"yes");
+  seek(s,num(lookup(s,"alias_at:"+n)));
+  put(s,"module",module_at(s,pos(s)));
+  put(s,"generics","");
+  put(s,"self_type","");
+  put(s,"fn","");
+  let target=read_type(s);
+  need(s,";");
+  put(s,"alias_end:"+n,text(pos(s)));
+  put(s,"alias_target:"+n,target);
+  put(s,"reading_alias:"+n,"");
+  seek(s,back);
+  put(s,"module",home);
+  put(s,"generics",vars);
+  put(s,"self_type",owner);
+  put(s,"fn",caller);
+  return target;
 }
 fn function_type(s: Buffer, a: Buffer) -> String {
   need(s,"->");push(a,read_type(s));return combine("fn",join(a,","));
@@ -372,13 +405,14 @@ fn join_names(first: String, last: String) -> String {
   if last=="" {return first;};
   return first+","+last;
 }
-fn register_type(s: Buffer, name: String, public: Bool) -> Unit {
+fn register_type(s: Buffer, name: String, public: Bool) -> String {
   let n=declare_name(s,"type",name,public);
   put(s,"declared:"+n,"yes");
   if lookup(s,"explicit:"+lookup(s,"module"))=="" && index_of(n,"::")>=0 {
     let alias="struct_alias:"+bare(n);
     if lookup(s,alias)=="" {put(s,alias,n);} else {put(s,alias,"!");};
   };
+  return n;
 }
 fn register_head(s: Buffer, at: Int) -> Unit {
   seek(s,at);
@@ -386,7 +420,10 @@ fn register_head(s: Buffer, at: Int) -> Unit {
   let public=public_head(s,at);
   if public {take(s);};
   let kind=take(s);
-  if has("type struct trait",kind) {register_type(s,nominal_name(s),public);};
+  if has("type struct trait",kind) {
+    let n=register_type(s,nominal_name(s),public);
+    if kind=="type" && eat(s,"=") {put(s,"alias_at:"+n,text(pos(s)));};
+  };
   if kind=="service" {register_type(s,capitalized(peek(s))+"Msg",public);};
 }
 fn register_types(s: Buffer, heads: Buffer) -> Unit {
@@ -438,7 +475,14 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
     if k=="fn" {method_vars=bounded_names(s,n);} else {method_vars=list_names(s);};
     let vars=join_names(own_vars,method_vars);
     put(s,"generics",vars);
-    if k=="type" {union_type(s,n,vars);} else {
+    if k=="type" {
+      if eat(s,"=") {
+        if vars!="" {bad(s,"type aliases cannot declare type parameters");};
+        define_type(s,n,"","alias");
+        alias_target(s,n);
+        seek(s,num(lookup(s,"alias_end:"+n)));
+      } else {union_type(s,n,vars);};
+    } else {
       if k=="struct" {
         define_type(s,n,vars,k);
         need(s,"{");named_fields(s,n,"}");
@@ -511,6 +555,7 @@ fn verify_data(s: Buffer, n: String) -> Unit {
     i=i+1;
   };
   verify_bounds(s,n,vars);
+  if lookup(s,"kind:"+n)=="alias" {validate(s,lookup(s,"alias_target:"+n),"");};
   if lookup(s,"kind:"+n)=="trait" {verify_trait(s,n);};
   let receiver=lookup(s,"member:"+n);
   if receiver!="" && lookup(s,"method_impl:"+n)=="" {

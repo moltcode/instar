@@ -280,9 +280,12 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   var i=0;
   if eat(s,"|") {
     while !eat(s,"|") {
-      let label=ident(s,false);
-      let v=load(s,code,item(params,i),"a["+text(i)+"]");
-      bind(s,label,v);
+      if i>=arity {bad(s,"expected "+text(arity)+" closure parameters");};
+      if !eat(s,"_") {
+        let label=ident(s,false);
+        let v=load(s,code,item(params,i),"a["+text(i)+"]");
+        bind(s,label,v);
+      };
       i=i+1;
       if peek(s)!="|" {need(s,",");};
     };
@@ -294,7 +297,7 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   put(s,"result",saved_ret);
   close_scope(s);
   put(s,"lambda",saved);
-  var header="static V "+id+"(V *env,V *a){\n";
+  var header="static V "+id+"(V *env,V *a){(void)a;\n";
   if js_target() {header="function "+id+"(env,a){\n";};
   emit_body(s,header+frame(s,true,false)+"\n");
   put(s,"scoped",scoped);

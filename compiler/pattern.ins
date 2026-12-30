@@ -16,11 +16,11 @@ fn pattern(s: Buffer, constants: Buffer, tests: Buffer, bindings: Buffer, rests:
   if n=="(" && item(s,pos(s)+1)!=")" {
     return tuple_pattern(s,constants,tests,bindings,rests,x,t,inbox,coverage);
   };
-  if n=="true" || n=="false" || digit(n) || char_at(n,0)=="\"" || n=="-" || n=="(" {
+  if n=="true" || n=="false" || digit(n) || string_token(n) || n=="-" || n=="(" {
     if n=="-" && !digit(item(s,pos(s)+1)) {bad(s,"expected negative integer pattern");};
-    let v=atom(s,constants,t,false);
+    let v=atom(s,constants,t,false,false);
     fit(s,t,ty(s,v));
-    if char_at(n,0)=="\"" && eat(s,"+") {
+    if string_token(n) && eat(s,"+") {
       // "--" + name matches text that starts with "--" and binds the rest.
       push(tests,"lm_text_starts("+x+","+v+")");
       if !eat(s,"_") {
@@ -255,6 +255,47 @@ fn if_pattern(s: Buffer, o: Buffer, yes: Buffer) -> String {
   if len(tests)==0 {return "true";};
   return join(tests,"&&");
 }
+fn pattern_condition(tests: Buffer) -> String {
+  if len(tests)==0 {return "true";};
+  return join(tests,"&&");
+}
+// The first successful alternative supplies the bindings. Test the arm guard
+// once, after assigning those bindings and before entering the shared body.
+fn match_alternatives(s: Buffer, o: Buffer, checks: Buffer, tests: Buffer, bindings: Buffer, x: String, t: String, chosen: String, coverage: Buffer, labels: Buffer) -> String {
+  let parent=lookup(s,"scope");
+  let names=split(lookup(s,"bindings:"+parent));
+  let matched="matched_"+fresh(s);
+  var decl="bool ";
+  if js_target() {decl="let ";};
+  line(checks,decl+matched+"=false;if("+chosen+"<0){");
+  line(checks,"if("+pattern_condition(tests)+"){"+join(bindings,"")+matched+"=true;}");
+  truncate(bindings,0);
+  while eat(s,"|") {
+    let at=text(pos(s));
+    let tests=buffer();
+    let loads=buffer();
+    open_scope(s);
+    let label=pattern(s,o,tests,loads,loads,x,t,false,coverage);
+    let scope=lookup(s,"scope");
+    close_scope(s);
+    push(labels,label);push(labels,at);
+    let actual=split(lookup(s,"bindings:"+scope));
+    if len(actual)!=len(names) {bad(s,"OR-pattern alternatives must bind the same names");};
+    var i=0;
+    while i<len(names) {
+      let name=item(names,i);
+      let v=lookup(s,scope+":"+name);
+      if v=="" {bad(s,"OR-pattern alternatives must bind the same names");};
+      let target=lookup(s,parent+":"+name);
+      fit(s,ty(s,target),ty(s,v));
+      line(loads,assign(s,target,v));
+      i=i+1;
+    };
+    line(checks,"else if("+pattern_condition(tests)+"){"+join(loads,"")+matched+"=true;}");
+  };
+  line(checks,"}");
+  return matched;
+}
 fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String {
   let uid=fresh(s);
   let selector="choose_"+uid;
@@ -296,7 +337,7 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
       timer=scalar_expr(s,expression(s,o,"Duration",false),"Duration");
       need(s,"=>");
       line(arms,"case -1:{");
-      let v=parse_expr(s,arms,1,want,tail);
+      let v=parse_expr(s,arms,1,want,tail,false);
       if ty(s,v)!="Never" {problem(s,pos(s)-1,"L103","timeout needs a transition or stop");};
       line(arms,"break;}");
       last=true;
@@ -306,9 +347,21 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
       put(s,"guard","pattern");
       let at=text(pos(s));
       let label=pattern(s,o,tests,bindings,rests,x,t,inbox,coverage);
+      let labels=buffer();
+      push(labels,label);push(labels,at);
+      var condition=pattern_condition(tests);
+      if !inbox && peek(s)=="|" {
+        condition=match_alternatives(s,o,checks,tests,bindings,x,t,chosen,coverage,labels);
+      };
       put(s,"guard","");
-      if covered(seen,label) {bad(s,"unreachable pattern "+label);};
       let guarded=eat(s,"if");
+      var j=0;
+      while j<len(labels) {
+        let branch=item(labels,j);
+        if covered(seen,branch) {bad(s,"unreachable pattern "+branch);};
+        if !guarded {cover(s,seen,t,branch);};
+        j=j+2;
+      };
       var accept="1";
       if guarded {
         // A receive guard runs inside the mailbox scan, so it stays a total
@@ -320,7 +373,7 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
         if lookup(s,"live")!=held {problem(s,pos(s)-1,"L102","reply may not be spent in a guard");};
         put(s,"selector","");
         put(s,"guard","");
-      } else {cover(s,seen,t,label);};
+      };
       need(s,"=>");
       if inbox && !guarded && label=="_" && len(bindings)+len(rests)==0 && eat(s,"defer") {last=true;} else {
         if inbox && label=="_" {
@@ -328,9 +381,13 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
             problem(s,pos(s)-1,"L102","wildcard would drop a reply, bind each request or defer");
           };
         };
-        if !guarded {coverage_field(rows,at,label);};
-        var condition="1";
-        if len(tests)>0 {condition=join(tests,"&&");};
+        if !guarded {
+          var j=0;
+          while j<len(labels) {
+            coverage_field(rows,item(labels,j+1),item(labels,j));
+            j=j+2;
+          };
+        };
         var select=chosen+"="+index+";";
         if inbox {select="return "+index+";";} else {condition=chosen+"<0&&("+condition+")";};
         line(checks,"if("+condition+"){"+join(bindings,"")+join(guard,"")+"if("+accept+"){"+select+"}}");
@@ -341,7 +398,7 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
         // `{} == x` only starts with it, so look at what the arm turned out to be.
         let from=pos(s);
         let braces=peek(s)=="{" && item(s,from+1)=="}";
-        var v=parse_expr(s,arms,1,want,tail);
+        var v=parse_expr(s,arms,1,want,tail,false);
         let empty=braces && pos(s)==from+2;
         if empty && common=="Unit" {v="VUNIT";};
         let branch=ty(s,v);

@@ -164,11 +164,24 @@ fn qualifier_next(s: Buffer, from: Int) -> Int {
   if i>=0 && item(s,i)=="::" && identifier(item(s,i+1)) {return i+1;};
   return 0;
 }
+fn raw_string(t: String) -> Bool {return char_at(t,0)=="r" && char_at(t,1)=="\"";}
+fn string_token(t: String) -> Bool {return char_at(t,0)=="\"" || raw_string(t);}
+fn quote_end(line: String, start: Int, raw: Bool) -> Int {
+  var i=start;
+  while i<len(line) {
+    if char_at(line,i)=="\"" {return i+1;};
+    if !raw && char_at(line,i)=="\\" {i=i+1;};
+    i=i+1;
+  };
+  return -1;
+}
 // After a member dot the digit run is an index. The next dot starts
 // another member, even when it is immediately followed by a digit.
 fn token_end(s: Buffer, line: String, start: Int, prev: String) -> Int {
   let c = char_at(line,start);
   var i = start+1;
+  if c=="r" && char_at(line,i)=="\"" {return quote_end(line,i+1,true);};
+  if c=="\"" {return quote_end(line,i,false);};
   if identifier(c) {
     while identifier(char_at(line,i)) || digit(char_at(line,i)) { i=i+1; };
     return i;
@@ -196,22 +209,23 @@ fn token_end(s: Buffer, line: String, start: Int, prev: String) -> Int {
       if char_at(line,i)=="_" && !digit(char_at(line,i+1)) { bad(s,"expected digit after underscore"); };
       i=i+1;
     };
-    if char_at(line,i)=="." && digit(char_at(line,i+1)) {
+    let fractional=char_at(line,i)=="." && digit(char_at(line,i+1));
+    if fractional {
       i=i+1;
       while digit(char_at(line,i)) { i=i+1; };
-    } else {
+    };
+    if has("e E",char_at(line,i)) {
+      i=i+1;
+      if has("+ -",char_at(line,i)) {i=i+1;};
+      if !digit(char_at(line,i)) {bad(s,"expected digit in float exponent");};
+      while digit(char_at(line,i)) {i=i+1;};
+      return i;
+    };
+    if !fractional {
       if char_at(line,i)=="m" && char_at(line,i+1)=="s" { return i+2; };
       if char_at(line,i)=="s" { return i+1; };
     };
     return i;
-  };
-  if c=="\"" || start<0 {
-    while i<len(line) {
-      if char_at(line,i)=="\"" { return i+1; };
-      if char_at(line,i)=="\\" { i=i+1; };
-      i=i+1;
-    };
-    return -1;
   };
   if has("=> -> == != >= <= && || :: .. |> << >> **",c+char_at(line,i)) {return i+1;};
   if index_of("(){}[].,:;?+-*/%|&^~!<>=",c)<0 { bad(s,"invalid character"); };
@@ -332,6 +346,7 @@ fn scan(s: Buffer) -> Unit {
           locate_token(s,n,i+1,off+i);
           var end=token_end(s,line,i,item(s,len(s)-1));
           if end<0 {
+            let raw=c=="r";
             let chunks=buffer();
             while end<0 {
               push(chunks,part(line,i,len(line)));
@@ -341,7 +356,7 @@ fn scan(s: Buffer) -> Unit {
               line=read_line();
               if line=="" {bad(s,"unterminated string");};
               i=0;
-              end=token_end(s,line,-1,"");
+              end=quote_end(line,0,raw);
             };
             push(chunks,part(line,0,end));
             push(s,join(chunks,""));
@@ -429,7 +444,7 @@ fn search(s: Buffer) -> Unit {
     };
     let kind=lookup(public,text(i));
     if qualified {
-      if kind!="" || identifier(t) && item(s,i-1)!="::" && qualifier_next(s,i)>0 {
+      if kind!="" || identifier(t) && !raw_string(t) && item(s,i-1)!="::" && qualifier_next(s,i)>0 {
         var end=i;
         var key=t;
         var next=qualifier_next(s,end);
@@ -453,7 +468,7 @@ fn search(s: Buffer) -> Unit {
         };
       };
     } else {
-      if identifier(t) && index_of(t,query())>=0 {
+      if identifier(t) && !raw_string(t) && index_of(t,query())>=0 {
         var category=classify(s,i,blocks,calls,fn_at);
         if kind!="" && qualifier_next(s,i)==0 {category=kind;};
         report(s,i,category);
@@ -480,12 +495,15 @@ fn last_line(s: Buffer, i: Int) -> Int {
   };
   return n;
 }
+fn line_break(s: Buffer, i: Int) -> Bool {
+  return i>0 && token_at(s,i,0)!=last_line(s,i-1);
+}
 
 // Indentation can stand in for braces and semicolons. A line followed by deeper
 // lines opens a block. Lines at the same depth are separate statements, or
 // comma-separated rules, fields and variants. A shallower line closes blocks.
-// Code inside explicit brackets keeps its own punctuation, so braced source
-// passes through unchanged.
+// Explicit brackets pass through unchanged. The statement parser handles
+// newline separators inside explicit statement blocks.
 fn layout(s: Buffer) -> Unit {
   let n=len(s);
   if n==0 {return ();};
@@ -505,14 +523,17 @@ fn layout(s: Buffer) -> Unit {
     if i<n {
       t=item(s,i);
       col=token_at(s,i,1);
-      starts=i>0 && token_at(s,i,0)!=last_line(s,i-1);
+      starts=line_break(s,i);
     };
     if starts && depth==0 {
       let prev=item(s,i-1);
       var top=1;
       if len(indents)>0 {top=num(item(indents,len(indents)-1));};
       if col>top {
-        if !continues(prev,t) {
+        let kind=declaration_kind(s,head);
+        let lambda_body=kind=="fn" && has("| ||",t) && !continues(prev,"");
+        let alias_target=kind=="type" && prev=="=";
+        if !alias_target && (lambda_body || !continues(prev,t)) {
           layout_mark(s,toks,"{",i-1);
           push(indents,text(col));
           push(seps,block_separator(s,head,i));
@@ -523,7 +544,7 @@ fn layout(s: Buffer) -> Unit {
         var sep=";";
         if len(seps)>0 {sep=item(seps,len(seps)-1);} else {
           let first=declaration_kind(s,head);
-          if !has("import extern",first) {sep="";};
+          if !has("import extern",first) && !(first=="type" && last!="}") {sep="";};
         };
         while col<top {
           layout_mark(s,toks,"}",i-1);

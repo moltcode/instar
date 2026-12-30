@@ -57,6 +57,9 @@ function B_Float_to_int(x) {
   return checked(BigInt(Math.trunc(x)));
 }
 const B_Float_round = x => B_Float_to_int(x < 0 ? -Math.round(-x) : Math.round(x));
+
+// @ B_Duration_ms
+const B_Duration_ms = ms => ms;
 // @ B_bytes
 const B_bytes = s => new TextEncoder().encode(s);
 // @ size : B_bytes

@@ -92,7 +92,7 @@ fn callees(s: Buffer, from: Int, end: Int) -> Buffer {
   var i=from;
   while i<end {
     let token=item(s,i);
-    if identifier(token) {
+    if identifier(token) && !raw_string(token) {
       let next=item(s,i+1);
       var name=token;
       while item(s,i+1)=="::" && identifier(item(s,i+2)) {

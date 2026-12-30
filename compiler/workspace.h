@@ -290,9 +290,15 @@ static void read_imports(ModuleWalk *walk, int begin, int end) {
             if (declares && indent >= 0) margin = indent;
             indent = -1;
             prev = c;
-            if (c == '"') {
+            bool raw = false;
+            if (c == 'r') {
+                int next = getc_unlocked(in);
+                raw = next == '"';
+                if (!raw && next != EOF) ungetc(next, in);
+            }
+            if (c == '"' || raw) {
                 while ((c = getc_unlocked(in)) != EOF && c != '"') {
-                    if (c == '\\') c = getc_unlocked(in);
+                    if (!raw && c == '\\') c = getc_unlocked(in);
                     if (c == '\n') line++;
                 }
             } else if (c == '{' || c == '(' || c == '[') nested++;
@@ -398,6 +404,18 @@ static void visit_modules(void) {
     }
     free(stack);
 }
+static void add_prelude_modules(void) {
+    const char *const modules[] = {"std::option", "std::result"};
+    char dir[PATH_MAX];
+    path(dir, root, "stdlib");
+    for (size_t i = 0; i < sizeof modules / sizeof *modules; i++) {
+        char leafname[NAME_CAP + 6], file[PATH_MAX];
+        snprintf(leafname, sizeof leafname, "%s.ins", modules[i] + strlen("std::"));
+        path(file, dir, leafname);
+        int at = add_file(file);
+        files[at].module = modules[i];
+    }
+}
 static void discover(const char *input) {
     workspace_of(input);
     char dir[PATH_MAX];
@@ -422,6 +440,8 @@ static void discover(const char *input) {
     add_module(name);
     if (strcmp(lm_mode, "tool") && strcmp(lm_mode, "api"))
         visit_modules();
+    if (collect_native() || !strcmp(lm_mode, "check") || !strcmp(lm_mode, "emit"))
+        add_prelude_modules();
     if (collect_native()) {
         instar_native_add(&native_packages, shared_manifest);
         instar_native_add(&native_packages, manifest_root);

@@ -1,0 +1,93 @@
+fn wave48_increment() -> Wave48Increment
+  |x| x + 1
+
+fn wave48_answer_fn() -> fn() -> Int
+  || 42
+
+type Wave48Increment = Wave48Transform
+type Wave48Transform = fn(Int) -> Int
+type Wave48OptionalCount = Option<Int>
+
+type Wave48Event
+  Wave48Open
+  Wave48Close
+  Wave48Add(Int)
+  Wave48Subtract(Int)
+
+fn wave48_count(event: Wave48Event) -> Int match event
+  Wave48Open | Wave48Close => 0
+  Wave48Add(n) | Wave48Subtract(n) if n > 0 => n
+  Wave48Add(_) | Wave48Subtract(_) => -1
+
+fn wave48_swap(n: Int, pair: (Int, Int)) -> Int match (n, pair)
+  (0, (x, y)) | (1, (y, x)) => 10 * x + y
+  _ => -1
+
+fn wave48_fixture() -> Unit {
+  let some: Wave48OptionalCount = Some(4)
+  let none: Wave48OptionalCount = None
+  let ok: Result<Int, String> = Ok(4)
+  let err: Result<Int, String> = Err("kept")
+  let plus_one = wave48_increment()
+  let next = some.map(plus_one).and_then(|x| {
+    let y = x * 2
+    assert(y == 10)
+    Some(y + 1)
+  })
+  assert(next.unwrap_or(0) == 11)
+  assert(none.map(|_| panic("called map on None")).unwrap_or(6) == 6)
+  assert(none.and_then(|_| panic("called and_then on None")).unwrap_or(7) == 7)
+  assert(ok.map(|_| 8).and_then(|x| Ok(x + 1)).unwrap_or(0) == 9)
+  let same: Result<Int, String> = err.map(|_| panic("called map on Err"))
+  assert(same == Err("kept"))
+  assert(err.and_then(|_| panic("called and_then on Err")).unwrap_or(12) == 12)
+
+  let ignore: fn(Int, Int, Int) -> Int = |_, x, _| x
+  let block_value = {
+    var n = ignore(9, 2, 9)
+    n = n + 1
+    n
+  }
+  assert(block_value == 3)
+  let negative = {
+    let n = 3
+    - n
+  }
+  let list = {
+    let n = negative
+    [n]
+  }
+  let pair = {
+    let n = list[0]
+    (n, wave48_answer_fn()())
+  }
+  assert(pair == (-3, 42))
+  assert(Duration::ms(block_value * 10) == 30ms)
+  assert(Duration::ms(0 - block_value) < 0ms)
+  assert(1e-6 == 0.000001)
+  assert(2.5e0 == 2.5)
+  assert(1E5 == 100000.0)
+  assert(2E+2 == 200.0)
+  assert("{2.5e0}" == "2.5")
+  assert(0x1e == 30)
+  assert(r"{missing}\n\u00e9\" == "\u007bmissing}\u005cn\u005cu00e9\u005c")
+  assert("{r\"word\\\"}" == r"word\")
+  let raw_lines = r"first \t
+import bogus::not_code
+last \"
+  assert(raw_lines == "first \\t\nimport bogus::not_code\nlast \\")
+  assert(wave48_count(Wave48Open) == 0 and wave48_count(Wave48Close) == 0)
+  assert(wave48_count(Wave48Add(5)) == 5 and wave48_count(Wave48Subtract(7)) == 7)
+  assert(wave48_count(Wave48Add(0)) == -1 and wave48_count(Wave48Subtract(0)) == -1)
+  assert(wave48_swap(0, (2, 7)) == 27 and wave48_swap(1, (2, 7)) == 72)
+  let hits = match true { true | false => 1 }
+  assert(hits == 1)
+  let answer = match 3 { 1 | 2 | 3 => 42, _ => 0 }
+  assert(answer == 42)
+  let raw_match = match r"\d{2}" { r"\d{2}" | "other" => true, _ => false }
+  assert(raw_match)
+}
+
+test wave48_language_ergonomics {
+  wave48_fixture()
+}

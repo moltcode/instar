@@ -84,11 +84,17 @@ static const char *number_end(const char *p) {
         return p;
     }
     while (digit(*p) || *p == '_') p++;
-    if (*p == '.' && digit(p[1])) {
+    bool fractional = *p == '.' && digit(p[1]);
+    if (fractional) {
         for (p += 2; digit(*p); p++) {}
-    } else if (*p == 'm' && p[1] == 's') {
+    }
+    if (*p == 'e' || *p == 'E') {
+        p++;
+        if (*p == '+' || *p == '-') p++;
+        while (digit(*p)) p++;
+    } else if (!fractional && *p == 'm' && p[1] == 's') {
         p += 2;
-    } else if (*p == 's') {
+    } else if (!fractional && *p == 's') {
         p++;
     }
     return p;
@@ -96,10 +102,10 @@ static const char *number_end(const char *p) {
 
 // Match the source scanner. Interpolation stays inside the string token,
 // including escaped quotes, embedded newlines and trailing spaces in its value.
-static const char *string_end(const char *p) {
+static const char *string_end(const char *p, bool raw) {
     for (p++; *p; p++) {
         if (*p == '"') return p + 1;
-        if (*p == '\\' && p[1]) p++;
+        if (!raw && *p == '\\' && p[1]) p++;
     }
     return NULL;
 }
@@ -122,7 +128,8 @@ static struct Token *scan(const char *source, size_t *count) {
         }
         if (!*p) break;
         struct Token tok = {.text = p, .column = (size_t)(p - line), .breaks = breaks};
-        if (name_start(*p)) {
+        bool raw = *p == 'r' && p[1] == '"';
+        if (name_start(*p) && !raw) {
             tok.kind = WORD;
             do p++; while (name_start(*p) || digit(*p));
         } else if (digit(*p)) {
@@ -132,9 +139,9 @@ static struct Token *scan(const char *source, size_t *count) {
             } else {
                 p = number_end(p);
             }
-        } else if (*p == '"') {
+        } else if (*p == '"' || raw) {
             tok.kind = STRING;
-            p = string_end(p);
+            p = string_end(p + raw, raw);
             if (!p) {
                 free(tokens);
                 return NULL;
@@ -294,7 +301,7 @@ static void mark_styles(struct Token *tokens, size_t count) {
         if (t->kind == COMMENT) continue;
         if (is(t, "<") && t->style == NORMAL) mark_angles(t, prev);
         if (t->style == NORMAL && (is(t, "|") || is(t, "||"))) {
-            if (starts_operand(prev) || (verb(prev) && is(prev_code(prev), "."))) {
+            if (t->layout_start || starts_operand(prev) || (verb(prev) && is(prev_code(prev), "."))) {
                 struct Token *end = t;
                 if (is(t, "|")) {
                     end = next_code(t);
@@ -334,6 +341,7 @@ static void indent_tokens(struct Token *tokens, size_t count) {
     size_t *layout = NULL, layout_cap = 0, depth = 0;
     size_t *brackets = NULL, bracket_cap = 0, brackets_len = 0;
     struct Token *prev = tokens;
+    struct Token *head = tokens;
     size_t indent = 0;
     bool new_line = true;
     for (struct Token *t = tokens + 1; t < tokens + count; t++) {
@@ -353,8 +361,13 @@ static void indent_tokens(struct Token *tokens, size_t count) {
             }
         } else if (new_line) {
             size_t top = depth ? layout[depth - 1] : 0;
-            bool continuation = prev->len && t->column > top && continues(prev, t);
+            struct Token *kind = is(head, "pub") ? next_code(head) : head;
+            bool lambda_body = is(kind, "fn") && one_of(t, "| ||") && !continues(prev, tokens);
+            bool alias_target = is(kind, "type") && is(prev, "=");
+            bool continuation = prev->len && t->column > top &&
+                                (alias_target || (!lambda_body && continues(prev, t)));
             t->layout_start = !continuation;
+            if (!continuation) head = t;
             if (prev->len && t->column > top && !continuation) {
                 layout = grow(layout, &layout_cap, depth + 1, sizeof *layout);
                 layout[depth++] = t->column;

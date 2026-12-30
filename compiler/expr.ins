@@ -279,7 +279,8 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   if eat(s,"[") {
     require_preemptible(s,"list literals");
     let a=buffer();
-    let elem=hole(s);
+    var elem=hole(s);
+    if outer(want)=="List" && outer(arg(want,0))=="dyn" {elem=arg(want,0);};
     while !eat(s,"]") {
       push(a,expression(s,o,elem,false));
       if peek(s)!="]" {need(s,",");};
@@ -344,7 +345,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   let n=value_name(s,name,at);
   if lookup(s,"broken:"+n)!="" {poison();};
   if has("json::parse json::into",n) && eat(s,"<") {return decode_as(s,o,n,"");};
-  if has("fn extern",lookup(s,"kind:"+n)) && peek(s)=="<" {
+  if (has("fn extern",lookup(s,"kind:"+n)) || n=="Ref::new") && peek(s)=="<" {
     return typed_call(s,o,n,"",tail,0,spelling);
   };
   if eat(s,"("){return call_expr(s,o,n,"","",tail,spelling);};
@@ -352,6 +353,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     require_preemptible(s,"function values");
     if lookup(s,"end:"+n)!="" && lookup(s,"built:"+n)!="done" {put(s,"pending:"+n,"yes");};
     if lookup(s,"evidence:"+n)!="" {bad(s,"call the typed codec directly");};
+    if lookup(s,"bounded:"+n)!="" {bad(s,"call a bounded function directly or wrap it in a closure");};
     let params=split(lookup(s,"params:"+n));
     let arity=len(params);
     push(params,lookup(s,"ret:"+n));
@@ -406,7 +408,8 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
     if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
       let key=method(s,n,t,pos(s)-1);
       if lookup(s,"ret:"+key)=="" {unknown_call(s,n,t,at);};
-      let inferred=len(split(inner(lookup(s,"member:"+key))));
+      var inferred=len(split(inner(lookup(s,"member:"+key))));
+      if lookup(s,"own_vars:"+key)!="" {inferred=num(lookup(s,"own_vars:"+key));};
       return typed_call(s,o,key,x,false,inferred,at);
     };
     if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
@@ -417,7 +420,13 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
 fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> String {
   var x=atom(s,o,want,tail);
   if x=="__error" {poison();};
-  while has(". ? ( [",peek(s)) {x=postfix(s,o,x);};
+  while has(". ? ( [",peek(s)) || peek(s)=="as" && item(s,pos(s)+1)=="dyn" {
+    if eat(s,"as") {
+      let trait=read_type(s);
+      validate(s,trait,lookup(s,"generics"));
+      x=box_trait(s,o,trait,x);
+    } else {x=postfix(s,o,x);};
+  };
   var compared=false;
   while precedence(peek(s))>=min {
     let p=precedence(peek(s));
@@ -480,7 +489,7 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> Strin
   return x;
 }
 fn expression(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
-  let v=parse_expr(s,o,1,want,tail);
+  let v=box_trait(s,o,resolve(s,want),parse_expr(s,o,1,want,tail));
   fit(s,want,ty(s,v));
   return v;
 }
@@ -545,7 +554,7 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   // come after it, as in {} == seen, so that is only the type of the first part.
   var first=t;
   if t=="" && peek(s)=="{" && item(s,pos(s)+1)=="}" {first=combine("Map",hole(s)+","+hole(s));};
-  let x=parse_expr(s,o,1,first,false);
+  let x=box_trait(s,o,resolve(s,t),parse_expr(s,o,1,first,false));
   fit(s,t,ty(s,x));
   var typ=resolve(s,ty(s,x));
   if index_of(typ,"?")>0 {still_open(s,typ);} else {typ=known(s,typ);};
@@ -625,7 +634,7 @@ fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     return "next";
   };
   let x=parse_expr(s,o,1,want,tail);
-  if peek(s)=="}" {return x;};
+  if peek(s)=="}" {return box_trait(s,o,resolve(s,want),x);};
   if ty(s,x)=="Never" && lookup(s,"actor")!="" && lookup(s,"statement_loop")=="" {tail_semicolon(s);};
   if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
   end_statement(s);

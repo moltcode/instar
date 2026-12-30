@@ -71,11 +71,20 @@ fn indirect_call(s: Buffer, o: Buffer, x: String) -> String {
   return temp(s,o,ret,"invoke("+x+","+text(len(a))+","+values(a)+")");
 }
 fn method(s: Buffer, n: String, t: String, at: Int) -> String {
+  let caller=lookup(s,"fn");
+  if lookup(s,"default_method:"+caller)!="" {
+    let key=own_trait_method(s,caller,n,t);
+    if key!="" {return key;};
+  };
   let k=outer(t);
   let member=namespace_name(s,"member",k+"::"+n,at);
   if lookup(s,"receiver:"+member)!="" {
     check_owner(s,"type",k,at,n);
     return member;
+  };
+  if outer(t)=="dyn" || lookup(s,"bounded:"+caller)!="" || lookup(s,"has_impl_method:"+k+":"+n)!="" {
+    let contract=trait_method(s,n,t,at);
+    if contract!="" {return contract;};
   };
   let key="@"+n+":"+t;
   let x=arg(t,0);
@@ -103,6 +112,7 @@ fn method(s: Buffer, n: String, t: String, at: Int) -> String {
     api(s,key,"",t+",fn<"+x+",Bool>",ret);
   };
   if lookup(s,"ret:"+key)!="" {return key;};
+  if k=="Ref" && has("get set update",n) {return "Ref::"+n;};
   let ns=method_module(k);
   if ns!="" && has("fn extern",lookup(s,"kind:"+ns+"::"+n)) {return ns+"::"+n;};
   // A builtin of that name may be for another type: keys() of a Table, not of a Map.
@@ -257,6 +267,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   };
   if restricted && k!="" {require_preemptible(s,"calls to "+n);};
   let t=subst(s,ret,vars);
+  if k=="trait_call" {return trait_call(s,o,key,vars,a,t);};
   if k=="fn" && key!=lookup(s,"fn") {generic_use(s,key,vars);};
   // Every map, table and registry starts at a builtin, so its key type is checked there.
   if k=="" && has("Map Table Registry",outer(t)) {comparable(s,arg(t,0),"hash",buffer());};
@@ -295,6 +306,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
     if bare(key)=="params" {omit="true";};
     return temp(s,o,"Json","lm_json_write_as("+item(a,0)+","+ref+","+omit+")");
   };
+  if k=="extern" && lookup(s,"bounded:"+key)!="" {bad(s,"native functions cannot declare trait bounds");};
   if k=="extern" {return temp(s,o,t,fn_ref(s,key)+"(NULL,"+values(a)+")");};
   if k=="fn" {
     if key==lookup(s,"fn") {
@@ -322,7 +334,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
       };
       return slot(s,"Never");
     };
-    let env=codec_env(s,key,vars);
+    let env=codec_env(s,o,key,vars);
     let code=fn_ref(s,key)+"("+env+","+values(a)+")";
     if !quiet(s,key) {return temp(s,o,t,code);};
     if lookup(s,"polls:"+key)!="" {put(s,"polls","yes");};
@@ -337,6 +349,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   };
   // A method that several types share has the type in its C name: Map::get, List::get.
   var target=native_name(n);
+  if index_of(key,"Ref::")==0 {target=native_name(key);};
   if char_at(key,0)=="@" {target=outer(item(ps,0))+"_"+n;};
   return temp(s,o,t,"B_"+target+"("+join(a,",")+")");
 }
@@ -409,7 +422,7 @@ fn record_expr(s: Buffer, o: Buffer, name: String) -> String {
     } else {
       let v=local(s,k);
       if v=="" {bad(s,"field shorthand needs a local binding named "+k);};
-      member=read_local(s,o,v);
+      member=box_trait(s,o,wanted,read_local(s,o,v));
       fit(s,wanted,ty(s,member));
     };
     if n=="SpawnOpts" && k=="overflow" {put(names,"policy",lookup(s,"overflow:"+member));};

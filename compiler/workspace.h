@@ -3,13 +3,25 @@
 #define INSTAR_WORKSPACE_H
 #include <ctype.h>
 
-enum { MAX_MODULES = 512, MAX_DEPTH = 64 };
 typedef struct {
-    char name[MODULE_CAP];
+    char *name;
     bool active;
 } Module;
-static Module modules[MAX_MODULES];
-static int modules_n;
+static Module *modules;
+static int modules_n, modules_capacity;
+
+static int add_module(const char *name) {
+    modules = discovery_grow(modules, modules_n, &modules_capacity, sizeof *modules);
+    char *copy = strdup(name);
+    if (!copy) ioerr("module name");
+    modules[modules_n] = (Module){.name = copy};
+    return modules_n++;
+}
+
+static void reset_modules(void) {
+    for (int i = 0; i < modules_n; i++) free(modules[i].name);
+    modules_n = 0;
+}
 static char workspace[PATH_MAX], manifest_root[PATH_MAX], shared_manifest[PATH_MAX];
 static bool package_mode, has_tests;
 
@@ -216,66 +228,52 @@ static bool read_word(FILE *in, int c, char *word) {
     return n && n < NAME_CAP;
 }
 
-static void visit_module(int id, int begin, int end, int depth);
-// A root command may traverse a shared dependency once per independent
-// app. Print each edge once. 512 x 512 bits plus 512 short module names.
-static char vertices[MAX_MODULES][sizeof modules[0].name];
-static uint64_t edges[MAX_MODULES][MAX_MODULES / 64];
-static int vertex_count;
+// A root command can traverse a shared edge once per app. Keep only the
+// distinct outgoing edges a module actually has.
+typedef struct {
+    char name[MODULE_CAP];
+    int *edges;
+    int count, capacity;
+} Vertex;
+static Vertex *vertices;
+static int vertex_count, vertex_capacity;
+
 static int vertex(const char *name) {
     for (int i = 0; i < vertex_count; i++)
-        if (!strcmp(vertices[i], name)) return i;
-    if (vertex_count == MAX_MODULES) die("more than 512 modules in dependency graph");
-    strcpy(vertices[vertex_count], name);
+        if (!strcmp(vertices[i].name, name)) return i;
+    vertices = discovery_grow(vertices, vertex_count, &vertex_capacity, sizeof *vertices);
+    vertices[vertex_count] = (Vertex){0};
+    strcpy(vertices[vertex_count].name, name);
     return vertex_count++;
 }
 static void edge(int owner, const char *key) {
     if (strcmp(lm_mode, "deps")) return;
-    int from = vertex(modules[owner].name), id = vertex(key);
-    uint64_t *bits = &edges[from][id / 64];
-    uint64_t bit = UINT64_C(1) << (id % 64);
-    if (!(*bits & bit)) printf("%s -> %s\n", modules[owner].name, key);
-    *bits |= bit;
+    int from = vertex(modules[owner].name);
+    int to = vertex(key);
+    Vertex *v = &vertices[from];
+    for (int i = 0; i < v->count; i++)
+        if (v->edges[i] == to) return;
+    v->edges = discovery_grow(v->edges, v->count, &v->capacity, sizeof *v->edges);
+    v->edges[v->count++] = to;
+    printf("%s -> %s\n", v->name, key);
 }
 static bool collect_native(void) {
     return !strcmp(lm_mode, "run") || !strcmp(lm_mode, "test") || !strcmp(lm_mode, "build");
 }
 
-static void dependency(int owner, const char *file, int line, const char *name, const char *sub,
-                       int depth) {
-    char key[MODULE_CAP];
-    snprintf(key, sizeof key, "%s%s%s", name, *sub ? "::" : "", sub);
-    for (int i = 0; i < modules_n; i++) {
-        if (strcmp(key, modules[i].name)) continue;
-        edge(owner, key);
-        if (modules[i].active) import_error(file, line, "import cycle through", key);
-        return;
-    }
-    if (modules_n == MAX_MODULES || depth >= MAX_DEPTH)
-        import_error(file, line, "dependency limit reached at", key);
-    int id = modules_n++;
-    edge(owner, key);
-    strcpy(modules[id].name, key);
-    char source[PATH_MAX], package[PATH_MAX] = "";
-    source_path(source, name, sub, file, line, package);
-    int first = file_count;
-    if (directory(source)) {
-        if (!collect(source)) import_error(file, line, "empty package", key);
-    } else {
-        int i = add_file(source);
-        // A package glob can already contain an explicitly imported submodule.
-        // Give that file the more specific owner regardless of import order.
-        bool same_package = !strcmp(files[i].module, name) ||
-                            (!*files[i].module && !strcmp(modules[0].name, name));
-        if (*sub && same_package) files[i].module = modules[id].name;
-    }
-    qsort(files + first, file_count - first, sizeof *files, by_name);
-    for (int i = first; i < file_count; i++) files[i].module = modules[id].name;
-    visit_module(id, first, file_count, depth + 1);
-    if (collect_native()) instar_native_add(&native_packages, package);
-}
-static void visit_module(int id, int begin, int end, int depth) {
-    modules[id].active = true;
+typedef struct {
+    const char *file;
+    int line;
+    char name[NAME_CAP], sub[NAME_CAP];
+} Import;
+typedef struct {
+    Import *imports;
+    char *package;
+    int id, count, capacity, cursor;
+} ModuleWalk;
+
+static void read_imports(ModuleWalk *walk, int begin, int end) {
+    modules[walk->id].active = true;
     for (int i = begin; i < end; i++) {
         const char *file = files[i].file;
         FILE *in = source_input(file);
@@ -302,7 +300,7 @@ static void visit_module(int id, int begin, int end, int depth) {
             else if (isalpha(c) || c == '_') {
                 char word[NAME_CAP], name[NAME_CAP], sub[NAME_CAP] = "";
                 if (!read_word(in, c, word) || !declares) continue;
-                if (!id && !strcmp(word, "test")) {
+                if (!walk->id && !strcmp(word, "test")) {
                     // Match the compiled suite's substring filter even for
                     // test names longer than a package identifier.
                     static char test_name[65537];
@@ -328,12 +326,77 @@ static void visit_module(int id, int begin, int end, int depth) {
                 }
                 if (c != ';') import_error(file, at, "expected a line break after import", name);
                 prev = ';';
-                dependency(id, file, at, name, sub, depth);
+                walk->imports = discovery_grow(walk->imports, walk->count, &walk->capacity,
+                                               sizeof *walk->imports);
+                Import *next = &walk->imports[walk->count++];
+                *next = (Import){.file = file, .line = at};
+                strcpy(next->name, name);
+                strcpy(next->sub, sub);
             }
         }
         if (ferror(in) || fclose(in)) ioerr(file);
     }
-    modules[id].active = false;
+}
+// Return a new traversal frame for an unvisited dependency.
+static bool dependency(int owner, const Import *import, ModuleWalk *walk) {
+    const char *file = import->file, *name = import->name, *sub = import->sub;
+    int line = import->line;
+    char key[MODULE_CAP];
+    snprintf(key, sizeof key, "%s%s%s", name, *sub ? "::" : "", sub);
+    for (int i = 0; i < modules_n; i++) {
+        if (strcmp(key, modules[i].name)) continue;
+        edge(owner, key);
+        if (modules[i].active) import_error(file, line, "import cycle through", key);
+        return false;
+    }
+    int id = add_module(key);
+    edge(owner, key);
+    *walk = (ModuleWalk){.id = id};
+    char source[PATH_MAX], package[PATH_MAX] = "";
+    source_path(source, name, sub, file, line, package);
+    if (*package && collect_native()) {
+        walk->package = strdup(package);
+        if (!walk->package) ioerr(package);
+    }
+    int first = file_count;
+    if (directory(source)) {
+        if (!collect(source)) import_error(file, line, "empty package", key);
+    } else {
+        int i = add_file(source);
+        // A package glob can already contain an explicitly imported submodule.
+        // Give that file the more specific owner regardless of import order.
+        bool same_package = !strcmp(files[i].module, name) ||
+                            (!*files[i].module && !strcmp(modules[0].name, name));
+        if (*sub && same_package) files[i].module = modules[id].name;
+    }
+    qsort(files + first, file_count - first, sizeof *files, by_name);
+    for (int i = first; i < file_count; i++) files[i].module = modules[id].name;
+    read_imports(walk, first, file_count);
+    return true;
+}
+
+static void visit_modules(void) {
+    int count = 1, capacity = 0;
+    ModuleWalk *stack = discovery_grow(NULL, 0, &capacity, sizeof *stack);
+    stack[0] = (ModuleWalk){0};
+    read_imports(&stack[0], 0, file_count);
+    while (count) {
+        ModuleWalk *current = &stack[count - 1];
+        if (current->cursor < current->count) {
+            ModuleWalk child;
+            if (dependency(current->id, &current->imports[current->cursor++], &child)) {
+                stack = discovery_grow(stack, count, &capacity, sizeof *stack);
+                stack[count++] = child;
+            }
+        } else {
+            modules[current->id].active = false;
+            if (current->package) instar_native_add(&native_packages, current->package);
+            free(current->package);
+            free(current->imports);
+            count--;
+        }
+    }
+    free(stack);
 }
 static void discover(const char *input) {
     workspace_of(input);
@@ -354,11 +417,11 @@ static void discover(const char *input) {
     if (!strcmp(leaf(dir), "src") || !strcmp(leaf(dir), "tests")) parent(dir);
     qsort(files, file_count, sizeof *files, by_name);
     has_tests = false;
-    modules_n = 1;
-    int name_max = sizeof modules[0].name - 1;
-    snprintf(modules[0].name, sizeof modules[0].name, "%.*s", name_max, leaf(dir));
+    char name[MODULE_CAP];
+    snprintf(name, sizeof name, "%.*s", MODULE_CAP - 1, leaf(dir));
+    add_module(name);
     if (strcmp(lm_mode, "tool") && strcmp(lm_mode, "api"))
-        visit_module(0, 0, file_count, 0);
+        visit_modules();
     if (collect_native()) {
         instar_native_add(&native_packages, shared_manifest);
         instar_native_add(&native_packages, manifest_root);
@@ -369,10 +432,10 @@ static void discover(const char *input) {
 static int cmp_path(const void *x, const void *y) {
     return strcmp(*(const char *const *)x, *(const char *const *)y);
 }
-static char *targets[MAX_MODULES];
+static char **targets;
 static int workspace_targets(const char *input, bool apps_only) {
     if (!directory(input)) return 0;
-    int n = 0;
+    int n = 0, capacity = 0;
     const char *roots[] = {"apps","packages"};
     for (int i = 0; i < (apps_only ? 1 : 2); i++) {
         char dir[PATH_MAX];
@@ -394,16 +457,18 @@ static int workspace_targets(const char *input, bool apps_only) {
             if (!part_name(e->d_name)) import_error(input, 1, "invalid package name", e->d_name);
             char resolved[PATH_MAX];
             package_path(resolved, input, e->d_name);
-            if (n == MAX_MODULES) die("too many workspace packages");
+            targets = discovery_grow(targets, n, &capacity, sizeof *targets);
             targets[n] = strdup(app);
             if (!targets[n++]) ioerr(app);
         }
         closedir(d);
     }
-    qsort(targets, n, sizeof *targets, cmp_path);
+    if (n) qsort(targets, n, sizeof *targets, cmp_path);
     return n;
 }
 static void free_targets(int n) {
     for (int i = 0; i < n; i++) free(targets[i]);
+    free(targets);
+    targets = NULL;
 }
 #endif

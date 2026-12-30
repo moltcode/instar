@@ -40,6 +40,9 @@ Use `import std::text`, `import lib` or `import lib::sub`. Imports are transitiv
 - `Option<T>` (`Some(v)`, `None`) and `Result<T, E>` (`Ok(v)`, `Err(e)`). Postfix `?` propagates `None`/`Err` in a matching wrapper; `user?.name` short-circuits `None` before field access.
 - `List<T>` and `Map<K, V>` are homogeneous immutable collections. `xs[i]` on List, Vec and Bytes panics out of bounds. Use `xs.get(i)` for `Option`. `map[k]` returns `Option<V>`. Lists concat with `+`. Map `insert`/`remove` return a new map. Floats, functions and builders cannot be keys. Annotate ambiguous `[]`, `{}` and `None`. Tuples (2–8 items) support `.0`/`.1` and `let (a, b) = t`. Actor-local Vec (`std::vec`) and TextBuilder (`std::text`) deep-copy on send. Set lives in `std::set`.
 - `struct Name` has indented `field: Type` lines. Construct `Name { field: v }` or use a same-named local in `Name { field }` and `{ ..r, field }`. Read `r.field` or call an fn field as `r.field(args)`. `type Name` declares tagged unions (`Missing`, `Found(Int)`). Define methods and associated fns with `fn Name::method(self, ...)` (generic `fn Box<T>::map<U>(self, ...)`), called as `x.method(...)` or `Name::method(...)`.
+- Declare a trait with `trait Draw` and method signatures such as `fn draw(self) -> Int`. A method can include a default body. Implement it with `impl Draw for Label` and call `label.draw()`. Use `fn show<T: Draw>(x: T) -> Int` for a generic bound, `trait Read<T>` for a parameterized trait, and `impl<T> Read<T> for Holder<T>` for a parameterized implementation. Traits and implementations work in native C and JS.
+- Write `let object: dyn Draw = label` or `label as dyn Draw` to box a value, then call `object.draw()`. A bounded type parameter can also be boxed. Boxed methods require a receiver and cannot have their own type parameters or use `Self` in other argument or return types.
+- `Ref::new(value)` creates a mutable cell. `r.get()` reads it, `r.set(value)` replaces it, and `r.update(|old| new_value)` stores the callback result. Aliases share the cell inside an actor, even through an immutable binding or struct field. Local actor messages, replies and spawns deep-copy cells and trait payloads while preserving aliases within the copied graph. Both values stay on their node.
 
 ## Control flow
 
@@ -98,7 +101,7 @@ The [full-stack client](examples/fullstack_app/apps/client/src/main.ins) shows i
 - String `len()` and `find()` use UTF-8 byte counts. `std::text` string `slice(start, len)` and `at(i)` use zero-based Unicode scalar positions and panic out of bounds.
 - Avoid traversing long lists by repeatedly matching `[head, ..rest]`. The bound suffix is copied, giving quadratic total copying. Use collection verbs or index-based traversal.
 - JSON rejects duplicate keys and caps input at 4 MiB, 65,536 nodes and depth 128. Typed decoding ignores extra keys and maps missing or null optional fields to `None`. Use string keys for JSON maps.
-- A target is limited to 4,096 files, 32 MiB of source, 64 KiB per line, one million tokens, 512 modules and 64 import levels. List literals allow 2,048 items. Split large generated functions at the 2,048 value-slot or 48 KiB native frame bound.
+- Source discovery grows with the number of files, modules and import levels. The compiler accepts up to 256 MiB of source and 64 KiB per line. Token storage grows with the input and is bounded by the compiler’s memory budget. List literals allow 2,048 items. Split large generated functions at the 2,048 value-slot or 48 KiB native frame bound.
 
 ## Complete examples
 

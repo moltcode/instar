@@ -330,14 +330,13 @@ fn scan(s: Buffer) -> Unit {
       if c=="/" && char_at(line,i+1)=="/" { i=len(line); } else {
         if index_of(" \r\t\n",c)>=0 { i=i+1; } else {
           locate_token(s,n,i+1,off+i);
-          if len(s)>=1000000 || off+i>=33554432 { bad(s,"source exceeds 32 MiB or 1000000 tokens"); };
           var end=token_end(s,line,i,item(s,len(s)-1));
           if end<0 {
             let chunks=buffer();
             while end<0 {
               push(chunks,part(line,i,len(line)));
               off=off+len(line);
-              if off>33554432 {bad(s,"source exceeds 32 MiB");};
+              if off>268435456 {bad(s,"source exceeds 256 MiB");};
               n=n+1;
               line=read_line();
               if line=="" {bad(s,"unterminated string");};
@@ -363,7 +362,7 @@ fn scan(s: Buffer) -> Unit {
     };
     n=n+1;
     off=off+len(line);
-    if off>33554432 { bad(s,"source exceeds 32 MiB"); };
+    if off>268435456 { bad(s,"source exceeds 256 MiB"); };
     source_position(n,1,off,off);
     line=read_line();
   };
@@ -384,7 +383,7 @@ fn classify(s: Buffer, i: Int, blocks: Buffer, calls: Buffer, fn_at: Int) -> Str
   let next=item(s,i+1);
   if i==fn_at {return "fn";};
   if prev=="import" || prev=="::" && item(s,i-3)=="import" {return "import";};
-  if has("fn actor type struct test let var service call cast",prev) {return prev;};
+  if has("fn actor type struct test let var service trait impl call cast",prev) {return prev;};
   if has("spawn spawn_link",prev) {return "spawn";};
   let enclosing=item(blocks,len(blocks)-1);
   if upper(t) {
@@ -494,7 +493,6 @@ fn layout(s: Buffer) -> Unit {
   let eof_col=token_at(s,n,1);
   let eof_off=token_at(s,n,2);
   let toks=buffer();
-  let marks=buffer();
   let indents=buffer();
   let seps=buffer();
   var depth=0;
@@ -515,7 +513,7 @@ fn layout(s: Buffer) -> Unit {
       if len(indents)>0 {top=num(item(indents,len(indents)-1));};
       if col>top {
         if !continues(prev,t) {
-          layout_mark(s,toks,marks,"{",i-1);
+          layout_mark(s,toks,"{",i-1);
           push(indents,text(col));
           push(seps,block_separator(s,head,i));
           head=i;
@@ -528,7 +526,7 @@ fn layout(s: Buffer) -> Unit {
           if !has("import extern",first) {sep="";};
         };
         while col<top {
-          layout_mark(s,toks,marks,"}",i-1);
+          layout_mark(s,toks,"}",i-1);
           truncate(indents,len(indents)-1);
           truncate(seps,len(seps)-1);
           last="}";
@@ -539,7 +537,7 @@ fn layout(s: Buffer) -> Unit {
         };
         if col!=top {problem(s,i,"L003","indent this line to match an enclosing block");};
         if t!="else" && sep!="" && !has("; , {",last) && !(sep==";" && last=="}" && t!="[") {
-          layout_mark(s,toks,marks,sep,i-1);
+          layout_mark(s,toks,sep,i-1);
         };
         head=i;
       };
@@ -547,10 +545,8 @@ fn layout(s: Buffer) -> Unit {
     if i<n {
       if has("( [ {",t) {depth=depth+1;};
       if has(") ] }",t) {depth=depth-1;};
+      mark_token(toks,token_at(s,i,0),col,token_at(s,i,2));
       push(toks,t);
-      push(marks,text(token_at(s,i,0)));
-      push(marks,text(col));
-      push(marks,text(token_at(s,i,2)));
     };
     i=i+1;
   };
@@ -559,7 +555,7 @@ fn layout(s: Buffer) -> Unit {
   truncate(s,0);
   i=0;
   while i<len(toks) {
-    mark_token(s,num(item(marks,i*3)),num(item(marks,i*3+1)),num(item(marks,i*3+2)));
+    mark_token(s,token_at(toks,i,0),token_at(toks,i,1),token_at(toks,i,2));
     push(s,item(toks,i));
     i=i+1;
   };
@@ -580,12 +576,10 @@ fn unclosed(s: Buffer, n: Int) -> Unit {
 }
 // An inserted token sits just after the token before it, for diagnostics. The offset is stored
 // as -1 - offset, which tells shown() that it is not in the source.
-fn layout_mark(s: Buffer, toks: Buffer, marks: Buffer, t: String, prior: Int) -> Unit {
+fn layout_mark(s: Buffer, toks: Buffer, t: String, prior: Int) -> Unit {
   let width=len(item(s,prior));
+  mark_token(toks,token_at(s,prior,0),token_at(s,prior,1)+width,0-1-token_at(s,prior,2)-width);
   push(toks,t);
-  push(marks,text(token_at(s,prior,0)));
-  push(marks,text(token_at(s,prior,1)+width));
-  push(marks,text(0-1-token_at(s,prior,2)-width));
 }
 // A deeper line continues the previous one when either side of the break is
 // an operator or an open bracket. A line ending in > closes a type, as in
@@ -599,7 +593,7 @@ fn continues(prev: String, next: String) -> Bool {
 fn block_separator(s: Buffer, head: Int, end: Int) -> String {
   let first=declaration_kind(s,head);
   if first=="struct" || first=="type" {return ",";};
-  if first=="service" {return "";};
+  if has("service trait impl",first) {return "";};
   var depth=0;
   var i=head;
   while i<end {

@@ -31,10 +31,23 @@ enum {
     V_RESOURCE,
     V_BUFFER,
     V_MAP,
-    V_TUPLE
+    V_TUPLE,
+    V_REF,
+    V_DYN
 };
 typedef V (*InstarFn)(V *, V *);
+// An immutable table owned by the compiled program. Boxed values own one
+// ordinary actor-heap payload and share only this table across local heaps.
+typedef const InstarFn *LmVtable;
+V lm_dyn_new(V value, V dictionary);
+V lm_dyn_call(V box, int method, V *args);
+V B_Ref_new(V value);
+V B_Ref_get(V ref);
+V B_Ref_set(V ref, V value);
+V B_Ref_update(V ref, V update);
 #define VUNIT ((V){0})
+static inline V lm_trait_evidence(LmVtable table) { return (V){V_UNIT, .ptr = (void *)table}; }
+static inline InstarFn lm_trait_method(V dict, int method) { return ((LmVtable)dict.ptr)[method]; }
 static inline V vi(int64_t i) { return (V){V_INT, .i = i}; }
 static inline V vb(bool b) { return (V){V_BOOL, .i = b}; }
 static inline V vf(double f) { return (V){V_FLOAT, .f = f}; }
@@ -405,6 +418,7 @@ _Noreturn V lm_panic_at(V reason, const char *function);
 #endif
 #endif
 #ifdef INSTAR_TOOL
+#define LM_COMPILER_HEAP_LIMIT (UINT64_C(1) << 30)
 V B_read_line(void);
 V B_mode(void);
 V B_query(void);

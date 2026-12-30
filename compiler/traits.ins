@@ -1,0 +1,609 @@
+// Traits are nominal contracts. Implementations keep their own function keys,
+// so two traits can provide the same spelling without sharing a C symbol.
+fn bounded_names(s: Buffer, owner: String) -> String {
+  if !eat(s,"<") {return "";};
+  let names=buffer();
+  var done=false;
+  while !done {
+    let name=type_parameter(s);
+    push(names,name);
+    put(s,"generics",join_names(lookup(s,"generics"),name));
+    if eat(s,":") {
+      let bounds=subbuffer(s,"bounds:"+owner);
+      var more=true;
+      while more {
+        let trait=read_type(s);
+        let key="bound:"+owner+":"+name+":"+trait;
+        if lookup(s,key)!="" {bad(s,"duplicate bound "+trait+" on "+name);};
+        put(s,key,text(len(bounds)/2));
+        push(bounds,name);
+        push(bounds,trait);
+        put(s,"bounded:"+owner,"yes");
+        more=eat(s,"+");
+      };
+    };
+    done=!eat(s,",");
+  };
+  if !close_angle(s) {bad(s,"expected '>' after type parameters");};
+  return join(names,",");
+}
+
+fn validate_trait(s: Buffer, trait: String, vars: String) -> Unit {
+  let name=outer(trait);
+  if lookup(s,"kind:"+name)!="trait" {bad(s,"expected a trait, found "+trait);};
+  let args=split(inner(trait));
+  if len(args)!=num(lookup(s,"arity:"+name)) {bad(s,"wrong number of type arguments for "+name);};
+  var i=0;
+  while i<len(args) {validate(s,item(args,i),vars);i=i+1;};
+}
+
+fn verify_bounds(s: Buffer, owner: String, vars: String) -> Unit {
+  if lookup(s,"bounded:"+owner)=="" {return ();};
+  let bounds=subbuffer(s,"bounds:"+owner);
+  var i=1;
+  while i<len(bounds) {
+    validate_trait(s,item(bounds,i),vars);
+    i=i+2;
+  };
+}
+
+fn trait_signature(s: Buffer, key: String, name: String, self_type: String, own_vars: String) -> String {
+  let at=pos(s)-1;
+  put(s,"decl:"+key,text(at));
+  put(s,"module_of:"+key,lookup(s,"module"));
+  put(s,"self_type:"+key,self_type);
+  put(s,"member:"+key,self_type);
+  put(s,"self_type",self_type);
+  put(s,"generics",own_vars);
+  let method_vars=bounded_names(s,key);
+  let vars=join_names(own_vars,method_vars);
+  put(s,"vars:"+key,vars);
+  put(s,"method_vars:"+key,method_vars);
+  put(s,"generics",vars);
+  need(s,"(");
+  named_fields(s,key,")");
+  if lookup(s,"receiver:"+key)=="" {bad(s,"trait method "+name+" requires self as its first parameter");};
+  need_result(s,name);
+  put(s,"ret:"+key,read_type(s));
+  return method_vars;
+}
+
+fn trait_declaration(s: Buffer, ds: Buffer, name: String) -> Unit {
+  let vars=list_names(s);
+  define_type(s,name,vars,"trait");
+  need(s,"{");
+  let methods=subbuffer(s,"trait_methods:"+name);
+  while !eat(s,"}") {
+    need(s,"fn");
+    let method_name=ident(s,false);
+    let key="0::trait::"+name+"::"+method_name;
+    if lookup(s,"ret:"+key)!="" {bad(s,"duplicate trait method "+method_name);};
+    put(s,"trait_index:"+key,text(len(methods)));
+    push(methods,method_name);
+    let local_vars=trait_signature(s,key,method_name,"Self",vars);
+    if local_vars!="" || trait_exposes_self(s,key) {
+      put(s,"trait_unsafe:"+name,method_name);
+    };
+    if peek(s)=="{" {
+      let body=text(pos(s));
+      put(s,"body:"+key,body);
+      skip_block(s);
+      check_trait_default(s,ds,name,vars,key,body,text(pos(s)));
+      eat(s,";");
+    } else {
+      // Layout separates the signatures by line. Braced signatures use ';'.
+      if !eat(s,";") && peek(s)!="}" && token_at(s,pos(s),0)==token_at(s,pos(s)-1,0) {
+        need(s,";");
+      };
+    };
+  };
+  put(s,"self_type","");
+}
+
+// Check the default against the contract even if the program has no impl.
+fn check_trait_default(s: Buffer, ds: Buffer, trait: String, vars: String, spec: String, body: String, end: String) -> Unit {
+  let key="0::default::"+trait+"::"+bare(spec);
+  let self_type="Self";
+  put(s,"decl:"+key,lookup(s,"decl:"+spec));
+  put(s,"module_of:"+key,lookup(s,"module_of:"+spec));
+  put(s,"names:"+key,lookup(s,"names:"+spec));
+  put(s,"params:"+key,lookup(s,"params:"+spec));
+  put(s,"ret:"+key,lookup(s,"ret:"+spec));
+  put(s,"self_type:"+key,self_type);
+  put(s,"vars:"+key,join_names(self_type,lookup(s,"vars:"+spec)));
+  let bounds=subbuffer(s,"bounds:"+key);
+  let contract=combine(trait,vars);
+  put(s,"bounded:"+key,"yes");
+  put(s,"bound:"+key+":"+self_type+":"+contract,"0");
+  push(bounds,self_type);
+  push(bounds,contract);
+  copy_method_bounds(s,spec,key,buffer());
+  trait_function_body(s,ds,key,body,end);
+}
+
+fn trait_exposes_self(s: Buffer, key: String) -> Bool {
+  if occurs("Self",lookup(s,"ret:"+key)) {return true;};
+  let args=split(lookup(s,"params:"+key));
+  var i=1;
+  while i<len(args) {
+    if occurs("Self",item(args,i)) {return true;};
+    i=i+1;
+  };
+  return false;
+}
+
+fn verify_trait(s: Buffer, name: String) -> Unit {
+  let methods=subbuffer(s,"trait_methods:"+name);
+  var i=0;
+  while i<len(methods) {
+    let key="0::trait::"+name+"::"+item(methods,i);
+    seek(s,num(lookup(s,"decl:"+key)));
+    let vars=join_names("Self",lookup(s,"vars:"+key));
+    verify_bounds(s,key,vars);
+    let args=split(lookup(s,"params:"+key));
+    var j=0;
+    while j<len(args) {validate(s,item(args,j),vars);j=j+1;};
+    validate(s,lookup(s,"ret:"+key),vars);
+    i=i+1;
+  };
+}
+
+fn trait_subs(s: Buffer, trait: String, self_type: String) -> Buffer {
+  let vars=buffer();
+  put(vars,"Self",self_type);
+  let names=split(lookup(s,"vars:"+outer(trait)));
+  let args=split(inner(trait));
+  var i=0;
+  while i<len(names) {
+    put(vars,item(names,i),item(args,i));
+    i=i+1;
+  };
+  return vars;
+}
+
+fn subst_all(s: Buffer, types: String, vars: Buffer) -> String {
+  let args=split(types);
+  var i=0;
+  while i<len(args) {
+    set(args,i,subst(s,item(args,i),vars));
+    i=i+1;
+  };
+  return join(args,",");
+}
+
+fn trait_function_body(s: Buffer, ds: Buffer, key: String, body: String, end: String) -> Unit {
+  put(s,"kind:"+key,"fn");
+  put(s,"body:"+key,body);
+  if lookup(s,"vars:"+key)=="" {put(s,"last:"+key,end);} else {put(s,"end:"+key,end);};
+  push(ds,key);
+}
+
+fn defer_implementation(s: Buffer, at: Int) -> Unit {
+  var angles=0;
+  while peek(s)!="{" || angles!=0 {
+    let t=take(s);
+    if t=="" {bad(s,"expected implementation body");};
+    if t=="<" {angles=angles+1;};
+    if t==">" {angles=angles-1;};
+    if t==">>" {angles=angles-2;};
+  };
+  skip_block(s);
+  push(subbuffer(s,"implementations"),text(at));
+}
+
+// Match receiver and trait arguments together, using a single substitution for
+// the implementation's variables. The same lookup serves bounds and boxing.
+fn trait_implementation(s: Buffer, trait: String, receiver: String) -> String {
+  let impls=subbuffer(s,"impls:"+outer(trait)+":"+outer(receiver));
+  var i=0;
+  while i<len(impls) {
+    let id=item(impls,i);
+    let vars=lookup(s,"vars:"+id);
+    let inferred=buffer();
+    if receiver_matches(lookup(s,"impl_receiver:"+id),receiver,vars,inferred) &&
+       receiver_matches(lookup(s,"impl_trait:"+id),trait,vars,inferred) {return id;};
+    i=i+1;
+  };
+  return "";
+}
+
+// Check both parts of an impl header together. Variables on opposite sides
+// are independent, while repeated variables on the same side must agree.
+fn trait_patterns_overlap(s: Buffer, prior: String, trait: String, receiver: String, vars: String) -> Bool {
+  let types=buffer();
+  let left=instantiate(types,lookup(s,"vars:"+prior));
+  let right=instantiate(types,vars);
+  let a=subst(types,lookup(s,"impl_receiver:"+prior),left);
+  let b=subst(types,receiver,right);
+  if !overlap_type(types,a,b) {return false;};
+  return overlap_type(types,subst(types,lookup(s,"impl_trait:"+prior),left),subst(types,trait,right));
+}
+
+fn overlap_type(types: Buffer, first: String, second: String) -> Bool {
+  let a=follow(types,first);
+  let b=follow(types,second);
+  if a==b {return true;};
+  if char_at(a,0)=="?" {
+    if occurs(a,resolve(types,b)) {return false;};
+    put(types,a,b);
+    return true;
+  };
+  if char_at(b,0)=="?" {return overlap_type(types,b,a);};
+  if outer(a)!=outer(b) {return false;};
+  let xs=split(inner(a));
+  let ys=split(inner(b));
+  if len(xs)!=len(ys) {return false;};
+  var i=0;
+  while i<len(xs) {
+    if !overlap_type(types,item(xs,i),item(ys,i)) {return false;};
+    i=i+1;
+  };
+  return true;
+}
+
+fn trait_register_impl(s: Buffer, id: String, trait: String, receiver: String, vars: String) -> Unit {
+  let impls=subbuffer(s,"impls:"+outer(trait)+":"+outer(receiver));
+  var i=0;
+  while i<len(impls) {
+    let prior=item(impls,i);
+    if trait_patterns_overlap(s,prior,trait,receiver,vars) {
+      bad(s,"overlapping implementations of "+trait+" for "+receiver);
+    };
+    i=i+1;
+  };
+  push(impls,id);
+  put(s,"impl_receiver:"+id,receiver);
+  put(s,"impl_trait:"+id,trait);
+  put(s,"vars:"+id,vars);
+}
+
+fn trait_compare_method(s: Buffer, key: String, spec: String, subs: Buffer) -> Unit {
+  let expected=split(lookup(s,"method_vars:"+spec));
+  let actual=split(lookup(s,"method_vars:"+key));
+  if len(expected)!=len(actual) {bad(s,"wrong number of type parameters for "+bare(key));};
+  var i=0;
+  while i<len(expected) {
+    put(subs,item(expected,i),item(actual,i));
+    i=i+1;
+  };
+  if lookup(s,"params:"+key)!=subst_all(s,lookup(s,"params:"+spec),subs) ||
+     lookup(s,"ret:"+key)!=subst(s,lookup(s,"ret:"+spec),subs) {
+    bad(s,"signature of "+bare(key)+" does not match its trait");
+  };
+  let before=subbuffer(s,"bounds:"+spec);
+  let declared=subbuffer(s,"bounds:"+key);
+  if len(before)!=len(declared) {bad(s,"bounds on "+bare(key)+" do not match its trait");};
+  i=0;
+  while i<len(before) {
+    if subst(s,item(before,i),subs)!=item(declared,i) {bad(s,"bounds on "+bare(key)+" do not match its trait");};
+    i=i+1;
+  };
+}
+
+fn trait_default(s: Buffer, ds: Buffer, key: String, spec: String, trait: String, receiver: String, vars: String) -> Unit {
+  let body=lookup(s,"body:"+spec);
+  if body=="" {bad(s,"missing trait method "+bare(key));};
+  let subs=trait_subs(s,trait,receiver);
+  let mvars=trait_default_parameters(s,key,spec,trait,vars,subs);
+  put(s,"default_method:"+key,"yes");
+  put(s,"decl:"+key,lookup(s,"decl:"+spec));
+  put(s,"module_of:"+key,lookup(s,"module_of:"+spec));
+  put(s,"names:"+key,lookup(s,"names:"+spec));
+  put(s,"params:"+key,subst_all(s,lookup(s,"params:"+spec),subs));
+  put(s,"ret:"+key,subst(s,lookup(s,"ret:"+spec),subs));
+  put(s,"self_type:"+key,receiver);
+  put(s,"receiver:"+key,receiver);
+  put(s,"vars:"+key,join_names(vars,mvars));
+  put(s,"method_vars:"+key,mvars);
+  copy_method_bounds(s,spec,key,subs);
+  let back=pos(s);
+  seek(s,num(body));
+  skip_block(s);
+  trait_function_body(s,ds,key,body,text(pos(s)));
+  seek(s,back);
+}
+
+fn copy_method_bounds(s: Buffer, spec: String, key: String, vars: Buffer) -> Unit {
+  if lookup(s,"bounded:"+spec)=="" {return ();};
+  put(s,"bounded:"+key,"yes");
+  let from=subbuffer(s,"bounds:"+spec);
+  let to=subbuffer(s,"bounds:"+key);
+  var i=0;
+  while i<len(from) {
+    let name=subst(s,item(from,i),vars);
+    let bound=subst(s,item(from,i+1),vars);
+    put(s,"bound:"+key+":"+name+":"+bound,text(len(to)/2));
+    push(to,name);
+    push(to,bound);
+    i=i+2;
+  };
+}
+
+fn implementation(s: Buffer, ds: Buffer, at: Int) -> Unit {
+  seek(s,at);
+  let home=module_at(s,at);
+  put(s,"module",home);
+  put(s,"generics","");
+  put(s,"self_type","");
+  need(s,"impl");
+  let vars=list_names(s);
+  put(s,"generics",vars);
+  let trait=read_type(s);
+  validate_trait(s,trait,vars);
+  need(s,"for");
+  let receiver=read_type(s);
+  validate(s,receiver,vars);
+  if named(vars,receiver) || has("dyn fn",outer(receiver)) {bad(s,"impl requires a concrete type constructor");};
+  let names=split(vars);
+  var i=0;
+  while i<len(names) {
+    let name=item(names,i);
+    if !occurs(name,receiver) {bad(s,"implementation parameter "+name+" must occur in its receiver");};
+    i=i+1;
+  };
+  let id="0::impl::"+fresh(s);
+  let prefix="0::trait::"+outer(trait)+"::";
+  need(s,"{");
+  while !eat(s,"}") {
+    need(s,"fn");
+    let name=ident(s,false);
+    let key=id+"::"+name;
+    let spec=prefix+name;
+    if lookup(s,"ret:"+key)!="" {bad(s,"duplicate implementation method "+name);};
+    if lookup(s,"ret:"+spec)=="" {bad(s,name+" is not a method of "+trait);};
+    trait_signature(s,key,name,receiver,vars);
+    trait_compare_method(s,key,spec,trait_subs(s,trait,receiver));
+    let body=text(pos(s));
+    skip_block(s);
+    trait_function_body(s,ds,key,body,text(pos(s)));
+    eat(s,";");
+  };
+  let methods=subbuffer(s,"trait_methods:"+outer(trait));
+  i=0;
+  while i<len(methods) {
+    let name=item(methods,i);
+    let key=id+"::"+name;
+    if lookup(s,"ret:"+key)=="" {trait_default(s,ds,key,prefix+name,trait,receiver,vars);};
+    i=i+1;
+  };
+  trait_register_impl(s,id,trait,receiver,vars);
+  i=0;
+  while i<len(methods) {
+    let name=item(methods,i);
+    let key=id+"::"+name;
+    put(s,"method_impl:"+key,id);
+    put(s,"own_vars:"+key,text(len(names)));
+    let candidates=subbuffer(s,"impl_methods:"+outer(receiver)+":"+name);
+    push(candidates,key);
+    put(s,"has_impl_method:"+outer(receiver)+":"+name,"yes");
+    i=i+1;
+  };
+  put(s,"self_type","");
+}
+
+fn load_implementations(s: Buffer, ds: Buffer) -> Unit {
+  let impls=subbuffer(s,"implementations");
+  var i=0;
+  while i<len(impls) {
+    recover(s,ds,"implementation",item(impls,i),false);
+    i=i+1;
+  };
+}
+
+// Virtual signatures are instantiated with the receiver and the trait's
+// arguments. Method-specific parameters still use ordinary inference.
+fn trait_dispatch_key(s: Buffer, trait: String, receiver: String, name: String) -> String {
+  let spec="0::trait::"+outer(trait)+"::"+name;
+  if lookup(s,"ret:"+spec)=="" {return "";};
+  let key="dispatch:"+trait+":"+receiver+":"+name;
+  if lookup(s,"ret:"+key)=="" {
+    let vars=trait_subs(s,trait,receiver);
+    api(s,key,lookup(s,"method_vars:"+spec),subst_all(s,lookup(s,"params:"+spec),vars),subst(s,lookup(s,"ret:"+spec),vars));
+    copy_method_bounds(s,spec,key,vars);
+    put(s,"kind:"+key,"trait_call");
+    put(s,"dispatch_trait:"+key,trait);
+    put(s,"dispatch_index:"+key,lookup(s,"trait_index:"+spec));
+  };
+  return key;
+}
+
+fn own_trait_method(s: Buffer, caller: String, name: String, receiver: String) -> String {
+  let own=lookup(s,"method_impl:"+caller);
+  if own!="" && receiver==lookup(s,"impl_receiver:"+own) {
+    let key=own+"::"+name;
+    if lookup(s,"ret:"+key)!="" {return key;};
+  };
+  return "";
+}
+
+fn trait_method(s: Buffer, name: String, receiver: String, at: Int) -> String {
+  if outer(receiver)=="dyn" {return trait_dispatch_key(s,arg(receiver,0),receiver,name);};
+  let caller=lookup(s,"fn");
+  let own=own_trait_method(s,caller,name,receiver);
+  if own!="" {return own;};
+  let bounds=subbuffer(s,"bounds:"+caller);
+  var found="";
+  var i=0;
+  while i<len(bounds) {
+    if item(bounds,i)==receiver {
+      let key=trait_dispatch_key(s,item(bounds,i+1),receiver,name);
+      if key!="" {
+        if found!="" && at>=0 {problem(s,at,"L003","ambiguous bound method "+name);};
+        found=key;
+      };
+    };
+    i=i+2;
+  };
+  if found!="" {return found;};
+  if lookup(s,"has_impl_method:"+outer(receiver)+":"+name)=="" {return "";};
+  let methods=subbuffer(s,"impl_methods:"+outer(receiver)+":"+name);
+  i=0;
+  while i<len(methods) {
+    let key=item(methods,i);
+    let impl=lookup(s,"method_impl:"+key);
+    let private=lookup(s,"private:type:"+outer(lookup(s,"impl_trait:"+impl)));
+    if (private=="" || private=="@"+lookup(s,"module")) &&
+       receiver_matches(lookup(s,"impl_receiver:"+impl),receiver,lookup(s,"vars:"+impl),buffer()) {
+      if found!="" && at>=0 {problem(s,at,"L003","ambiguous trait method "+name);};
+      found=key;
+    };
+    i=i+1;
+  };
+  return found;
+}
+
+fn trait_table(s: Buffer, impl: String) -> String {
+  let id="VT_"+symbol(impl);
+  emit_ref(s,lookup(s,"c_function"),id);
+  if lookup(s,"vtable:"+impl)=="" {
+    put(s,"vtable:"+impl,"yes");
+    let methods=subbuffer(s,"trait_methods:"+outer(lookup(s,"impl_trait:"+impl)));
+    let refs=buffer();
+    var i=0;
+    while i<len(methods) {
+      let key=impl+"::"+item(methods,i);
+      let ref="L_"+symbol(key);
+      emit_ref(s,id,ref);
+      push(refs,ref);
+      push(subbuffer(s,"virtual_methods"),key);
+      i=i+1;
+    };
+    if len(refs)==0 {push(refs,"NULL");};
+    if js_target() {
+      emit_as(s,id,"const "+id+"=["+join(refs,",")+"];\n");
+    } else {
+      emit_as(s,id,"static const InstarFn "+id+"[]={"+join(refs,",")+"};\n");
+    };
+  };
+  return id;
+}
+
+fn trait_evidence(s: Buffer, o: Buffer, trait: String, receiver: String) -> String {
+  let caller=lookup(s,"fn");
+  let index=lookup(s,"bound:"+caller+":"+receiver+":"+trait);
+  if index!="" {return read_local(s,o,lookup(s,"dictionary:"+caller+":"+index));};
+  let impl=trait_implementation(s,trait,receiver);
+  if impl=="" {bad(s,receiver+" does not implement "+trait);};
+  return "lm_trait_evidence("+trait_table(s,impl)+")";
+}
+
+fn trait_environment(s: Buffer, o: Buffer, callee: String, vars: Buffer, refs: Buffer) -> Unit {
+  if lookup(s,"bounded:"+callee)=="" {return ();};
+  let bounds=subbuffer(s,"bounds:"+callee);
+  var i=0;
+  while i<len(bounds) {
+    let receiver=known(s,subst(s,item(bounds,i),vars));
+    let trait=known(s,subst(s,item(bounds,i+1),vars));
+    push(refs,trait_evidence(s,o,trait,receiver));
+    i=i+2;
+  };
+}
+
+fn trait_call(s: Buffer, o: Buffer, key: String, vars: Buffer, args: Buffer, result: String) -> String {
+  let x=item(args,0);
+  let trait=lookup(s,"dispatch_trait:"+key);
+  let index=lookup(s,"dispatch_index:"+key);
+  let receiver=ty(s,x);
+  if outer(receiver)=="dyn" {return temp(s,o,result,"lm_dyn_call("+x+","+index+","+values(args)+")");};
+  let dict=trait_evidence(s,o,trait,receiver);
+  let env=codec_env(s,o,key,vars);
+  return temp(s,o,result,"lm_trait_method("+dict+","+index+")("+env+","+values(args)+")");
+}
+
+fn box_trait(s: Buffer, o: Buffer, want: String, value: String) -> String {
+  let got=ty(s,value);
+  if outer(want)!="dyn" || got==want || has("Never #error",got) {return value;};
+  if outer(got)=="dyn" {fit(s,want,got);return value;};
+  let trait=arg(want,0);
+  let method=lookup(s,"trait_unsafe:"+outer(trait));
+  if method!="" {bad(s,trait+" cannot be boxed because of method "+method);};
+  require_preemptible(s,"boxing a trait");
+  let receiver=known(s,got);
+  let contract=infer_trait(s,trait,receiver);
+  let dict=trait_evidence(s,o,contract,receiver);
+  return temp(s,o,combine("dyn",contract),"lm_dyn_new("+value+","+dict+")");
+}
+
+// Infer trait arguments in an expected dyn Read<_> from the available
+// contract, before asking for its dictionary.
+fn infer_trait(s: Buffer, want: String, receiver: String) -> String {
+  if index_of(want,"?")<0 {return want;};
+  let caller=lookup(s,"fn");
+  var result="";
+  if lookup(s,"bounded:"+caller)!="" {
+    let bounds=subbuffer(s,"bounds:"+caller);
+    var i=0;
+    while i<len(bounds) {
+      let candidate=item(bounds,i+1);
+      if item(bounds,i)==receiver && receiver_matches(candidate,want,"",buffer()) {
+        if result!="" && result!=candidate {bad(s,"ambiguous trait arguments for "+receiver);};
+        result=candidate;
+      };
+      i=i+2;
+    };
+  };
+  let impls=subbuffer(s,"impls:"+outer(want)+":"+outer(receiver));
+  var i=0;
+  while i<len(impls) {
+    let id=item(impls,i);
+    let inferred=buffer();
+    if receiver_matches(lookup(s,"impl_receiver:"+id),receiver,lookup(s,"vars:"+id),inferred) {
+      let candidate=subst(s,lookup(s,"impl_trait:"+id),inferred);
+      if receiver_matches(candidate,want,"",buffer()) {
+        if result!="" && result!=candidate {bad(s,"ambiguous trait arguments for "+receiver);};
+        result=candidate;
+      };
+    };
+    i=i+1;
+  };
+  if result=="" {bad(s,receiver+" does not implement "+want);};
+  fit(s,want,result);
+  return resolve(s,want);
+}
+
+fn verify_vtables(s: Buffer) -> Unit {
+  let methods=subbuffer(s,"virtual_methods");
+  var i=0;
+  while i<len(methods) {
+    let key=item(methods,i);
+    if lookup(s,"evidence:"+key)!="" {
+      seek(s,num(lookup(s,"decl:"+key)));
+      bad(s,"generic JSON shapes are unavailable through trait dispatch");
+    };
+    i=i+1;
+  };
+}
+
+fn written_parameter(canonical: String) -> String {
+  if char_at(canonical,len(canonical)-1)=="'" {return part(canonical,0,len(canonical)-1);};
+  return canonical;
+}
+
+// Defaults are written in the trait's type scope. Rename any method
+// parameter that happens to reuse an implementation parameter's name.
+fn trait_default_parameters(s: Buffer, key: String, spec: String, trait: String, impl_vars: String, subs: Buffer) -> String {
+  let names=split(lookup(s,"vars:"+outer(trait)));
+  let methods=split(lookup(s,"method_vars:"+spec));
+  if len(names)+len(methods)==0 {return "";};
+  put(s,"type_aliases:"+key,"yes");
+  let aliases=subbuffer(s,"type_names:"+key);
+  var i=0;
+  while i<len(names) {
+    let name=item(names,i);
+    put(aliases,written_parameter(name),lookup(subs,name));
+    i=i+1;
+  };
+  i=0;
+  while i<len(methods) {
+    let name=item(methods,i);
+    var target=name;
+    if named(impl_vars,name) || named(impl_vars,written_parameter(name)) {
+      target="Method'"+fresh(s);
+      put(subs,name,target);
+    };
+    put(aliases,written_parameter(name),target);
+    set(methods,i,target);
+    i=i+1;
+  };
+  return join(methods,",");
+}

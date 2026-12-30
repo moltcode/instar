@@ -1,6 +1,6 @@
 // Source collection and snapshots share the origin table used by diagnostics.
 // Keep original file positions and module ownership without modifying source bytes.
-enum { MAX_FILES = 4096, NAME_CAP = 65, MODULE_CAP = NAME_CAP * 2 + 2 };
+enum { NAME_CAP = 65, MODULE_CAP = NAME_CAP * 2 + 2, MAX_SOURCE_BYTES = 256 << 20 };
 static char tool_module[MODULE_CAP];
 static struct Origin {
     char *file;
@@ -8,10 +8,23 @@ static struct Origin {
     int line, offset, length;
     dev_t device;
     ino_t inode;
-} files[MAX_FILES];
-static int file_count;
+} *files;
+static int file_count, file_capacity;
 static struct NativePackage *native_packages;
 static off_t source_bytes;
+// Discovery lists use indices across growth. Only strings owned by their entries
+// are passed across another append.
+static void *discovery_grow(void *items, int count, int *capacity, size_t size) {
+    if (count < *capacity) return items;
+    if (*capacity > INT_MAX / 2) die("discovery list exceeds index range");
+    int next = *capacity ? 2 * *capacity : 16;
+    if ((size_t)next > SIZE_MAX / size) die("discovery list exceeds address space");
+    void *grown = realloc(items, (size_t)next * size);
+    if (!grown) ioerr("source discovery");
+    *capacity = next;
+    return grown;
+}
+
 static const struct Origin *source_origin(int line) {
     int lo = 0, hi = file_count;
     while (lo < hi) {
@@ -77,11 +90,14 @@ void lm_report(const char *code, const char *msg, int line, int col, int start, 
     if (!resume) lm_abort_diagnostic();
 }
 
+static void reset_modules(void);
+
 static void cleanup(void) {
     if (*tmp)
         unlink(tmp);
     for (int i = 0; i < file_count; i++)
         free(files[i].file);
+    reset_modules();
     tmp[0] = 0;
     file_count = 0;
     source_bytes = 0;
@@ -111,14 +127,13 @@ static int add_file(const char *path) {
     if (stat(path, &st) && !doc) ioerr(path);
     if (!doc && !S_ISREG(st.st_mode)) die("expected regular source file");
     if (doc) st.st_size = (off_t)doc->length;
-    if (st.st_size > 33554432) die("program exceeds 32 MiB");
     // Different import paths may refer to the same source in a diamond.
     for (int i = 0; i < file_count; i++)
         if (!strcmp(files[i].file, path) ||
             (st.st_ino && files[i].device == st.st_dev && files[i].inode == st.st_ino)) return i;
-    if (file_count == MAX_FILES) die("more than 4096 source files");
+    if (st.st_size > MAX_SOURCE_BYTES - source_bytes) die("program exceeds 256 MiB");
     source_bytes += st.st_size;
-    if (source_bytes > 33554432) die("program exceeds 32 MiB");
+    files = discovery_grow(files, file_count, &file_capacity, sizeof *files);
     char *name = strdup(path);
     if (!name) ioerr("strdup");
     files[file_count] = (struct Origin){.file=name, .module="", .device=st.st_dev, .inode=st.st_ino};
@@ -181,6 +196,8 @@ static FILE *snapshot(const char *src, const char *dest) {
     FILE *out = dest ? fopen(dest, "w+b") : scratch();
     if (!out)
         ioerr(src);
+    // Cache snapshots with no discovery table still need a source, but have
+    // no origin entry to update.
     int lines = 0;
     size_t total = 0;
     for (int i = 0; i < (file_count ? file_count : 1); i++) {
@@ -188,14 +205,16 @@ static FILE *snapshot(const char *src, const char *dest) {
         FILE *in = source_input(file);
         if (!in)
             ioerr(file);
-        files[i].line = lines;
-        files[i].offset = (int)total;
+        if (file_count) {
+            files[i].line = lines;
+            files[i].offset = (int)total;
+        }
         size_t n;
         char buf[32768];
         while ((n = fread(buf, 1, sizeof buf, in))) {
             total += n;
-            if (total > 33554432)
-                die("program exceeds 32 MiB");
+            if (total > MAX_SOURCE_BYTES)
+                die("program exceeds 256 MiB");
             if (file_count)
                 for (size_t j = 0; j < n; j++)
                     if (buf[j] == '\n')
@@ -203,13 +222,13 @@ static FILE *snapshot(const char *src, const char *dest) {
             if (fwrite(buf, 1, n, out) != n)
                 ioerr(file);
         }
-        files[i].length = (int)total - files[i].offset;
+        if (file_count) files[i].length = (int)total - files[i].offset;
         if (i + 1 < file_count) {
             if (fputc('\n', out) == EOF)
                 ioerr(file);
             lines++;
-            if (++total > 33554432)
-                die("program exceeds 32 MiB");
+            if (++total > MAX_SOURCE_BYTES)
+                die("program exceeds 256 MiB");
         }
         if (ferror(in) || fclose(in))
             ioerr(file);

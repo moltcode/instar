@@ -491,7 +491,7 @@ static char *read_source(const char *file) {
     if (!in) return NULL;
     long length;
     char *text = NULL;
-    if (!fseek(in, 0, SEEK_END) && (length = ftell(in)) >= 0 && length <= 33554432 &&
+    if (!fseek(in, 0, SEEK_END) && (length = ftell(in)) >= 0 && length <= (256L << 20) &&
         !fseek(in, 0, SEEK_SET)) {
         text = malloc((size_t)length + 1);
         if (!text) ioerr("malloc");

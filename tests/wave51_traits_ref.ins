@@ -1,0 +1,122 @@
+trait Draw
+  fn draw(self) -> Int
+  fn twice(self) -> Int
+    self.draw() * 2
+
+struct Label
+  width: Int
+
+struct Spacer
+  size: Int
+
+fn Label::draw(self) -> Int
+  self.width + 100
+
+impl Draw for Label
+  fn draw(self) -> Int
+    self.width
+
+impl Draw for Spacer {
+  fn draw(self) -> Int { self.size + 1 }
+  fn twice(self) -> Int { self.draw() + self.size }
+}
+
+trait Read<T>
+  fn read(self) -> T
+
+struct Holder<T>
+  value: Ref<T>
+
+impl<T> Read<T> for Holder<T>
+  fn read(self) -> T
+    self.value.get()
+
+trait Replace
+  fn replace<T>(self, value: T) -> T
+
+impl Replace for Label
+  fn replace<U>(self, value: U) -> U
+    value
+
+trait Defaulted<A>
+  fn choose<T>(self, used: A, value: T) -> T
+    let _same: A = used
+    let same: T = value
+    same
+
+impl<T> Defaulted<Int> for Holder<T> {}
+
+fn draw_value<T: Draw>(value: T) -> Int
+  value.twice()
+
+fn forward<T: Draw>(value: T) -> Int
+  let callback: fn() -> Int = || draw_value(value)
+  callback()
+
+fn erase<T: Draw>(value: T) -> dyn Draw
+  value
+
+fn read_value<T>(value: dyn Read<T>) -> T
+  value.read()
+
+fn wave51_render(value: dyn Draw) -> Int
+  value.twice()
+
+fn scene(width: Int) -> dyn Draw
+  if width > 0
+    Label { width }
+  else
+    Spacer { size: 7 }
+
+fn wave51_fixture() -> Unit
+  let label = Label { width: 3 }
+  assert(label.draw() == 103)
+  assert(label.twice() == 6)
+  assert(label.replace<Int>(9) == 9)
+  assert(forward(label) == 6)
+  assert(forward(Spacer { size: 4 }) == 9)
+  let first: dyn Draw = label
+  let second = Spacer { size: 2 } as dyn Draw
+  let objects: List<dyn Draw> = [first, Spacer { size: 2 }]
+  assert(second.twice() == 5)
+  assert(objects[0].twice() == 6)
+  assert(objects[1].twice() == 5)
+  assert(wave51_render(label) == 6)
+  assert(erase(label).twice() == 6)
+  assert(scene(0).twice() == 15)
+  assert(scene(2).twice() == 4)
+  let cell = Ref::new<Int>(4)
+  let alias = cell
+  let holder = Holder { value: cell }
+  cell.set(11)
+  alias.update(|old| old + 4)
+  let read: dyn Read<Int> = holder
+  assert(read.read() == 15)
+  assert(holder.read() == 15)
+  assert(read_value(holder) == 15)
+  let wrapped = Holder { value: Ref::new(false) }
+  assert(wrapped.choose<String>(1, "default") == "default")
+  print("wave51 ok")
+
+type CellMsg
+  Change((Ref<Int>, Ref<Int>), Reply<Int>)
+  DrawBox(dyn Draw, Reply<Int>)
+
+actor cell_worker() receives CellMsg
+  receive
+    Change((cell, alias), reply_to) =>
+      cell.update(|old| old + 10)
+      reply(reply_to, alias.get())
+      cell_worker()
+    DrawBox(box, reply_to) =>
+      reply(reply_to, box.twice())
+      stop
+
+test traits_ref_and_actor_isolation
+  wave51_fixture()
+  let original = Ref::new(5)
+  let worker = spawn cell_worker()
+  assert(call(worker, |r| Change((original, original), r), 2s) == Ok(15))
+  assert(original.get() == 5)
+  let label = Label { width: 12 }
+  assert(call(worker, |r| DrawBox(label, r), 2s) == Ok(24))

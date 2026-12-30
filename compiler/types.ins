@@ -163,6 +163,7 @@ fn paren_type(s: Buffer) -> String {
 }
 fn read_type(s: Buffer) -> String {
   if eat(s,"(") {return paren_type(s);};
+  if eat(s,"dyn") {return combine("dyn",read_type(s));};
   let a=buffer();
   if eat(s,"fn") {
     need(s,"(");
@@ -175,6 +176,12 @@ fn read_type(s: Buffer) -> String {
   let at=pos(s);
   var n=nominal_name(s);
   let vars=lookup(s,"generics");
+  if n=="Self" && lookup(s,"self_type")!="" {return lookup(s,"self_type");};
+  let fn_name=lookup(s,"fn");
+  if lookup(s,"type_aliases:"+fn_name)!="" {
+    let alias=lookup(subbuffer(s,"type_names:"+fn_name),n);
+    if alias!="" {return alias;};
+  };
   if named(vars,n+"'") {n=n+"'";} else {
     if !named(vars,n) {n=struct_name(s,n,at);};
   };
@@ -190,6 +197,14 @@ fn function_type(s: Buffer, a: Buffer) -> String {
 }
 fn validate(s: Buffer, t: String, vars: String) -> Unit {
   let n=outer(t);
+  if n=="dyn" {
+    let trait=arg(t,0);
+    validate_trait(s,trait,vars);
+    let method=lookup(s,"trait_unsafe:"+outer(trait));
+    if method!="" {bad(s,trait+" cannot be boxed because of method "+method);};
+    return ();
+  };
+  if lookup(s,"kind:"+n)=="trait" {bad(s,"use dyn "+t+" for a trait object");};
   let a=split(inner(t));
   let k=lookup(s,"arity:"+n);
   if lookup(s,"broken:"+n)!="" {poison();};
@@ -371,7 +386,7 @@ fn register_head(s: Buffer, at: Int) -> Unit {
   let public=public_head(s,at);
   if public {take(s);};
   let kind=take(s);
-  if has("type struct",kind) {register_type(s,nominal_name(s),public);};
+  if has("type struct trait",kind) {register_type(s,nominal_name(s),public);};
   if kind=="service" {register_type(s,capitalized(peek(s))+"Msg",public);};
 }
 fn register_types(s: Buffer, heads: Buffer) -> Unit {
@@ -386,12 +401,22 @@ fn register_types(s: Buffer, heads: Buffer) -> Unit {
 }
 fn declaration(s: Buffer, ds: Buffer) -> Unit {
   put(s,"generics","");
+  put(s,"self_type","");
   let at=pos(s);
   let home=module_at(s,at);
   put(s,"module",home);
   let public=public_head(s,at);
   if public {take(s);};
   let k=take(s);
+  if k=="trait" {
+    let name=struct_name(s,nominal_name(s),at);
+    put(s,"module_of:"+name,home);
+    put(s,"decl:"+name,text(pos(s)-1));
+    trait_declaration(s,ds,name);
+    push(ds,name);
+    return ();
+  };
+  if k=="impl" {defer_implementation(s,at);return ();};
   if k=="service" {expand_service(s,public);} else {
     if k=="extern" {need(s,"fn");};
     if !has("type struct actor fn extern test",k) {bad(s,"expected a declaration, found "+k);};
@@ -408,7 +433,9 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
     put(s,"module_of:"+n,home);
     put(s,"decl:"+n,text(pos(s)-1));
     let own_vars=inner(lookup(s,"member:"+n));
-    let method_vars=list_names(s);
+    var method_vars="";
+    put(s,"generics",own_vars);
+    if k=="fn" {method_vars=bounded_names(s,n);} else {method_vars=list_names(s);};
     let vars=join_names(own_vars,method_vars);
     put(s,"generics",vars);
     if k=="type" {union_type(s,n,vars);} else {
@@ -453,7 +480,7 @@ fn next_declaration(s: Buffer, start: Int) -> Int {
   var i=start;
   while item(s,i)!="" {
     let t=item(s,i);
-    if depth==0 && i>start && has("pub type struct actor fn extern test service import",t) {
+    if depth==0 && i>start && has("pub type struct actor fn extern test service import trait impl",t) {
       if i!=start+1 || !has("pub extern",item(s,start)) {return i;};
     };
     if has("( [ {",t) {depth=depth+1;};
@@ -483,8 +510,10 @@ fn verify_data(s: Buffer, n: String) -> Unit {
     put(names,v,"yes");
     i=i+1;
   };
+  verify_bounds(s,n,vars);
+  if lookup(s,"kind:"+n)=="trait" {verify_trait(s,n);};
   let receiver=lookup(s,"member:"+n);
-  if receiver!="" {
+  if receiver!="" && lookup(s,"method_impl:"+n)=="" {
     let owner=outer(receiver);
     if !has("type struct",lookup(s,"kind:"+owner)) {bad(s,"unknown struct or union "+owner);};
     if inner(receiver)!="" {validate(s,receiver,vars);};
@@ -524,7 +553,7 @@ fn comparable(s: Buffer, t: String, need: String, visited: Buffer) -> Unit {
   if char_at(n,0)=="?" {later(s,"="+need,t);return ();};
   if named(lookup(s,"vars:"+lookup(s,"fn")),n) {needs(s,n,need);return ();};
   if need=="order" && n=="Map" {bad(s,"cannot order "+t);};
-  if has("fn Buffer Table Registry Reply Monitor",n) || need=="hash" && n=="Float" {
+  if has("fn Buffer Table Registry Reply Monitor Ref dyn",n) || need=="hash" && n=="Float" {
     bad(s,"cannot compare or hash "+t);
   };
   let a=split(inner(t));

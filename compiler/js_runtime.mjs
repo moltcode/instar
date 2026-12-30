@@ -275,6 +275,20 @@ const X_instar_text_builder_finish = parts => parts.join("");
 const X_instar_text_builder_len = parts => size(parts.join(""));
 // @ X_instar_text_builder_clear
 const X_instar_text_builder_clear = parts => { parts.length = 0; };
+// @ B_Ref_new B_Ref_get B_Ref_set B_Ref_update : VUNIT invoke
+const B_Ref_new = value => ({value});
+const B_Ref_get = ref => ref.value;
+const B_Ref_set = (ref, value) => { ref.value = value; return VUNIT; };
+const B_Ref_update = (ref, update) => B_Ref_set(ref, invoke(update, 1, [ref.value]));
+// @ lm_trait_evidence lm_trait_method
+const lm_trait_evidence = table => table;
+const lm_trait_method = (table, method) => table[method];
+// @ lm_dyn_new lm_dyn_call : NULL
+const lm_dyn_new = (value, table) => ({value, table});
+const lm_dyn_call = (box, method, args) => {
+  args[0] = box.value;
+  return box.table[method](NULL, args);
+};
 // @ X_instar_vec_with_capacity X_instar_vec_from_list X_instar_vec_push X_instar_vec_pop X_instar_vec_get X_instar_vec_at X_instar_vec_set X_instar_vec_len X_instar_vec_truncate X_instar_vec_swap X_instar_vec_reverse X_instar_vec_extend X_instar_vec_to_list X_instar_vec_clone lm_vec_at lm_vec_to_list : at_index B_List_get lm_fail some none
 function X_instar_vec_with_capacity(n) {
   if (n < 0n || n > 4194304n) lm_fail("vector capacity out of bounds");

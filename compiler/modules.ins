@@ -8,7 +8,7 @@ fn imports(s: Buffer) -> Unit {
 }
 // "pub" is a modifier only at a top-level declaration head.
 fn public_head(s: Buffer, i: Int) -> Bool {
-  return item(s,i)=="pub" && has("fn struct type actor service extern",item(s,i+1));
+  return item(s,i)=="pub" && has("fn struct type actor service extern trait",item(s,i+1));
 }
 fn module_at(s: Buffer, i: Int) -> String {
   return source_module(token_at(s,i,0));
@@ -203,7 +203,7 @@ fn signatures(s: Buffer) -> Unit {
         emit("fn json::parse<T>(input: String) -> Result<T, String>\n");
         emit("fn json::into<T>(input: Json) -> Result<T, String>\n");
       };
-      let data=has("type struct",k);
+      let data=has("type struct trait",k);
       var visible=query()=="" || data || k=="fn" && peek(s)==query() && item(s,pos(s)+1)=="::";
       if explicit {visible=public;};
       let a=buffer();
@@ -224,7 +224,7 @@ fn signatures(s: Buffer) -> Unit {
           done=true;
         } else {
           if !data && t=="{" {skip_block(s);done=true;} else {
-            if t==";" {take(s);done=true;} else {
+            if t==";" && depth==0 {take(s);done=true;} else {
               let prev=item(s,pos(s)-1);
               if t=="(" && has(": -> , receives",prev) || !has("( ) , . : :: < > >> }",t) && !has("( . :: <",prev) {
                 push(a," ");
@@ -236,7 +236,7 @@ fn signatures(s: Buffer) -> Unit {
           };
         };
       };
-      if visible && k!="test" {emit(join(a,"")+"\n");};
+      if visible && !has("test impl",k) {emit(join(a,"")+"\n");};
     };
     imports(s);
   };

@@ -5,6 +5,7 @@ fn prelude(s: Buffer) -> Unit {
   while i<len(basic) {define_type(s,item(basic,i),"","primitive");i=i+1;};
   define_type(s,"Pid","M","primitive");
   define_type(s,"Reply","T","primitive");
+  define_type(s,"Ref","T","primitive");
   define_type(s,"List","T","primitive");
   define_type(s,"Map","K,V","primitive");
   define_type(s,"Table","K,V","primitive");
@@ -197,6 +198,10 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"fs::is_dir","","String","Bool");
   api(s,"fs::mkdir_all","","String","Result<Unit,String>");
   api(s,"eprint","T","T","Unit");
+  api(s,"Ref::new","T","T","Ref<T>");
+  api(s,"Ref::get","T","Ref<T>","T");
+  api(s,"Ref::set","T","Ref<T>,T","Unit");
+  api(s,"Ref::update","T","Ref<T>,fn<T,T>","Unit");
   api(s,"List::build","T","Int,fn<Int,T>","List<T>");
   api(s,"List::at","T","List<T>,Int","T");
   api(s,"List::extreme","T","List<T>,Bool","T");

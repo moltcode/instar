@@ -569,6 +569,8 @@ static V evacuate_obj(LmHeap *h, uint16_t exp_id, V v) {
     case V_TAG:
     case V_LIST:
     case V_TUPLE:
+    case V_REF:
+    case V_DYN:
     case V_RECORD:
     case V_FN:
     case V_MAP: {

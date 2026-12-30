@@ -95,7 +95,7 @@ static Obj *alloc_obj_in(LmHeap *h, int kind, int n, size_t payload_bytes, size_
     if (n < 0 || payload_bytes > INT_MAX || charged_bytes > (size_t)INT_MAX + sizeof(Obj))
         lm_fail("value too large");
 #ifdef INSTAR_TOOL
-    if (h->live_bytes + charged_bytes > (256U << 20))
+    if (h->live_bytes + charged_bytes > LM_COMPILER_HEAP_LIMIT)
         lm_fail("compiler memory limit exceeded");
 #endif
     Obj *o = NULL;
@@ -636,6 +636,34 @@ V invoke(V v, int n, V *a) {
     if (v.kind != V_FN || (int)obj(v)->arity != n)
         lm_fail("invalid closure call");
     return obj(v)->fn(obj(v)->data, a);
+}
+V lm_dyn_new(V value, V dictionary) {
+    V box = group(V_DYN, NULL, 1, &value, 0);
+    obj(box)->vtable = (LmVtable)dictionary.ptr;
+    return box;
+}
+V lm_dyn_call(V box, int method, V *args) {
+    if (box.kind != V_DYN) lm_fail("expected boxed trait");
+    Obj *o = obj(box);
+    args[0] = o->data[0];
+    return o->vtable[method](NULL, args);
+}
+V B_Ref_new(V value) { return group(V_REF, NULL, 1, &value, 0); }
+V B_Ref_get(V ref) {
+    if (ref.kind != V_REF) lm_fail("expected Ref");
+    return obj(ref)->data[0];
+}
+V B_Ref_set(V ref, V value) {
+    if (ref.kind != V_REF) lm_fail("expected Ref");
+    lm_init_slot(obj(ref), 0, value);
+    return VUNIT;
+}
+V B_Ref_update(V ref, V update) {
+    V roots[] = {ref, update, B_Ref_get(ref)};
+    LmFrame f = {lm_top, roots, 3};
+    lm_top = &f;
+    V value = invoke(roots[1], 1, &roots[2]);
+    return lm_return(&f, B_Ref_set(roots[0], value));
 }
 #ifndef INSTAR_TOOL
 static const LmStaticTag none_tag = {"None"};

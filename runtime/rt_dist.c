@@ -540,7 +540,7 @@ static bool dist_route_is_current(RtDistNode *from, const DistRoute *r) {
     return false;
 }
 
-// Closures, resources and buffers stay on their node. A payload nests as deeply as the program
+// Process-local values stay on their node. A payload nests as deeply as the program
 // built it, so the walk keeps its own frames instead of using the actor's 256 KiB stack.
 static bool dist_payload_is_sendable(V v) {
     enum { INLINE_FRAMES = 16 };
@@ -549,7 +549,8 @@ static bool dist_payload_is_sendable(V v) {
     int n = 0, cap = INLINE_FRAMES;
     bool sendable = true;
     for (;;) {
-        if (v.kind == V_FN || v.kind == V_RESOURCE || v.kind == V_BUFFER) {
+        if (v.kind == V_FN || v.kind == V_RESOURCE || v.kind == V_BUFFER ||
+            v.kind == V_REF || v.kind == V_DYN) {
             sendable = false;
             break;
         }

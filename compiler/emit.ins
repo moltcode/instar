@@ -342,6 +342,7 @@ fn recovery_step(s: Buffer, o: Buffer, task: String, detail: String, tail: Bool)
   if task=="statement" {return statement(s,o,detail,tail);};
   if task=="register" {register_head(s,num(detail));};
   if task=="declaration" {declaration(s,o);};
+  if task=="implementation" {implementation(s,o,num(detail));};
   if task=="verify" {
     verify_data(s,detail);
     if lookup(s,"kind:"+detail)=="extern" {external(s,detail);};
@@ -372,6 +373,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
   let id="L_"+symbol(n);
   put(s,"c_function",id);
   put(s,"generics",vars);
+  put(s,"self_type",lookup(s,"self_type:"+n));
   validate(s,ret,vars);
   put(s,"slots","0");
   put(s,"scalars","0");
@@ -395,6 +397,14 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     let v=load(s,o,item(params,i),"a["+text(i)+"]");
     bind(s,item(names,i),v);
     put(s,"param:"+text(i),v);
+    i=i+1;
+  };
+  let bounds=subbuffer(s,"bounds:"+n);
+  i=0;
+  while i<len(bounds)/2 {
+    let index=text(i);
+    let dict=load(s,o,"Unit","env["+index+"]");
+    put(s,"dictionary:"+n+":"+index,dict);
     i=i+1;
   };
   put(s,"param_roots",lookup(s,"slots"));
@@ -473,6 +483,7 @@ fn compile() -> Unit {
   put(s,"prelude_names","");
   define_type(s,"Tuple","","primitive");
   declarations(s,ds);
+  load_implementations(s,ds);
   if mode()=="tool" {emit("#include \"entry.h\"\n");};
   let scratch=buffer();
   var i=0;
@@ -509,6 +520,7 @@ fn compile() -> Unit {
     };
     i=i+1;
   };
+  verify_vtables(s);
   settle(s);
   if mode()=="tool" || mode()=="check" {return ();};
   // The last declaration can be in an imported module. Anchor project

@@ -42,6 +42,7 @@ struct Obj {
         const char *label;
         const LmRecordLayout *layout;
         InstarFn fn;
+        LmVtable vtable;
         void *ptr;
         Buffer *buf;
         ArcBlob *blob;
@@ -49,7 +50,7 @@ struct Obj {
     int32_t n;          // 4 B: element count or logical byte length
     uint32_t bytes;     // 4 B: total charged byte footprint (or physical size when kind == 0 & class == 0xFF)
     uint16_t arity;     // 2 B: closure arity or resource subkind
-    uint8_t kind;       // 1 B: V_STRING .. V_TUPLE (0 = free slot)
+    uint8_t kind;       // 1 B: V_STRING .. V_DYN (0 = free slot)
     uint8_t flags;      // 1 B: OBJ_* bitmask
     uint16_t region_id; // 2 B: 0 = persistent LmHeap, >0 = active LmRegion id
     uint8_t size_class; // 1 B: 0..8 = 64 KiB page class, 0xFF = standalone/bump
@@ -71,6 +72,8 @@ static void copy_group_layout(Obj *dst, const Obj *src, size_t key_bytes) {
     if (src->kind == V_FN) {
         dst->fn = src->fn;
         dst->arity = src->arity;
+    } else if (src->kind == V_DYN) {
+        dst->vtable = src->vtable;
     } else if (src->flags & OBJ_STATIC_RECORD) {
         dst->layout = src->layout;
         dst->flags |= OBJ_STATIC_RECORD;
@@ -536,7 +539,7 @@ static void region_prune_dead_dirty_outer(LmHeap *h, bool major_sweep);
 
 static inline bool obj_can_have_children(const Obj *o) {
     return (o->kind >= V_TAG && o->kind <= V_FN) || o->kind == V_BUFFER ||
-           o->kind == V_MAP || o->kind == V_TUPLE;
+           o->kind == V_MAP || o->kind == V_TUPLE || o->kind == V_REF || o->kind == V_DYN;
 }
 
 static void gray_push(LmHeap *h, Obj *o) {
@@ -612,6 +615,8 @@ static void scan_obj_children(LmHeap *h, Obj *p) {
     case V_TAG:
     case V_LIST:
     case V_TUPLE:
+    case V_REF:
+    case V_DYN:
     case V_RECORD:
     case V_FN:
     case V_MAP:
@@ -648,6 +653,8 @@ static size_t scan_obj_children_sliced(LmHeap *h, Obj *p, int32_t *cursor, size_
     case V_TAG:
     case V_LIST:
     case V_TUPLE:
+    case V_REF:
+    case V_DYN:
     case V_RECORD:
     case V_FN:
     case V_MAP: {
@@ -1690,6 +1697,8 @@ static V copy_shallow(CopyCtx *ctx, V v) {
     case V_TAG:
     case V_LIST:
     case V_TUPLE:
+    case V_REF:
+    case V_DYN:
     case V_RECORD:
     case V_FN:
     case V_MAP: {

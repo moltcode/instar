@@ -355,7 +355,7 @@ message into a local actor's mailbox. External event sources must quiesce
 before runtime shutdown and send values matching the receiving actor's
 message type. [C bridge](include/instar_ffi.h) · [Native package fixture](tests/native_ffi.sh)
 
-**Bounds.** Each target admits up to 4,096 source files, 32 MiB combined, 64 KiB per line, one million tokens, 512 modules and 64 import levels. The file table holds 4,096 entries with source paths, snapshot positions and module keys. The graph uses a 32 KiB edge bitmap and 512 names of up to 132 bytes. Token positions use three 32-bit integers each, up to 12 MiB at the allocation ceiling. The compiler limits managed heap objects to 256 MiB. Auxiliary buffers and the native stack are separate. Generated functions have at most 2,048 value slots of 16 bytes each and a stack frame of 48 KiB, which the C compiler checks during a build. Split a function that goes over. A list literal has at most 2,048 items.
+**Bounds.** Source discovery grows with the number of files, modules and import levels. Each target admits up to 256 MiB of combined source and 64 KiB per line. Token positions use three 32-bit integers each. The compiler limits managed heap objects to 1 GiB. Generated functions have at most 2,048 value slots of 16 bytes each and a stack frame of 48 KiB, which the C compiler checks during a build. Split a function that goes over. A list literal has at most 2,048 items.
 
 ## 3. The standard library
 

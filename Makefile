@@ -57,6 +57,7 @@ test: all selfhost $(BENCH_RUNNER)
 	sh tests/lsp.sh
 	sh tests/manifest.sh
 	sh tests/js_target.sh
+	sh tests/wave51.sh
 	sh tests/fullstack.sh
 	$(MAKE) -C runtime test
 	$(MAKE) bin/test-search

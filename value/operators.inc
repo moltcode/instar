@@ -83,6 +83,8 @@ static Equality equal_shallow(V a, V b, Walk *w) {
     case V_REPLY:
     case V_RESOURCE:
     case V_BUFFER:
+    case V_REF:
+    case V_DYN:
         return EQ_NEVER;
     case V_TAG:
     case V_LIST:

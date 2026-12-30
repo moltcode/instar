@@ -190,19 +190,21 @@ fn schema_ref(s: Buffer, t: String) -> String {
     push(ts,t);
     put(s,key,join(ts,","));
   };
+  if lookup(s,"bounded:"+n)!="" {i=i+len(subbuffer(s,"bounds:"+n))/2;};
   if js_target() {return "env["+text(i)+"]";};
   return "((const LmSchema*)env["+text(i)+"].ptr)";
 }
-fn codec_env(s: Buffer, key: String, vars: Buffer) -> String {
+fn codec_env(s: Buffer, o: Buffer, key: String, vars: Buffer) -> String {
   if lookup(s,"built:"+key)=="active" {
     if key==lookup(s,"fn") && lookup(s,"lambda")=="" {return "env";};
     put(s,"pending:"+key,"yes");
   };
   if lookup(s,"end:"+key)!="" && lookup(s,"built:"+key)=="" {put(s,"pending:"+key,"yes");};
   let required=lookup(s,"evidence:"+key);
-  if required=="" {return "NULL";};
+  if required=="" && lookup(s,"bounded:"+key)=="" {return "NULL";};
   let shapes=split(required);
   let refs=buffer();
+  trait_environment(s,o,key,vars,refs);
   var i=0;
   while i<len(shapes) {
     let data=known(s,subst(s,item(shapes,i),vars));

@@ -206,6 +206,7 @@ static bool read_paren_types(struct TypeCursor *c, unsigned depth) {
 
 static bool read_fmt_type(struct TypeCursor *c, unsigned depth) {
     if (depth == 128 || c->remaining) return false;
+    if (type_eat(c, "dyn")) return read_fmt_type(c, depth + 1);
     if (type_eat(c, "fn"))
         return type_eat(c, "(") && read_paren_types(c, depth + 1) &&
                type_eat(c, "->") && read_fmt_type(c, depth + 1);
@@ -232,11 +233,29 @@ static struct Token *prev_code(struct Token *tok) {
     return tok;
 }
 
+static bool read_fmt_parameters(struct TypeCursor *c) {
+    do {
+        if (c->tok->kind != WORD || !upper(c->tok->text[0])) return false;
+        c->tok++;
+        skip_type_comments(c);
+        if (type_eat(c, ":")) {
+            do {
+                if (!read_fmt_type(c, 0)) return false;
+            } while (type_eat(c, "+"));
+        }
+    } while (type_eat(c, ","));
+    return type_angle_end(c);
+}
+
 static void mark_angles(struct Token *open, struct Token *name) {
     if (name->kind != WORD) return;
     struct TypeCursor c = {.tok = next_code(open)};
-    if (!read_type_args(&c, 0) || c.remaining == '>') return;
-    if (!upper(name->text[0]) && !is(c.tok, "(")) {
+    if (!read_type_args(&c, 0)) {
+        c = (struct TypeCursor){.tok = next_code(open)};
+        if (!read_fmt_parameters(&c) || !is(c.tok, "(")) return;
+    }
+    if (c.remaining == '>') return;
+    if (!upper(name->text[0]) && !one_of(name, "impl") && !is(c.tok, "(")) {
         struct Token *before = prev_code(name);
         if (is(before, "::")) {
             before = prev_code(before);

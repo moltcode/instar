@@ -1,19 +1,84 @@
 #include "ui.h"
 
 #include <cairo.h>
-// GLib's gobject.h has an unused expression with some Clang versions.
-#if defined(__clang__)
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wunused-value"
-#endif
-#include <librsvg/rsvg.h>
-#include <gdk-pixbuf/gdk-pixbuf.h>
-#if defined(__clang__)
-#pragma clang diagnostic pop
-#endif
+#include <dlfcn.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+typedef struct {
+    double x, y, width, height;
+} UiRsvgRect;
+
+typedef struct {
+    bool tried;
+    void *(*new_from_data)(const uint8_t *, size_t, void **);
+    void *(*new_from_file)(const char *, void **);
+    int (*render_document)(void *, cairo_t *, const UiRsvgRect *, void **);
+    void (*unref)(void *);
+} UiRsvgApi;
+
+typedef struct {
+    bool tried;
+    void *(*new_from_file_at_scale)(const char *, int, int, int, void **);
+    int (*get_width)(const void *);
+    int (*get_height)(const void *);
+    const unsigned char *(*read_pixels)(const void *);
+    int (*get_n_channels)(const void *);
+    int (*get_rowstride)(const void *);
+    void (*unref)(void *);
+} UiPixbufApi;
+
+static UiRsvgApi ui_rsvg_api(void) {
+    static UiRsvgApi api;
+    if (!api.tried) {
+        api.tried = true;
+        void *lib = dlopen("librsvg-2.so.2", RTLD_LAZY | RTLD_LOCAL);
+        if (lib) {
+            *(void **)&api.new_from_data = dlsym(lib, "rsvg_handle_new_from_data");
+            *(void **)&api.new_from_file = dlsym(lib, "rsvg_handle_new_from_file");
+            *(void **)&api.render_document = dlsym(lib, "rsvg_handle_render_document");
+            *(void **)&api.unref = dlsym(lib, "g_object_unref");
+            if (!api.unref) {
+                void *gobj = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
+                if (gobj) *(void **)&api.unref = dlsym(gobj, "g_object_unref");
+            }
+            if (!api.new_from_data || !api.new_from_file || !api.render_document || !api.unref) {
+                api.new_from_data = NULL;
+                api.new_from_file = NULL;
+                api.render_document = NULL;
+                api.unref = NULL;
+            }
+        }
+    }
+    return api;
+}
+
+static UiPixbufApi ui_pixbuf_api(void) {
+    static UiPixbufApi api;
+    if (!api.tried) {
+        api.tried = true;
+        void *lib = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
+        if (lib) {
+            *(void **)&api.new_from_file_at_scale = dlsym(lib, "gdk_pixbuf_new_from_file_at_scale");
+            *(void **)&api.get_width = dlsym(lib, "gdk_pixbuf_get_width");
+            *(void **)&api.get_height = dlsym(lib, "gdk_pixbuf_get_height");
+            *(void **)&api.read_pixels = dlsym(lib, "gdk_pixbuf_read_pixels");
+            *(void **)&api.get_n_channels = dlsym(lib, "gdk_pixbuf_get_n_channels");
+            *(void **)&api.get_rowstride = dlsym(lib, "gdk_pixbuf_get_rowstride");
+            *(void **)&api.unref = dlsym(lib, "g_object_unref");
+            if (!api.unref) {
+                void *gobj = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
+                if (gobj) *(void **)&api.unref = dlsym(gobj, "g_object_unref");
+            }
+            if (!api.new_from_file_at_scale || !api.get_width || !api.get_height ||
+                !api.read_pixels || !api.get_n_channels || !api.get_rowstride || !api.unref) {
+                api.new_from_file_at_scale = NULL;
+            }
+        }
+    }
+    return api;
+}
 
 typedef struct {
     int width, height, scale;
@@ -137,18 +202,25 @@ static bool label(Surface s, UiDraw d) {
 }
 
 static cairo_surface_t *decode_image(const char *path, int max_width, int max_height) {
-    GdkPixbuf *image = gdk_pixbuf_new_from_file_at_scale(path, max_width, max_height, TRUE, NULL);
+    UiPixbufApi pb = ui_pixbuf_api();
+    if (!pb.new_from_file_at_scale) {
+        cairo_surface_t *png = cairo_image_surface_create_from_png(path);
+        if (cairo_surface_status(png) == CAIRO_STATUS_SUCCESS) return png;
+        cairo_surface_destroy(png);
+        return NULL;
+    }
+    void *image = pb.new_from_file_at_scale(path, max_width, max_height, 1, NULL);
     if (!image) return NULL;
-    int width = gdk_pixbuf_get_width(image), height = gdk_pixbuf_get_height(image);
+    int width = pb.get_width(image), height = pb.get_height(image);
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
     if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
-        const guchar *input = gdk_pixbuf_read_pixels(image);
+        const unsigned char *input = pb.read_pixels(image);
         unsigned char *output = cairo_image_surface_get_data(surface);
-        int channels = gdk_pixbuf_get_n_channels(image);
-        int row_bytes = gdk_pixbuf_get_rowstride(image);
+        int channels = pb.get_n_channels(image);
+        int row_bytes = pb.get_rowstride(image);
         int stride = cairo_image_surface_get_stride(surface);
         for (int y = 0; y < height; y++) {
-            const guchar *source = input + y * row_bytes;
+            const unsigned char *source = input + y * row_bytes;
             uint32_t *target = (uint32_t *)(output + y * stride);
             for (int x = 0; x < width; x++, source += channels) {
                 unsigned a = channels == 4 ? source[3] : 255;
@@ -160,23 +232,24 @@ static cairo_surface_t *decode_image(const char *path, int max_width, int max_he
         }
         cairo_surface_mark_dirty(surface);
     }
-    g_object_unref(image);
+    pb.unref(image);
     return surface;
 }
 
 static void asset(Surface s, UiDraw d) {
     if (d.box.w <= 0 || d.box.h <= 0 || d.clip.w <= 0 || d.clip.h <= 0) return;
+    UiRsvgApi rsvg = ui_rsvg_api();
     char *path = d.kind == UI_SVG ? NULL : ui_copy_path(d);
     cairo_surface_t *image = NULL;
-    RsvgHandle *svg = NULL;
+    void *svg = NULL;
     if (d.kind == UI_IMAGE && path) {
         int w = (int)fminf(4096, ceilf(d.box.w * s.scale));
         int h = (int)fminf(4096, ceilf(d.box.h * s.scale));
         image = decode_image(path, w, h);
-    } else if (d.kind == UI_SVG) {
-        svg = rsvg_handle_new_from_data((const guint8 *)d.label, d.length, NULL);
-    } else if (path) {
-        svg = rsvg_handle_new_from_file(path, NULL);
+    } else if (d.kind == UI_SVG && rsvg.new_from_data) {
+        svg = rsvg.new_from_data((const uint8_t *)d.label, d.length, NULL);
+    } else if (path && rsvg.new_from_file) {
+        svg = rsvg.new_from_file(path, NULL);
     }
     free(path);
     if (!svg && (!image || cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)) {
@@ -197,8 +270,8 @@ static void asset(Surface s, UiDraw d) {
         cairo_clip(ctx);
         bool drawn = true;
         if (svg) {
-            const RsvgRectangle viewport = {d.box.x, d.box.y, d.box.w, d.box.h};
-            drawn = rsvg_handle_render_document(svg, ctx, &viewport, NULL);
+            const UiRsvgRect viewport = {d.box.x, d.box.y, d.box.w, d.box.h};
+            drawn = rsvg.render_document(svg, ctx, &viewport, NULL) != 0;
         } else {
             double w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
             double scale = fmin(d.box.w / w, d.box.h / h);
@@ -229,7 +302,7 @@ static void asset(Surface s, UiDraw d) {
         }
         cairo_surface_destroy(layer);
     }
-    if (svg) g_object_unref(svg);
+    if (svg) rsvg.unref(svg);
     if (image) cairo_surface_destroy(image);
 }
 

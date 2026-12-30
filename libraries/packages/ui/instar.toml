@@ -10,7 +10,8 @@ libs = ["z", "m"]
 sources = ["native/metal.m"]
 frameworks = ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics"]
 
-# Cairo paints to PNG and X11 windows. librsvg and GdkPixbuf load local assets.
+# Cairo paints to PNG and X11 windows. librsvg and GdkPixbuf load lazily via dlopen.
 [native.linux]
 sources = ["native/software.c", "native/x11.c"]
-pkg_config = ["cairo", "librsvg-2.0", "gdk-pixbuf-2.0", "x11"]
+pkg_config = ["cairo", "x11"]
+libs = ["dl"]

@@ -6,19 +6,34 @@ use syn::{
     Type, TypeParamBound, Visibility,
 };
 
+use std::collections::BTreeMap;
+
 use crate::ast::*;
+use crate::macros::{
+    CfgTarget, SimpleMacroRule, eval_cfg_tokens, expand_define_slice_items,
+    expand_simple_macro_items, extract_simple_macro_rule, is_cfg_active, parse_select_branches,
+};
 
 pub struct Converter {
     pub include_tests: bool,
+    pub target: CfgTarget,
+    pub local_macros: BTreeMap<String, SimpleMacroRule>,
     pub markers: ModuleMarkers,
     pub skipped_cfg_test: usize,
     pub macro_calls: usize,
 }
 
 impl Converter {
+    #[allow(dead_code)]
     pub fn new(include_tests: bool) -> Self {
+        Self::with_target(CfgTarget::host(include_tests))
+    }
+
+    pub fn with_target(target: CfgTarget) -> Self {
         Self {
-            include_tests,
+            include_tests: target.include_tests,
+            target,
+            local_macros: BTreeMap::new(),
             markers: ModuleMarkers::default(),
             skipped_cfg_test: 0,
             macro_calls: 0,
@@ -72,7 +87,7 @@ impl Converter {
                 });
             }
             if let Item::Mod(m) = item {
-                if m.content.is_none() && !is_cfg_test(&m.attrs) {
+                if m.content.is_none() && !is_cfg_test(&m.attrs) && is_cfg_active(&m.attrs, &self.target) {
                     submods.push(m.ident.to_string());
                 }
             }
@@ -95,11 +110,17 @@ impl Converter {
     }
 
     pub fn convert_item(&mut self, item: &Item) -> Option<ItemAst> {
-        let cfg_test = item_attrs(item).map(is_cfg_test).unwrap_or(false);
+        let attrs_opt = item_attrs(item);
+        let cfg_test = attrs_opt.map(is_cfg_test).unwrap_or(false);
         if cfg_test {
             self.markers.has_cfg_test = true;
             if !self.include_tests {
                 self.skipped_cfg_test += 1;
+                return None;
+            }
+        }
+        if let Some(attrs) = attrs_opt {
+            if !is_cfg_active(attrs, &self.target) {
                 return None;
             }
         }
@@ -193,7 +214,22 @@ impl Converter {
                     self.path_to_type(path)
                 });
                 let self_ty = self.convert_type(&imp.self_ty);
-                let items = imp.items.iter().map(|ii| self.convert_impl_item(ii)).collect();
+                let target = self.target.clone();
+                let items = imp
+                    .items
+                    .iter()
+                    .filter(|ii| {
+                        let attrs = match ii {
+                            ImplItem::Fn(f) => Some(f.attrs.as_slice()),
+                            ImplItem::Const(c) => Some(c.attrs.as_slice()),
+                            ImplItem::Type(t) => Some(t.attrs.as_slice()),
+                            ImplItem::Macro(m) => Some(m.attrs.as_slice()),
+                            _ => None,
+                        };
+                        attrs.map(|a| is_cfg_active(a, &target)).unwrap_or(true)
+                    })
+                    .map(|ii| self.convert_impl_item(ii))
+                    .collect();
                 ItemAst::Impl {
                     generics,
                     trait_path,
@@ -324,8 +360,14 @@ impl Converter {
                     self.markers.has_thread_local = true;
                 }
                 if path == "macro_rules" {
+                    let mname = m.ident.as_ref().map(|i| i.to_string()).unwrap_or_default();
+                    if !mname.is_empty() {
+                        if let Some(rule) = extract_simple_macro_rule(&m.mac) {
+                            self.local_macros.insert(mname.clone(), rule);
+                        }
+                    }
                     ItemAst::MacroDef {
-                        name: m.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(),
+                        name: mname,
                         vis: String::new(),
                         raw: compact_tokens(&m.mac, 400),
                     }
@@ -1332,7 +1374,6 @@ impl Converter {
                 | "writeln"
                 | "format_args"
                 | "dbg"
-                | "cfg"
                 | "env"
                 | "tokio::pin"
                 | "pin"
@@ -1370,6 +1411,40 @@ impl Converter {
                 macro_tokens: compact_str(&mac.tokens.to_string(), 240),
                 ..Default::default()
             };
+        } else if macro_name == "cfg" {
+            if let Some(val) = eval_cfg_tokens(&mac.tokens, &self.target) {
+                return ExprAst {
+                    kind: "lit".to_string(),
+                    lit: Some(LitAst {
+                        kind: "bool".to_string(),
+                        value: if val { "true" } else { "false" }.to_string(),
+                        suffix: String::new(),
+                    }),
+                    ..Default::default()
+                };
+            }
+        } else if macro_name == "tokio::select" || macro_name == "select" {
+            if let Some((biased, branches)) = parse_select_branches(mac) {
+                let mut futs = Vec::new();
+                let mut arms = Vec::new();
+                for br in branches {
+                    futs.push(self.convert_expr(&br.future));
+                    arms.push(MatchArmAst {
+                        pat: self.convert_pat(&br.pat),
+                        guard: br.guard.as_ref().map(|g| self.convert_expr(g)),
+                        body: self.convert_expr(&br.body),
+                    });
+                }
+                return ExprAst {
+                    kind: "macro".to_string(),
+                    macro_name: "tokio::select".to_string(),
+                    args: futs,
+                    arms,
+                    is_mut: biased,
+                    macro_tokens: compact_str(&mac.tokens.to_string(), 240),
+                    ..Default::default()
+                };
+            }
         } else if macro_name == "matches" {
             // Try parsing `matches!(expr, pat [if guard] [,])`
             let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
@@ -1513,6 +1588,28 @@ impl Converter {
                     });
                 }
                 return (ns, items);
+            }
+        } else if path == "define_slice" || path.ends_with("::define_slice") {
+            if let Some(file) = expand_define_slice_items(mac) {
+                let items: Vec<ItemAst> = file
+                    .items
+                    .iter()
+                    .filter_map(|i| self.convert_item(i))
+                    .collect();
+                if !items.is_empty() {
+                    return ("define_slice".to_string(), items);
+                }
+            }
+        } else if let Some(rule) = self.local_macros.get(path).cloned() {
+            if let Some(file) = expand_simple_macro_items(&rule, mac) {
+                let items: Vec<ItemAst> = file
+                    .items
+                    .iter()
+                    .filter_map(|i| self.convert_item(i))
+                    .collect();
+                if !items.is_empty() {
+                    return ("macro_rules".to_string(), items);
+                }
             }
         }
         (String::new(), Vec::new())

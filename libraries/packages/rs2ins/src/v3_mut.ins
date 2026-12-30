@@ -118,6 +118,200 @@ fn r3_scan_block_mut(blk: Json, owner: String, st: R2State) -> R2State
         None => cur
   cur
 
+fn r3_is_int_ty_name(tn: String) -> Bool
+  ["i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize"].contains(tn)
+
+fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, cur: R2State) -> String
+  let s_t = R2State { ..cur, var_kinds: lvt }
+  if r2_j_str(t_ex, "kind") == "field"
+    let fv_key = match r3_expr_is_var_field(t_ex)
+      Some((vn, fn_)) =>
+        match lvt.get(vn)
+          Some(vty) => r3_base_type_name(vty) + "::" + fn_
+          None => ""
+      None =>
+        match r3_expr_is_self_field(t_ex)
+          Some(fn_) => r3_base_type_name(owner) + "::" + fn_
+          None => ""
+    if fv_key != ""
+      match cur.map_val_types.get(fv_key)
+        Some(vt) => return vt
+        None => ()
+  r3_infer_expr_kind(t_ex, owner, s_t)
+
+fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st: R2State) -> R2State
+  let k = r2_j_str(ex, "kind")
+  var cur = st
+  if k == "assign" or (k == "binary" and ends_with(r2_j_str(ex, "op"), "=") and r2_j_str(ex, "op") != "==" and r2_j_str(ex, "op") != "!=" and r2_j_str(ex, "op") != "<=" and r2_j_str(ex, "op") != ">=")
+    cur = match r2_j_get(ex, "left")
+      Some(l) =>
+        if r2_j_str(l, "kind") == "field"
+          let fname = r2_safe_field(r2_j_str(l, "name"))
+          match r2_j_get(l, "receiver")
+            Some(rv) =>
+              if r2_j_str(rv, "kind") == "path"
+                let segs = r2_join_path(rv, "path")
+                if segs.len() == 1
+                  let vn = r2_safe_ident(List::at(segs, 0))
+                  match lvt.get(vn)
+                    Some(vty) => r3_record_mut_field(vty, fname, cur)
+                    None => cur
+                else
+                  cur
+              else if r2_j_str(rv, "kind") == "method_call" or r2_j_str(rv, "kind") == "field"
+                let s_tmp = R2State { ..cur, var_kinds: lvt }
+                let rty = r3_infer_expr_kind(rv, owner, s_tmp)
+                if rty != "" and rty != "option" and rty != "result" and rty != "map" and rty != "list"
+                  r3_record_mut_field(rty, fname, cur)
+                else
+                  cur
+              else
+                cur
+            None => cur
+        else
+          cur
+      None => cur
+  if k == "method_call" and (r3_is_mut_vec_method(r2_j_str(ex, "name")) or r2_j_str(ex, "name") == "to_back" or r2_j_str(ex, "name") == "pop_front")
+    cur = match r2_j_get(ex, "receiver")
+      Some(rv) =>
+        if r2_j_str(rv, "kind") == "field"
+          let fname = r2_safe_field(r2_j_str(rv, "name"))
+          match r2_j_get(rv, "receiver")
+            Some(rr) =>
+              if r2_j_str(rr, "kind") == "path" and r2_join_path(rr, "path").len() == 1
+                let vn = r2_safe_ident(List::at(r2_join_path(rr, "path"), 0))
+                match lvt.get(vn)
+                  Some(vty) => r3_record_mut_field(vty, fname, cur)
+                  None => cur
+              else
+                cur
+            None => cur
+        else
+          cur
+      None => cur
+  cur = match r2_j_get(ex, "block")
+    Some(b) => r3_scan_local_mut_block(b, owner, lvt, cur)
+    None => cur
+  cur = match r2_j_get(ex, "then_branch")
+    Some(tb) =>
+      var tb_lvt = lvt
+      if k == "if_let"
+        match r2_j_get(ex, "pat")
+          Some(pat) =>
+            match r2_j_get(ex, "expr")
+              Some(t_ex) =>
+                let tk = r3_infer_opt_inner_kind(t_ex, owner, lvt, cur)
+                if tk != "" and r2_j_str(pat, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(pat, "path")) == "Some"
+                  let elems = r2_j_arr(pat, "elems")
+                  if elems.len() == 1 and r2_j_str(List::at(elems, 0), "kind") == "ident"
+                    tb_lvt = tb_lvt.insert(r2_safe_ident(r2_j_str(List::at(elems, 0), "name")), tk)
+              None => ()
+          None => ()
+      r3_scan_local_mut_block(tb, owner, tb_lvt, cur)
+    None => cur
+  cur = match r2_j_get(ex, "else_branch")
+    Some(eb) => r3_scan_local_mut_expr(eb, owner, lvt, cur)
+    None => cur
+  cur = match r2_j_get(ex, "expr")
+    Some(e) => r3_scan_local_mut_expr(e, owner, lvt, cur)
+    None => cur
+  cur = match r2_j_get(ex, "receiver")
+    Some(r) => r3_scan_local_mut_expr(r, owner, lvt, cur)
+    None => cur
+  cur = match r2_j_get(ex, "left")
+    Some(l) => r3_scan_local_mut_expr(l, owner, lvt, cur)
+    None => cur
+  cur = match r2_j_get(ex, "right")
+    Some(r) => r3_scan_local_mut_expr(r, owner, lvt, cur)
+    None => cur
+  for a in r2_j_arr(ex, "args")
+    cur = r3_scan_local_mut_expr(a, owner, lvt, cur)
+  for arm in r2_j_arr(ex, "arms")
+    var arm_lvt = lvt
+    if k == "match"
+      match r2_j_get(ex, "expr")
+        Some(t_ex) =>
+          let tk = r3_infer_opt_inner_kind(t_ex, owner, lvt, cur)
+          if tk != ""
+            match r2_j_get(arm, "pat")
+              Some(ap) =>
+                if r2_j_str(ap, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(ap, "path")) == "Some"
+                  let elems = r2_j_arr(ap, "elems")
+                  if elems.len() == 1 and r2_j_str(List::at(elems, 0), "kind") == "ident"
+                    arm_lvt = arm_lvt.insert(r2_safe_ident(r2_j_str(List::at(elems, 0), "name")), tk)
+              None => ()
+        None => ()
+    cur = match r2_j_get(arm, "body")
+      Some(b) => r3_scan_local_mut_expr(b, owner, arm_lvt, cur)
+      None => cur
+  cur
+
+fn r3_scan_local_mut_block(blk: Json, owner: String, lvt_in: Map<String, String>, st: R2State) -> R2State
+  var cur = st
+  var lvt = lvt_in
+  for stmt in r2_j_arr(blk, "stmts")
+    let sk = r2_j_str(stmt, "kind")
+    if sk == "let"
+      match r2_j_get(stmt, "init")
+        Some(ie) =>
+          let ik = r3_infer_expr_kind(ie, owner, R2State { ..cur, var_kinds: lvt })
+          if ik != ""
+            match r2_j_get(stmt, "pat")
+              Some(p) =>
+                if r2_j_str(p, "kind") == "ident"
+                  lvt = lvt.insert(r2_safe_ident(r2_j_str(p, "name")), ik)
+              None => ()
+          cur = r3_scan_local_mut_expr(ie, owner, lvt, cur)
+        None => ()
+      cur = match r2_j_get(stmt, "diverge")
+        Some(db) => r3_scan_local_mut_block(db, owner, lvt, cur)
+        None => cur
+    else if sk == "expr"
+      cur = match r2_j_get(stmt, "expr")
+        Some(ex) => r3_scan_local_mut_expr(ex, owner, lvt, cur)
+        None => cur
+  cur
+
+fn r3_scan_crate_local_muts(items: List<Json>, st: R2State) -> R2State
+  var cur = st
+  for item in items
+    let kind = r2_j_str(item, "kind")
+    if kind == "impl"
+      let owner = match r2_j_get(item, "self_ty")
+        Some(st_j) => r3_resolve_type_name(r2_j_str(st_j, "name"), cur)
+        None => ""
+      for ii in r2_j_arr(item, "items")
+        if r2_j_str(ii, "kind") == "fn"
+          match r2_j_get(ii, "body")
+            Some(blk) =>
+              var lvt: Map<String, String> = Map::new()
+              match r2_j_get(ii, "sig")
+                Some(sig) =>
+                  for p in r2_j_arr(sig, "params")
+                    if r2_j_str(p, "kind") == "typed"
+                      match r2_j_get(p, "ty")
+                        Some(pt) =>
+                          let unref = if r2_j_str(pt, "kind") == "ref" { r2_j_get(pt, "elem") } else { Some(pt) }
+                          match unref
+                            Some(ut) =>
+                              let pn = r2_safe_ident(r2_j_str(p, "name"))
+                              let tn = r2_j_str(ut, "name")
+                              if r2_j_str(ut, "smart_ptr") == "map" or tn == "FxHashMap" or tn == "AHashMap"
+                                lvt = lvt.insert(pn, "map")
+                              else if tn != ""
+                                lvt = lvt.insert(pn, r3_resolve_type_name(tn, cur))
+                            None => ()
+                        None => ()
+                None => ()
+              cur = r3_scan_local_mut_block(blk, owner, lvt, cur)
+            None => ()
+    else if kind == "fn"
+      match r2_j_get(item, "body")
+        Some(blk) =>
+          cur = r3_scan_local_mut_block(blk, "", Map::new(), cur)
+        None => ()
+  cur
+
 fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
   var cur = st
   for item in items
@@ -130,32 +324,91 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
           if r2_j_bool(sm, "serialize") or r2_j_bool(sm, "deserialize")
             cur = R2State { ..cur, serde_structs: cur.serde_structs.insert(safe_name, true) }
         None => ()
+      for v in r2_j_arr(item, "variants")
+        if r2_j_str(v, "fields_kind") == "named"
+          let vn_raw = r2_j_str(v, "name")
+          let comp = match cur.enum_named_companions.get(safe_name + "::" + vn_raw)
+            Some(c) => c
+            None => safe_name + r2_safe_variant_name(safe_name, vn_raw)
+          for f in r2_j_arr(v, "fields")
+            let fname = match r2_j_opt_str(f, "name")
+              Some(n) => r2_safe_field(n)
+              None => ""
+            if fname != ""
+              match r2_j_get(f, "ty")
+                Some(ft) =>
+                  let tn = r2_j_str(ft, "name")
+                  let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
+                  cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(comp + "::" + fname, ftag) }
+                None => ()
       var idx = 0
       for f in r2_j_arr(item, "fields")
         let fname = match r2_j_opt_str(f, "name")
           Some(n) => r2_safe_field(n)
           None => "f" + text(idx)
         match r2_j_get(f, "ty")
-          Some(t) =>
+          Some(raw_t) =>
+            let t = if r2_j_str(raw_t, "kind") == "ref"
+              match r2_j_get(raw_t, "elem")
+                Some(inner) => inner
+                None => raw_t
+            else
+              raw_t
             let tag = if r3_is_lru_type(t)
+              let margs = r2_j_arr(t, "args")
+              if margs.len() == 2
+                let vt_raw = r2_j_str(List::at(margs, 1), "name")
+                if vt_raw != ""
+                  cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
               "lru"
+            else if r2_j_str(t, "kind") == "slice"
+              match r2_j_get(t, "elem")
+                Some(se) => if r2_is_byte_elem(se) { "bytes" } else { "list" }
+                None => "list"
             else
               let smart = r2_j_str(t, "smart_ptr")
               if smart == "option"
+                let oargs = r2_j_arr(t, "args")
+                if oargs.len() == 1
+                  let vt_raw = r2_j_str(List::at(oargs, 0), "name")
+                  if vt_raw != ""
+                    cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                 "option"
+              else if smart == "refcell" or smart == "mutex" or smart == "rwlock" or smart == "arc_mutex" or smart == "arc_rwlock" or smart == "rc_refcell"
+                "ref"
+              else if r2_j_str(t, "name") == "Sender" or r2_j_str(t, "name") == "Notify"
+                "ref"
               else if smart == "result"
                 "result"
               else if smart == "map"
+                let margs = r2_j_arr(t, "args")
+                if margs.len() == 2
+                  let vt_raw = r2_j_str(List::at(margs, 1), "name")
+                  if vt_raw != ""
+                    cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                 "map"
               else if smart == "vec"
-                "list"
+                let vargs = r2_j_arr(t, "args")
+                if vargs.len() == 1 and r2_is_byte_elem(List::at(vargs, 0))
+                  "bytes"
+                else
+                  "list"
               else if smart == "set"
                 "set"
               else
                 let tn = r2_j_str(t, "name")
                 if tn == "String" or tn == "str" or tn == "PathBuf" or tn == "Path"
                   "string"
+                else if r3_is_int_ty_name(tn)
+                  "int"
+                else if tn == "f32" or tn == "f64"
+                  "float"
                 else if tn == "FxHashMap" or tn == "AHashMap" or tn == "IndexMap"
+                  let margs = r2_j_arr(t, "args")
+                  if margs.len() == 2
+                    let vt_raw = r2_j_str(List::at(margs, 1), "name")
+                    if vt_raw != ""
+                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                   "map"
                 else
                   r3_resolve_type_name(tn, cur)
@@ -170,6 +423,23 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
           if r2_j_bool(sm, "serialize") or r2_j_bool(sm, "deserialize")
             cur = R2State { ..cur, serde_structs: cur.serde_structs.insert(safe_name, true) }
         None => ()
+      for v in r2_j_arr(item, "variants")
+        if r2_j_str(v, "fields_kind") == "named"
+          let vn_raw = r2_j_str(v, "name")
+          let comp = match cur.enum_named_companions.get(safe_name + "::" + vn_raw)
+            Some(c) => c
+            None => safe_name + r2_safe_variant_name(safe_name, vn_raw)
+          for f in r2_j_arr(v, "fields")
+            let fname = match r2_j_opt_str(f, "name")
+              Some(n) => r2_safe_field(n)
+              None => ""
+            if fname != ""
+              match r2_j_get(f, "ty")
+                Some(ft) =>
+                  let tn = r2_j_str(ft, "name")
+                  let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
+                  cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(comp + "::" + fname, ftag) }
+                None => ()
     else if kind == "impl"
       let owner = match r2_j_get(item, "self_ty")
         Some(st_j) => r3_resolve_type_name(r2_j_str(st_j, "name"), cur)
@@ -181,9 +451,56 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
         if r2_j_str(ii, "kind") == "fn"
           match r2_j_get(ii, "sig")
             Some(sig) =>
-              if trait_name == "" and owner != ""
+              if owner != ""
                 let mname = r2_safe_member_name(r2_j_str(sig, "name"))
-                cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::" + mname, true) }
+                if trait_name == ""
+                  cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::" + mname, true) }
+                  match r2_j_get(sig, "ret")
+                    Some(raw_rt) =>
+                      let rt0 = if r2_j_str(raw_rt, "kind") == "ref"
+                        match r2_j_get(raw_rt, "elem")
+                          Some(in_) => in_
+                          None => raw_rt
+                      else
+                        raw_rt
+                      let rt0_name = r2_j_str(rt0, "name")
+                      let rt = if ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "RefMut", "Ref"].contains(rt0_name) and r2_j_arr(rt0, "args").len() == 1
+                        List::at(r2_j_arr(rt0, "args"), 0)
+                      else
+                        rt0
+                      let rname = r2_j_str(rt, "name")
+                      let rtag = if rname == "Self"
+                        owner
+                      else if r2_j_str(rt, "smart_ptr") == "option" or r2_j_str(rt, "smart_ptr") == "result" or r2_j_str(rt, "smart_ptr") == "map" or r2_j_str(rt, "smart_ptr") == "vec"
+                        r2_j_str(rt, "smart_ptr")
+                      else if r3_is_int_ty_name(rname)
+                        "int"
+                      else if rname == "f32" or rname == "f64"
+                        "float"
+                      else if rname != ""
+                        r3_resolve_type_name(rname, cur)
+                      else
+                        ""
+                      if rtag != ""
+                        cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(owner + "::" + mname, rtag).insert(mname, rtag) }
+                    None => ()
+                  let ps_len = r2_j_arr(sig, "params").len()
+                  if ps_len == 0
+                    match r2_j_get(sig, "ret")
+                      Some(rt) =>
+                        let rn = r2_j_str(rt, "name")
+                        if (rn == "Self" or rn == owner) and cur.type_default_exprs.get(owner) == None
+                          cur = R2State { ..cur, type_default_exprs: cur.type_default_exprs.insert(owner, owner + "::" + mname + "()") }
+                      None => ()
+                else if trait_name == "From"
+                  match r2_j_get(item, "trait_path")
+                    Some(tp) =>
+                      let targs = r2_j_arr(tp, "args")
+                      if targs.len() >= 1
+                        let src_n = text::lower_ascii(r2_j_str(List::at(targs, 0), "name"))
+                        if src_n != ""
+                          cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::from_" + src_n, true) }
+                    None => ()
               let ps = r2_j_arr(sig, "params")
               let is_mut = ps.len() > 0 and r2_j_str(List::at(ps, 0), "kind") == "self" and r2_j_bool(List::at(ps, 0), "is_mut")
               if is_mut and cur.opts.target_wave >= 5

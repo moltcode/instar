@@ -62,6 +62,7 @@ struct R2FnCtx
   needs_dyn_types: List<String>
   enum_named_types: Map<String, String>
   known_types: Map<String, String>
+  known_enums: Map<String, Bool>
   known_enum_variants: Map<String, String>
   temp_seq: Int
 
@@ -73,10 +74,14 @@ struct R2State
   var_types: Map<String, String>
   var_kinds: Map<String, String>
   known_types: Map<String, String>
+  known_enums: Map<String, Bool>
   known_enum_variants: Map<String, String>
   enum_named_companions: Map<String, String>
   type_aliases: Map<String, String>
   trait_info: Map<String, String>
+  trait_assoc_rets: Map<String, String>
+  type_default_exprs: Map<String, String>
+  generic_assoc_bounds: Map<String, String>
   enum_named_structs: List<String>
   dyn_stubs: Map<String, Bool>
   mut_fields: Map<String, Bool>
@@ -95,6 +100,13 @@ struct R2State
   crate_types: Map<String, String>
   crate_fns: Map<String, String>
   crate_consts: Map<String, String>
+  crate_reexports: Map<String, String>
+  crate_glob_reexports: Map<String, List<String>>
+  map_val_types: Map<String, String>
+  mod_aliases: Map<String, String>
+  ref_fn_params: Map<String, Bool>
+  ref_bytes_vars: Map<String, Bool>
+  enum_self_var: String
   gpui_symbols: Map<String, Bool>
   expected_ret_ty: String
   cur_fn_name: String
@@ -173,10 +185,14 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     var_types: Map::new(),
     var_kinds: Map::new(),
     known_types: Map::new(),
+    known_enums: Map::new(),
     known_enum_variants: Map::new(),
     enum_named_companions: Map::new(),
     type_aliases: Map::new(),
     trait_info: Map::new(),
+    trait_assoc_rets: Map::new(),
+    type_default_exprs: Map::new(),
+    generic_assoc_bounds: Map::new(),
     enum_named_structs: [],
     dyn_stubs: Map::new(),
     mut_fields: Map::new(),
@@ -195,6 +211,13 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     crate_types: Map::new(),
     crate_fns: Map::new(),
     crate_consts: Map::new(),
+    crate_reexports: Map::new(),
+    crate_glob_reexports: Map::new(),
+    map_val_types: Map::new(),
+    mod_aliases: Map::new(),
+    ref_fn_params: Map::new(),
+    ref_bytes_vars: Map::new(),
+    enum_self_var: "",
     gpui_symbols: Map::new(),
     expected_ret_ty: "",
     cur_fn_name: "",

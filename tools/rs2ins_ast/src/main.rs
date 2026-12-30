@@ -1,5 +1,6 @@
 mod ast;
 mod convert;
+mod macros;
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -7,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use ast::*;
 use convert::Converter;
+use macros::CfgTarget;
 
 struct Args {
     input: PathBuf,
@@ -16,6 +18,8 @@ struct Args {
     include_tests: bool,
     pretty: bool,
     expand: bool,
+    cfg_os: Option<String>,
+    cfg_arch: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -33,6 +37,8 @@ fn parse_args() -> Result<Args, String> {
     let mut include_tests = false;
     let mut pretty = false;
     let mut expand = false;
+    let mut cfg_os = None;
+    let mut cfg_arch = None;
     let mut i = 0;
     while i < raw.len() {
         match raw[i].as_str() {
@@ -57,6 +63,14 @@ fn parse_args() -> Result<Args, String> {
             "--include-tests" => include_tests = true,
             "--pretty" => pretty = true,
             "--expand" => expand = true,
+            "--cfg-os" => {
+                i += 1;
+                cfg_os = Some(raw.get(i).ok_or("missing value after --cfg-os")?.clone());
+            }
+            "--cfg-arch" => {
+                i += 1;
+                cfg_arch = Some(raw.get(i).ok_or("missing value after --cfg-arch")?.clone());
+            }
             flag if flag.starts_with('-') => return Err(format!("unknown flag: {flag}")),
             path => {
                 if input.is_some() {
@@ -75,6 +89,8 @@ fn parse_args() -> Result<Args, String> {
         include_tests,
         pretty,
         expand,
+        cfg_os,
+        cfg_arch,
     })
 }
 
@@ -293,7 +309,7 @@ fn parse_file_module(
     file_path: &Path,
     rel_base: &Path,
     is_mod_rs: bool,
-    include_tests: bool,
+    target: &CfgTarget,
 ) -> (ModuleAst, usize, usize) {
     let rel = file_path
         .strip_prefix(rel_base)
@@ -332,7 +348,7 @@ fn parse_file_module(
             );
         }
     };
-    let mut conv = Converter::new(include_tests);
+    let mut conv = Converter::with_target(target.clone());
     let module = conv.convert_file(mod_path.to_string(), rel, is_mod_rs, &parsed);
     (module, conv.skipped_cfg_test, conv.macro_calls)
 }
@@ -342,7 +358,7 @@ fn collect_crate_modules(
     mod_path: &str,
     file_path: &Path,
     is_mod_rs: bool,
-    include_tests: bool,
+    target: &CfgTarget,
     seen: &mut BTreeSet<PathBuf>,
     out: &mut Vec<ModuleAst>,
     skipped_tests: &mut usize,
@@ -352,7 +368,7 @@ fn collect_crate_modules(
     if !seen.insert(canon) {
         return;
     }
-    let (module, skipped, macros) = parse_file_module(mod_path, file_path, root, is_mod_rs, include_tests);
+    let (module, skipped, macros) = parse_file_module(mod_path, file_path, root, is_mod_rs, target);
     *skipped_tests += skipped;
     *macro_calls += macros;
     let submods = module.submods.clone();
@@ -377,9 +393,9 @@ fn collect_crate_modules(
         let direct = search_dir.join(format!("{sub}.rs"));
         let nested = search_dir.join(&sub).join("mod.rs");
         if direct.is_file() {
-            collect_crate_modules(root, &child_path, &direct, false, include_tests, seen, out, skipped_tests, macro_calls);
+            collect_crate_modules(root, &child_path, &direct, false, target, seen, out, skipped_tests, macro_calls);
         } else if nested.is_file() {
-            collect_crate_modules(root, &child_path, &nested, true, include_tests, seen, out, skipped_tests, macro_calls);
+            collect_crate_modules(root, &child_path, &nested, true, target, seen, out, skipped_tests, macro_calls);
         }
     }
 }
@@ -506,6 +522,11 @@ fn main() {
     let mut crate_deps: Vec<CargoDepAst> = Vec::new();
     let root_str;
 
+    let target = CfgTarget::new(
+        args.cfg_os.unwrap_or_else(|| std::env::consts::OS.to_string()),
+        args.cfg_arch.unwrap_or_else(|| std::env::consts::ARCH.to_string()),
+        args.include_tests,
+    );
     if args.input.is_file() {
         let parent = args.input.parent().unwrap_or_else(|| Path::new("."));
         crate_name = args
@@ -516,7 +537,7 @@ fn main() {
             .to_string();
         root_str = args.input.to_string_lossy().to_string();
         let (module, skipped, macros) =
-            parse_file_module(&crate_name, &args.input, parent, false, args.include_tests);
+            parse_file_module(&crate_name, &args.input, parent, false, &target);
         skipped_tests += skipped;
         macro_calls += macros;
         modules.push(module);
@@ -529,9 +550,9 @@ fn main() {
         let main_rs = args.input.join("src").join("main.rs");
         let mut seen = BTreeSet::new();
         if lib_rs.is_file() {
-            collect_crate_modules(&args.input, "crate", &lib_rs, false, args.include_tests, &mut seen, &mut modules, &mut skipped_tests, &mut macro_calls);
+            collect_crate_modules(&args.input, "crate", &lib_rs, false, &target, &mut seen, &mut modules, &mut skipped_tests, &mut macro_calls);
         } else if main_rs.is_file() {
-            collect_crate_modules(&args.input, "crate", &main_rs, false, args.include_tests, &mut seen, &mut modules, &mut skipped_tests, &mut macro_calls);
+            collect_crate_modules(&args.input, "crate", &main_rs, false, &target, &mut seen, &mut modules, &mut skipped_tests, &mut macro_calls);
         } else {
             let mut loose = Vec::new();
             collect_loose_rs(&args.input, &mut loose);
@@ -542,7 +563,7 @@ fn main() {
                     .with_extension("")
                     .to_string_lossy()
                     .replace(['/', '\\'], "::");
-                let (m, sk, mc) = parse_file_module(&mod_name, &p, &args.input, false, args.include_tests);
+                let (m, sk, mc) = parse_file_module(&mod_name, &p, &args.input, false, &target);
                 skipped_tests += sk;
                 macro_calls += mc;
                 modules.push(m);

@@ -165,7 +165,7 @@ fn r2_safe_ident(name: String) -> String
     "split_on", "split_lines", "split_words", "replace_all", "trim_space",
     "parse_decimal", "ascii_lower", "time_now_ms", "self"
   ]
-  if reserved.contains(clean)
+  if reserved.contains(clean) or r3b_is_prelude_fn_clash(clean)
     return "rs_" + clean
   if r2_is_upper_start(clean)
     return "c_" + r2_snake_case(clean)
@@ -209,7 +209,7 @@ fn r2_safe_fn_name(name: String) -> String
     "split_on", "split_lines", "split_words", "replace_all", "trim_space",
     "parse_decimal", "ascii_lower", "time_now_ms"
   ]
-  if reserved.contains(clean)
+  if reserved.contains(clean) or r3b_is_prelude_fn_clash(clean)
     return "rs_" + clean
   if r2_is_upper_start(clean)
     return r2_snake_case(clean)

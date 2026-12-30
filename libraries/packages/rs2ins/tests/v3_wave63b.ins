@@ -1,0 +1,161 @@
+// Wave 6.3b regression tests for rs2ins v3 non-UI foundation push.
+// Public-safe fixtures verifying fluent mut-self enum builders, target-aware #[cfg]
+// deduplication, tokio::select!, single-arm macro_rules! + define_slice! expansion,
+// opt-in Bytes helpers + const-path match, Result-map collection, serde_json::Value
+// re-exports, transitive super::* / submodule re-exports, and prelude clash renaming.
+
+import std::fs
+import std::path
+
+fn v3b_mkdir_p(p: String) -> Unit
+  let parts = text::split(p, "/")
+  var cur = if starts_with(p, "/") { "" } else { "." }
+  for seg in parts
+    if seg != "" and seg != "."
+      cur = if cur == "" { "/" + seg } else if cur == "." { seg } else { cur + "/" + seg }
+      let _ = fs::mkdir(cur, 493)
+
+fn v3b_write_and_transpile(prefix: String, crate_name: String, files: List<(String, String)>, extra_args: List<String>) -> (String, String, CrateLowerReport)
+  let root = match fs::temp_dir(prefix)
+    Ok(d) => d
+    Err(_) =>
+      assert(false)
+      return ("", "", CrateLowerReport { crate_name: "", out_dir: "", instar_toml: "", modules_written: 0, renamed_collisions: 0, deps_mapped: [], deps_skipped: [], gpui_bound: false, stats: r2_empty_stats(), diagnostics: [] })
+  let crate_dir = path::join(root, crate_name)
+  let ast_dir = path::join(root, "ast")
+  let out_dir = path::join(root, "pkg")
+  v3b_mkdir_p(path::join(crate_dir, "src"))
+  let cargo = "[package]\nname = " + r2_escape_str(crate_name) + "\nversion = \"0.1.0\"\n"
+  let _ = fs::write_file(path::join(crate_dir, "Cargo.toml"), cargo)
+  for (rel, body) in files
+    let dst = path::join(crate_dir, rel)
+    v3b_mkdir_p(path::dirname(dst))
+    let _ = fs::write_file(dst, body)
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let args = [crate_dir, "--split-modules", ast_dir] + extra_args
+  let ast_res = os::capture(bin, args)
+  assert(match ast_res { Ok(_) => true, Err(_) => false })
+  let rep_res = rs2ins::lower_crate_dir(ast_dir, out_dir, rs2ins::wave5_options())
+  match rep_res
+    Ok(rep) => (root, out_dir, rep)
+    Err(e) =>
+      eprint("LOWER FAIL: " + e.reason)
+      assert(false)
+      (root, out_dir, CrateLowerReport { crate_name: "", out_dir: "", instar_toml: "", modules_written: 0, renamed_collisions: 0, deps_mapped: [], deps_skipped: [], gpui_bound: false, stats: r2_empty_stats(), diagnostics: [] })
+
+test v3b_enum_mut_self_builder_compiles_and_runs
+  let lib_rs = "pub enum Outcome \u007b\n  Ready \u007b val: i64, bytes: i64 \u007d,\n  Empty,\n\u007d\nimpl Outcome \u007b\n  pub fn with_bytes(mut self, n: i64) -> Self \u007b\n    match &mut self \u007b\n      Self::Ready \u007b bytes, .. \u007d => \u007b *bytes = n; \u007d\n      Self::Empty => \u007b\u007d\n    \u007d\n    self\n  \u007d\n  pub fn bump_val(mut self, d: i64) -> Self \u007b\n    if let Self::Ready \u007b val, .. \u007d = &mut self \u007b\n      *val = *val + d;\n    \u007d\n    self\n  \u007d\n  pub fn score(&self) -> i64 \u007b\n    match self \u007b\n      Self::Ready \u007b val, bytes \u007d => val + bytes,\n      Self::Empty => 0,\n    \u007d\n  \u007d\n\u007d\npub fn run_demo() -> i64 \u007b\n  let o = Outcome::Ready \u007b val: 10, bytes: 2 \u007d.with_bytes(30).bump_val(2);\n  o.score()\n\u007d\n"
+  let (root, out_dir, rep) = v3b_write_and_transpile("rs2ins-v3b-enum-", "enum_demo", [("src/lib.rs", lib_rs)], [])
+  assert(rep.modules_written >= 1)
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("_rs_self = match _rs_self"))
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  assert(run_demo() == 42)\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("ENUM CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("ENUM RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3b_cfg_dedup_and_cfg_macro_eval
+  let lib_rs = "#[cfg(target_os = \"linux\")]\npub fn os_tag() -> i64 \u007b 1 \u007d\n#[cfg(target_os = \"macos\")]\npub fn os_tag() -> i64 \u007b 2 \u007d\n#[cfg(not(unix))]\npub fn os_tag() -> i64 \u007b 3 \u007d\n#[cfg(target_arch = \"x86_64\")]\npub fn arch_tag() -> i64 \u007b 64 \u007d\n#[cfg(target_arch = \"aarch64\")]\npub fn arch_tag() -> i64 \u007b 65 \u007d\npub fn is_unix() -> bool \u007b cfg!(unix) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-v3b-cfg-", "cfg_demo", [("src/lib.rs", lib_rs)], ["--cfg-os", "linux", "--cfg-arch", "x86_64"])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("fn os_tag()"))
+  assert(src.contains("fn arch_tag()"))
+  assert(src.contains("true"))
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  assert(os_tag() == 1)\n  assert(arch_tag() == 64)\n  assert(is_unix())\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("CFG CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("CFG RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3b_select_and_macro_rules_zero_g_macro
+  let lib_rs = "macro_rules! typed_tag \u007b\n  ($name:ident, $code:expr) => \u007b pub fn $name() -> i64 \u007b $code \u007d \u007d\n\u007d\ntyped_tag!(alpha_code, 7);\ntyped_tag!(beta_code, 35);\npub fn pick_first(a: i64, b: i64) -> i64 \u007b\n  tokio::select! \u007b\n    biased;\n    x = a => x + 1,\n    y = b => y + 2,\n  \u007d\n\u007d\n"
+  let (root, out_dir, rep) = v3b_write_and_transpile("rs2ins-v3b-mac-", "mac_demo", [("src/lib.rs", lib_rs)], [])
+  var macro_gaps = 0
+  for d in rep.diagnostics
+    if d.code == "G_MACRO" or d.code == "G_MACRO_ITEM"
+      macro_gaps = macro_gaps + 1
+  assert(macro_gaps == 0)
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  assert(alpha_code() + beta_code() == 42)\n  assert(pick_first(41, 0) == 42)\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("MACRO CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("MACRO RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3b_bytes_helpers_const_match_and_mut_buf
+  let lib_rs = "const TAG_PING: u8 = 10;\nconst TAG_PONG: u8 = 20;\npub fn classify(tag: u8) -> i64 \u007b\n  match tag \u007b\n    TAG_PING => 1,\n    TAG_PONG => 2,\n    _ => 0,\n  \u007d\n\u007d\npub fn append_pair(buf: &mut Vec<u8>, v: u8) \u007b\n  buf.push(v);\n  buf.push(v + 1);\n\u007d\npub fn build_len() -> usize \u007b\n  let mut buf: Vec<u8> = Vec::new();\n  append_pair(&mut buf, 5);\n  buf.len()\n\u007d\npub fn rev_first(raw: &[u8]) -> u8 \u007b\n  let rev = raw.rev();\n  let mut dst: Vec<u8> = [0u8, 0u8, 0u8];\n  dst.copy_from_slice(&rev);\n  dst.first().unwrap_or(0)\n\u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-v3b-bytes-", "bytes_demo", [("src/lib.rs", lib_rs)], [])
+  let hsrc = match fs::read_file(path::join(out_dir, "src/rs2ins_helpers.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(hsrc.contains("fn rs_bytes_rev("))
+  assert(hsrc.contains("fn rs_bytes_copy_slice("))
+  assert(hsrc.contains("fn rs_bytes_from_list("))
+  assert(hsrc.contains("fn rs_collect_map_results"))
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "import std::bytes\nfn main() -> Unit\n  assert(classify(10) == 1)\n  assert(classify(20) == 2)\n  assert(classify(99) == 0)\n  assert(build_len() == 2)\n  assert(rev_first(rs_bytes_from_list([1, 2, 9])) == 9)\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("BYTES CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("BYTES RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3b_reexports_prelude_clash_and_result_map
+  let lib_rs = "pub mod dispatch;\npub mod sub;\npub use dispatch::Action;\npub use serde_json::Value;\npub fn delete(x: i64) -> i64 \u007b x - 1 \u007d\npub fn register(x: i64) -> i64 \u007b x + 1 \u007d\npub fn use_sub(d: sub::Data, a: Action) -> i64 \u007b\n  match a \u007b Action::Go => d.val + register(delete(10)), Action::Stop => 0 \u007d\n\u007d\n"
+  let dispatch_rs = "pub enum Action \u007b Go, Stop \u007d\n"
+  let sub_rs = "pub mod inner;\npub use inner::Data;\npub use super::Value;\n"
+  let inner_rs = "pub struct Data \u007b pub val: i64 \u007d\npub fn make(v: i64) -> Data \u007b Data \u007b val: v \u007d \u007d\n"
+  let files = [
+    ("src/lib.rs", lib_rs),
+    ("src/dispatch.rs", dispatch_rs),
+    ("src/sub.rs", sub_rs),
+    ("src/sub/inner.rs", inner_rs)
+  ]
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-v3b-graph-", "graph_demo", files, [])
+  let lib_ins = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(lib_ins.contains("rs_delete"))
+  assert(lib_ins.contains("rs_register"))
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  let d = make(32)\n  assert(use_sub(d, Go) == 42)\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("GRAPH CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("GRAPH RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])

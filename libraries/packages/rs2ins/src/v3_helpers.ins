@@ -23,6 +23,12 @@ fn r3_lru_helper_source() -> String
     "fn LruMap<K, V>::get(self, key: K) -> Option<V>",
     "  self.entries.get().get(key)",
     "",
+    "fn LruMap<K, V>::get_mut(self, key: K) -> Option<V>",
+    "  self.entries.get().get(key)",
+    "",
+    "fn LruMap<K, V>::contains_key(self, key: K) -> Bool",
+    "  self.entries.get().get(key) != None",
+    "",
     "fn LruMap<K, V>::to_back(self, key: K) -> Option<V>",
     "  let cur = self.entries.get()",
     "  match cur.get(key)",
@@ -283,6 +289,8 @@ fn r3_type_kind_tag(ty_code: String) -> String
   if base == "Bytes" { return "bytes" }
   if base == "String" { return "string" }
   if base == "Set" { return "set" }
+  if base == "Int" { return "int" }
+  if base == "Float" { return "float" }
   base
 
 fn r3_is_mut_field(owner: String, field: String, st: R2State) -> Bool
@@ -330,11 +338,23 @@ fn r3_field_is_option(owner: String, field: String, st: R2State) -> Bool
 
 fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
   let k = r2_j_str(ex, "kind")
+  if k == "ref" or k == "deref"
+    match r2_j_get(ex, "expr")
+      Some(inner) => return r3_infer_expr_kind(inner, self_ty, st)
+      None => return ""
+  if k == "macro"
+    let mn = r2_j_str(ex, "macro_name")
+    if mn == "format" or mn == "format_args" or mn == "concat"
+      return "string"
+    if mn == "vec"
+      return "list"
+    return ""
   if k == "array" or k == "repeat" { return "list" }
   if k == "path"
     let segs = r2_join_path(ex, "path")
     if segs.len() == 1
       let v = r2_safe_ident(List::at(segs, 0))
+      if v == "self" and self_ty != "" { return r3_base_type_name(self_ty) }
       if v == "None" { return "option" }
       match st.var_kinds.get(v)
         Some(tag) => return tag
@@ -389,14 +409,34 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       return "list"
     if m == "as_map"
       return "map"
+    if m == "as_bytes"
+      return "bytes"
+    if m == "to_string" or m == "to_owned" or m == "as_str" or m == "trim"
+      return "string"
+    if m == "take"
+      match r2_j_get(ex, "receiver")
+        Some(rv) =>
+          let rvk = r3_infer_expr_kind(rv, self_ty, st)
+          if rvk == "bytes" or rvk == "Reader" or r2_j_str(rv, "kind") == "path" and r2_last_seg(r2_join_path(rv, "path")) == "self"
+            return "bytes"
+          if rvk == "list"
+            return "list"
+        None => ()
+      return "list"
+    if m == "rev"
+      match r2_j_get(ex, "receiver")
+        Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
+        None => ()
     if m == "filter"
       match r2_j_get(ex, "receiver")
         Some(rv) =>
           let rvk = r3_infer_expr_kind(rv, self_ty, st)
-          if rvk == "map" or rvk == "list" or r2_is_iter_expr(rv)
+          if rvk != "" and rvk != "option"
             return rvk
+          if r2_is_iter_expr(rv)
+            return "list"
         None => ()
-    if ["get", "first", "last", "pop", "pop_front", "to_back", "remove", "find", "find_map", "position", "rposition", "strip_prefix", "strip_suffix", "ok", "err", "and_then", "or_else", "flatten", "filter"].contains(m)
+    if ["get", "get_mut", "or_default", "first", "last", "pop", "pop_front", "to_back", "remove", "find", "find_map", "position", "rposition", "strip_prefix", "strip_suffix", "ok", "err", "and_then", "or_else", "flatten", "filter"].contains(m)
       if m == "filter"
         match r2_j_get(ex, "receiver")
           Some(rv) =>
@@ -409,10 +449,64 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
             if r3_infer_expr_kind(rv, self_ty, st) == "lru"
               return "option"
           None => ()
+      if m == "get_mut" or m == "or_default" or m == "get" or m == "to_back"
+        match r2_j_get(ex, "receiver")
+          Some(raw_rv) =>
+            let rv = if r2_j_str(raw_rv, "kind") == "method_call" and r2_j_str(raw_rv, "name") == "get" and r2_j_arr(raw_rv, "args").len() == 0
+              match r2_j_get(raw_rv, "receiver")
+                Some(in_) => in_
+                None => raw_rv
+            else if r2_j_str(raw_rv, "kind") == "method_call" and r2_j_str(raw_rv, "name") == "borrow_mut"
+              match r2_j_get(raw_rv, "receiver")
+                Some(in_) => in_
+                None => raw_rv
+            else
+              raw_rv
+            let mkey = if r2_j_str(rv, "kind") == "field"
+              match r3_expr_is_var_field(rv)
+                Some((v, fn_)) =>
+                  match st.var_kinds.get(v)
+                    Some(vty) => r3_base_type_name(vty) + "::" + fn_
+                    None => ""
+                None =>
+                  match r3_expr_is_self_field(rv)
+                    Some(fn_) => r3_base_type_name(self_ty) + "::" + fn_
+                    None => ""
+            else
+              ""
+            if mkey != ""
+              match st.map_val_types.get(mkey)
+                Some(vt) => return vt
+                None => ()
+          None => ()
+      match r2_j_get(ex, "receiver")
+        Some(rv) =>
+          let rvk = r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st))
+          if rvk != ""
+            match st.fn_ret_kinds.get(rvk + "::" + r2_safe_member_name(m))
+              Some(rt) => return rt
+              None => ()
+        None => ()
+      match st.fn_ret_kinds.get(r2_safe_member_name(m))
+        Some(rt) =>
+          if rt != "" and rt != "option" and rt != "result" and rt != "map" and rt != "vec" and rt != "Unit"
+            return rt
+        None => ()
       if m == "get" or m == "to_back" or m == "pop_front" or m == "first" or m == "last" or m == "find" or m == "find_map" or m == "position" or m == "rposition" or m == "strip_prefix" or m == "strip_suffix" or m == "ok" or m == "err" or m == "and_then" or m == "or_else" or m == "flatten" or m == "filter"
         return "option"
-    if ["as_list", "as_map", "as_str", "as_int", "as_double", "as_bool", "as_bytes"].contains(m)
+    if m == "as_str" or m == "as_int" or m == "as_double" or m == "as_bool"
       return "option"
+    match r2_j_get(ex, "receiver")
+      Some(rv) =>
+        let rvk = r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st))
+        if rvk != ""
+          match st.fn_ret_kinds.get(rvk + "::" + r2_safe_member_name(m))
+            Some(rt) => return rt
+            None => ()
+      None => ()
+    match st.fn_ret_kinds.get(r2_safe_member_name(m))
+      Some(rt) => return rt
+      None => ()
     if ["ok_or", "ok_or_else", "map_err", "transpose"].contains(m)
       return "result"
     if ["lines", "chars", "split", "split_whitespace", "filter_map", "collect", "enumerate", "zip", "keys", "values"].contains(m)
@@ -426,6 +520,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     match r2_j_get(ex, "expr")
       Some(inner) =>
         let ik = r3_infer_expr_kind(inner, self_ty, st)
+        if ik == "bytes" { return "bytes" }
         if ik == "option" or ik == "result" { return "" }
       None => ()
   ""

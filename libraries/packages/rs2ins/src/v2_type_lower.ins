@@ -28,6 +28,7 @@ fn r2_prim_type(name: String) -> Option<String>
     "Duration" => Some("Duration")
     "Instant" => Some("Int")
     "SystemTime" => Some("Int")
+    "Waker" => Some("Int")
     "TypeId" => Some("Int")
     "Ordering" => Some("Int")
     "NonZeroU8" => Some("Int")
@@ -61,14 +62,15 @@ fn r2_first_trait_name(bounds: List<Json>) -> String
   for b in bounds
     match b
       Text(s) =>
-        let parts = text::split(s, " ")
+        let collapsed = text::replace(text::replace(s, " :: ", "::"), ":: ", "::")
+        let parts = text::split(collapsed, " ")
         for p in parts
-          if p != "" and p != "+" and p != "Send" and p != "Sync" and p != "Sized" and p != "'static" and p != "?" and not starts_with(p, "'")
-            let segs = text::split(p, "::")
+          if p != "" and p != "+" and p != "Send" and p != "Sync" and p != "Sized" and p != "Unpin" and p != "'static" and p != "?" and not starts_with(p, "'")
+            let base0 = List::at(text::split(p, "<"), 0)
+            let segs = text::split(base0, "::")
             let raw = r2_last_seg(segs)
-            let base = List::at(text::split(raw, "<"), 0)
-            if base != ""
-              return base
+            if raw != ""
+              return raw
       _ => ()
   "AnyTrait"
 
@@ -123,6 +125,10 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     let raw = r2_j_str(ty, "raw")
     if raw == "dyn Any" or raw == "dyn Any + Send + Sync" or raw == "dyn std :: any :: Any" or raw.contains("dyn Any")
       return R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") }
+    if raw.contains("Future") or raw.contains("Output =") or raw.contains("Output=")
+      return R2TypeOut { code: "Task<Json>", state: r2_add_import(r2_add_import(st, "std::task"), "std::json") }
+    if raw.contains("error :: Error") or raw.contains("error::Error")
+      return R2TypeOut { code: "String", state: st }
     if raw.contains("FnOnce") or raw.contains("FnMut") or raw.contains("Fn(") or raw.contains("Fn (") or raw.contains("Fn ")
       let s0 = if kind == "dyn_trait" { R2State { ..st, stats: { ..st.stats, dyn_trait_lowers: st.stats.dyn_trait_lowers + 1 } } } else { st }
       let fn_elems = r2_j_arr(ty, "elems")
@@ -134,9 +140,17 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
           None => R2TypeOut { code: "Unit", state: s1 }
         return R2TypeOut { code: "fn(" + text::join(fparams, ", ") + ") -> " + fret.code, state: fret.state }
       return R2TypeOut { code: "fn(Json) -> Json", state: r2_add_import(s0, "std::json") }
-    if raw.contains("Into<String>") or raw.contains("Into < String >") or raw.contains("AsRef<str>") or raw.contains("AsRef < str >")
+    if raw.contains("Into<String>") or raw.contains("Into < String >") or raw.contains("AsRef<str>") or raw.contains("AsRef < str >") or raw.contains("Into < Arc < str > >") or raw.contains("Into<Arc<str>>")
+      return R2TypeOut { code: "String", state: st }
+    if raw.contains("Into <") or raw.contains("Into<")
+      let after_into = if raw.contains("Into <") { List::at(text::split(raw, "Into <"), 1) } else { List::at(text::split(raw, "Into<"), 1) }
+      let inner_raw = text::trim(List::at(text::split(after_into, ">"), 0))
+      if inner_raw != ""
+        return R2TypeOut { code: r3_resolve_type_name(inner_raw, st), state: st }
       return R2TypeOut { code: "String", state: st }
     if raw.contains("IntoIterator")
+      if raw.contains("Term")
+        return R2TypeOut { code: "List<(String, Term)>", state: st }
       return R2TypeOut { code: "List<Json>", state: r2_add_import(st, "std::json") }
     let tname = r2_safe_type_name(r2_first_trait_name(bounds))
     if st.opts.target_wave >= 5
@@ -173,11 +187,14 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   if path.len() >= 2 and List::at(path, 0) == "std" and name == "Error"
     return R2TypeOut { code: "String", state: st }
 
-  match r2_prim_type(name)
-    Some(p) =>
-      let st1 = if name == "Value" { r2_add_import(st, "std::json") } else { st }
-      return R2TypeOut { code: p, state: st1 }
-    None => ()
+  let is_std_path = path.len() >= 2 and (List::at(path, 0) == "std" or List::at(path, 0) == "core" or List::at(path, 0) == "serde_json" or List::at(path, 0) == "tokio")
+  let is_local_type = not is_std_path and (st.known_types.get(name) != None or st.type_renames.get(name) != None)
+  if not is_local_type
+    match r2_prim_type(name)
+      Some(p) =>
+        let st1 = if name == "Value" { r2_add_import(st, "std::json") } else { st }
+        return R2TypeOut { code: p, state: st1 }
+      None => ()
 
   if smart == "rc_refcell" and args.len() == 1
     let inner_cell = List::at(args, 0)
@@ -217,9 +234,18 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
 
   if (smart == "box" or smart == "rc" or smart == "arc" or smart == "cow") and args.len() >= 1
     return r2_lower_type(List::at(args, 0), self_ty, st)
+  if name == "Range" and args.len() == 1
+    let rt = r2_lower_type(List::at(args, 0), self_ty, st)
+    return R2TypeOut { code: "(" + rt.code + ", " + rt.code + ")", state: rt.state }
+  if name == "Range" and args.len() == 0
+    return R2TypeOut { code: "(Int, Int)", state: st }
   if (name == "Weak" or name == "Into" or name == "MutexGuard" or name == "RwLockReadGuard" or name == "RwLockWriteGuard" or name == "RefMut") and args.len() >= 1
     return r2_lower_type(List::at(args, 0), self_ty, st)
+  if name == "Instant"
+    return R2TypeOut { code: "Int", state: st }
   if name == "Receiver"
+    if path.contains("watch")
+      return R2TypeOut { code: "Ref<Int>", state: st }
     return R2TypeOut { code: "AnyPid", state: st }
   if name == "File"
     return R2TypeOut { code: "File", state: r2_add_import(st, "std::fs") }
@@ -233,6 +259,9 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     let s1 = r2_add_import(R2State { ..s0, needs_ref_helper: true }, "std::vec")
     return R2TypeOut { code: "RsRef<Option<" + inner_ty.code + ">>", state: s1 }
   if name == "Sender" and args.len() == 1
+    if path.contains("watch")
+      let inner_ty = r2_lower_type(List::at(args, 0), self_ty, st)
+      return R2TypeOut { code: "Ref<" + inner_ty.code + ">", state: inner_ty.state }
     return R2TypeOut { code: "AnyPid", state: st }
 
   if smart == "phantom"
@@ -325,16 +354,21 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       return R2TypeOut { code: gty, state: s_gpui }
     None => ()
 
-  // Resolve crate-local qualified paths (crate:: / super:: / self:: / mod::Type).
+  // Resolve crate-local qualified paths (crate:: / super:: / self:: / alias::Type).
   var resolved_opt: Option<String> = None
   if path.len() >= 2
-    let rsegs = r3_resolve_use_mod_path(st.mod_path, path)
+    let p0 = List::at(path, 0)
+    let rsegs = match r3b_resolve_mod_alias(p0, st)
+      Some(abase) => text::split(abase, "::") + list::drop(path, 1)
+      None => r3_resolve_use_mod_path(st.mod_path, path)
     if rsegs.len() >= 1
       let rsym = r2_last_seg(rsegs)
       let rmod = if rsegs.len() == 1 { "crate" } else { text::join(list::take(rsegs, rsegs.len() - 1), "::") }
-      resolved_opt = st.crate_types.get(rmod + "::" + rsym)
+      let (fm1, fs1) = r3_follow_reexports(rmod, rsym, st.crate_reexports, st.crate_glob_reexports, st.crate_types)
+      resolved_opt = if fm1 == "__raw__" { Some(fs1) } else { st.crate_types.get(fm1 + "::" + fs1) }
       if resolved_opt == None and st.mod_path != "" and st.mod_path != "crate"
-        resolved_opt = st.crate_types.get(st.mod_path + "::" + rmod + "::" + rsym)
+        let (fm2, fs2) = r3_follow_reexports(st.mod_path + "::" + rmod, rsym, st.crate_reexports, st.crate_glob_reexports, st.crate_types)
+        resolved_opt = if fm2 == "__raw__" { Some(fs2) } else { st.crate_types.get(fm2 + "::" + fs2) }
 
   let mapped = match resolved_opt
     Some(r) => r

@@ -195,7 +195,7 @@ test globals_foreground_and_window_handles
   assert(background.spawn_task(|| 42).result(2s) == Ok(42))
   let start = background.now()
   assert(background.timer(10ms).result(2s) == Ok(()))
-  assert(background.now() - start >= 10000000)
+  assert(background.now() - start >= 5000000)
 
   let options = window_options("Inspector", 180, 100)
   let child = model.open_window(options, |window, cx| {

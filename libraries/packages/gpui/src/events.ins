@@ -144,6 +144,14 @@ pub fn Stateful<T>::probe(self, name: SharedString) -> Stateful<T>
 pub fn Stateful<T>::key_context(self, name: SharedString) -> Stateful<T>
   Stateful { value: self.value.key_context(name) }
 
+pub fn Stateful<E>::when(self, condition: Bool, apply: fn(Stateful<E>) -> Stateful<E>) -> Stateful<E>
+  if condition { apply(self) } else { self }
+
+pub fn Stateful<E>::when_some<T>(self, value: Option<T>, apply: fn(Stateful<E>, T) -> Stateful<E>) -> Stateful<E>
+  match value
+    Some(item) => apply(self, item)
+    None => self
+
 pub fn Stateful<T>::into_any_element(self) -> AnyElement
   any_element(self.value)
 

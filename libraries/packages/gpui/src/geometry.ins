@@ -50,6 +50,12 @@ pub type Relative = DefiniteLength
 pub fn Rems::to_pixels(self, rem_size: Pixels) -> Pixels
   px(self.f0 * rem_size.f0)
 
+pub fn AbsoluteLength::pixels(value: Pixels) -> AbsoluteLength
+  PixelsLength(value)
+
+pub fn AbsoluteLength::rems(value: Rems) -> AbsoluteLength
+  RemsLength(value)
+
 pub fn AbsoluteLength::to_pixels(self, rem_size: Pixels) -> Pixels
   match self
     PixelsLength(value) => value

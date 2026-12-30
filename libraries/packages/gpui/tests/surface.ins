@@ -15,6 +15,9 @@ test colors_and_lengths
   assert(width.resolve(px(320.0), px(16.0)) == Some(px(160.0)))
   let padding = RemsLength(rems(1.25))
   assert(padding.to_pixels(px(16.0)) == px(20.0))
+  assert(AbsoluteLength::rems(rems(1.25)) == padding)
+  let fixed = AbsoluteLength::pixels(px(12.0))
+  assert(fixed == PixelsLength(px(12.0)) and fixed.to_pixels(px(16.0)) == px(12.0))
 
 struct InteractiveView
   count: Entity<Int>
@@ -137,6 +140,19 @@ test conditional_builders_and_render_once
     .child_once(Once { title: "Rendered once" }, model.context).as_node()
   assert(node.flow.padding.top == 9 and node.flow.padding.left == 2)
   assert(node.rounding == 10 and node.children[0].label == "Rendered once")
+
+test conditional_stateful_builders
+  let missing: Option<String> = None
+  let element = div().id(element_id("conditional"))
+    .when(false, |item| item.child("hidden"))
+    .when(true, |item| item.child("shown"))
+    .when_some(missing, |item, text| item.child(text))
+    .when_some(Some("present"), |item, text| item.child(text))
+    .into_any_element()
+  assert(element.listeners()[0].id == "conditional")
+  let children = element.as_node().children
+  assert(children.len() == 2)
+  assert(children[0].label == "shown" and children[1].label == "present")
 
 struct AppReadyAction
   name: String

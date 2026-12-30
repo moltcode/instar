@@ -289,7 +289,7 @@ fn r3b_struct_pat_enum_key(pat: Json, self_ty: String, st: R2State) -> Option<(S
 fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<String, Bool>
   var cur = out
   let k = r2_j_str(ex, "kind")
-  if k == "method_call" and ["push", "extend", "clear", "insert", "remove", "pop", "retain", "append", "swap_remove", "truncate", "push_str", "push_front", "pop_front"].contains(r2_j_str(ex, "name"))
+  if k == "method_call" and ["push", "extend", "clear", "insert", "remove", "pop", "retain", "append", "swap_remove", "truncate", "push_str", "push_front", "pop_front", "sort_by", "sort_by_key", "sort_unstable", "sort_unstable_by", "sort_unstable_by_key", "reverse", "push_back", "pop_back", "drain"].contains(r2_j_str(ex, "name"))
     match r2_j_get(ex, "receiver")
       Some(rv0) =>
         let rv = if r2_j_str(rv0, "kind") == "deref" or r2_j_str(rv0, "kind") == "ref" { match r2_j_get(rv0, "expr") { Some(x) => x, None => rv0 } } else { rv0 }
@@ -682,6 +682,8 @@ fn r3b_read_bytes_expr(r_code: String, st: R2State) -> String
   r_code
 
 fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
+  if r_code == "_"
+    return "let _ = " + rhs
   if ends_with(r_code, ".get()")
     let base = text::slice(r_code, 0, r_code.len() - 6)
     return base + ".set(" + rhs + ")"

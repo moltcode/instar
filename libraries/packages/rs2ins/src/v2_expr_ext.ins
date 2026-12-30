@@ -886,6 +886,9 @@ fn r3_lower_typed_method(recv: Json, rkind: String, r_code: String, r_pre: List<
       None =>
         let (ac, ap, s2) = r2_lower_args(margs, self_ty, s1)
         let fcode = List::at(ac, 0)
+        if fcode == "__rs_str_trim__"
+          let stmt = "let " + tmp + " = match " + r_code + "\n  Some(_ov) => Some(text::trim(_ov))\n  None => None"
+          return Some(r2_expr_ok_pre(r2_add_import(s2, "std::text"), tmp, r_pre + ap + [stmt]))
         if fcode == "__rs_identity__"
           return Some(r2_expr_ok_pre(s2, r_code, r_pre + ap))
         if fcode == "__rs_to_string__"

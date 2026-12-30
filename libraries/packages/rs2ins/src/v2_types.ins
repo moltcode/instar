@@ -121,6 +121,7 @@ struct R2State
   needs_list_set_helper: Bool
   needs_sort_helper: Bool
   needs_hex_helper: Bool
+  needs_split_any_helper: Bool
   needs_gpui_import: Bool
   dep_pkgs: Map<String, Bool>
   dep_types: Map<String, String>
@@ -137,6 +138,10 @@ struct R2State
   pixels_params: Map<String, String>
   dep_pixels_params: Map<String, String>
   dep_fn_ret_kinds: Map<String, String>
+  dep_field_kinds: Map<String, String>
+  dep_list_elem_types: Map<String, String>
+  dep_map_val_types: Map<String, String>
+  dep_enum_variants: Map<String, String>
   native_items: List<String>
   diagnostics: List<LowerDiagnostic>
   stats: LowerStats
@@ -252,6 +257,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     needs_list_set_helper: false,
     needs_sort_helper: false,
     needs_hex_helper: false,
+    needs_split_any_helper: false,
     needs_gpui_import: false,
     dep_pkgs: Map::new(),
     dep_types: Map::new(),
@@ -268,6 +274,10 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     pixels_params: Map::new(),
     dep_pixels_params: Map::new(),
     dep_fn_ret_kinds: Map::new(),
+    dep_field_kinds: Map::new(),
+    dep_list_elem_types: Map::new(),
+    dep_map_val_types: Map::new(),
+    dep_enum_variants: Map::new(),
     native_items: [],
     diagnostics: [],
     stats: r2_empty_stats(),

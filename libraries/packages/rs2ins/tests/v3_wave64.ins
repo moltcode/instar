@@ -290,3 +290,86 @@ test v3_w64d_let_chain_match_tail_and_watch_rx
   assert(src.contains("_lcv_") and src.contains("_br = match alt"))
   assert(not src.contains("let a = ()"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64e_assign_set_tuple_index_deref_and_brace_for
+  let lib_rs = "use std::sync::Mutex;\npub struct Buf \u007b s: String \u007d\nimpl Buf \u007b pub fn nl(&mut self) \u007b self.s.push_str(\"\\n\"); \u007d \u007d\npub fn swap_flags(n: usize, i: usize, j: usize) \u007b let mut f = vec![false; n]; (f[i], f[j]) = (true, true); \u007d\npub fn drop_val(m: &Mutex<Option<i64>>) \u007b _ = m.lock().unwrap(); \u007d\npub fn find_in(argv: Vec<String>) -> Option<usize> \u007b let pos = |k: &str| argv.iter().position(|a| a == k); pos(\"a\") \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64e-asg-", "w64e_asg", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("self.s.set("))
+  assert(not src.contains("self.s.get() ="))
+  assert(src.contains("rs_list_set("))
+  assert(not src.contains("f[i] ="))
+  assert(not src.contains("\n  _ = "))
+  assert(src.contains("for _pit in argv \u007b"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64e_split_any_str_array_trim_mem_take_and_rc
+  let lib_rs = "use std::rc::Rc;\npub fn host_of(rest: &str) -> Vec<&str> \u007b rest.split(['/', '?', '#']).collect() \u007d\npub fn is_rel(s: &str) -> bool \u007b s.ends_with([\"m\", \"h\", \"d\"]) \u007d\npub fn trim_opt(o: Option<&str>) -> Option<&str> \u007b o.map(str::trim) \u007d\npub fn take_vec(v: &mut Vec<i64>) -> Vec<i64> \u007b std::mem::take(v) \u007d\npub fn rc_mut(x: &mut Rc<i64>) -> &mut i64 \u007b Rc::make_mut(x) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64e-str-", "w64e_str", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let helpers = match fs::read_file(path::join(out_dir, "src/rs2ins_helpers.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(helpers.contains("fn rs_split_any("))
+  assert(src.contains("rs_split_any(rest,"))
+  assert(src.contains(".any \u007b ends_with(s, it) \u007d"))
+  assert(src.contains("Some(text::trim(_ov))"))
+  assert(src.contains("let _mtk_"))
+  assert(not src.contains("Rc::make_mut("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64e_gpui_svg_canvas_entity_scroll_and_fluent_map
+  let lib_rs = "use gpui::\u007bAnyElement, App, Div, Entity, IntoElement, UniformListScrollHandle, canvas, div, svg\u007d;\npub fn icon_el() -> AnyElement \u007b svg().path(\"a.svg\").size(14.0).into_any_element() \u007d\npub fn paint_el() -> impl IntoElement \u007b canvas(|_, _, _| (), |_, _, _, _| \u007b\u007d) \u007d\npub fn read_ent(e: &Entity<i64>, cx: &App) -> i64 \u007b *e.read(cx) \u007d\npub fn scroll_ok(scroll: &UniformListScrollHandle) \u007b let _ = scroll.0.borrow(); \u007d\npub fn fluent(flag: bool) -> Div \u007b div().map(|d| if flag \u007b d.flex() \u007d else \u007b d \u007d) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64e-gpui-", "w64e_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".size(gpui::px(14.0), gpui::px(14.0))"))
+  assert(src.contains("gpui::any_element("))
+  assert(src.contains("gpui::canvas(|_c| [])"))
+  assert(src.contains("e.read()"))
+  assert(not src.contains("scroll.0"))
+  assert(src.contains(")(gpui::div())"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64e_cross_crate_inline_const_enum_and_super_dep
+  let root = match fs::temp_dir("rs2ins-w64e-x-")
+    Ok(d) => d
+    Err(_) =>
+      assert(false)
+      return ()
+  let dep_dir = path::join(root, "dep_e")
+  let app_dir = path::join(root, "app_e")
+  v3b_mkdir_p(path::join(dep_dir, "src"))
+  v3b_mkdir_p(path::join(app_dir, "src/parent"))
+  let _ = fs::write_file(path::join(dep_dir, "Cargo.toml"), "[package]\nname = \"dep_e\"\nversion = \"0.1.0\"\n")
+  let _ = fs::write_file(path::join(dep_dir, "src/lib.rs"), "pub mod metrics \u007b pub mod text \u007b pub const META: f32 = 12.0; \u007d pub mod composer \u007b pub const TEXT: f32 = 13.0; \u007d pub mod tooltip \u007b pub const TEXT: f32 = 11.0; \u007d \u007d\npub enum Kind \u007b Alpha, Beta \u007d\npub struct Item \u007b pub id: String \u007d\npub fn pair(a: i64, b: i64) -> i64 \u007b a + b \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "Cargo.toml"), "[package]\nname = \"app_e\"\nversion = \"0.1.0\"\n[dependencies]\ndep_e = \u007b path = \"../dep_e\" \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "src/lib.rs"), "pub mod parent;\n")
+  let _ = fs::write_file(path::join(app_dir, "src/parent.rs"), "use dep_e::Item;\npub mod child;\n")
+  let _ = fs::write_file(path::join(app_dir, "src/parent/child.rs"), "use super::*;\nuse dep_e::\u007bKind, text, tooltip\u007d;\npub fn sz() -> f32 \u007b text::META + tooltip::TEXT \u007d\npub fn id_of(it: &Item) -> &str \u007b it.id.as_str() \u007d\npub fn k() -> Kind \u007b Kind::Alpha \u007d\npub fn sum() -> i64 \u007b dep_e::pair(1, 2) \u007d\n")
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let d_ast = path::join(root, "d_ast")
+  let a_ast = path::join(root, "a_ast")
+  let d_out = path::join(root, "d_pkg")
+  let a_out = path::join(root, "a_pkg")
+  assert(match os::capture(bin, [dep_dir, "--split-modules", d_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match os::capture(bin, [app_dir, "--split-modules", a_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match rs2ins::lower_crate_dir(d_ast, d_out, rs2ins::wave5_options()) { Ok(_) => true, Err(_) => false })
+  let deps_m = Map::new().insert("dep_e", d_out)
+  assert(match rs2ins::lower_crate_dir_with_deps(a_ast, a_out, rs2ins::wave5_options(), "", deps_m) { Ok(_) => true, Err(_) => false })
+  let src = match fs::read_file(path::join(a_out, "src/parent__child.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("dep_e::text::const_meta()"))
+  assert(src.contains("dep_e::tooltip::const_text()"))
+  assert(not src.contains("dep_e::composer::const_text()"))
+  assert(src.contains("it: dep_e::Item"))
+  assert(src.contains("dep_e::Kind::Alpha"))
+  assert(src.contains("dep_e::pair(1, 2)"))
+  assert(not src.contains(".as_str()"))
+  let _ = os::capture("rm", ["-rf", root])

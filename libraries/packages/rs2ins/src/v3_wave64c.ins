@@ -64,6 +64,8 @@ fn r64c_norm_ret_kind(rt: Json, cur: R2State) -> String
   ""
 
 fn r64c_is_exportable_ret_kind(v: String) -> Bool
+  if ends_with(v, "Palette") or ends_with(v, "::Palette")
+    return true
   [
     "string", "int", "float", "bool", "bytes", "list", "map", "set", "lru",
     "option", "result", "Duration", "range",
@@ -237,6 +239,13 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
     return Some(r2_expr_ok_pre(st1, "Some(" + arg_str + ")", apre))
   if joined == "libc::clock_gettime"
     return Some(r2_expr_ok_pre(st1, "0", apre))
+  if (joined == "mem::take" or joined == "std::mem::take" or joined == "core::mem::take") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, arg_str, apre))
+  if (joined == "Rc::make_mut" or joined == "Arc::make_mut" or joined == "std::rc::Rc::make_mut" or joined == "std::sync::Arc::make_mut") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, arg_str, apre))
+  if (joined == "canvas" or joined == "gpui::canvas") and acodes.len() == 2 and st1.needs_gpui_import
+    let sg = r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui")
+    return Some(r2_expr_ok_pre(sg, "gpui::canvas(|_c| [])", apre))
   if (joined == "env::args" or joined == "std::env::args") and acodes.len() == 0
     return Some(r2_expr_ok_pre(st1, "args()", apre))
   if (joined == "Command::new" or joined == "std::process::Command::new") and acodes.len() == 1
@@ -294,16 +303,26 @@ fn r64c_is_ref_list_or_map(recv_ast: Json, self_ty: String, st: R2State) -> Stri
 fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if mname == "as_str" and margs.len() == 0
     if r_code == "self" { return None }
+    if r_eff_kind == "list" and (r2_j_str(recv_ast, "kind") == "method_call" or starts_with(r_code, "text::chars(") or st.var_kinds.get(r_code) == Some("list"))
+      return Some(r2_expr_ok_pre(r2_add_import(st, "std::text"), "text::join(" + r_code + ", \"\")", r_pre))
     if r_eff_kind == "string" or r_eff_kind == "String" or st.var_types.get(r_code) == Some("String")
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
     if r_code.contains(".to_string(") or ends_with(r_code, ".label()") or ends_with(r_code, ".trim()") or starts_with(r_code, "\"")
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
+    if r2_j_str(recv_ast, "kind") == "field"
+      match r2_j_get(recv_ast, "receiver")
+        Some(frv) =>
+          let frk = r3_infer_expr_kind(frv, self_ty, st)
+          let fname_as = r2_safe_field(r2_j_str(recv_ast, "name"))
+          if r64e_lookup_field_kind(frk, fname_as, st) == Some("string")
+            return Some(r2_expr_ok_pre(st, r_code, r_pre))
+        None => ()
   if mname == "as_slice" and margs.len() == 0
     if r_eff_kind == "list" or r_eff_kind == "bytes" or r_eff_kind == "string" or starts_with(r_code, "_inc_b_") or r2_j_str(recv_ast, "kind") == "field"
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "split_ascii_whitespace" and margs.len() == 0
     return Some(r2_expr_ok_pre(st, "split_words(" + r_code + ")", r_pre))
-  if mname == "to_int" and margs.len() == 0 and (r_eff_kind == "int" or st.var_types.get(r_code) == Some("Int"))
+  if mname == "to_int" and margs.len() == 0 and (r_eff_kind == "int" or st.var_types.get(r_code) == Some("Int") or r2_looks_int_expr(r_code) or ends_with(r_code, ".len_lines()"))
     return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "to_string" and margs.len() == 0 and r_eff_kind != ""
     let disp_ts = r64d_format_display_code(r_code, r_eff_kind, st)
@@ -333,10 +352,7 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
   if mname == "extend" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let rhs = List::at(ac, 0)
-    let base = r64c_strip_ref_call_target(r_code)
-    if base != ""
-      return Some(r2_expr_ok_pre(s1, base + ".set(" + r_code + " + (" + rhs + "))", r_pre + ap))
-    return Some(r2_expr_ok_pre(s1, r_code + " = " + r_code + " + (" + rhs + ")", r_pre + ap))
+    return Some(r64e_assign_recv_ast(recv_ast, r_code, r_code + " + (" + rhs + ")", self_ty, s1, r_pre + ap))
   if mname == "clear" and margs.len() == 0
     let vt_opt = st.var_types.get(r_code)
     let vt_fk = match vt_opt
@@ -639,7 +655,14 @@ fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, arg
         None => ()
     let fo = r2_lower_expr(fn_ex, self_ty, def_o.state, false)
     let (tmp, st2) = r2_fresh_temp(fo.state, "_mo")
-    let f_call = if fo.code.contains("::") and r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
+    let f_call = if fo.code == "__rs_str_trim__"
+      "text::trim(_v)"
+    else if fo.code == "__rs_identity__" or fo.code == "__rs_to_string__"
+      if elem_k != "" and elem_k != "option" and elem_k != "result"
+        r64d_format_display_code("_v", elem_k, fo.state)
+      else
+        "_v"
+    else if fo.code.contains("::") and r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
       fo.code + "(_v)"
     else if starts_with(fo.code, "|_v| ")
       text::slice(fo.code, 5, fo.code.len() - 5)
@@ -680,7 +703,9 @@ fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, arg
         None => ()
     let fo = r2_lower_expr(fn_ex, self_ty, def_code_out.state, false)
     let (tmp, st2) = r2_fresh_temp(fo.state, "_moe")
-    let arm_body = if fo.code == "__rs_identity__" or fo.code == "__rs_to_string__"
+    let arm_body = if fo.code == "__rs_str_trim__"
+      "text::trim(_v)"
+    else if fo.code == "__rs_identity__" or fo.code == "__rs_to_string__"
       if elem_k != "" and elem_k != "option" and elem_k != "result"
         r64d_format_display_code("_v", elem_k, fo.state)
       else

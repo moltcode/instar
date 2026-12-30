@@ -286,7 +286,9 @@ fn r64b_lower_tuple_assign_any(left: Json, right: Json, self_ty: String, st: R2S
   while i < ls.len()
     let lex = List::at(ls, i)
     let rhs_c = List::at(tnames, i)
-    let ao = r64b_assign_target_code(lex, rhs_c, self_ty, cur, [])
+    let ao = match r64_lower_index_assign(lex, rhs_c, self_ty, cur, [])
+      Some(idx_res) => idx_res
+      None => r64b_assign_target_code(lex, rhs_c, self_ty, cur, [])
     cur = ao.state
     pre = pre + ao.prelude
     assigns = assigns + [ao.code]
@@ -303,7 +305,7 @@ fn r64b_assign_target_code(l: Json, rhs_code: String, self_ty: String, st: R2Sta
     return r2_expr_ok_pre(lo.state, base + ".set(" + rhs_code + ")", pre + lo.prelude)
   if r2_j_str(l, "kind") == "field"
     return r64b_lower_field_assign_fallback(l, rhs_code, self_ty, lo.state, pre + lo.prelude)
-  r2_expr_ok_pre(lo.state, lo.code + " = " + rhs_code, pre + lo.prelude)
+  r2_expr_ok_pre(lo.state, r64e_assign_recv_code(lo.code, rhs_code), pre + lo.prelude)
 
 fn r64b_lower_field_assign_fallback(left: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> R2ExprOut
   let fname = r2_safe_field(r2_j_str(left, "name"))
@@ -500,6 +502,11 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
   doc = json::put(doc, "pub_consts", json::from(cat.pub_consts))
   doc = json::put(doc, "elem_id_params", json::from(cat.elem_id_params))
   doc = json::put(doc, "pixels_params", json::from(cat.pixels_params))
+  let (pfk, ple, pmv, pev) = r64e_export_pub_field_meta(cat)
+  doc = json::put(doc, "field_kinds", json::from(pfk))
+  doc = json::put(doc, "list_elem_types", json::from(ple))
+  doc = json::put(doc, "map_val_types", json::from(pmv))
+  doc = json::put(doc, "enum_variants", json::from(pev))
   var exp_rk: Map<String, String> = Map::new()
   for k in map::keys(cat.fn_ret_kinds)
     match cat.fn_ret_kinds.get(k)
@@ -593,6 +600,35 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
         else
           cur_m
       None => dfrk
+  let dfk_raw = r64b_json_str_map(doc, "field_kinds")
+  var dfk = cat.dep_field_kinds
+  for k in map::keys(dfk_raw)
+    dfk = match dfk_raw.get(k)
+      Some(v) => dfk.insert(k, v).insert(pkg_key + "::" + k, v)
+      None => dfk
+  let dle_raw = r64b_json_str_map(doc, "list_elem_types")
+  var dle = cat.dep_list_elem_types
+  for k in map::keys(dle_raw)
+    dle = match dle_raw.get(k)
+      Some(v) => dle.insert(k, v).insert(pkg_key + "::" + k, v)
+      None => dle
+  let dmv_raw = r64b_json_str_map(doc, "map_val_types")
+  var dmv = cat.dep_map_val_types
+  for k in map::keys(dmv_raw)
+    dmv = match dmv_raw.get(k)
+      Some(v) => dmv.insert(k, v).insert(pkg_key + "::" + k, v)
+      None => dmv
+  let dev_raw = r64b_json_str_map(doc, "enum_variants")
+  var dev = cat.dep_enum_variants
+  for k in map::keys(dev_raw)
+    let kparts = text::split(k, "::")
+    if kparts.len() == 2
+      let owner_e = List::at(kparts, 0)
+      dev = match dev_raw.get(k)
+        Some(v) =>
+          let qual_v = pkg_key + "::" + owner_e + "::" + v
+          dev.insert(k, qual_v).insert(pkg_key + "::" + k, qual_v)
+        None => dev
   var dt = cat.dep_types
   var dmt = cat.dep_mod_types
   var df = cat.dep_fns
@@ -644,8 +680,15 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     let sym = r2_last_seg(parts)
     let mod_s = if parts.len() <= 1 { "crate" } else { text::join(list::take(parts, parts.len() - 1), "::") }
     dmf = dmf.insert(pkg_key + "::" + mod_s + "::" + r2_const_fn_name(sym), q)
+    dmf = dmf.insert(pkg_key + "::" + mod_s + "::" + sym, q)
+    if mod_s.contains("::")
+      let sm_last = r2_last_seg(text::split(mod_s, "::"))
+      dmf = dmf.insert(pkg_key + "::" + sm_last + "::" + sym, q)
+      dmf = dmf.insert(pkg_key + "::" + sm_last + "::" + r2_const_fn_name(sym), q)
+      dc = dc.insert(pkg_key + "::" + sm_last + "::" + r2_const_fn_name(sym), q)
+      dc = dc.insert(pkg_key + "::" + mod_s + "::" + r2_const_fn_name(sym), q)
     dc = dc.insert(pkg_key + "::" + val, q)
-    if dc.get(pkg_key + "::" + r2_const_fn_name(sym)) == None
+    if not mod_s.contains("::") and dc.get(pkg_key + "::" + r2_const_fn_name(sym)) == None
       dc = dc.insert(pkg_key + "::" + r2_const_fn_name(sym), q)
   for k in map::keys(re)
     if k.contains("#")
@@ -679,7 +722,11 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     dep_generic_type_aliases: dgta,
     dep_elem_id_params: deip,
     dep_pixels_params: dpxp,
-    dep_fn_ret_kinds: dfrk
+    dep_fn_ret_kinds: dfrk,
+    dep_field_kinds: dfk,
+    dep_list_elem_types: dle,
+    dep_map_val_types: dmv,
+    dep_enum_variants: dev
   })
 
 fn r64b_follow_dep_reexport(pkg_key: String, mod_s: String, sym: String, cat: R3CrateCatalog) -> (String, String)
@@ -879,9 +926,10 @@ fn r64b_wrap_elem_id_args(fn_key: String, acodes: List<String>, st: R2State) -> 
   var i = 0
   while i < acodes.len()
     let ac = List::at(acodes, i)
-    if idx_strs.contains(text(i)) and not starts_with(ac, "gpui::element_id(") and (starts_with(ac, "\"") or cur.var_kinds.get(ac) == Some("string") or ac.contains("\u007b") or ac.contains("_fmt_"))
-      cur = r2_add_import(R2State { ..cur, needs_gpui_import: true }, "gpui")
-      out = out + ["gpui::element_id(" + ac + ")"]
+    if idx_strs.contains(text(i)) and not starts_with(ac, "gpui::element_id(")
+      let (w_val, s_w) = r64e_wrap_elem_id_arg_val(ac, cur)
+      cur = s_w
+      out = out + [w_val]
     else
       out = out + [ac]
     i = i + 1

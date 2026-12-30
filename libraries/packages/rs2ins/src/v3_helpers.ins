@@ -455,7 +455,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     match r3_expr_is_self_field(ex)
       Some(fname) =>
         let base = r3_base_type_name(self_ty)
-        match st.field_kinds.get(base + "::" + fname)
+        match r64e_lookup_field_kind(base, fname, st)
           Some(tag) => return tag
           None => ()
       None => ()
@@ -463,10 +463,19 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       Some((v, fname)) =>
         match st.var_kinds.get(v)
           Some(vty) =>
-            match st.field_kinds.get(r3_base_type_name(vty) + "::" + fname)
+            match r64e_lookup_field_kind(vty, fname, st)
               Some(tag) => return tag
               None => ()
           None => ()
+      None => ()
+    match r2_j_get(ex, "receiver")
+      Some(frv) =>
+        let frk = r3_infer_expr_kind(frv, self_ty, st)
+        if frk != ""
+          let fraw = r2_safe_field(r2_j_str(ex, "name"))
+          match r64e_lookup_field_kind(frk, fraw, st)
+            Some(tag) => return tag
+            None => ()
       None => ()
     return ""
   if k == "index"
@@ -670,6 +679,13 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
               None => ()
         None => ()
       return "option"
+    if m == "as_str"
+      match r2_j_get(ex, "receiver")
+        Some(asrv) =>
+          let ask = r3_infer_expr_kind(asrv, self_ty, st)
+          if ask == "string" or ask == "String"
+            return "string"
+        None => ()
     if m == "as_str" or m == "as_int" or m == "as_double" or m == "as_bool"
       return "option"
     match r2_j_get(ex, "receiver")

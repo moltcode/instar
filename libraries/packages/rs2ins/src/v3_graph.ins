@@ -68,6 +68,10 @@ struct R3CrateCatalog
   pixels_params: Map<String, String>
   dep_pixels_params: Map<String, String>
   dep_fn_ret_kinds: Map<String, String>
+  dep_field_kinds: Map<String, String>
+  dep_list_elem_types: Map<String, String>
+  dep_map_val_types: Map<String, String>
+  dep_enum_variants: Map<String, String>
   renamed_collisions: Int
 
 fn r3_empty_catalog() -> R3CrateCatalog
@@ -119,6 +123,10 @@ fn r3_empty_catalog() -> R3CrateCatalog
     pixels_params: Map::new(),
     dep_pixels_params: Map::new(),
     dep_fn_ret_kinds: Map::new(),
+    dep_field_kinds: Map::new(),
+    dep_list_elem_types: Map::new(),
+    dep_map_val_types: Map::new(),
+    dep_enum_variants: Map::new(),
     renamed_collisions: 0
   }
 
@@ -310,6 +318,7 @@ fn r3_scan_decl_counts(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
             None => ()
         else if pk == "const"
           cur = R3CrateCatalog { ..cur, const_counts: r3_inc_count(cur.const_counts, r2_j_str(pi, "name")) }
+  cur = r64e_scan_inline_mod_decls(base, items, cur)
   cur
 
 fn r3_assign_crate_names(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
@@ -464,7 +473,7 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
               mod_aliases = mod_aliases.insert(ploc, text::join(parent_segs, "::"))
           else
             mod_aliases = mod_aliases.insert(dloc, text::join(segs, "::"))
-    else if segs.len() >= 2
+    else if segs.len() >= 2 or (r2_j_bool(u, "is_glob") and segs.len() >= 1)
       let first = List::at(segs, 0)
       if first == "serde_json" and not r2_j_bool(u, "is_glob")
         let sym = r2_last_seg(segs)
@@ -489,6 +498,17 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
         let found_t = cat.type_home.get(rmod + "::" + rsym)
         let found_f = cat.fn_home.get(rmod + "::" + rsym)
         let found_c = cat.const_home.get(rmod + "::" + rsym)
+        if found_t == None and found_f == None and found_c == None
+          let (at_opt, af_opt, ac_opt) = r64e_lookup_ancestor_use_sym(tmod, sym, cat)
+          t_ren = match at_opt
+            Some(v) => t_ren.insert(local_name, v)
+            None => t_ren
+          f_ren = match af_opt
+            Some(v) => f_ren.insert(local_name, v)
+            None => f_ren
+          c_ren = match ac_opt
+            Some(v) => c_ren.insert(local_name, v)
+            None => c_ren
         if found_t == None and found_f == None and found_c == None and r2_is_lower_start(sym)
           if sym == "self" and resolved.len() >= 2
             let parent_res = list::take(resolved, resolved.len() - 1)
@@ -573,7 +593,15 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
             Some(tuses) =>
               for tu in tuses
                 let tsegs = r2_join_path(tu, "path")
-                if tsegs.len() >= 2 and cat.dep_pkgs.get(text::replace(List::at(tsegs, 0), "-", "_")) == Some(true)
+                if tsegs.len() >= 1 and List::at(tsegs, 0) == "gpui"
+                  if r2_j_bool(tu, "is_glob")
+                    for gt in r3_gpui_type_list()
+                      gpui_syms = gpui_syms.insert(gt, true)
+                    for gf in r3_gpui_fn_list()
+                      gpui_syms = gpui_syms.insert(gf, true)
+                  else
+                    gpui_syms = gpui_syms.insert(r2_last_seg(tsegs), true)
+                else if tsegs.len() >= 1 and cat.dep_pkgs.get(text::replace(List::at(tsegs, 0), "-", "_")) == Some(true)
                   let (tr_d, fr_d, cr_d) = r64_apply_dep_use(tsegs, r2_j_bool(tu, "is_glob"), r2_j_opt_str(tu, "alias"), cat, t_ren, f_ren, c_ren)
                   t_ren = tr_d
                   f_ren = fr_d
@@ -584,6 +612,10 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
                   if tm2 != "gpui" and seen_g.get(tm2) != Some(true)
                     frontier = frontier + [tm2]
             None => ()
+          let (tr_anc, fr_anc, cr_anc) = r64e_apply_ancestor_dep_uses(tmod, cat, t_ren, f_ren, c_ren)
+          t_ren = tr_anc
+          f_ren = fr_anc
+          c_ren = cr_anc
   (t_ren, f_ren, c_ren, gpui_syms, mod_aliases)
 
 fn r3_follow_reexports(mod_path: String, sym: String, reexports: Map<String, String>, glob_reexports: Map<String, List<String>>, type_home: Map<String, String>) -> (String, String)
@@ -652,6 +684,10 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     pixels_params: cat.pixels_params,
     dep_pixels_params: cat.dep_pixels_params,
     dep_fn_ret_kinds: cat.dep_fn_ret_kinds,
+    dep_field_kinds: cat.dep_field_kinds,
+    dep_list_elem_types: cat.dep_list_elem_types,
+    dep_map_val_types: cat.dep_map_val_types,
+    dep_enum_variants: cat.dep_enum_variants,
     gpui_symbols: gpui_syms,
     needs_gpui_import: has_gpui,
     trait_info: cat.trait_info,
@@ -922,6 +958,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
   var need_list_set = false
   var need_sort = false
   var need_hex = false
+  var need_split_any = false
   var need_gpui = has_gpui
   var written = 0
   for m in mods
@@ -967,6 +1004,10 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               pixels_params: cat.pixels_params,
               dep_pixels_params: cat.dep_pixels_params,
               dep_fn_ret_kinds: cat.dep_fn_ret_kinds,
+              dep_field_kinds: cat.dep_field_kinds,
+              dep_list_elem_types: cat.dep_list_elem_types,
+              dep_map_val_types: cat.dep_map_val_types,
+              dep_enum_variants: cat.dep_enum_variants,
               gpui_symbols: gpui_syms,
               needs_gpui_import: has_gpui,
               trait_info: cat.trait_info,
@@ -993,6 +1034,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               need_sort = true
               need_list_set = true
             if final_st.needs_hex_helper { need_hex = true }
+            if final_st.needs_split_any_helper { need_split_any = true }
             if final_st.needs_gpui_import { need_gpui = true }
             total_stats = r3_merge_stats(total_stats, res.stats)
             all_diags = all_diags + res.diagnostics
@@ -1024,6 +1066,10 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
   if need_hex
     helper_imports = helper_imports + ["import std::text"]
     helper_parts = helper_parts + [r64d_hex_helper_source()]
+  if need_split_any
+    if not need_hex
+      helper_imports = helper_imports + ["import std::text"]
+    helper_parts = helper_parts + [r64e_split_any_helper_source()]
   if helper_parts.len() > 0
     let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
     match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)

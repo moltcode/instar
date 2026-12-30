@@ -770,6 +770,8 @@ fn r2_helpers(st: R2State) -> List<String>
     out = out + [r64b_sort_helper_source()]
   if not st.crate_mode and st.needs_hex_helper
     out = out + [r64d_hex_helper_source()]
+  if not st.crate_mode and st.needs_split_any_helper
+    out = out + [r64e_split_any_helper_source()]
   for k in map::keys(st.dyn_stubs)
     out = out + ["// Wave 4 opaque stub for dyn Trait\nstruct " + k + " {}"]
   out

@@ -75,7 +75,10 @@ fn r64_lower_tuple_assign(left: Json, right: Json, self_ty: String, st: R2State)
   var i = 0
   while i < ls.len()
     let ro = r2_lower_expr(List::at(rs, i), self_ty, cur, false)
-    let ao = r64b_assign_target_code(List::at(ls, i), ro.code, self_ty, ro.state, [])
+    let lex = List::at(ls, i)
+    let ao = match r64_lower_index_assign(lex, ro.code, self_ty, ro.state, [])
+      Some(idx_res) => idx_res
+      None => r64b_assign_target_code(lex, ro.code, self_ty, ro.state, [])
     cur = ao.state
     pre = pre + ro.prelude + ao.prelude
     assigns = assigns + [ao.code]
@@ -258,18 +261,37 @@ fn r64_resolve_dep_fn_segs(raw_segs: List<String>, st: R2State) -> Option<(Strin
   if st.dep_pkgs.get(p0) != Some(true)
     return None
   let last = r2_last_seg(segs)
+  let prev = List::at(segs, segs.len() - 2)
+  let cfn = r2_const_fn_name(last)
+  let mod_last_k = p0 + "::" + prev + "::" + last
+  match st.dep_mod_fns.get(mod_last_k)
+    Some(q) =>
+      let suf = if q.contains("::const_") or starts_with(q, "const_") or not r2_is_lower_start(last) { "()" } else { "" }
+      return Some((q + suf, r2_add_import(st, p0)))
+    None => ()
+  match st.dep_mod_fns.get(p0 + "::" + prev + "::" + cfn)
+    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+    None => ()
+  match st.dep_consts.get(p0 + "::" + prev + "::" + cfn)
+    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+    None => ()
+  if not r2_is_lower_start(last)
+    for dck in map::keys(st.dep_consts)
+      if starts_with(dck, p0 + "::" + prev + "::") and ends_with(dck, "::" + cfn)
+        match st.dep_consts.get(dck)
+          Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+          None => ()
+    if segs.len() == 2
+      match st.dep_consts.get(p0 + "::" + cfn)
+        Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+        None => ()
   if segs.len() == 2
     let sfn = r2_safe_fn_name(last)
     match st.dep_fns.get(p0 + "::" + sfn)
       Some(q) => return Some((q, r2_add_import(st, p0)))
       None => ()
-    let cfn = r2_const_fn_name(last)
-    match st.dep_consts.get(p0 + "::" + cfn)
-      Some(q) => return Some((q + "()", r2_add_import(st, p0)))
-      None => ()
     return Some((p0 + "::" + sfn, r2_add_import(st, p0)))
   // Associated fn on dep type: dep_theme::Palette::new or dep_theme::grain::Style::NOISE
-  let prev = List::at(segs, segs.len() - 2)
   if r2_is_upper_start(prev)
     let ty_segs = list::take(segs, segs.len() - 1)
     let ty_res = r64_resolve_dep_type_segs(ty_segs, st)
@@ -413,7 +435,7 @@ fn r64_apply_dep_use(e_segs: List<String>, is_glob: Bool, alias_opt: Option<Stri
       fr = match cat.dep_fns.get(p0 + "::" + safe_f)
         Some(q) => fr.insert(local_name, q)
         None => fr
-    if cr.get(local_name) == None
+    if not r2_is_lower_start(last) and cr.get(local_name) == None
       cr = match cat.dep_consts.get(p0 + "::" + cfn)
         Some(q) => cr.insert(local_name, q)
         None => cr
@@ -643,13 +665,15 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
           return Some(r2_expr_ok_pre(s3, tmp, recv_pre + init_l + ["let " + tmp + " = " + last_l]))
         return Some(r2_expr_ok_pre(s2_next, last_l, recv_pre))
       None => ()
-  // Handle Option::is_some / Option::is_none passed directly to LocalKey::with_borrow.
+  // Handle Option::is_some / Option::is_none / Cell::get passed directly to LocalKey::with_borrow/rs_with.
   if r2_j_str(a0, "kind") == "path"
     let p_last = r2_last_seg(r2_join_path(a0, "path"))
     if p_last == "is_some"
       return Some(r2_expr_ok_pre(st, "(" + unwrap_val + " != None)", recv_pre))
     if p_last == "is_none"
       return Some(r2_expr_ok_pre(st, "(" + unwrap_val + " == None)", recv_pre))
+    if p_last == "get"
+      return Some(r2_expr_ok_pre(st, unwrap_val + ".get()", recv_pre))
   None
 
 fn r64_lower_set_method(rkind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
@@ -739,11 +763,7 @@ fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R
       None => def_code
   else
     def_code
-  let upd = if ends_with(mo.code, ".get()")
-    let mbase = text::slice(mo.code, 0, mo.code.len() - 6)
-    mbase + ".set(" + mo.code + ".insert(" + ko.code + ", " + eff_def + "))"
-  else
-    mo.code + " = " + mo.code + ".insert(" + ko.code + ", " + eff_def + ")"
+  let upd = r64e_assign_recv_code(mo.code, mo.code + ".insert(" + ko.code + ", " + eff_def + ")")
   let stmt = "var " + ev + " = match " + mo.code + ".get(" + ko.code + ")\n  Some(_ev_v) => _ev_v\n  None =>\n    " + upd + "\n    " + eff_def
   Some(r2_expr_ok_pre(s1, ev, mo.prelude + ko.prelude + def_pre + [stmt]))
 
@@ -943,7 +963,7 @@ fn r64_lower_write_macro(name: String, args: List<Json>, self_ty: String, st: R2
     let suffix = if name == "writeln" { " + \"\\n\"" } else { "" }
     if target_out.code == "f" and starts_with(target_out.state.expected_ret_ty, "Result<Unit, String>")
       return Some(r2_expr_ok_pre(st1, "Ok(())", target_out.prelude + pre + ["f = f + " + expr_code + suffix]))
-    return Some(r2_expr_ok_pre(st1, target_out.code + " = " + target_out.code + " + " + expr_code + suffix, target_out.prelude + pre))
+    return Some(r2_expr_ok_pre(st1, r64e_assign_recv_code(target_out.code, target_out.code + " + " + expr_code + suffix), target_out.prelude + pre))
   None
 
 fn r64_is_comment_line(ln: String) -> Bool
@@ -1035,41 +1055,16 @@ fn r64_braced_match_text(m_text: String) -> String
   head + " \u007b " + text::join(arms, ", ") + " \u007d"
 
 fn r64_braced_closure_lines(lines: List<String>) -> List<String>
-  var out: List<String> = []
+  var flat: List<String> = []
   for ln in lines
-    let trimmed = text::trim(ln)
-    if trimmed == "" or r64_is_comment_line(trimmed)
-      continue
-    if ln.contains("\n") and starts_with(ln, "if ") and not ln.contains("if let ")
-      let rest = text::slice(ln, 3, text::chars(ln).len() - 3)
-      out = out + [r64_braced_if_text(rest)]
-    else if ln.contains("\n") and starts_with(ln, "let ") and ln.contains(" = if ") and not ln.contains("if let ")
-      let eq_parts = text::split(ln, " = if ")
-      let lhs = List::at(eq_parts, 0)
-      let rest = text::join(list::drop(eq_parts, 1), " = if ")
-      out = out + [lhs + " = " + r64_braced_if_text(rest)]
-    else if ln.contains("\n") and starts_with(ln, "match ")
-      out = out + [r64_braced_match_text(ln)]
-    else if ln.contains("\n") and starts_with(ln, "let ") and ln.contains(" = match ")
-      let eq_parts = text::split(ln, " = match ")
-      let lhs = List::at(eq_parts, 0)
-      let rest = "match " + text::join(list::drop(eq_parts, 1), " = match ")
-      let m_lines = text::split(rest, "\n")
-      let m_head = List::at(m_lines, 0)
-      var m_arms: List<String> = []
-      for ml in list::drop(m_lines, 1)
-        let mt = text::trim(ml)
-        if mt != "" { m_arms = m_arms + [mt] }
-      if m_arms.len() > 0 and m_arms.all { it.contains(" => ") }
-        out = out + [lhs + " = " + m_head + " \u007b " + text::join(m_arms, ", ") + " \u007d"]
-      else
-        out = out + [lhs + " = " + r64_braced_match_text(rest)]
-    else if ln.contains("\n")
-      let clean_sub = r64_braced_closure_lines(text::split(ln, "\n"))
-      out = out + [text::join(clean_sub, "; ")]
+    if ln.contains("\n")
+      let sub = r64e_brace_lines(text::split(ln, "\n"))
+      flat = flat + sub
     else
-      out = out + [ln]
-  out
+      let trimmed = text::trim(ln)
+      if trimmed != "" and not r64_is_comment_line(trimmed)
+        flat = flat + [ln]
+  flat
 
 fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if margs.len() != 1

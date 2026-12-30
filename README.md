@@ -133,6 +133,44 @@ renders PNGs without a display server and uses Cairo for font rasterization.
 On Debian and Ubuntu, install `libcairo2-dev`, `pkg-config` and a sans-serif
 font such as `fonts-dejavu-core` for the desktop tests in `make test`.
 
+### Build a GPUI app
+
+The [GPUI package](libraries/packages/gpui) uses Wave 4.5 for flex layout,
+hit-testing, clipping and native painting. Compose views with `Element`,
+`Render`, `AnyElement` and `AnyView`. Store shared view state in `Entity<T>`
+and call `update` with the view's `Context` to schedule another frame. A
+`FocusHandle` scopes key bindings to a pane. The live AppKit shell supplies
+printable keys and named keys such as Return and Escape.
+
+```sh
+./instar pkg sync examples/gpui_demo
+./instar test examples/gpui_demo
+./instar ui shot examples/gpui_demo --input counter=return --layout bin/gpui.json --out bin/gpui.png
+./instar ui shot examples/gpui_demo --input counter=return --click activity --input activity=return --click theme --out bin/gpui-dark.png
+./instar run examples/gpui_demo  # Live AppKit window on macOS
+```
+
+For this demo, `--input focus-id=key` focuses a pane and dispatches a keystroke.
+The JSON includes the current focus, revision and visible layout boxes.
+The PNG checks run without a window via Metal on macOS or Cairo on Linux.
+At this compiler version, list both `gpui` and `ui` in the app manifest so
+the package loader resolves the dependency and native bridge.
+
+The generated geometry types and constructors, RGBA and HSLA types and
+conversion, and supported flex enums come from
+[Zed GPUI at `56c528c`](https://github.com/zed-industries/zed/tree/56c528cfb6dbde41ff0f84bc202c18ce2b33dac1/crates/gpui)
+under [Apache-2.0](libraries/packages/gpui/LICENSE-APACHE). The generator selects
+those declarations from the Rust AST, lowers with `--target-wave 5`, and adapts
+the float remainder in the color conversion. The Instar window, entity and
+view integration is built over the existing UI shell.
+
+```sh
+cargo build --locked --release --manifest-path tools/rs2ins_ast/Cargo.toml
+./instar pkg sync libraries/packages/rs2ins/cli
+./instar build libraries/packages/rs2ins/cli -o bin/rs2ins-v2
+python3 libraries/packages/gpui/transpile.py /path/to/zed/crates/gpui/src tools/rs2ins_ast/target/release/rs2ins_ast bin/rs2ins-v2
+```
+
 ### Run the full-stack task board
 
 The [task board](examples/fullstack_app) shares Instar wire types between a

@@ -1,0 +1,94 @@
+import gpui
+import std::list
+import ui
+
+test lowered_geometry_color_and_styled_elements
+  let point = gpui::point(gpui::px(2.4), gpui::px(4.6))
+  let extent = gpui::size(gpui::px(16.9), gpui::px(23.2))
+  let area = gpui::bounds(point, extent)
+  assert(gpui::bound_rect(area) == ui::rect(2, 5, 17, 23))
+  let pads = gpui::Edges::all(gpui::px(9.0))
+  let radii = gpui::Corners::all(gpui::px(6.0))
+  assert(pads.left.as_float() == 9.0 and pads.bottom.as_float() == 9.0)
+  assert(radii.bottom_right.as_float() == 6.0)
+  let green = gpui::hsla_to_rgba(gpui::Hsla { h: 1.0 / 3.0, s: 1.0, l: 0.5, a: 1.0 })
+  let red = gpui::hsla_to_rgba(gpui::Hsla { h: 1.0, s: 1.0, l: 0.5, a: 0.5 })
+  assert(green.packed() == ui::rgb(0, 255, 0))
+  assert(red.packed() == ui::rgba(255, 0, 0, 128))
+  let view = gpui::div().flex().flex_col().gap(8.0).p(12.0).bg(green).rounded(8.0).border_1()
+    .child(gpui::label("Label"))
+  let root = gpui::any_element(view).as_node()
+  assert(root.spacing == 8 and root.padding == 12 and root.rounding == 8)
+  assert(root.stroke_width == 1 and root.fill == green.packed() and root.children[0].label == "Label")
+
+fn screen(model: gpui::App) -> gpui::Scene
+  model.scene(720, 356, ui::interaction())
+
+fn shows(scene: gpui::Scene, label: String) -> Bool
+  scene.frame.nodes.any(|node| node.text == label)
+
+fn press(model: gpui::App, id: String) -> Unit
+  let shot = screen(model)
+  for target in shot.frame.hits
+    if target.click == id or target.input == id
+      let x = target.box.x + 3
+      let y = target.box.y + 3
+      model.press(shot, x, y)
+      return ()
+  assert(false)
+
+test focus_keymap_and_shared_entity_updates
+  let model = demo(false)
+  let counter = gpui::focus_handle("counter")
+  let activity = gpui::focus_handle("activity")
+  assert(not model.key_down(gpui::keystroke("return")))
+  press(model, "counter")
+  assert(model.context.focused(counter))
+  assert(model.key_down(gpui::keystroke("RETURN")))
+  assert(shows(screen(model), "1 recorded"))
+  assert(shows(screen(model), "1"))
+  press(model, "activity")
+  assert(model.context.focused(activity) and not model.context.focused(counter))
+  assert(model.key_down(gpui::keystroke("return")))
+  assert(shows(screen(model), "0 recorded"))
+  assert(model.key_down(gpui::keystroke("t")))
+  assert(shows(screen(model), "Use light theme"))
+  assert(model.context.revision.get() == 5)
+  let key = gpui::keystroke("x")
+  let map = gpui::keymap().bind(None, key, "fallback").bind(Some(activity), key, "specific")
+  assert(map.resolve(Some(activity), key) == Some("specific"))
+  assert(map.resolve(Some(counter), key) == Some("fallback"))
+
+type Probe
+  Exercise(Reply<Bool>)
+
+actor check_remote_view(model: gpui::App) receives Probe
+  receive
+    Exercise(r) =>
+      press(model, "counter")
+      let handled = model.key_down(gpui::keystroke("return"))
+      let result = screen(model)
+      reply(r, handled and shows(result, "1") and shows(result, "1 recorded"))
+      stop
+
+test views_and_action_handlers_share_the_actor_local_entity
+  let original = demo(false)
+  let worker = spawn check_remote_view(original)
+  assert(call(worker, |r| Exercise(r), 5s) == Ok(true))
+  assert(shows(screen(original), "0 recorded"))
+  assert(original.context.revision.get() == 0)
+
+test scene_quad_text_and_clip
+  let text = gpui::layout_text("CoreText or Cairo", 14)
+  assert(text.width > 40 and text.height > text.baseline)
+  let area = gpui::bounds(gpui::point(gpui::px(0.0), gpui::px(0.0)),
+    gpui::size(gpui::px(800.0), gpui::px(400.0)))
+  let clip = gpui::bounds(gpui::point(gpui::px(700.0), gpui::px(342.0)),
+    gpui::size(gpui::px(30.0), gpui::px(30.0)))
+  let scene = screen(demo(false))
+  let ink = gpui::rgb(33, 42, 67)
+  let extended = scene.quad(area, clip, ink, 4.0).draw_text(area.origin, clip, text, ink)
+  let quad = extended.frame.paint[scene.frame.paint.len()]
+  let glyphs = extended.frame.paint[scene.frame.paint.len() + 1]
+  assert(quad.kind == 0 and quad.radius == 4 and quad.clip == ui::rect(700, 342, 20, 14))
+  assert(glyphs.kind == 2 and glyphs.clip == quad.clip and glyphs.label == text.value)

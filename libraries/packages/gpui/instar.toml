@@ -1,0 +1,9 @@
+[package]
+name = "gpui"
+version = "0.1.0"
+
+[dependencies]
+ui = { path = "../ui" }
+
+[native]
+sources = ["native/window.c"]

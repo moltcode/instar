@@ -1,0 +1,110 @@
+import std::text
+
+pub struct FocusHandle
+  id: String
+
+pub fn focus_handle(id: String) -> FocusHandle
+  assert(id != "")
+  FocusHandle { id }
+
+pub struct Keystroke
+  key: String
+
+pub fn keystroke(key: String) -> Keystroke
+  Keystroke { key: text::lower_ascii(key) }
+
+pub struct KeyBinding
+  scope: Option<FocusHandle>
+  stroke: Keystroke
+  action: String
+
+pub struct Keymap
+  bindings: List<KeyBinding>
+
+pub fn keymap() -> Keymap
+  Keymap { bindings: [] }
+
+pub fn Keymap::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> Keymap
+  Keymap { bindings: [KeyBinding { scope, stroke, action }] + self.bindings }
+
+pub fn Keymap::resolve(self, focus: Option<FocusHandle>, stroke: Keystroke) -> Option<String>
+  var fallback: Option<String> = None
+  for binding in self.bindings
+    if binding.stroke.key != stroke.key { continue }
+    match binding.scope
+      Some(handle) if focus == Some(handle) => return Some(binding.action)
+      None if fallback == None =>
+        fallback = Some(binding.action)
+      _ => ()
+  fallback
+
+pub struct Context
+  active: Ref<Option<FocusHandle>>
+  revision: Ref<Int>
+
+pub fn Context::focused(self, handle: FocusHandle) -> Bool
+  self.active.get() == Some(handle)
+
+pub fn Context::focus(self, handle: Option<FocusHandle>) -> Unit
+  if self.active.get() != handle
+    self.active.set(handle)
+    self.notify()
+
+pub fn Context::notify(self) -> Unit
+  self.revision.update(|current| current + 1)
+
+pub struct Entity<T>
+  state: Ref<T>
+
+pub fn entity<T>(value: T) -> Entity<T>
+  Entity { state: Ref::new(value) }
+
+pub fn Entity<T>::read(self) -> T
+  self.state.get()
+
+pub fn Entity<T>::update(self, cx: Context, apply: fn(T) -> T) -> Unit
+  self.state.update(apply)
+  self.notify(cx)
+
+pub fn Entity<T>::notify(self, cx: Context) -> Unit
+  cx.notify()
+
+pub trait Render
+  fn render(self, cx: Context) -> AnyElement
+
+pub struct AnyView
+  view: dyn Render
+
+pub fn any_view<R: Render>(view: R) -> AnyView
+  AnyView { view }
+
+pub fn AnyView::render(self, cx: Context) -> AnyElement
+  self.view.render(cx)
+
+pub struct App
+  context: Context
+  root: AnyView
+  keymap: Keymap
+  actions: Map<String, fn(Context) -> Unit>
+
+pub fn app<R: Render>(root: R) -> App
+  App { root: any_view(root), keymap: keymap(), actions: {},
+    context: Context { active: Ref::new<Option<FocusHandle>>(None), revision: Ref::new(0) } }
+
+pub fn App::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> App
+  App { ..self, keymap: self.keymap.bind(scope, stroke, action) }
+
+pub fn App::on_action(self, id: String, handler: fn(Context) -> Unit) -> App
+  App { ..self, actions: self.actions.insert(id, handler) }
+
+pub fn App::dispatch(self, id: String) -> Bool
+  match self.actions[id]
+    Some(handler) =>
+      handler(self.context)
+      true
+    None => false
+
+pub fn App::key_down(self, stroke: Keystroke) -> Bool
+  match self.keymap.resolve(self.context.active.get(), stroke)
+    Some(action) => self.dispatch(action)
+    None => false

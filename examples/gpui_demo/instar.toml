@@ -1,0 +1,7 @@
+[package]
+name = "gpui_demo"
+version = "0.1.0"
+
+[dependencies]
+gpui = { path = "../../libraries/packages/gpui" }
+ui = { path = "../../libraries/packages/ui" }

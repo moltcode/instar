@@ -71,6 +71,7 @@ test: all selfhost $(BENCH_RUNNER)
 	sh tests/native_link.sh
 	sh tests/native_ffi.sh
 	sh tests/desktop_ui.sh
+	sh tests/gpui_core.sh
 	sh tests/workspace.sh
 	python3 tests/world.py
 	./instar check examples/workspace_gateway

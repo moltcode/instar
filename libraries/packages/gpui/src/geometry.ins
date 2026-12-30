@@ -1,0 +1,34 @@
+import std::math
+import ui
+
+fn pixel_int(value: Float) -> Int
+  math::round(value).to_int()
+
+pub fn Pixels::as_float(self) -> Float
+  self.f0
+
+pub fn Edges::all<T>(value: T) -> Edges<T>
+  Edges { top: value, right: value, bottom: value, left: value }
+
+pub fn Corners::all<T>(value: T) -> Corners<T>
+  Corners { top_left: value, top_right: value, bottom_right: value, bottom_left: value }
+
+pub fn bound_rect(self: Bounds<Pixels>) -> ui::Rect
+  let x = pixel_int(self.origin.x.as_float())
+  let y = pixel_int(self.origin.y.as_float())
+  let right = pixel_int(self.origin.x.as_float() + self.size.width.as_float())
+  let bottom = pixel_int(self.origin.y.as_float() + self.size.height.as_float())
+  ui::rect(x, y, right - x, bottom - y)
+
+pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Rgba
+  Rgba { r: r.to_float() / 255.0, g: g.to_float() / 255.0,
+    b: b.to_float() / 255.0, a: a.to_float() / 255.0 }
+
+pub fn rgb(r: Int, g: Int, b: Int) -> Rgba
+  rgba(r, g, b, 255)
+
+fn color_byte(value: Float) -> Int
+  pixel_int(math::clamp_f(value, 0.0, 1.0) * 255.0)
+
+pub fn Rgba::packed(self) -> Int
+  ui::rgba(color_byte(self.r), color_byte(self.g), color_byte(self.b), color_byte(self.a))

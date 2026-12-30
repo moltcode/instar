@@ -1,0 +1,117 @@
+import gpui
+
+struct Model
+  count: Int
+  dark: Bool
+
+struct Palette
+  canvas: gpui::Rgba
+  sidebar: gpui::Rgba
+  card: gpui::Rgba
+  well: gpui::Rgba
+  line: gpui::Rgba
+  ink: gpui::Rgba
+  muted: gpui::Rgba
+  accent: gpui::Rgba
+
+fn palette(dark: Bool) -> Palette
+  if dark
+    return Palette { canvas: gpui::rgb(21, 27, 41), sidebar: gpui::rgb(29, 37, 54),
+      card: gpui::rgb(35, 45, 65), well: gpui::rgb(45, 59, 84), line: gpui::rgb(69, 84, 113),
+      ink: gpui::rgb(241, 245, 253), muted: gpui::rgb(182, 196, 222), accent: gpui::rgb(125, 179, 255) }
+  Palette { canvas: gpui::rgb(233, 238, 247), sidebar: gpui::rgb(248, 250, 254),
+    card: gpui::rgb(255, 255, 255), well: gpui::rgb(235, 242, 253), line: gpui::rgb(190, 203, 224),
+    ink: gpui::rgb(27, 42, 68), muted: gpui::rgb(67, 85, 113), accent: gpui::rgb(35, 99, 211) }
+
+fn caption(text: String, colors: Palette) -> gpui::TextElement
+  gpui::label(text).font_size(13).ink(colors.muted)
+
+fn title(text: String, colors: Palette) -> gpui::TextElement
+  gpui::label(text).font_size(19).ink(colors.ink)
+
+fn button(text: String, id: String, colors: Palette) -> gpui::Div
+  gpui::div().p(8.0).bg(colors.well).rounded(6.0).on_click(id)
+    .child(gpui::label(text).font_size(14).ink(colors.ink))
+
+fn pane(handle: gpui::FocusHandle, cx: gpui::Context, colors: Palette) -> gpui::Div
+  let focused = cx.focused(handle)
+  let border = if focused { colors.accent } else { colors.line }
+  gpui::div().flex().flex_col().gap(10.0).p(15.0).bg(colors.card)
+    .rounded(10.0).border_1().border_color(border).track_focus(handle).w(0.0).grow()
+
+struct CounterView
+  model: gpui::Entity<Model>
+  focus: gpui::FocusHandle
+
+impl gpui::Render for CounterView
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    let model = self.model.read()
+    let colors = palette(model.dark)
+    let hint = if cx.focused(self.focus) { "Counter focused" } else { "Click to focus the counter" }
+    let body = pane(self.focus, cx, colors).child(title("Counter", colors))
+      .child(gpui::label("{model.count}").font_size(38).ink(colors.accent))
+      .child(button("Add one", "increment", colors))
+      .child(caption(hint, colors))
+    gpui::any_element(body)
+
+struct ActivityView
+  model: gpui::Entity<Model>
+  focus: gpui::FocusHandle
+
+impl gpui::Render for ActivityView
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    let model = self.model.read()
+    let colors = palette(model.dark)
+    let log = gpui::div().flex_col().p(6.0).gap(4.0).bg(colors.well)
+      .child(gpui::label("{model.count} recorded").font_size(20).ink(colors.ink))
+      .child(caption("Shared with Counter", colors))
+      .child(gpui::div().h(40.0).bg(colors.accent))
+    let hint = if cx.focused(self.focus) { "Activity focused" } else { "Click to focus activity" }
+    let body = pane(self.focus, cx, colors).child(title("Activity", colors))
+      .child(gpui::scroll("activity-log", 78, log))
+      .child(caption(hint, colors))
+    gpui::any_element(body)
+
+struct Dashboard
+  model: gpui::Entity<Model>
+  counter: gpui::AnyView
+  activity: gpui::AnyView
+
+impl gpui::Render for Dashboard
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    let model = self.model.read()
+    let colors = palette(model.dark)
+    let theme = if model.dark { "Use light theme" } else { "Use dark theme" }
+    let sidebar = gpui::div().flex_col().w(164.0).p(14.0).gap(12.0).bg(colors.sidebar).rounded(10.0)
+      .child(title("Workspace", colors))
+      .child(button(theme, "theme", colors))
+      .child(caption("Keyboard shortcuts", colors))
+      .child(caption("Return: add or reset", colors))
+      .child(caption("T: switch theme", colors))
+    let counter = self.counter.render(cx)
+    let activity = self.activity.render(cx)
+    let panels = gpui::div().flex().gap(12.0).h(228.0).children([counter, activity])
+    let main = gpui::div().flex_col().gap(12.0).grow()
+      .child(gpui::label("Activity tracker").font_size(26).ink(colors.ink))
+      .child(panels)
+    gpui::any_element(gpui::div().flex().p(18.0).gap(18.0).bg(colors.canvas).child(sidebar).child(main))
+
+fn demo(dark: Bool) -> gpui::App
+  let model = gpui::entity(Model { count: 0, dark })
+  let counter = gpui::focus_handle("counter")
+  let activity = gpui::focus_handle("activity")
+  let root = Dashboard { model, counter: gpui::any_view(CounterView { model, focus: counter }),
+    activity: gpui::any_view(ActivityView { model, focus: activity }) }
+  gpui::app(root)
+    .on_action("increment", |cx| model.update(cx, |state| Model { ..state, count: state.count + 1 }))
+    .on_action("reset", |cx| model.update(cx, |state| Model { ..state, count: 0 }))
+    .on_action("theme", |cx| model.update(cx, |state| Model { ..state, dark: not state.dark }))
+    .bind(Some(counter), gpui::keystroke("return"), "increment")
+    .bind(Some(activity), gpui::keystroke("return"), "reset")
+    .bind(None, gpui::keystroke("t"), "theme")
+
+fn main() -> Unit
+  let model = demo(env::get("INSTAR_UI_DARK") == Some("1"))
+  match gpui::run(gpui::window("Activity tracker", 720, 356), model)
+    Ok(_) => ()
+    Err(reason) => panic(reason)

@@ -1,0 +1,177 @@
+import std::json
+import std::list
+import std::math
+import std::option
+import std::text
+import ui
+
+pub struct Window
+  title: String
+  width: Int
+  height: Int
+
+pub fn window(title: String, width: Int, height: Int) -> Window
+  Window { title, width, height }
+
+pub fn App::press(self, scene: Scene, x: Int, y: Int) -> Unit
+  match ui::hit(scene.frame, x, y)
+    Some(target) =>
+      if target.input != ""
+        self.context.focus(Some(focus_handle(target.input)))
+      if target.click != ""
+        let _ = self.dispatch(target.click)
+    None => self.context.focus(None)
+
+struct Desktop
+  app: App
+  scene: Scene
+  controls: ui::Interaction
+  width: Int
+  height: Int
+  revision: Int
+
+fn desktop(model: App, width: Int, height: Int) -> Desktop
+  let controls = ui::interaction()
+  Desktop { app: model, scene: model.scene(width, height, controls), controls,
+    width, height, revision: 0 }
+
+fn Desktop::redraw(self) -> Desktop
+  Desktop { ..self, scene: self.app.scene(self.width, self.height, self.controls),
+    revision: self.revision + 1 }
+
+fn Desktop::key(self, value: String) -> Desktop
+  let before = self.app.context.revision.get()
+  let consumed = self.app.key_down(keystroke(value))
+  if not consumed and value == "escape"
+    self.app.context.focus(None)
+  if before == self.app.context.revision.get() { self } else { self.redraw() }
+
+// Keeps the event ABI in sync with Wave 4.5's native window shell.
+type WindowMsg
+  Platform(Int, Int, Int, Int, String)
+  Snapshot(Int, Reply<Presentation>)
+  Finish
+
+struct Presentation
+  revision: Int
+  geometry: List<List<Int>>
+  labels: List<String>
+
+extern fn shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>) -> Bool
+extern fn shell_pump() -> Bool
+extern fn shell_close() -> Unit
+extern fn shell_present(geometry: List<List<Int>>, labels: List<String>) -> Bool
+
+fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String) -> Desktop
+  match kind
+    0 => Desktop { ..self, width: x, height: y }.redraw()
+    1 => Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: Some((x, y)) } }.redraw()
+    2 =>
+      self.app.press(self.scene, x, y)
+      Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: Some((x, y)) } }.redraw()
+    3 =>
+      let next = ui::interact(self.scene.frame, self.controls, Wheel(x, y, delta))
+      Desktop { ..self, controls: next.interaction }.redraw()
+    4 => self.key(value)
+    5 => self.key(value)
+    6 => Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: None } }.redraw()
+    _ => self
+
+fn Desktop::presentation(self, seen: Int) -> Presentation
+  if seen == self.revision
+    return Presentation { revision: seen, geometry: [], labels: [] }
+  let commands = self.scene.frame.paint
+  let geometry = commands.map(|p| [
+    p.kind, p.box.x, p.box.y, p.box.w, p.box.h, p.clip.x, p.clip.y, p.clip.w, p.clip.h,
+    p.fill, p.stroke, p.stroke_width, p.radius, p.blur, p.size,
+  ])
+  Presentation { revision: self.revision, geometry, labels: commands.map(|p| p.label) }
+
+actor window_actor(state: Desktop) receives WindowMsg
+  receive
+    Platform(kind, x, y, delta, value) => window_actor(state.platform(kind, x, y, delta, value))
+    Snapshot(seen, reply_to) =>
+      reply(reply_to, state.presentation(seen))
+      window_actor(state)
+    Finish => stop
+
+fn present_window(pid: Pid<WindowMsg>) -> Result<Unit, String>
+  var seen = -1
+  while shell_pump()
+    let next = match call(pid, |r| Snapshot(seen, r), 5s)
+      Ok(value) => value
+      Err(_) => return Err("GPUI window actor did not provide a frame")
+    if next.revision != seen
+      if not shell_present(next.geometry, next.labels)
+        return Err("could not present GPUI scene")
+      seen = next.revision
+    sleep(12ms)
+  Ok(())
+
+struct ShotLayout
+  width: Int
+  height: Int
+  focus: String
+  revision: Int
+  nodes: List<ui::LayoutBox>
+
+fn env_int(key: String, fallback: Int) -> Int
+  match env::get(key)
+    Some(value) => text::parse_int(value).unwrap_or(fallback)
+    None => fallback
+
+fn Desktop::shot_step(self, spec: String) -> Result<Desktop, String>
+  match spec
+    "click:" + id =>
+      for hit in self.scene.frame.hits
+        if id != "" and (hit.click == id or hit.input == id)
+          let x = hit.box.x + hit.box.w / 2
+          let y = hit.box.y + hit.box.h / 2
+          return Ok(self.platform(2, x, y, 0, ""))
+      Err("ui shot: missing click target {id}")
+    "input:" + chord =>
+      let parts = text::split(chord, "=")
+      if parts.len() != 2 or parts[0] == "" or parts[1] == ""
+        return Err("ui shot: expected focus-id=key")
+      for hit in self.scene.frame.hits
+        if hit.input == parts[0]
+          self.app.context.focus(Some(focus_handle(hit.input)))
+          return Ok(self.redraw().key(parts[1]))
+      Err("ui shot: missing focus target {parts[0]}")
+    _ => Err("ui shot: invalid GPUI action {spec}")
+
+fn run_shot(window: Window, model: App) -> Result<Unit, String>
+  let width = math::clamp(env_int("INSTAR_UI_WIDTH", window.width), 1, 4096)
+  let height = math::clamp(env_int("INSTAR_UI_HEIGHT", window.height), 1, 4096)
+  var state = desktop(model, width, height)
+  let count = env_int("INSTAR_UI_ACTION_COUNT", 0)
+  for i in 0..count
+    match env::get("INSTAR_UI_ACTION_{i}")
+      Some(spec) =>
+        state = state.shot_step(spec)?
+      None => ()
+  match env::get("INSTAR_UI_OUT")
+    Some(path) => state.scene.capture(path, 1)?
+    None => ()
+  match env::get("INSTAR_UI_LAYOUT")
+    Some(path) =>
+      let focus = match state.app.context.active.get()
+        Some(handle) => handle.id
+        None => ""
+      let layout = ShotLayout { width, height, focus, revision: state.app.context.revision.get(),
+        nodes: state.scene.frame.nodes }
+      fs::write_file(path, json::encode(json::from(layout)))?
+    None => ()
+  Ok(())
+
+pub fn run(window: Window, model: App) -> Result<Unit, String>
+  if env::get("INSTAR_UI_SHOT") == Some("1")
+    return run_shot(window, model)
+  let pid = spawn window_actor(desktop(model, window.width, window.height))
+  let result = if shell_open(window.title, window.width, window.height, pid)
+    present_window(pid)
+  else
+    Err("could not open a GPUI desktop window")
+  shell_close()
+  let _ = send(pid, Finish)
+  result

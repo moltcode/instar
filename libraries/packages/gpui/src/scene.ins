@@ -1,0 +1,36 @@
+import std::list
+import std::math
+import ui
+
+pub struct Scene
+  frame: ui::Frame
+  viewport: ui::Rect
+
+pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> Scene
+  let root = self.root.render(self.context)
+  Scene { frame: ui::frame(root.as_node(), width, height, controls), viewport: ui::rect(0, 0, width, height) }
+
+pub fn Scene::quad(self, area: Bounds<Pixels>, clip: Bounds<Pixels>, color: Rgba, radius: Float) -> Scene
+  let paint = ui::Paint { kind: 0, box: bound_rect(area), clip: self.viewport.clip(bound_rect(clip)),
+    fill: color.packed(), stroke: 0, stroke_width: 0, radius: math::max(0, pixel_int(radius)),
+    blur: 0, label: "", size: 0 }
+  Scene { ..self, frame: ui::Frame { ..self.frame, paint: self.frame.paint + [paint] } }
+
+pub struct TextLayout
+  width: Int
+  height: Int
+  baseline: Int
+  value: String
+
+pub fn layout_text(value: String, font_size: Int) -> TextLayout
+  let font = math::clamp(font_size, 1, 256)
+  TextLayout { width: ui::text_width(value, font), height: ui::line_height(font), baseline: font, value }
+
+pub fn Scene::draw_text(self, origin: Point<Pixels>, clip: Bounds<Pixels>, text: TextLayout, ink: Rgba) -> Scene
+  let box = ui::rect(pixel_int(origin.x.as_float()), pixel_int(origin.y.as_float()) + text.baseline, text.width, text.height)
+  let paint = ui::Paint { kind: 2, box, clip: self.viewport.clip(bound_rect(clip)), fill: ink.packed(),
+    stroke: 0, stroke_width: 0, radius: 0, blur: 0, label: text.value, size: text.baseline }
+  Scene { ..self, frame: ui::Frame { ..self.frame, paint: self.frame.paint + [paint] } }
+
+pub fn Scene::capture(self, path: String, scale: Int) -> Result<Unit, String>
+  ui::capture(path, self.viewport.w, self.viewport.h, scale, self.frame)

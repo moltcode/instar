@@ -1,0 +1,128 @@
+import std::list
+import ui
+
+pub trait Element
+  fn as_node(self) -> ui::Node
+
+pub struct AnyElement
+  element: dyn Element
+
+pub fn any_element<E: Element>(element: E) -> AnyElement
+  AnyElement { element }
+
+pub fn AnyElement::as_node(self) -> ui::Node
+  self.element.as_node()
+
+pub struct Style
+  display: Display
+  direction: FlexDirection
+  gap_px: Float
+  padding_px: Float
+  radius_px: Float
+  background: Rgba
+  border_width: Int
+  border_color: Rgba
+  width_px: Float
+  height_px: Float
+  grow_weight: Int
+
+pub fn style() -> Style
+  Style { display: Block, direction: Column, gap_px: 0.0, padding_px: 0.0, radius_px: 0.0,
+    background: rgba(0, 0, 0, 0), border_width: 0, border_color: rgb(165, 179, 200),
+    width_px: -1.0, height_px: -1.0, grow_weight: 0 }
+
+pub struct Div
+  style: Style
+  children: List<AnyElement>
+  focus_id: String
+  click_id: String
+
+pub fn div() -> Div
+  Div { style: style(), children: [], focus_id: "", click_id: "" }
+
+pub trait Styled
+  fn with_style(self, style: Style) -> Div
+  fn get_style(self) -> Style
+  fn flex(self) -> Div
+    self.with_style(Style { ..self.get_style(), display: Flex, direction: Row })
+  fn flex_col(self) -> Div
+    self.with_style(Style { ..self.get_style(), display: Flex, direction: Column })
+  fn gap(self, pixels: Float) -> Div
+    self.with_style(Style { ..self.get_style(), gap_px: pixels })
+  fn p(self, pixels: Float) -> Div
+    self.with_style(Style { ..self.get_style(), padding_px: pixels })
+  fn bg(self, color: Rgba) -> Div
+    self.with_style(Style { ..self.get_style(), background: color })
+  fn rounded(self, pixels: Float) -> Div
+    self.with_style(Style { ..self.get_style(), radius_px: pixels })
+  fn border_1(self) -> Div
+    self.with_style(Style { ..self.get_style(), border_width: 1 })
+  fn border_color(self, color: Rgba) -> Div
+    self.with_style(Style { ..self.get_style(), border_color: color })
+  fn w(self, pixels: Float) -> Div
+    self.with_style(Style { ..self.get_style(), width_px: pixels })
+  fn h(self, pixels: Float) -> Div
+    self.with_style(Style { ..self.get_style(), height_px: pixels })
+  fn grow(self) -> Div
+    self.with_style(Style { ..self.get_style(), grow_weight: 1 })
+
+impl Styled for Div
+  fn with_style(self, style: Style) -> Div
+    Div { ..self, style }
+  fn get_style(self) -> Style
+    self.style
+
+pub fn Div::child<E: Element>(self, child: E) -> Div
+  self.children([any_element(child)])
+
+pub fn Div::children(self, children: List<AnyElement>) -> Div
+  Div { ..self, children: self.children + children }
+
+pub fn Div::track_focus(self, focus: FocusHandle) -> Div
+  Div { ..self, focus_id: focus.id }
+
+pub fn Div::on_click(self, action: String) -> Div
+  Div { ..self, click_id: action }
+
+impl Element for Div
+  fn as_node(self) -> ui::Node
+    let style = self.style
+    let children = self.children.map(|child| child.as_node())
+    let layout = if style.display == Flex and style.direction == Row { ui::row(children) } else { ui::col(children) }
+    let sized = ui::Node { ..layout,
+      width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
+      height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) } }
+    sized.gap(pixel_int(style.gap_px)).p(pixel_int(style.padding_px))
+      .bg(style.background.packed()).radius(pixel_int(style.radius_px))
+      .border(style.border_width, style.border_color.packed()).grow(style.grow_weight)
+      .on_input(self.focus_id).on_click(self.click_id)
+
+pub struct TextElement
+  value: String
+  ink: Rgba
+  font_size: Int
+
+pub fn label(value: String) -> TextElement
+  TextElement { value, ink: rgb(33, 42, 67), font_size: 15 }
+
+pub fn TextElement::ink(self, ink: Rgba) -> TextElement
+  TextElement { ..self, ink }
+
+pub fn TextElement::font_size(self, font_size: Int) -> TextElement
+  TextElement { ..self, font_size }
+
+impl Element for TextElement
+  fn as_node(self) -> ui::Node
+    ui::text(self.value).fg(self.ink.packed()).size(self.font_size)
+
+pub struct ScrollView
+  id: String
+  height: Int
+  child: AnyElement
+
+pub fn scroll<E: Element>(id: String, height: Int, child: E) -> ScrollView
+  ScrollView { id, height, child: any_element(child) }
+
+impl Element for ScrollView
+  fn as_node(self) -> ui::Node
+    ui::scroll(self.id, self.child.as_node()).h(self.height)

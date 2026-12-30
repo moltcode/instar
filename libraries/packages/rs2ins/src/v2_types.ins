@@ -143,6 +143,9 @@ struct R2State
   dep_list_elem_types: Map<String, String>
   dep_map_val_types: Map<String, String>
   dep_enum_variants: Map<String, String>
+  dep_mut_fields: Map<String, Bool>
+  cx_param_kinds: Map<String, String>
+  dep_cx_param_kinds: Map<String, String>
   native_items: List<String>
   diagnostics: List<LowerDiagnostic>
   stats: LowerStats
@@ -280,6 +283,9 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     dep_list_elem_types: Map::new(),
     dep_map_val_types: Map::new(),
     dep_enum_variants: Map::new(),
+    dep_mut_fields: Map::new(),
+    cx_param_kinds: Map::new(),
+    dep_cx_param_kinds: Map::new(),
     native_items: [],
     diagnostics: [],
     stats: r2_empty_stats(),

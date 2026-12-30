@@ -154,6 +154,7 @@ fn r64b_extract_elem_tag(t: Json, cur: R2State) -> String
   if tn == "bool" { return "bool" }
   if tn == "String" or tn == "str" or tn == "char" or tn == "PathBuf" or tn == "Path" { return "string" }
   if tn == "Duration" { return "Duration" }
+  if tn == "Range" { return "range" }
   if tn != ""
     return r3_resolve_type_name(tn, cur)
   ""
@@ -502,6 +503,8 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
   doc = json::put(doc, "list_elem_types", json::from(ple))
   doc = json::put(doc, "map_val_types", json::from(pmv))
   doc = json::put(doc, "enum_variants", json::from(pev))
+  doc = json::put(doc, "mut_fields", json::from(r64g_export_pub_mut_fields(cat)))
+  doc = json::put(doc, "cx_param_kinds", json::from(cat.cx_param_kinds))
   var exp_rk: Map<String, String> = Map::new()
   for k in map::keys(cat.fn_ret_kinds)
     match cat.fn_ret_kinds.get(k)
@@ -619,6 +622,17 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
           let qual_v = pkg_key + "::" + owner_e + "::" + v
           dev.insert(k, qual_v).insert(pkg_key + "::" + k, qual_v)
         None => dev
+  let dmf_raw = r64b_json_bool_map(doc, "mut_fields")
+  var dmf_mut = cat.dep_mut_fields
+  for k in map::keys(dmf_raw)
+    if dmf_raw.get(k) == Some(true)
+      dmf_mut = dmf_mut.insert(pkg_key + "::" + k, true)
+  let cxp_raw = r64b_json_str_map(doc, "cx_param_kinds")
+  var dcxp = cat.dep_cx_param_kinds
+  for k in map::keys(cxp_raw)
+    dcxp = match cxp_raw.get(k)
+      Some(v) => dcxp.insert(k, v).insert(pkg_key + "::" + k, v)
+      None => dcxp
   var dt = cat.dep_types
   var dmt = cat.dep_mod_types
   var df = cat.dep_fns
@@ -690,9 +704,22 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     dgre = match gre.get(k)
       Some(v) => dgre.insert(pkg_key + "::" + k, v)
       None => dgre
+  var pub_type_syms: Map<String, String> = Map::new()
+  for k in map::keys(th)
+    if pt.get(k) != Some(true)
+      continue
+    let val = match th.get(k)
+      Some(v) => v
+      None => continue
+    let q = pkg_key + "::" + val
+    let sym_p = r2_last_seg(text::split(k, "::"))
+    if pub_type_syms.get(val) == None
+      pub_type_syms = pub_type_syms.insert(val, q)
+    if pub_type_syms.get(sym_p) == None
+      pub_type_syms = pub_type_syms.insert(sym_p, q)
   for k in map::keys(ta)
     dta = match ta.get(k)
-      Some(v) => dta.insert(pkg_key + "::" + k, v)
+      Some(v) => dta.insert(pkg_key + "::" + k, r64g_qualify_dep_alias_types(v, pkg_key, pub_type_syms))
       None => dta
   for k in map::keys(gta)
     dgta = match gta.get(k)
@@ -716,7 +743,9 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     dep_field_kinds: dfk,
     dep_list_elem_types: dle,
     dep_map_val_types: dmv,
-    dep_enum_variants: dev
+    dep_enum_variants: dev,
+    dep_mut_fields: dmf_mut,
+    dep_cx_param_kinds: dcxp
   })
 
 fn r64b_follow_dep_reexport(pkg_key: String, mod_s: String, sym: String, cat: R3CrateCatalog) -> (String, String)

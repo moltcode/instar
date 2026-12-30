@@ -306,6 +306,13 @@ fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<Strin
               let segs = r2_join_path(t, "path")
               if segs.len() == 1
                 cur = cur.insert(r2_safe_ident(List::at(segs, 0)), true)
+            else if r2_j_str(t, "kind") == "field"
+              match r2_j_get(t, "receiver")
+                Some(fr0) =>
+                  let fr = if r2_j_str(fr0, "kind") == "deref" or r2_j_str(fr0, "kind") == "ref" { match r2_j_get(fr0, "expr") { Some(x) => x, None => fr0 } } else { fr0 }
+                  if r2_j_str(fr, "kind") == "path" and r2_join_path(fr, "path").len() == 1
+                    cur = cur.insert(r2_safe_ident(List::at(r2_join_path(fr, "path"), 0)), true)
+                None => ()
             else if r2_j_str(t, "kind") == "index"
               match r2_j_get(t, "receiver")
                 Some(ir0) =>

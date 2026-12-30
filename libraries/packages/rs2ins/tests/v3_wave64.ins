@@ -452,3 +452,82 @@ test v3_w64f_pass2_math_bytes_replace_ext_and_gpui
   assert(src.contains("e.update(cx.context, |v|"))
   assert(src.contains("Some(_ex) =>"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64g_cross_crate_mut_fields_and_alias_qual
+  let dep_rs = "pub struct Pos \u007b pub line: usize, pub col: usize \u007d\npub type Sel = (Pos, Pos);\npub struct Note \u007b pub text: String, pub done: bool \u007d\nimpl Note \u007b pub fn edit(&mut self, s: String) \u007b self.text = s; self.done = true; \u007d \u007d\n"
+  let app_rs = "use dep_g::\u007bNote, Pos as ModelPos, Sel\u007d;\npub struct Pos \u007b pub row: usize, pub col: usize \u007d\npub fn mk_local(r: usize, c: usize) -> Pos \u007b Pos \u007b row: r, col: c \u007d \u007d\npub fn use_sel(s: Sel) -> usize \u007b s.0.line \u007d\npub fn read_note(n: &Note) -> (String, bool) \u007b (n.text.clone(), n.done) \u007d\n"
+  let root = match fs::temp_dir("rs2ins-w64g-dep-")
+    Ok(d) => d
+    Err(_) =>
+      assert(false)
+      return ()
+  let dep_dir = path::join(root, "dep_g")
+  let app_dir = path::join(root, "app_g")
+  let d_ast = path::join(root, "d_ast")
+  let a_ast = path::join(root, "a_ast")
+  let d_out = path::join(root, "d_out")
+  let a_out = path::join(root, "a_out")
+  v3b_mkdir_p(path::join(dep_dir, "src"))
+  v3b_mkdir_p(path::join(app_dir, "src"))
+  let _ = fs::write_file(path::join(dep_dir, "Cargo.toml"), "[package]\nname = \"dep_g\"\nversion = \"0.1.0\"\n")
+  let _ = fs::write_file(path::join(dep_dir, "src/lib.rs"), dep_rs)
+  let _ = fs::write_file(path::join(app_dir, "Cargo.toml"), "[package]\nname = \"app_g\"\nversion = \"0.1.0\"\n[dependencies]\ndep_g = \u007b path = \"../dep_g\" \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "src/lib.rs"), app_rs)
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  assert(match os::capture(bin, [dep_dir, "--split-modules", d_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match os::capture(bin, [app_dir, "--split-modules", a_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match rs2ins::lower_crate_dir(d_ast, d_out, rs2ins::wave5_options()) { Ok(_) => true, Err(_) => false })
+  let deps_m = Map::new().insert("dep_g", d_out)
+  assert(match rs2ins::lower_crate_dir_with_deps(a_ast, a_out, rs2ins::wave5_options(), "", deps_m) { Ok(_) => true, Err(_) => false })
+  let exp = match fs::read_file(path::join(d_out, "rs2ins_exports.json"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(exp.contains("\"mut_fields\"") and exp.contains("Note::text"))
+  let src = match fs::read_file(path::join(a_out, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("Pos \u007b row: r, col: c \u007d"))
+  assert(src.contains("(dep_g::Pos, dep_g::Pos)"))
+  assert(src.contains("n.text.get()") and src.contains("n.done.get()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64g_math_range_bytes_parse_and_reverse
+  let lib_rs = "use std::cmp::Reverse;\npub fn span(a: usize, b: usize) -> std::ops::Range<usize> \u007b a.min(b)..a.max(b) \u007d\npub fn rlen(r: std::ops::Range<usize>) -> usize \u007b r.len() \u007d\npub fn slice_b(b: &[u8], i: usize) -> &[u8] \u007b &b[i..] \u007d\npub fn p_ok(s: &str) -> Option<i64> \u007b s.parse::<i64>().ok() \u007d\npub fn rev_k(n: i64) -> i64 \u007b Reverse(n) \u007d\npub fn has_val(o: Option<i64>) -> bool \u007b o.is_some() \u007d\npub fn opt_chain(xs: Vec<String>, o: Option<String>) -> Vec<String> \u007b xs.into_iter().chain(o).collect() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64g-core-", "w64g_core", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("(math::min(a, b), math::max(a, b))"))
+  assert(src.contains("math::max(0, (r).1 - (r).0)"))
+  assert(src.contains("rs_bytes_slice(b, i, b.len()).unwrap_or(bytes::empty())"))
+  assert(not src.contains("_okopt_"))
+  assert(not src.contains("cmp::reverse("))
+  assert(src.contains("let _iss_1 = match o\n    Some(_) => true\n    None => false"))
+  assert(src.contains("let _chn_2 = match o\n    Some(_cv) => [_cv]\n    None => []"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64g_str_any_fmt_named_closure_and_list
+  let lib_rs = "pub struct FileRow \u007b pub path: String, pub dir: bool, pub depth: i64 \u007d\npub fn strip_p(s: &str) -> Option<&str> \u007b s.strip_prefix(['.', '/']) \u007d\npub fn find_p(s: &str) -> Option<usize> \u007b s.find(['>', '\\n']) \u007d\npub fn css_hex(c: i64) -> String \u007b format!(\"#\u007bval:06x\u007d\", val = c & 0xffffff) \u007d\npub fn mk_rows() -> Vec<FileRow> \u007b let f = |path, dir, depth| FileRow \u007b path, dir, depth \u007d; vec![f(\"a\".into(), true, 0)] \u007d\npub fn uniq(mut xs: Vec<i64>) -> Vec<i64> \u007b xs.dedup(); xs \u007d\npub fn wide_ch(c: char) -> bool \u007b c < '\\u\u007b1100\u007d' \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64g-str-", "w64g_str", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("rs_strip_prefix_any("))
+  assert(src.contains("rs_find_any("))
+  assert(src.contains("let val = ") and src.contains("rs_hex(val, 6, false)"))
+  assert(src.contains(": fn(String, Bool, Int) -> FileRow"))
+  assert(src.contains("rs_dedup("))
+  assert(src.contains("pub fn wide_ch("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64g_gpui_arity_children_pixels_and_clipboard
+  let lib_rs = "use gpui::\u007bAnyElement, ClipboardItem, Context, Div, Pixels, Point, div, px\u007d;\npub struct V \u007b pub n: i64 \u007d\nimpl V \u007b pub fn ui(&mut self, opt: Option<Div>, cx: &mut Context<Self>) -> Div \u007b div().children(opt).on_click(cx.listener(|this, _ev, _w, _cx| \u007b let _ = this.n; \u007d)) \u007d \u007d\npub fn clip(s: String) -> ClipboardItem \u007b ClipboardItem::new_string(s) \u007d\npub fn move_pt(p: Point<Pixels>, d: Pixels) -> Pixels \u007b p.y + d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64g-gpui-", "w64g_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("let _cho_1 = match opt\n    Some(_ch) => [_ch.into_any_element()]\n    None => []"))
+  assert(src.contains("|this_e, _ev, _cx| \u007b let this = this_e.read();"))
+  assert(src.contains("gpui::ClipboardItem::new_string(s)"))
+  assert(src.contains("(p.y).add(d)"))
+  let _ = os::capture("rm", ["-rf", root])

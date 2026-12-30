@@ -557,12 +557,13 @@ fn r64_lower_qualified_ctor(segs: List<String>, last: String, acodes: List<Strin
     match st1.type_default_exprs.get(rty)
       Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
       None => ()
-    match st1.type_default_exprs.get(bty)
-      Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
-      None => ()
+    if not rty.contains("::")
+      match st1.type_default_exprs.get(bty)
+        Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
+        None => ()
     if st1.inherent_methods.get(rty + "::default_default") == Some(true)
       return Some(r2_expr_ok_pre(st1, rty + "::default_default()", apre))
-    if st1.inherent_methods.get(bty + "::default_default") == Some(true)
+    if not rty.contains("::") and st1.inherent_methods.get(bty + "::default_default") == Some(true)
       return Some(r2_expr_ok_pre(st1, bty + "::default_default()", apre))
   if prev == "File" and last == "create" and acodes.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::fs"), "fs::open_rw(" + List::at(acodes, 0) + ", true, false, 420)", apre))
@@ -638,13 +639,16 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
         let bo = r2_lower_expr(body_ex, self_ty, s1, false)
         let s2 = R2State { ..bo.state, var_kinds: saved_vk }
         let b_has_shadow = bo.prelude.any { starts_with(text::trim(it), "var " + pname + " =") or starts_with(text::trim(it), "let " + pname + " =") }
+        let b_reassigns_p = (not b_has_shadow) and (bo.prelude.any { starts_with(text::trim(it), pname + " = ") } or starts_with(text::trim(bo.code), pname + " = "))
         let (ref_tmp, s2_next) = r2_fresh_temp(s2, "_wr")
         let bind_pre = if b_has_shadow
           ["let " + wtmp + " = " + unwrap_val] + bo.prelude.map { text::replace(it, pname + ".get()", wtmp + ".get()") }
+        else if b_reassigns_p
+          ["var " + pname + " = " + unwrap_val] + bo.prelude
         else
           let r_pre = bo.prelude.map { text::replace(text::replace(text::replace(text::replace(text::replace(it, pname + ".get()", ref_tmp + ".get()"), pname + ".set(", ref_tmp + ".set("), "(" + pname + ".", "(" + ref_tmp + "."), " " + pname + ".", " " + ref_tmp + "."), "match " + pname, "match " + ref_tmp) }
           ["let " + ref_tmp + " = " + unwrap_val] + r_pre
-        let final_expr0 = if b_has_shadow
+        let final_expr0 = if b_has_shadow or b_reassigns_p
           bo.code
         else
           text::replace(text::replace(text::replace(text::replace(text::replace(bo.code, pname + ".get()", ref_tmp + ".get()"), pname + ".set(", ref_tmp + ".set("), "(" + pname + ".", "(" + ref_tmp + "."), " " + pname + ".", " " + ref_tmp + "."), "match " + pname, "match " + ref_tmp)
@@ -658,8 +662,16 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
         let lhs_p = text::trim(List::at(text::split(last_l, " = "), 0))
         let is_assign_stmt = (last_l.contains(".set(") and not starts_with(last_l, "let ") and not starts_with(last_l, "var ")) or (last_l.contains(" = ") and not starts_with(last_l, "let ") and not starts_with(last_l, "var ") and not lhs_p.contains("(") and not lhs_p.contains("\u007b") and not lhs_p.contains("|") and not lhs_p.contains("\""))
         if is_assign_stmt
-          let flush = if b_has_shadow { [wtmp + ".set(" + pname + ")"] } else { [] }
+          let flush = if b_has_shadow
+            [wtmp + ".set(" + pname + ")"]
+          else if b_reassigns_p and (mname == "with_borrow_mut" or mname == "with_borrow")
+            [recv_code + ".set(" + pname + ")"]
+          else
+            []
           return Some(r2_expr_ok_pre(s2_next, "()", recv_pre + lines + flush))
+        if b_reassigns_p and (mname == "with_borrow_mut" or mname == "with_borrow")
+          let (tmp_r, s3_r) = r2_fresh_temp(s2_next, "_with")
+          return Some(r2_expr_ok_pre(s3_r, tmp_r, recv_pre + init_l + ["let " + tmp_r + " = " + last_l, recv_code + ".set(" + pname + ")"]))
         if lines.len() > 1
           let (tmp, s3) = r2_fresh_temp(s2_next, "_with")
           return Some(r2_expr_ok_pre(s3, tmp, recv_pre + init_l + ["let " + tmp + " = " + last_l]))

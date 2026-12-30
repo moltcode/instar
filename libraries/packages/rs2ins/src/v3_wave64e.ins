@@ -30,15 +30,17 @@ fn r64e_assign_recv_code(recv_code: String, rhs: String) -> String
   if recv_code == "_"
     return "let _ = " + rhs
   if ends_with(recv_code, ".get()")
-    let base = text::slice(recv_code, 0, recv_code.len() - 6)
+    let base = r64f_drop_suffix(recv_code, 6)
     return base + ".set(" + rhs + ")"
+  if r64g_is_illegal_assign_lhs(recv_code)
+    return "let _ = " + rhs
   recv_code + " = " + rhs
 
 fn r64e_assign_recv_ast(recv_ast: Json, recv_code: String, rhs: String, self_ty: String, st: R2State, pre: List<String>) -> R2ExprOut
   if recv_code == "_"
     return r2_expr_ok_pre(st, "let _ = " + rhs, pre)
   if ends_with(recv_code, ".get()")
-    let base = text::slice(recv_code, 0, recv_code.len() - 6)
+    let base = r64f_drop_suffix(recv_code, 6)
     return r2_expr_ok_pre(st, base + ".set(" + rhs + ")", pre)
   if r2_j_str(recv_ast, "kind") == "field"
     return r64b_lower_field_assign_fallback(recv_ast, rhs, self_ty, st, pre)
@@ -108,7 +110,7 @@ fn r64e_lower_str_array_method(recv_ast: Json, r_code: String, r_pre: List<Strin
       return Some(r2_expr_ok_pre(s_r2, "rs_replace_any(" + r_code + ", " + List::at(ac_r, 0) + ", " + List::at(ac_r, 1) + ")", r_pre + ap_r))
   if margs.len() != 1
     return None
-  if not ["ends_with", "starts_with", "contains", "split", "trim_matches", "trim_start_matches", "trim_end_matches"].contains(mname)
+  if not ["ends_with", "starts_with", "contains", "split", "rsplit", "find", "rfind", "strip_prefix", "strip_suffix", "trim_matches", "trim_start_matches", "trim_end_matches"].contains(mname)
     return None
   let a0 = List::at(margs, 0)
   let a0_inner = if r2_j_str(a0, "kind") == "ref"
@@ -130,6 +132,21 @@ fn r64e_lower_str_array_method(recv_ast: Json, r_code: String, r_pre: List<Strin
   if mname == "split"
     let s2 = r2_add_import(R2State { ..s1, needs_split_any_helper: true }, "std::text")
     return Some(r2_expr_ok_pre(s2, "rs_split_any(" + r_code + ", " + arr_c + ")", r_pre + ap))
+  if mname == "rsplit"
+    let s2 = r2_add_import(r2_add_import(R2State { ..s1, needs_split_any_helper: true }, "std::text"), "std::list")
+    return Some(r2_expr_ok_pre(s2, "list::reverse(rs_split_any(" + r_code + ", " + arr_c + "))", r_pre + ap))
+  if mname == "find"
+    let s2 = r2_add_import(r2_add_import(R2State { ..s1, needs_position_helper: true }, "std::list"), "std::text")
+    return Some(r2_expr_ok_pre(s2, "rs_find_any(" + r_code + ", " + arr_c + ")", r_pre + ap))
+  if mname == "rfind"
+    let s2 = r2_add_import(r2_add_import(R2State { ..s1, needs_position_helper: true }, "std::list"), "std::text")
+    return Some(r2_expr_ok_pre(s2, "rs_rfind_any(" + r_code + ", " + arr_c + ")", r_pre + ap))
+  if mname == "strip_prefix"
+    let s2 = r2_add_import(r2_add_import(R2State { ..s1, needs_position_helper: true }, "std::list"), "std::text")
+    return Some(r2_expr_ok_pre(s2, "rs_strip_prefix_any(" + r_code + ", " + arr_c + ")", r_pre + ap))
+  if mname == "strip_suffix"
+    let s2 = r2_add_import(r2_add_import(R2State { ..s1, needs_position_helper: true }, "std::list"), "std::text")
+    return Some(r2_expr_ok_pre(s2, "rs_strip_suffix_any(" + r_code + ", " + arr_c + ")", r_pre + ap))
   if mname == "trim_matches" or mname == "trim_start_matches" or mname == "trim_end_matches"
     let s2 = r2_add_import(r2_add_import(R2State { ..s1, needs_position_helper: true }, "std::list"), "std::text")
     return Some(r2_expr_ok_pre(s2, "rs_replace_any(" + r_code + ", " + arr_c + ", \"\")", r_pre + ap))
@@ -183,12 +200,12 @@ fn r64e_wrap_elem_id_arg_val(ac: String, st: R2State) -> (String, R2State)
     return (ac, st)
   let sg = r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")
   if starts_with(ac, "(") and ends_with(ac, ")") and ac.contains(", ")
-    let inner = text::slice(ac, 1, ac.len() - 2)
+    let inner = r64f_drop_suffix(r64f_drop_prefix(ac, 1), 1)
     let parts = text::split(inner, ", ")
     if parts.len() == 2
       return ("gpui::element_id(" + List::at(parts, 0) + " + \"-\" + text(" + List::at(parts, 1) + "))", sg)
   if starts_with(ac, "\"") or st.var_kinds.get(ac) == Some("string") or ac.contains("\u007b") or ac.contains("_fmt_") or ends_with(ac, ".as_str()") or ends_with(ac, ".to_string()") or ends_with(ac, ".id") or ends_with(ac, ".key") or ends_with(ac, ".name")
-    let clean = if ends_with(ac, ".as_str()") { text::slice(ac, 0, ac.len() - 9) } else { ac }
+    let clean = if ends_with(ac, ".as_str()") { r64f_drop_suffix(ac, 9) } else { ac }
     return ("gpui::element_id(" + clean + ")", sg)
   (ac, st)
 
@@ -564,6 +581,16 @@ fn r64e_brace_match_arms(raw_lines: List<String>) -> List<String>
   arms
 
 fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  match r64g_lower_range_method(recv, r_eff_kind, r_code, r_pre, mname, margs, self_ty, st)
+    Some(out) => return Some(out)
+    None => ()
+  match r64g_lower_gpui_listener_or_event(r_code, r_pre, mname, margs, self_ty, st)
+    Some(out) => return Some(out)
+    None => ()
+  if mname == "children"
+    match r64g_lower_children_opt(r_code, r_pre, margs, self_ty, st)
+      Some(out) => return Some(out)
+      None => ()
   if mname == "size"
     match r64e_lower_gpui_asset_size(r_code, r_pre, margs, self_ty, st)
       Some(out) => return Some(out)
@@ -575,6 +602,13 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let (ac_fl, ap_fl, s_fl) = r2_lower_args(margs, self_ty, st)
     if r2_j_str(a0_fl, "kind") == "closure"
       return Some(r2_expr_ok_pre(s_fl, "(" + List::at(ac_fl, 0) + ")(" + r_code + ")", r_pre + ap_fl))
+  if (mname == "get" or mname == "borrow") and margs.len() == 0 and (r_eff_kind == "gpui::UniformListScrollHandle" or r_eff_kind == "UniformListScrollHandle")
+    return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "to_string_lossy" and margs.len() == 0
+    return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "dedup" and margs.len() == 0
+    let s_dd = r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text")
+    return Some(r64e_assign_recv_ast(recv, r_code, "rs_dedup(" + r_code + ")", self_ty, s_dd, r_pre))
   if mname == "get" and margs.len() == 0 and r2_j_str(recv, "kind") == "field" and r2_j_str(recv, "name") == "0"
     match r2_j_get(recv, "receiver")
       Some(sr) =>

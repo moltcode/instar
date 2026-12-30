@@ -105,7 +105,10 @@ fn r64c_strip_parens(s: String) -> String
       i = i + 1
     if not balanced
       break
-    cur = text::trim(text::slice(cur, 1, cur.len() - 2))
+    let clen = text::chars(cur).len()
+    if clen < 2
+      break
+    cur = text::trim(text::slice(cur, 1, clen - 2))
     hops = hops + 1
   cur
 
@@ -158,7 +161,7 @@ fn r64c_coerce_gpui_px_arg(mname: String, arg_ast: Json, arg_code: String, self_
   if r64c_is_gpui_float_method(mname)
     let ak = r3_infer_expr_kind(arg_ast, self_ty, st)
     if starts_with(arg_code, "gpui::px(") and ends_with(arg_code, ")")
-      return (text::slice(arg_code, 9, arg_code.len() - 10), st)
+      return (r64f_drop_suffix(r64f_drop_prefix(arg_code, 9), 1), st)
     if ak == "gpui::Pixels" or ak == "Pixels" or r64c_is_pixels_code(arg_code)
       return ("(" + arg_code + ").as_float()", st)
     if ak == "int" or st.var_types.get(arg_code) == Some("Int") or r2_looks_int_expr(arg_code)
@@ -210,6 +213,9 @@ fn r64c_lower_assoc_const_ext(owner: String, owner_raw: String, last: String, st
 
 fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
   let arg_str = text::join(acodes, ", ")
+  if (joined == "ClipboardItem::new_string" or joined == "gpui::ClipboardItem::new_string") and acodes.len() == 1
+    let sg = r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui")
+    return Some(r2_expr_ok_pre(sg, "gpui::ClipboardItem::new_string(" + arg_str + ")", apre))
   if (joined == "serde_json::to_string_pretty" or joined == "to_string_pretty") and acodes.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::json"), "Ok(json::encode(json::from(" + arg_str + ")))", apre))
   if (joined == "serde_json::to_writer" or joined == "to_writer") and acodes.len() == 2
@@ -287,7 +293,7 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
 
 fn r64c_strip_ref_call_target(r_code: String) -> String
   if ends_with(r_code, ".get()")
-    return text::slice(r_code, 0, r_code.len() - 6)
+    return r64f_drop_suffix(r_code, 6)
   ""
 
 fn r64c_is_ref_list_or_map(recv_ast: Json, self_ty: String, st: R2State) -> String
@@ -328,7 +334,7 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     return Some(r2_expr_ok_pre(st, "split_words(" + r_code + ")", r_pre))
   if mname == "to_int" and margs.len() == 0
     let ti_clean = r64c_strip_parens(r_code)
-    if r_eff_kind == "int" or st.var_types.get(ti_clean) == Some("Int") or r2_looks_int_expr(ti_clean) or r64c_is_int_math_expr(ti_clean, st) or ends_with(ti_clean, ".len_lines()") or (not ti_clean.contains(".") and (ti_clean.contains(" - ") or ti_clean.contains(" + "))) or (ends_with(ti_clean, " - 1") or ends_with(ti_clean, " + 1"))
+    if r64g_expr_num_kind(recv_ast, ti_clean, self_ty, st) == "int" or r_eff_kind == "int" or st.var_types.get(ti_clean) == Some("Int") or r2_looks_int_expr(ti_clean) or r64c_is_int_math_expr(ti_clean, st) or starts_with(ti_clean, "math::clamp(") or starts_with(ti_clean, "math::max(") or starts_with(ti_clean, "math::min(") or starts_with(ti_clean, "rs_position(") or starts_with(ti_clean, "rs_rposition(") or ti_clean.contains(" % ") or ends_with(ti_clean, ".len_lines()") or (not ti_clean.contains(".") and (ti_clean.contains(" - ") or ti_clean.contains(" + "))) or (ends_with(ti_clean, " - 1") or ends_with(ti_clean, " + 1"))
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "to_string" and margs.len() == 0 and r_eff_kind != ""
     let disp_ts = r64d_format_display_code(r_code, r_eff_kind, st)
@@ -413,7 +419,7 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     return Some(r2_expr_ok_pre(s1, "set::has(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "take" and margs.len() == 0 and r_eff_kind == "option" and ends_with(r_code, ".get()")
     let (tk_tmp, s_tk) = r2_fresh_temp(st, "_tk")
-    let tk_base = text::slice(r_code, 0, r_code.len() - 6)
+    let tk_base = r64f_drop_suffix(r_code, 6)
     return Some(r2_expr_ok_pre(s_tk, tk_tmp, r_pre + ["let " + tk_tmp + " = " + r_code, tk_base + ".set(None)"]))
   if mname == "take" and margs.len() == 1 and starts_with(r_code, "text::chars(")
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::list"))
@@ -522,7 +528,7 @@ fn r64c_guard_expr_lines(final_code: String, prev_lines: List<String>, st: R2Sta
 
 fn r64c_inline_lambda1(fcode: String, arg_code: String) -> String
   if starts_with(fcode, "|_ex| _ex.")
-    return arg_code + "." + text::slice(fcode, 10, fcode.len() - 10)
+    return arg_code + "." + r64f_drop_prefix(fcode, 10)
   "(" + fcode + ")(" + arg_code + ")"
 
 fn r64c_coerce_binop_num(op: String, l: Json, r: Json, lcode: String, rcode: String, self_ty: String, st: R2State) -> (String, String)
@@ -674,7 +680,7 @@ fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, arg
     else if fo.code.contains("::") and r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
       fo.code + "(_v)"
     else if starts_with(fo.code, "|_v| ")
-      text::slice(fo.code, 5, fo.code.len() - 5)
+      r64f_drop_prefix(fo.code, 5)
     else
       r64c_inline_lambda1(fo.code, "_v")
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_v) => " + f_call + "\n  None => " + def_o.code
@@ -689,7 +695,7 @@ fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, arg
     else
       let d0 = r2_lower_expr(def_ex, self_ty, st, false)
       let d_call = if starts_with(d0.code, "|| ")
-        text::slice(d0.code, 3, d0.code.len() - 3)
+        r64f_drop_prefix(d0.code, 3)
       else
         "(" + d0.code + ")()"
       r2_expr_ok_pre(d0.state, d_call, d0.prelude)
@@ -720,7 +726,7 @@ fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, arg
       else
         "_v"
     else if starts_with(fo.code, "|_v| ")
-      text::slice(fo.code, 5, fo.code.len() - 5)
+      r64f_drop_prefix(fo.code, 5)
     else if r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
       fo.code + "(_v)"
     else

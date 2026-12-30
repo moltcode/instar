@@ -272,7 +272,7 @@ fn r3_lower_json_ast(node: Json, self_ty: String, st: R2State) -> R2ExprOut
   r2_expr_ok(s0, "json::object()")
 
 fn r3_is_mut_vec_method(method: String) -> Bool
-  ["push", "push_str", "extend_from_slice", "insert", "remove", "clear", "retain", "pop", "truncate"].contains(method)
+  ["push", "push_str", "extend_from_slice", "extend", "append", "push_back", "insert", "remove", "clear", "retain", "pop", "truncate", "sort_by", "sort_by_key", "reverse", "drain", "swap_remove"].contains(method)
 
 fn r3_is_lru_type(ty: Json) -> Bool
   let name = r2_j_str(ty, "name")
@@ -353,7 +353,7 @@ fn r3_is_mut_field(owner: String, field: String, st: R2State) -> Bool
     _ =>
       match st.mut_fields.get(base + "::" + field)
         Some(true) => true
-        _ => false
+        _ => r64g_is_dep_mut_field(base, resolved, field, st)
 
 fn r3_is_ref_wrapped_var(name: String, st: R2State) -> Bool
   match st.closure_mut_vars.get(name)
@@ -433,6 +433,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     if raw_sn == "Self" and self_ty != ""
       return r3_base_type_name(self_ty)
     return r3_resolve_type_name(raw_sn, st)
+  if k == "range" { return "range" }
   if k == "array" or k == "repeat" { return "list" }
   if k == "path"
     let segs = r2_join_path(ex, "path")

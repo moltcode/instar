@@ -95,6 +95,40 @@ fn r64f_lookup_fn_ret_kind(owner: String, method: String, st: R2State) -> Option
 
 fn r64f_lookup_free_fn_ret_kind(segs: List<String>, last: String, st: R2State) -> Option<String>
   let sfn = r2_safe_fn_name(last)
+  match st.fn_renames.get(last)
+    Some(rfn) =>
+      match st.fn_ret_kinds.get(rfn)
+        Some(rt) => return Some(rt)
+        None => ()
+    None => ()
+  if segs.len() >= 2
+    match r3b_resolve_mod_alias(List::at(segs, 0), st)
+      Some(abase) =>
+        let rsegs = text::split(abase, "::") + list::drop(segs, 1)
+        let rsym = r2_last_seg(rsegs)
+        let rmod = if rsegs.len() == 1 { "crate" } else { text::join(list::take(rsegs, rsegs.len() - 1), "::") }
+        match st.crate_fns.get(rmod + "::" + rsym)
+          Some(cfn) =>
+            match st.fn_ret_kinds.get(cfn)
+              Some(rt) => return Some(rt)
+              None => ()
+          None => ()
+      None => ()
+    let owner_raw = List::at(segs, segs.len() - 2)
+    let pmod = r3_parent_mod_path(st.mod_path)
+    if pmod != "" and pmod != "crate"
+      match st.crate_fns.get(pmod + "::" + owner_raw + "::" + last)
+        Some(cfn) =>
+          match st.fn_ret_kinds.get(cfn)
+            Some(rt) => return Some(rt)
+            None => ()
+        None => ()
+    match st.crate_fns.get(owner_raw + "::" + last)
+      Some(cfn) =>
+        match st.fn_ret_kinds.get(cfn)
+          Some(rt) => return Some(rt)
+          None => ()
+      None => ()
   if segs.len() >= 2
     let p0 = text::replace(List::at(segs, 0), "-", "_")
     let dkey = p0 + "::" + sfn
@@ -445,7 +479,7 @@ fn r64f_drop_second_closure_param(clos_ex: Json, self_ty: String, st: R2State) -
       let bo = r2_lower_expr(body, self_ty, s_p, false)
       let s_r = R2State { ..bo.state, var_types: saved_cvt, var_kinds: saved_cvk }
       let lines = extra0 + bo.prelude + [bo.code]
-      if extra0.len() == 0 and bo.prelude.len() == 0 and not bo.code.contains("\n")
+      if extra0.len() == 0 and bo.prelude.len() == 0 and not bo.code.contains("\n") and not starts_with(text::trim(bo.code), "let ") and not starts_with(text::trim(bo.code), "var ")
         return Some(("|" + pn0 + "| " + bo.code, [], s_r))
       let braced = r64_braced_closure_lines(lines)
       return Some(("|" + pn0 + "| \u007b " + text::join(braced, "; ") + " \u007d", [], s_r))

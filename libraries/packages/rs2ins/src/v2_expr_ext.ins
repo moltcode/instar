@@ -829,15 +829,26 @@ fn r3_lower_typed_method(recv: Json, rkind: String, r_code: String, r_pre: List<
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     return Some(r2_expr_ok_pre(R2State { ..s1, needs_lru_helper: true }, r_code + "." + r2_safe_member_name(mname) + "(" + text::join(ac, ", ") + ")", r_pre + ap))
   if rkind == "map"
+    let saved_map_vk = st.var_kinds
+    var st_map = st
+    if margs.len() == 1 and r2_j_str(List::at(margs, 0), "kind") == "closure" and r2_j_arr(List::at(margs, 0), "params").len() == 1
+      let mp0 = List::at(r2_j_arr(List::at(margs, 0), "params"), 0)
+      let mpat = match r2_j_get(mp0, "pat")
+        Some(pp) => if r2_j_str(pp, "kind") == "ref" { match r2_j_get(pp, "subpat") { Some(sp) => sp, None => pp } } else { pp }
+        None => mp0
+      if r2_j_str(mpat, "kind") == "tuple" and r2_j_arr(mpat, "elems").len() == 2
+        let k_id = r64c_pat_ident_name(List::at(r2_j_arr(mpat, "elems"), 0))
+        if k_id != ""
+          st_map = R2State { ..st_map, var_kinds: st_map.var_kinds.insert(k_id, "string") }
     if (mname == "keep" or mname == "filter") and margs.len() == 1
-      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-      return Some(r2_expr_ok_pre(R2State { ..s1, needs_map_helper: true }, "rs_map_keep(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st_map)
+      return Some(r2_expr_ok_pre(R2State { ..s1, var_kinds: saved_map_vk, needs_map_helper: true }, "rs_map_keep(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
     if mname == "map" and margs.len() == 1
-      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st_map)
       let fcode = List::at(ac, 0)
       if starts_with(st.expected_ret_ty, "Result<Map<")
-        return Some(r2_expr_ok_pre(R2State { ..s1, needs_map_helper: true, needs_bytes_helper: true }, "rs_collect_map_results(rs_map_entries(" + r_code + ").map(" + fcode + "))", r_pre + ap))
-      return Some(r2_expr_ok_pre(R2State { ..s1, needs_map_helper: true }, "rs_map_from_pairs(rs_map_entries(" + r_code + ").map(" + fcode + "))", r_pre + ap))
+        return Some(r2_expr_ok_pre(R2State { ..s1, var_kinds: saved_map_vk, needs_map_helper: true, needs_bytes_helper: true }, "rs_collect_map_results(rs_map_entries(" + r_code + ").map(" + fcode + "))", r_pre + ap))
+      return Some(r2_expr_ok_pre(R2State { ..s1, var_kinds: saved_map_vk, needs_map_helper: true }, "rs_map_from_pairs(rs_map_entries(" + r_code + ").map(" + fcode + "))", r_pre + ap))
   let is_opt_recv = rkind == "option" or (rkind != "list" and rkind != "map" and rkind != "lru" and rkind != "set" and rkind != "bytes" and r2_j_str(recv, "kind") == "method_call" and ((r2_j_arr(recv, "args").len() > 0 and ["get", "find", "and_then", "filter"].contains(r2_j_str(recv, "name"))) or ["first", "last", "ok"].contains(r2_j_str(recv, "name"))))
   if is_opt_recv and (mname == "map_or" or mname == "map_or_else") and margs.len() == 2
     let elem_k_mo = r3_infer_opt_inner_kind(recv, self_ty, st.var_kinds, st)

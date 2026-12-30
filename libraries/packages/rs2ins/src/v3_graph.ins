@@ -72,6 +72,9 @@ struct R3CrateCatalog
   dep_list_elem_types: Map<String, String>
   dep_map_val_types: Map<String, String>
   dep_enum_variants: Map<String, String>
+  dep_mut_fields: Map<String, Bool>
+  cx_param_kinds: Map<String, String>
+  dep_cx_param_kinds: Map<String, String>
   renamed_collisions: Int
 
 fn r3_empty_catalog() -> R3CrateCatalog
@@ -127,6 +130,9 @@ fn r3_empty_catalog() -> R3CrateCatalog
     dep_list_elem_types: Map::new(),
     dep_map_val_types: Map::new(),
     dep_enum_variants: Map::new(),
+    dep_mut_fields: Map::new(),
+    cx_param_kinds: Map::new(),
+    dep_cx_param_kinds: Map::new(),
     renamed_collisions: 0
   }
 
@@ -688,6 +694,9 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     dep_list_elem_types: cat.dep_list_elem_types,
     dep_map_val_types: cat.dep_map_val_types,
     dep_enum_variants: cat.dep_enum_variants,
+    dep_mut_fields: cat.dep_mut_fields,
+    cx_param_kinds: cat.cx_param_kinds,
+    dep_cx_param_kinds: cat.dep_cx_param_kinds,
     gpui_symbols: gpui_syms,
     needs_gpui_import: has_gpui,
     trait_info: cat.trait_info,
@@ -725,6 +734,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
   st = r3b_collect_ref_params(items, st)
   st = r64b_collect_elem_id_params(items, st)
   st = r64d_collect_pixels_params(items, st)
+  st = r64g_collect_cx_params(items, st)
   var eta = cat.export_type_aliases
   for item in items
     if r2_j_str(item, "kind") == "type_alias"
@@ -755,6 +765,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     ref_fn_params: st.ref_fn_params,
     elem_id_params: st.elem_id_params,
     pixels_params: st.pixels_params,
+    cx_param_kinds: st.cx_param_kinds,
     consts: st.consts
   }
 
@@ -1009,6 +1020,9 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               dep_list_elem_types: cat.dep_list_elem_types,
               dep_map_val_types: cat.dep_map_val_types,
               dep_enum_variants: cat.dep_enum_variants,
+              dep_mut_fields: cat.dep_mut_fields,
+              cx_param_kinds: cat.cx_param_kinds,
+              dep_cx_param_kinds: cat.dep_cx_param_kinds,
               gpui_symbols: gpui_syms,
               needs_gpui_import: has_gpui,
               trait_info: cat.trait_info,
@@ -1077,7 +1091,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
       helper_imports = helper_imports + ["import std::list"]
     if not need_hex and not need_split_any
       helper_imports = helper_imports + ["import std::text"]
-    helper_parts = helper_parts + [r64f_position_helper_source()]
+    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source()]
   if helper_parts.len() > 0
     let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
     match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)

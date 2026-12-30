@@ -264,7 +264,7 @@ static uint8_t rt_ceil_log2_u16(uint16_t n) {
     return b;
 }
 
-int rt_run_with(V (*main_fn)(V *, V *), const RtConfig *cfg) {
+static int run_engine(InstarFn main_fn, const RtConfig *cfg, const char *name) {
     void *eng_mem = NULL;
     if (posix_memalign(&eng_mem, 64, sizeof(RtEngine)) != 0 || !eng_mem) {
         fprintf(stderr, "instar: out of memory allocating engine\n");
@@ -357,7 +357,7 @@ int rt_run_with(V (*main_fn)(V *, V *), const RtConfig *cfg) {
     // Spawn root process running main_fn on Worker 0
     eng->workers[0].root = rt_spawn_internal(false, true, 0, eff.main_stack_bytes,
                                              eff.default_mailbox_limit, RT_OVERFLOW_REJECT, 0,
-                                             LM_ALLOC_HEAP, 0, main_fn, false, VUNIT, 0, NULL, NULL);
+                                             LM_ALLOC_HEAP, 0, main_fn, false, VUNIT, 0, NULL, NULL, name);
 
     // Run Worker 0 scheduler loop on the calling thread
     rt_worker_loop(&eng->workers[0]);
@@ -413,6 +413,14 @@ int rt_run_with(V (*main_fn)(V *, V *), const RtConfig *cfg) {
     return code;
 }
 
-int rt_run(V (*main_fn)(V *, V *)) {
-    return rt_run_with(main_fn, NULL);
+int rt_run_with(InstarFn main_fn, const RtConfig *cfg) {
+    return run_engine(main_fn, cfg, "main");
+}
+
+int rt_run_named(InstarFn main_fn, const char *name) {
+    return run_engine(main_fn, NULL, name);
+}
+
+int rt_run(InstarFn main_fn) {
+    return rt_run_named(main_fn, "main");
 }

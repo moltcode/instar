@@ -1,0 +1,27 @@
+import std::list
+import std::option
+import std::text
+
+struct Stock
+  total: Int
+  accepted: Int
+
+fn count(inputs: List<String>, limit: Int) -> Stock
+  var total = 0
+  var accepted = 0
+  var at = 0
+  while at < inputs.len() and total < limit
+    if let Some(value) = inputs[at].parse_int()
+      if value > 0
+        total = total + value
+        accepted = accepted + 1
+    at = at + 1
+  Stock { total, accepted }
+
+fn main() -> Unit
+  let limit = args()[1].parse_int().unwrap_or(1)
+  let tally = count(list::drop(args(), 2), limit)
+  var output = ""
+  for value in [tally.total, tally.accepted]
+    output = if output == "" { text(value) } else { output + "|" + text(value) }
+  print(output)

@@ -1,0 +1,40 @@
+import std::cli
+import std::http
+import std::list
+import std::vec
+import std::web
+
+fn capture(event: web::MultipartEvent, counts: Vec<Int>) -> Result<Unit, String>
+  match event
+    web::MultipartEvent::MultipartField(_, _) => counts.set(0, counts[0] + 1)
+    web::MultipartEvent::MultipartFileStart(_) => counts.set(1, counts[1] + 1)
+    web::MultipartEvent::MultipartFileData(data) => counts.set(2, counts[2] + data.len())
+    web::MultipartEvent::MultipartFileEnd => ()
+  Ok(())
+
+fn handle(conn: TcpConn, req: HttpReq, upload: HttpUpload) -> Unit
+  let counts = vec::from_list([0, 0, 0])
+  let parsed = web::multipart(req, upload, 4, 1024, |event| capture(event, counts))
+  match parsed
+    Ok(_) =>
+      let fields = text(counts[0])
+      let files = text(counts[1])
+      let bytes_count = text(counts[2])
+      let _ = http::send_text(conn, 200, fields + "|" + files + "|" + bytes_count)
+    Err(_) =>
+      let _ = http::send_text(conn, 400, "invalid")
+
+fn run() -> Result<String, String>
+  let body = cli::read_stdin_text(8192)?
+  let server = http::serve_upload("127.0.0.1", 0, 2000, 8192, handle)?
+  let url = "http://127.0.0.1:" + text(server.port) + "/upload"
+  let content_type = list::at(args(), 1)
+  let headers = {"Content-Type": content_type}
+  let response = http::request("POST", url, headers, body, 2000)?
+  http::shutdown(server, 2000)?
+  Ok(text(response.status) + "|" + response.body)
+
+fn main() -> Unit
+  match run()
+    Ok(line) => print(line)
+    Err(e) => panic(e)

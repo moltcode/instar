@@ -1,0 +1,22 @@
+import auth
+import std::sql
+
+fn decision(allowed: Bool) -> String
+  if allowed { "allow" } else { "deny" }
+
+fn verify(db: SqlDb, argv: List<String>) -> Result<String, String>
+  let store = auth::credentials(db)?
+  auth::set_password(store, argv[1], argv[2])?
+  let before = auth::verify_password(store, argv[4], argv[5])?
+  auth::set_password(store, argv[1], argv[3])?
+  let later = auth::verify_password(store, argv[4], argv[5])?
+  Ok("{decision(before)}|{decision(later)}")
+
+fn main() -> Unit
+  if let Ok(db) = sql::open_memory()
+    let result = verify(db, args())
+    let _ = sql::close(db)
+    if let Ok(output) = result
+      print(output)
+      return ()
+  print("invalid")

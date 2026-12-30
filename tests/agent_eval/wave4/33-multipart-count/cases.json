@@ -1,0 +1,44 @@
+[
+  {
+    "args": [
+      "multipart/form-data; boundary=Kit"
+    ],
+    "stdout": "200|1|2|9\n",
+    "stdin": "--Kit\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--Kit\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a\"\r\nContent-Type: application/octet-stream\r\n\r\néλ\r\n--Kit\r\nContent-Disposition: form-data; name=\"file\"; filename=\"b\"\r\nContent-Type: application/octet-stream\r\n\r\n12345\r\n--Kit--\r\n"
+  },
+  {
+    "args": [
+      "multipart/form-data; boundary=Kit"
+    ],
+    "stdout": "200|2|0|0\n",
+    "stdin": "--Kit\r\nContent-Disposition: form-data; name=\"first\"\r\n\r\na\r\n--Kit\r\nContent-Disposition: form-data; name=\"second\"\r\n\r\nb\r\n--Kit--\r\n"
+  },
+  {
+    "args": [
+      "multipart/form-data; boundary=Kit"
+    ],
+    "stdout": "400|invalid\n",
+    "stdin": "--Kit\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\nContent-Type: application/octet-stream\r\n\r\ntest\r\n"
+  },
+  {
+    "args": [
+      "multipart/form-data; boundary=Kit"
+    ],
+    "stdout": "400|invalid\n",
+    "stdin": "--Kit\r\nContent-Disposition: form-data; name=\"file\"; filename=\"f\"\r\nContent-Type: application/octet-stream\r\n\r\nxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\r\n--Kit--\r\n"
+  },
+  {
+    "args": [
+      "multipart/form-data; boundary=Kit"
+    ],
+    "stdout": "400|invalid\n",
+    "stdin": "--Kit\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--Kit\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--Kit\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--Kit\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--Kit\r\nContent-Disposition: form-data; name=\"field\"\r\n\r\nvalue\r\n--Kit--\r\n"
+  },
+  {
+    "args": [
+      "multipart/form-data; boundary=Other"
+    ],
+    "stdout": "400|invalid\n",
+    "stdin": "--Kit\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhello\r\n--Kit--\r\n"
+  }
+]

@@ -1,7 +1,34 @@
 #include "rt_internal.h"
+#undef rt_panic
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+enum { PANIC_LOG_LIMIT = 1024, PANIC_C_REASON_LIMIT = 4096, PANIC_NAME_LIMIT = 256 };
+
+static bool panic_reason(V reason) {
+    return is_tag(reason, "Panic") && size(reason) >= 1 && at(reason, 0).kind == V_STRING;
+}
+
+static const char *frame_name(const char *name) {
+    if (!name) return "unknown";
+    if ((name[0] == 'L' || name[0] == 'S') && name[1] == '_') return name + 2;
+    return name;
+}
+
+static void report_panic(InstarProc *p, const char *msg, const char *function) {
+    size_t length = strnlen(msg, PANIC_LOG_LIMIT + 1);
+    bool truncated = length > PANIC_LOG_LIMIT;
+    if (truncated) length = PANIC_LOG_LIMIT;
+    flockfile(stderr);
+    fprintf(stderr, "instar: panic: %.*s%s\n", (int)length, msg, truncated ? " [truncated]" : "");
+    if (p)
+        fprintf(stderr, "  actor: %.*s (pid=%" PRIu64 ")\n",
+                PANIC_NAME_LIMIT, p->entry_name ? frame_name(p->entry_name) : "anonymous", p->packed_pid);
+    fprintf(stderr, "  frame: %.*s\n", PANIC_NAME_LIMIT, frame_name(function));
+    funlockfile(stderr);
+}
 
 // ---------------------------------------------------------------------------
 // Exit Hooks (for Registry auto-unregister, Table owner/heir & cross-worker watches)
@@ -175,8 +202,8 @@ void rt_finish_exit(InstarProc *p) {
             atomic_store_explicit(&eng->root_exit_code, 0, memory_order_release);
         } else {
             atomic_store_explicit(&eng->root_exit_code, 1, memory_order_release);
-            if (is_tag(reason, "Panic") && size(reason) >= 1) {
-                fprintf(stderr, "instar: main panicked: %s\n", str(at(reason, 0)));
+            if (panic_reason(reason)) {
+                if (!p->panic_reported) report_panic(p, str(at(reason, 0)), "actor exit");
             } else if (!is_tag(reason, "Shutdown")) {
                 fprintf(stderr, "instar: main exited abnormally: ");
                 show(stderr, reason);
@@ -233,9 +260,7 @@ void rt_finish_exit(InstarProc *p) {
 _Noreturn void rt_terminate_current(V reason) {
     RtSched *s = rt_sched;
     if (!s || !s->current) {
-        if (is_tag(reason, "Panic") && size(reason) >= 1) {
-            fprintf(stderr, "instar: panic: %s\n", str(at(reason, 0)));
-        }
+        if (panic_reason(reason)) report_panic(NULL, str(at(reason, 0)), "runtime");
         exit(is_tag(reason, "Normal") ? 0 : 1);
     }
     InstarProc *p = s->current;
@@ -249,13 +274,37 @@ bool rt_in_actor(void) {
     return rt_sched != NULL && rt_sched->current != NULL;
 }
 
-_Noreturn void rt_panic(const char *msg) {
+_Noreturn void rt_panic_at(const char *msg, const char *function) {
+    InstarProc *p = rt_sched ? rt_sched->current : NULL;
+    if (!msg) msg = "panic";
+    report_panic(p, msg, function);
+    if (!p) exit(1);
+    p->panic_reported = true;
     // A full Fixed or Ring region could not hold the reason, and the message may live in one.
-    char *text = strdup(msg ? msg : "panic");
+    char text[PANIC_C_REASON_LIMIT + 1];
+    size_t length = strnlen(msg, PANIC_C_REASON_LIMIT);
+    memcpy(text, msg, length);
+    text[length] = 0;
     lm_drop_regions();
-    V reason = rt_exit_panic(text);
-    free(text);
-    rt_terminate_current(reason);
+    rt_terminate_current(rt_exit_panic(text));
+}
+
+_Noreturn void rt_panic_value(V message, const char *function) {
+    InstarProc *p = rt_sched ? rt_sched->current : NULL;
+    report_panic(p, str(message), function);
+    if (!p) exit(1);
+    p->panic_reported = true;
+    // Preserve the original reason for monitors and calls. The copy is a
+    // no-op for persistent strings, and retains the blob for large strings.
+    message = lm_copy_to_heap(p->heap, message);
+    lm_drop_regions();
+    LmFrame root = {lm_top, &message, 1};
+    lm_top = &root;
+    rt_terminate_current(tag("Panic", 1, &message));
+}
+
+_Noreturn void rt_panic(const char *msg) {
+    rt_panic_at(msg, "runtime");
 }
 
 _Noreturn void rt_oom(void) {
@@ -296,8 +345,7 @@ _Noreturn void rt_stack_overflow(void) {
         RtSlot *st = rt_slot_lookup_raw(p->creator_worker, p->local_slot_id);
         if (st) atomic_store_explicit(&st->max_heap_bytes, 0, memory_order_relaxed);
     }
-    lm_drop_regions();
-    rt_terminate_current(rt_exit_panic("stack too deep"));
+    rt_panic_at("stack too deep", "stack limit");
 }
 
 V rt_kill(V target_pid) {

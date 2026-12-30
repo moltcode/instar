@@ -8,6 +8,7 @@
 #endif
 
 #include "rt.h"
+#define rt_panic(message) rt_panic_at((message), __func__)
 #include <limits.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -266,6 +267,8 @@ struct InstarProc {
 
     // Entry function & spawn arguments
     InstarFn entry_fn;
+    const char *entry_name;
+    bool panic_reported;
     V *spawn_args;
     int spawn_argc;
     bool entry_is_closure;
@@ -774,7 +777,7 @@ InstarProc *rt_spawn_internal(bool link, bool is_root, int target_worker_hint,
                             size_t stack_bytes, int64_t mailbox_limit, RtOverflowMode overflow,
                             int64_t max_heap_bytes, int alloc_policy, int64_t alloc_cap,
                             InstarFn body, bool is_closure, V closure_fn, int n, V *args,
-                            uint64_t *packed_pid_out);
+                            uint64_t *packed_pid_out, const char *entry_name);
 V rt_spawn_on_self(bool link, InstarFn body, int n, V *args);
 V rt_spawn_monitored(InstarFn body, int n, V *args, V tagger_fn, V *mon_ref_out);
 bool rt_heap_over_limit(InstarProc *self);

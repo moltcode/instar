@@ -317,7 +317,7 @@ static InstarProc *rt_spawn_internal_mon(bool link, bool is_root, int target_wor
                                        size_t stack_bytes, int64_t mailbox_limit, RtOverflowMode overflow,
                                        int64_t max_heap_bytes, int alloc_policy, int64_t alloc_cap,
                                        InstarFn body, bool is_closure, V closure_fn, int n, V *args,
-                                       RtMonitor *pre_mon, uint64_t *packed_pid_out) {
+                                       RtMonitor *pre_mon, uint64_t *packed_pid_out, const char *entry_name) {
     RtSched *s = rt_sched;
     RtEngine *eng = rt_engine;
     if (!s || !eng) rt_panic("spawn called outside rt_run");
@@ -361,6 +361,7 @@ static InstarProc *rt_spawn_internal_mon(bool link, bool is_root, int target_wor
     p->is_root = is_root;
     p->home_attached = false;
     p->entry_fn = body;
+    p->entry_name = entry_name;
     p->entry_is_closure = is_closure;
     p->heap = lm_heap_new(alloc_policy, max_heap_bytes);
     lm_heap_set_policy(p->heap, alloc_policy, alloc_cap);
@@ -453,10 +454,10 @@ InstarProc *rt_spawn_internal(bool link, bool is_root, int target_worker_hint,
                             size_t stack_bytes, int64_t mailbox_limit, RtOverflowMode overflow,
                             int64_t max_heap_bytes, int alloc_policy, int64_t alloc_cap,
                             InstarFn body, bool is_closure, V closure_fn, int n, V *args,
-                            uint64_t *packed_pid_out) {
+                            uint64_t *packed_pid_out, const char *entry_name) {
     return rt_spawn_internal_mon(link, is_root, target_worker_hint, stack_bytes,
                                  mailbox_limit, overflow, max_heap_bytes, alloc_policy, alloc_cap,
-                                 body, is_closure, closure_fn, n, args, NULL, packed_pid_out);
+                                 body, is_closure, closure_fn, n, args, NULL, packed_pid_out, entry_name);
 }
 
 V rt_spawn_monitored(InstarFn body, int n, V *args, V tagger_fn, V *mon_ref_out) {
@@ -467,20 +468,24 @@ V rt_spawn_monitored(InstarFn body, int n, V *args, V tagger_fn, V *mon_ref_out)
     uint64_t child_packed = 0;
     (void)rt_spawn_internal_mon(false, false, -1, s->cfg.actor_stack_bytes,
                                 s->cfg.default_mailbox_limit, RT_OVERFLOW_REJECT, 0,
-                                LM_ALLOC_HEAP, 0, body, false, VUNIT, n, args, m, &child_packed);
+                                LM_ALLOC_HEAP, 0, body, false, VUNIT, n, args, m, &child_packed, NULL);
     if (mon_ref_out)
         *mon_ref_out = v_resource(RT_RES_MONITOR, (void *)mon_packed);
     return v_pid_make(child_packed);
 }
 
-V rt_spawn(bool link, InstarFn body, int n, V *args) {
+V rt_spawn_named(bool link, InstarFn body, const char *name, int n, V *args) {
     RtSched *s = rt_sched;
     if (!s) rt_panic("spawn called outside rt_run");
     uint64_t packed = 0;
     (void)rt_spawn_internal(link, false, -1, s->cfg.actor_stack_bytes,
                             s->cfg.default_mailbox_limit, RT_OVERFLOW_REJECT, 0,
-                            LM_ALLOC_HEAP, 0, body, false, VUNIT, n, args, &packed);
+                            LM_ALLOC_HEAP, 0, body, false, VUNIT, n, args, &packed, name);
     return v_pid_make(packed);
+}
+
+V rt_spawn(bool link, InstarFn body, int n, V *args) {
+    return rt_spawn_named(link, body, NULL, n, args);
 }
 
 V rt_spawn_on_self(bool link, InstarFn body, int n, V *args) {
@@ -489,11 +494,11 @@ V rt_spawn_on_self(bool link, InstarFn body, int n, V *args) {
     uint64_t packed = 0;
     (void)rt_spawn_internal(link, false, (int)s->worker_id, s->cfg.actor_stack_bytes,
                             s->cfg.default_mailbox_limit, RT_OVERFLOW_REJECT, 0,
-                            LM_ALLOC_HEAP, 0, body, false, VUNIT, n, args, &packed);
+                            LM_ALLOC_HEAP, 0, body, false, VUNIT, n, args, &packed, NULL);
     return v_pid_make(packed);
 }
 
-V rt_spawn_with(bool link, V opts, InstarFn body, int n, V *args) {
+V rt_spawn_with_named(bool link, V opts, InstarFn body, const char *name, int n, V *args) {
     RtSched *s = rt_sched;
     if (!s) rt_panic("spawn_with called outside rt_run");
     int64_t mlimit = s->cfg.default_mailbox_limit;
@@ -537,8 +542,12 @@ V rt_spawn_with(bool link, V opts, InstarFn body, int n, V *args) {
     uint64_t packed = 0;
     (void)rt_spawn_internal(link, false, worker_hint, s->cfg.actor_stack_bytes,
                             mlimit, ov, max_heap, alloc_policy, alloc_cap,
-                            body, false, VUNIT, n, args, &packed);
+                            body, false, VUNIT, n, args, &packed, name);
     return v_pid_make(packed);
+}
+
+V rt_spawn_with(bool link, V opts, InstarFn body, int n, V *args) {
+    return rt_spawn_with_named(link, opts, body, NULL, n, args);
 }
 
 void rt_args_taken(const V *args) {

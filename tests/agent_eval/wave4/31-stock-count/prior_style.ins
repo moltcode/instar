@@ -1,0 +1,24 @@
+import std::list
+import std::option
+import std::text
+
+struct Stock
+  total: Int
+  accepted: Int
+
+fn count(inputs: List<String>, limit: Int, at: Int, total: Int, accepted: Int) -> Stock
+  if at == inputs.len() or total >= limit
+    return Stock { total: total, accepted: accepted }
+  match list::at(inputs, at).parse_int()
+    Some(value) =>
+      if value > 0
+        count(inputs, limit, at + 1, total + value, accepted + 1)
+      else
+        count(inputs, limit, at + 1, total, accepted)
+    None => count(inputs, limit, at + 1, total, accepted)
+
+fn main() -> Unit
+  let limit = list::at(args(), 1).parse_int().unwrap_or(1)
+  let tally = count(list::drop(args(), 2), limit, 0, 0, 0)
+  let result = text(tally.total) + "|" + text(tally.accepted)
+  print(result)

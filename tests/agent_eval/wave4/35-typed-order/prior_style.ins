@@ -1,0 +1,24 @@
+import std::list
+import validate
+
+struct Order
+  sku: String
+  quantity: Int
+
+fn schema() -> List<validate::Field>
+  let required = validate::Rule::Required
+  let minimum = validate::Rule::MinLen(2)
+  let range = validate::Rule::IntRange(1, 8)
+  let sku = validate::field("sku", [required, minimum])
+  let quantity = validate::field("quantity", [required, range])
+  [sku, quantity]
+
+fn main() -> Unit
+  let input = list::at(args(), 1)
+  let rules = schema()
+  match validate::json<Order>(input, rules)
+    Ok(order) =>
+      let sku = order.sku
+      let quantity = text(order.quantity)
+      print(sku + "|" + quantity)
+    Err(_) => print("invalid")

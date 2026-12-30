@@ -16,7 +16,12 @@ with tempfile.TemporaryDirectory(prefix="instar lsp # ") as temp:
     dep = root / "packages/tools/src"
     dep.mkdir(parents=True)
     library = dep / "answer.ins"
-    library.write_text("pub fn answer() -> Int { 42 }\n")
+    library_text = "pub fn answer() -> Int { 42 }\nfn hidden() -> Int { 7 }\n"
+    library.write_text(library_text)
+    closed = root / "apps/other/src/main.ins"
+    closed.parent.mkdir(parents=True)
+    closed_text = 'import tools\nfn main() -> Unit { let _ = "🌟"; print(tools::answer()); }\n'
+    closed.write_text(closed_text)
     new_file = app / "scratch.ins"
     file = app / "main.ins"
     file.write_text("fn main() -> Unit {}\n")
@@ -50,6 +55,21 @@ with tempfile.TemporaryDirectory(prefix="instar lsp # ") as temp:
     def notice(method, params=None):
         send({"method": method, "params": params})
 
+    def where(text, index):
+        prefix = text[:index]
+        return {"line": prefix.count("\n"),
+                "character": len(prefix.rsplit("\n", 1)[-1].encode("utf-16-le")) // 2}
+
+    def location(path, text, index, width):
+        return {"uri": path.as_uri(), "range": {
+            "start": where(text, index), "end": where(text, index + width),
+        }}
+
+    def at(method, source, index, **extra):
+        return request(f"textDocument/{method}", {
+            "textDocument": document, "position": where(source, index), **extra,
+        })["result"]
+
     def diagnostics():
         message = receive()
         assert message["method"] == "textDocument/publishDiagnostics", message
@@ -68,6 +88,8 @@ with tempfile.TemporaryDirectory(prefix="instar lsp # ") as temp:
         assert request("textDocument/hover")["error"]["code"] == -32002
         caps = request("initialize", {"rootUri": root.as_uri()}, 1)["result"]["capabilities"]
         assert caps["positionEncoding"] == "utf-16" and caps["textDocumentSync"]["change"] == 1, caps
+        assert caps["referencesProvider"] and "." in caps["completionProvider"]["triggerCharacters"], caps
+        assert "(" in caps["signatureHelpProvider"]["triggerCharacters"], caps
         notice("initialized", {})
         invalid = '''import tools
 fn helper() -> Int { tools::answer() }
@@ -108,8 +130,99 @@ fn main() -> Unit {
         hover = request("textDocument/hover", query)["result"]
         assert "pub fn answer() -> Int" in hover["contents"]["value"], hover
 
+        completions = at("completion", invalid, invalid.index("subtotl") + 3)
+        assert "subtotal" in {item["label"] for item in completions["items"]}, completions
+
+        sample = """import tools
+import std::text
+import std::web
+struct Ticket { title: String, count: Int }
+fn Ticket::rename(self, title: String, count: Int) -> Ticket
+  Ticket { title, count }
+fn grouped<A>(first: A, second: Int, third: Int) -> Int { second + third }
+fn demo(ticket: Ticket) -> Unit {
+  let subtotal = 1;
+  if true { let subtotal = 2; print(subtotal); };
+  let _ = "🌟"; print(subtotal);
+  print("{subtotal}");
+  // subtotal tools::answer
+  print("subtotal tools::answer");
+  print(tools::answer());
+  let _ = web::WebMethod::WebPost;
+  print(ticket.title);
+  let _ = ticket.rename("a,b", grouped<Int>(2, 3, 4));
+  let _ = grouped<Int>(2, (3 + 4), 5);
+}
+fn main() -> Unit {}
+"""
+        edit(sample, 2)
+        def complete_at(prefix):
+            start = sample.index(prefix) + len(prefix)
+            return {item["label"] for item in at("completion", sample, start)["items"]}
+
+        assert {"title", "count", "rename"} <= complete_at("print(ticket."), sample
+        assert complete_at("print(ticket.ti") == {"title"}
+        assert complete_at("print(tools::") == {"answer"}
+        assert "text" in complete_at("import std::te")
+        assert complete_at("web::WebMethod::WebP") >= {"WebPost", "WebPut", "WebPatch"}
+
+        query = sample.index("tools::answer());") + len("tools::an")
+        actual = at("references", sample, query, context={"includeDeclaration": True})
+        actual = sorted(actual, key=lambda row: row["uri"])
+        expected = [
+            location(library, library_text, library_text.index("answer"), 6),
+            location(closed, closed_text, closed_text.index("answer"), 6),
+            location(file, sample, sample.index("tools::answer());") + len("tools::"), 6),
+        ]
+        assert actual == sorted(expected, key=lambda row: row["uri"]), actual
+        # The open buffer replaces the disk content for the same URI.
+        overlay = 'import tools\nfn main() -> Unit { print(0); }\n'
+        notice("textDocument/didOpen", {"textDocument": {"uri": closed.as_uri(), "version": 1,
+               "text": overlay, "languageId": "instar"}})
+        diagnostics()
+        diagnostics()
+        actual = at("references", sample, query, context={"includeDeclaration": False})
+        assert actual == [expected[-1]], actual
+        notice("textDocument/didClose", {"textDocument": {"uri": closed.as_uri()}})
+        diagnostics()
+        diagnostics()
+        assert closed.read_text() == closed_text
+
+        use = sample.index('print(subtotal);', sample.index('"🌟"')) + len("print(")
+        actual = at("references", sample, use + 2, context={"includeDeclaration": False})
+        assert actual == [
+            location(file, sample, use, 8),
+            location(file, sample, sample.index("{subtotal}") + 1, 8),
+        ], actual
+
+        method_call = sample.index('ticket.rename("a,b",') + len('ticket.rename("a,b",')
+        sig = at("signatureHelp", sample, method_call)
+        assert sig["signatures"] == [{
+            "label": "rename(title: String, count: Int) -> Ticket",
+            "parameters": [{"label": "title: String"}, {"label": "count: Int"}],
+        }] and sig["activeParameter"] == 1, sig
+        nested = sample.index("grouped<Int>(2, 3,") + len("grouped<Int>(2, 3,")
+        sig = at("signatureHelp", sample, nested)
+        assert sig["activeParameter"] == 2 and len(sig["signatures"][0]["parameters"]) == 3, sig
+        outer = sample.index("grouped<Int>(2, (3 + 4),") + len("grouped<Int>(2, (3 + 4),")
+        sig = at("signatureHelp", sample, outer)
+        assert sig["activeParameter"] == 2, sig
+
+        incomplete = sample.replace('print(ticket.title);', 'print(ticket.);').replace(
+            'ticket.rename("a,b", grouped<Int>(2, 3, 4));', 'ticket.rename("a,b",')
+        assert edit(incomplete, 3)
+        assert {"title", "count", "rename"} <= {item["label"] for item in at(
+            "completion", incomplete, incomplete.index("ticket.") + len("ticket."))["items"]}
+        sig = at("signatureHelp", incomplete, incomplete.index('ticket.rename("a,b",') + len('ticket.rename("a,b",'))
+        assert sig["activeParameter"] == 1, sig
+
+        many = 'fn main() -> Unit {\n' + ''.join(f'  let candidate_{i} = 1;\n' for i in range(110)) + '  candidate_\n}\n'
+        assert edit(many, 4)
+        limited = at("completion", many, many.rindex("candidate_") + len("candidate_"))
+        assert len(limited["items"]) == 100 and limited["isIncomplete"], limited
+
         clean = "import tools\nfn main( )->Unit{let _=tools::answer();}\n"
-        assert edit(clean, 2) == []
+        assert edit(clean, 5) == []
         formatted, = request("textDocument/formatting", {
             "textDocument": document, "options": {"tabSize": 2, "insertSpaces": True},
         })["result"]
@@ -139,10 +252,25 @@ fn main() -> Unit {
         if server.poll() is None:
             server.kill()
             server.wait()
+    panic_source = root / "panic.ins"
+    panic_source.write_text('fn inner() -> Unit { assert(false); }\ntest named_failure { inner(); }\n')
+    failure = subprocess.run(["./instar", "test", panic_source], capture_output=True, timeout=15)
+    assert failure.returncode == 1, failure
+    assert b"instar: panic: assertion failed at line 1" in failure.stderr, failure
+    assert b"named_failure" in failure.stderr and b"frame: inner" in failure.stderr, failure
+
+    panic_source.write_text('import std::time\ntype Message { Ping }\n'
+                           'actor broken() receives Message { panic("' + ("x" * 5000) +
+                           '") }\nfn main() -> Unit { let _ = spawn_link broken(); time::sleep_ms(100); }\n')
+    failure = subprocess.run(["./instar", "run", panic_source], capture_output=True, timeout=15)
+    assert failure.returncode == 1, failure
+    assert b"[truncated]" in failure.stderr and len(failure.stderr) < 2500, len(failure.stderr)
+    assert b"actor: broken" in failure.stderr and b"frame: broken" in failure.stderr, failure
+
     early_exit = b'{"jsonrpc":"2.0","method":"exit"}'
     early = subprocess.run(["./instar", "lsp"],
                            input=f"Content-Length: {len(early_exit)}\r\n\r\n".encode() + early_exit,
                            capture_output=True, timeout=5)
     assert early.returncode == 1 and not early.stdout, early
-print("PASS LSP framing, lifecycle, unsaved diagnostics, UTF-16, fixes, formatting and symbols")
+print("PASS LSP framing, lifecycle, unsaved diagnostics, UTF-16, fixes, formatting, symbols and panic context")
 PY

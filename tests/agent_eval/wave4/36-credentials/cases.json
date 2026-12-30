@@ -1,0 +1,62 @@
+[
+  {
+    "args": [
+      "a'lice",
+      "old",
+      "new",
+      "a'lice",
+      "old"
+    ],
+    "stdout": "allow|deny\n"
+  },
+  {
+    "args": [
+      "alice",
+      "old",
+      "new",
+      "alice",
+      "new"
+    ],
+    "stdout": "deny|allow\n"
+  },
+  {
+    "args": [
+      "alice",
+      "old",
+      "old",
+      "alice",
+      "old"
+    ],
+    "stdout": "allow|allow\n"
+  },
+  {
+    "args": [
+      "alice",
+      "old",
+      "new",
+      "bob",
+      "old"
+    ],
+    "stdout": "deny|deny\n"
+  },
+  {
+    "args": [
+      "alice",
+      "old",
+      "",
+      "alice",
+      "old"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "",
+      "old",
+      "new",
+      "",
+      "old"
+    ],
+    "stdout": "invalid\n"
+  }
+]

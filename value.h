@@ -395,6 +395,15 @@ static inline V lm_leave(LmFrame *f, unsigned *loop_budget, int how, V v) {
 V B_text(V number);
 V B_join(V parts, V sep);
 V B_panic(V reason);
+#ifndef INSTAR_TOOL
+_Noreturn void lm_fail_at(const char *message, const char *function);
+_Noreturn V lm_panic_at(V reason, const char *function);
+#if defined(INSTAR_ENTRY_H)
+// Generated C can keep the caller's name even when native symbols are stripped.
+#define lm_fail(message) lm_fail_at((message), __func__)
+#define B_panic(...) lm_panic_at((__VA_ARGS__), __func__)
+#endif
+#endif
 #ifdef INSTAR_TOOL
 V B_read_line(void);
 V B_mode(void);

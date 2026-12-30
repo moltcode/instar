@@ -41,6 +41,17 @@ _Noreturn void lm_fail(const char *s) {
     exit(1);
 }
 
+#ifndef INSTAR_TOOL
+_Noreturn void lm_fail_at(const char *message, const char *function) {
+    rt_panic_at(message, function);
+}
+
+_Noreturn V lm_panic_at(V reason, const char *function) {
+    rt_panic_value(reason, function);
+}
+#define lm_fail(message) lm_fail_at((message), __func__)
+#endif
+
 static _Noreturn void lm_oom(void);
 
 typedef struct Obj Obj;

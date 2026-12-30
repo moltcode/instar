@@ -1,0 +1,15 @@
+import validate
+
+struct Order
+  sku: String
+  quantity: Int
+
+fn main() -> Unit
+  let schema = [
+    validate::field("sku", [validate::Rule::Required, validate::Rule::MinLen(2)]),
+    validate::field("quantity", [validate::Rule::Required, validate::Rule::IntRange(1, 8)]),
+  ]
+  if let Ok(order) = validate::json<Order>(args()[1], schema)
+    print("{order.sku}|{order.quantity}")
+  else
+    print("invalid")

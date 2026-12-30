@@ -107,6 +107,17 @@ void rt_current_roots(void);
 // Actor execution context & failure hooks (for value.c's lm_fail / alloc).
 bool rt_in_actor(void);
 _Noreturn void rt_panic(const char *msg);
+_Noreturn void rt_panic_at(const char *msg, const char *function);
+_Noreturn void rt_panic_value(V message, const char *function);
+#if defined(INSTAR_ENTRY_H)
+// These names are string literals with the lifetime of the executable.
+int rt_run_named(InstarFn main_fn, const char *name);
+V rt_spawn_named(bool link, InstarFn body, const char *name, int n, V *args);
+V rt_spawn_with_named(bool link, V opts, InstarFn body, const char *name, int n, V *args);
+#define rt_run(body) rt_run_named((body), #body)
+#define rt_spawn(link, body, ...) rt_spawn_named((link), (body), #body, __VA_ARGS__)
+#define rt_spawn_with(link, opts, body, ...) rt_spawn_with_named((link), (opts), (body), #body, __VA_ARGS__)
+#endif
 _Noreturn void rt_oom(void);
 _Noreturn void rt_stop(void);
 _Noreturn void rt_stop_reason(V reason);

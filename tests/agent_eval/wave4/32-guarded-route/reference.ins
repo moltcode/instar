@@ -1,0 +1,33 @@
+import std::crypto
+import std::http
+import std::json
+import std::option
+import std::time
+import std::web
+
+fn account(req: web::WebRequest, key: Bytes) -> web::WebResponse
+  let token = http::header(req.http, "authorization").unwrap_or("")
+  if let Ok(claims) = web::jwt_verify(web::JwtVerificationKey::JwtVerifyHmac(key), token)
+    return web::text(200, json::string(claims, "sub").unwrap_or(""))
+  web::text(401, "unauthorized")
+
+fn round_trip(subject: String, origin: String, mode: String) -> Result<String, String>
+  let key = crypto::random_bytes(32)?
+  let signing = if mode == "jwt" { crypto::random_bytes(32)? } else { key }
+  let expiry = time::epoch_ms() / 1000 + 60
+  let token = web::jwt_sign(web::JwtSigningKey::JwtHmacKey(signing), Object({"sub": Text(subject), "exp": Integer(expiry)}))?
+  let csrf = web::csrf_token()?
+  let header = if mode == "csrf" { "" } else { csrf }
+  let router = web::use(web::router(), web::csrf(["https://app.test"]))
+  let route = web::route(web::WebMethod::WebPost, "/account", |req| account(req, key))?
+  let server = web::serve("127.0.0.1", 0, web::add(router, route))?
+  let headers = {"Origin": origin, "Cookie": "__Host-instar-csrf=" + csrf,
+    "X-CSRF-Token": header, "Authorization": token}
+  let response = http::request("POST", "http://127.0.0.1:{server.port}/account", headers, "", 2000)?
+  http::shutdown(server, 2000)?
+  Ok("{response.status}|{response.body}")
+
+fn main() -> Unit
+  match round_trip(args()[1], args()[2], args()[3])
+    Ok(line) => print(line)
+    Err(e) => panic(e)

@@ -1,0 +1,33 @@
+import auth
+import std::list
+import std::sql
+
+fn decision(allowed: Bool) -> String
+  if allowed { "allow" } else { "deny" }
+
+fn verify(db: SqlDb, argv: List<String>) -> Result<String, String>
+  let subject = list::at(argv, 1)
+  let initial = list::at(argv, 2)
+  let replacement = list::at(argv, 3)
+  let tested = list::at(argv, 4)
+  let password = list::at(argv, 5)
+  match auth::credentials(db)
+    Err(e) => Err(e)
+    Ok(store) =>
+      match auth::set_password(store, subject, initial)
+        Err(e) => Err(e)
+        Ok(_) =>
+          let before = auth::verify_password(store, tested, password)?
+          let _ = auth::set_password(store, subject, replacement)?
+          let later = auth::verify_password(store, tested, password)?
+          Ok(decision(before) + "|" + decision(later))
+
+fn main() -> Unit
+  match sql::open_memory()
+    Err(_) => print("invalid")
+    Ok(db) =>
+      let result = verify(db, args())
+      let _ = sql::close(db)
+      match result
+        Ok(output) => print(output)
+        Err(_) => print("invalid")

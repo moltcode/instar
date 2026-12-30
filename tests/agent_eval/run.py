@@ -4,13 +4,14 @@
 import argparse
 from collections import Counter
 from contextlib import closing, suppress
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import sqlite3
 import subprocess
@@ -25,7 +26,7 @@ SMOKE = ("01-sum-cli", "06-json-orders", "14-file-index", "21-sql-inventory", "3
 ERRORS = ("syntax", "type", "stdlib", "runtime", "timeout")
 STDLIB_MODULES = {path.stem for path in (ROOT / "stdlib").glob("*.ins")}
 CONTRACT = """Write a single standalone Instar source file with fn main() -> Unit.
-Use only Instar and its bundled standard library. The grader builds the file and
+Use only Instar, its standard library, and any packages named in the task. The grader builds the file and
 executes it with the stated arguments, stdin and working directory. Print each
 specified output line followed by LF. Stdout and stderr otherwise stay empty.
 Unless the task specifies another exit code, exit successfully.
@@ -132,9 +133,9 @@ def command_template(template, values):
     ]
 
 
-def acquire(args, task, work, prompt, guide, grade):
+def acquire(args, task, work, prompt, guide, grade, reference):
     if args.reference:
-        return (task / "reference.ins").read_bytes()
+        return reference.read_bytes()
     if args.solutions_dir:
         source = args.solutions_dir / f"{task.name}.ins"
         if source.is_file():
@@ -183,8 +184,8 @@ def loopback_case(spec):
     return server, thread, requests
 
 
-def run_case(executable, cwd, timeout, case):
-    argv = [executable, *case.get("args", [])]
+def run_case(command, cwd, timeout, case):
+    argv = [*command, *case.get("args", [])]
     stdin = case.get("stdin", "").encode()
     for name, contents in case.get("files", {}).items():
         target = cwd / name
@@ -243,7 +244,24 @@ def assert_output(case, result, cwd):
     return None
 
 
-def evaluate(args, task, guide, count):
+def prepare_build(task, build_dir, source):
+    config = task / "build.json"
+    spec = json.loads(config.read_text(encoding="utf-8")) if config.is_file() else {}
+    packages = spec.get("packages", [])
+    if packages:
+        program = build_dir / "apps" / "candidate" / "src" / "main.ins"
+        program.parent.mkdir(parents=True)
+        for package in packages:
+            shutil.copytree(ROOT / "libraries" / "packages" / package / "src",
+                            build_dir / "packages" / package / "src")
+        target = program.parent.parent
+    else:
+        program = target = build_dir / "main.ins"
+    program.write_bytes(source)
+    return target, spec.get("target", "native")
+
+
+def evaluate(args, task, guide, count, baseline=False):
     prompt = CONTRACT + "\n" + (task / "prompt.md").read_text(encoding="utf-8")
     cases = json.loads((task / "cases.json").read_text(encoding="utf-8"))
     grade = Grade(task.name, len(prompt.encode()), count(prompt), cases_total=len(cases))
@@ -252,7 +270,8 @@ def evaluate(args, task, guide, count):
         work = Path(directory).resolve()
         draft = work / "draft"
         draft.mkdir()
-        source = acquire(args, task, draft, prompt, guide, grade)
+        reference = task / ("prior_style.ins" if baseline else "reference.ins")
+        source = acquire(args, task, draft, prompt, guide, grade, reference)
         if source is None:
             return grade
         grade.source_bytes = len(source)
@@ -266,16 +285,23 @@ def evaluate(args, task, guide, count):
 
         build_dir = work / "build"
         build_dir.mkdir()
-        program = build_dir / "main.ins"
-        program.write_bytes(source)
-        executable = build_dir / "program"
+        target, backend = prepare_build(task, build_dir, source)
+        executable = build_dir / ("program.mjs" if backend == "js" else "program")
 
-        check = invoke([args.instar, "check", "--json", program], build_dir, args.compile_timeout)
+        check = invoke([args.instar, "check", "--json", target], build_dir, args.compile_timeout)
         grade.check_ms = check.elapsed_ms
         if not check.ok:
             return grade.fail("check", compiler_error(check, "check"), compiler_detail(check, work))
 
-        build = invoke([args.instar, "build", "--json", program, "-o", executable], build_dir, args.compile_timeout)
+        build_argv = [args.instar, "build", "--json", target, "-o", executable]
+        command = [executable]
+        if backend == "js":
+            build_argv.extend(["--target", "js"])
+            harness = build_dir / "verify.mjs"
+            shutil.copyfile(task / "verify.mjs", harness)
+            command = ["sh", "-c", '. "$1"; node_bin=$(find_node) || exit 127; shift; exec "$node_bin" "$@"',
+                       "agent-eval-node", ROOT / "tests" / "node.sh", harness]
+        build = invoke(build_argv, build_dir, args.compile_timeout)
         grade.compile_ms = build.elapsed_ms
         if not build.ok:
             return grade.fail("build", compiler_error(build, "build"), compiler_detail(build, work))
@@ -285,7 +311,7 @@ def evaluate(args, task, guide, count):
         for index, case in enumerate(cases, 1):
             cwd = work / f"case-{index}"
             cwd.mkdir()
-            result, failure = run_case(executable, cwd, args.run_timeout, case)
+            result, failure = run_case(command, cwd, args.run_timeout, case)
             grade.run_ms += result.elapsed_ms
             if failure:
                 if grade.error is None:
@@ -335,6 +361,24 @@ def markdown(report):
         result.extend(["", "## First failure per task", ""])
     for row in failures:
         result.append(f"- **{row['task']}** — {row['detail'].splitlines()[0]}")
+    comparison = report.get("wave4_comparison")
+    if comparison:
+        result.extend(["", "## Wave 4 reference comparison", "",
+                       "| Task | Wave 4 pass | Prior-style pass | Wave 4 source tokens | Prior-style source tokens |",
+                       "| --- | --- | --- | ---: | ---: |"])
+        for row in comparison:
+            current, prior = row["current"], row["prior_style"]
+            result.append(f"| {current['task']} | {current['passed']} | {prior['passed']} | "
+                          f"{cell(current['source_tokens'])} | {cell(prior['source_tokens'])} |")
+        current = [row["current"] for row in comparison]
+        prior = [row["prior_style"] for row in comparison]
+        result.extend(["", f"Wave 4 pass@1 **{sum(row['passed'] for row in current)}/{len(current)}**. "
+                       f"Prior-style pass@1 **{sum(row['passed'] for row in prior)}/{len(prior)}**.",
+                       f"Source tokens total **{sum(row['source_tokens'] or 0 for row in current)}** "
+                       f"for Wave 4 and **{sum(row['source_tokens'] or 0 for row in prior)}** for prior style."])
+        for row in prior:
+            if row["detail"]:
+                result.append(f"- **{row['task']} prior style** — {row['detail'].splitlines()[0]}")
     return "\n".join(result) + "\n"
 
 
@@ -351,7 +395,9 @@ def main():
     mode.add_argument("--reference", action="store_true", help="grade the bundled reference programs")
     mode.add_argument("--solutions-dir", type=Path, help="grade <task-id>.ins files from this directory")
     mode.add_argument("--cmd", help="run one generator per task; placeholders: {task} {prompt} {guide} {output}")
-    parser.add_argument("--smoke", action="store_true", help="grade five representative tasks")
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--smoke", action="store_true", help="grade five representative tasks")
+    selection.add_argument("--wave4", action="store_true", help="grade the six Wave 4 tasks")
     parser.add_argument("--instar", type=Path, default=ROOT / "instar", help="Instar executable or wrapper")
     parser.add_argument("--generate-timeout", type=positive, default=120, metavar="SECONDS")
     parser.add_argument("--compile-timeout", type=positive, default=30, metavar="SECONDS")
@@ -393,10 +439,22 @@ def main():
 
     guide = (ROOT / "LLM.md").read_text(encoding="utf-8")
     tasks = HERE / "tasks"
-    paths = [tasks / name for name in SMOKE] if args.smoke else sorted(p for p in tasks.iterdir() if p.is_dir())
+    wave4 = HERE / "wave4"
+    if args.smoke:
+        paths = [tasks / name for name in SMOKE]
+    elif args.wave4:
+        paths = sorted(p for p in wave4.iterdir() if p.is_dir())
+    else:
+        paths = sorted(p for group in (tasks, wave4) for p in group.iterdir() if p.is_dir())
     if not paths or not all(path.is_dir() for path in paths):
         parser.error("selected task directories are missing")
-    rows = [vars(evaluate(args, task, guide, count)) for task in paths]
+    rows = [asdict(evaluate(args, task, guide, count)) for task in paths]
+    comparison = []
+    if args.reference:
+        for task, grade in zip(paths, rows):
+            if (task / "prior_style.ins").is_file():
+                prior = asdict(evaluate(args, task, guide, count, baseline=True))
+                comparison.append({"current": grade, "prior_style": prior})
     compiled = sum(row["compiled"] for row in rows)
     passed = sum(row["passed"] for row in rows)
     errors = Counter(row["error"] for row in rows)
@@ -413,6 +471,7 @@ def main():
             "errors": {error: errors[error] for error in ERRORS},
         },
         "tasks": rows,
+        "wave4_comparison": comparison,
     }
     reports = {"json": json.dumps(report, indent=2, ensure_ascii=False) + "\n", "markdown": markdown(report)}
     for fmt in reports:
@@ -420,7 +479,7 @@ def main():
         if path:
             path.write_text(reports[fmt], encoding="utf-8")
     print(reports[args.format], end="")
-    return int(passed != total)
+    return int(passed != total or any(not row["prior_style"]["passed"] for row in comparison))
 
 
 if __name__ == "__main__":

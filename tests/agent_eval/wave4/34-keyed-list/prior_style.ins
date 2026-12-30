@@ -1,0 +1,33 @@
+import std::dom
+
+struct Item
+  id: Int
+  label: String
+
+fn item(id: Int, label: String) -> Item
+  Item { id: id, label: label }
+
+fn key(entry: Item) -> Int
+  entry.id
+
+fn row(source: dom::Signal<Item>) -> dom::Node
+  let label = dom::reactive_text(|| dom::get(source).label)
+  dom::el("li", [], [label])
+
+fn advance(items: dom::Signal<List<Item>>) -> Unit
+  if dom::get(items).len() == 2
+    let first = item(2, "PEAR")
+    let second = item(1, "APPLE")
+    let third = item(3, "plum")
+    dom::set(items, [first, second, third])
+  else
+    let remaining = item(1, "apple")
+    dom::set(items, [remaining])
+
+fn main() -> Unit
+  let items = dom::signal([item(1, "apple"), item(2, "pear")])
+  let list = dom::el("ul", [], [dom::each(items, key, row)])
+  let button = dom::el("button", [], [dom::text("Advance")])
+  let _ = dom::on(button, "click", |event| advance(items))
+  let panel = dom::el("main", [], [list, button])
+  dom::mount("#app", panel)

@@ -39,6 +39,14 @@ Lightweight C11 + hand-written assembly runtime (`libinstarrt.a`, ~115 KiB) prov
 - **Lock-free round-robin multi-worker boxes (shared-nothing per-actor heaps):** Real-clock runs default to `ncpu` worker boxes (`1..64`, overridable via `INSTAR_WORKERS` or `RtConfig.workers`; virtual-clock runs default to `1` deterministic box). Each spawned actor is assigned round-robin using its parent worker's local cursor (`0` shared atomics) or pinned explicitly with `SpawnOpts { ..., worker: Some(w) }`, and remains pinned to its `home_worker` for life so GC, allocation, selective receive, timers, and fiber switching take **zero locks and zero atomics**. Blocking I/O and FFI offload to a separate bounded `2 × ncpu` pthread dirty pool.
 - **Extension profiles are C runtime APIs:** Two-node distribution (`rt_dist.c`, in-process multi-node simulation of auth, canonical schema verification, splits, and incarnations) and two-version hot upgrades (`rt_upgrade.c`, function-pointer module slots and closure pins) are implemented and tested at the C runtime layer; TCP/QUIC transport, `dlopen` object loading, and surface Instar syntax remain future work.
 
+## Panic diagnostics
+
+A native panic prints the message, the actor entry name and PID, and the failing
+function when available. Test entry names appear in the actor field. Assertions
+also report the line emitted by the compiler. Printed messages are bounded to 1024
+bytes, and actor and frame labels to 256 bytes. Observers of an Instar panic
+still receive the full `Panic(String)` exit reason.
+
 ## Verification
 
 ```sh

@@ -1,0 +1,44 @@
+[
+  {
+    "args": [
+      "{\"sku\":\"é🌟\",\"quantity\":8}"
+    ],
+    "stdout": "é🌟|8\n"
+  },
+  {
+    "args": [
+      "{\"sku\":\"id\",\"quantity\":1}"
+    ],
+    "stdout": "id|1\n"
+  },
+  {
+    "args": [
+      "{\"sku\":\"🌟\",\"quantity\":4}"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "{\"sku\":\"id\",\"quantity\":9}"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "{\"sku\":\"id\"}"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "{\"sku\":\"id\",\"quantity\":\"2\"}"
+    ],
+    "stdout": "invalid\n"
+  },
+  {
+    "args": [
+      "{"
+    ],
+    "stdout": "invalid\n"
+  }
+]

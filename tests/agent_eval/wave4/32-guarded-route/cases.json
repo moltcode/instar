@@ -1,0 +1,42 @@
+[
+  {
+    "args": [
+      "Mina",
+      "https://app.test",
+      "ok"
+    ],
+    "stdout": "200|Mina\n"
+  },
+  {
+    "args": [
+      "Ren",
+      "https://app.test",
+      "ok"
+    ],
+    "stdout": "200|Ren\n"
+  },
+  {
+    "args": [
+      "Ren",
+      "https://wrong.test",
+      "ok"
+    ],
+    "stdout": "403|Forbidden\n"
+  },
+  {
+    "args": [
+      "Ren",
+      "https://app.test",
+      "csrf"
+    ],
+    "stdout": "403|Forbidden\n"
+  },
+  {
+    "args": [
+      "Ren",
+      "https://app.test",
+      "jwt"
+    ],
+    "stdout": "401|unauthorized\n"
+  }
+]

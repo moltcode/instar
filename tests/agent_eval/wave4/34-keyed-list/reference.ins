@@ -1,0 +1,21 @@
+import std::dom
+
+struct Item
+  id: Int
+  label: String
+
+fn row(source: dom::Signal<Item>) -> dom::Node
+  dom::el("li", [], [dom::reactive_text(|| dom::get(source).label)])
+
+fn main() -> Unit
+  let items = dom::signal([Item { id: 1, label: "apple" }, Item { id: 2, label: "pear" }])
+  let list = dom::each(items, |item| item.id, row)
+  let button = dom::el("button", [], [dom::text("Advance")])
+  let _ = dom::on(button, "click", |event| {
+    let pear = Item { id: 2, label: "PEAR" };
+    let apple = Item { id: 1, label: "APPLE" };
+    let plum = Item { id: 3, label: "plum" };
+    if dom::get(items).len() == 2 { dom::set(items, [pear, apple, plum]) }
+    else { dom::set(items, [{ ..apple, label: "apple" }]) }
+  })
+  dom::mount("#app", dom::el("main", [], [dom::el("ul", [], [list]), button]))

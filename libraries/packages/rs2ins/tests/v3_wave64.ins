@@ -1,0 +1,126 @@
+// Wave 6.4 regression tests for rs2ins v3 boot-stack gaps.
+// Public-safe fixtures verifying HashSet/Set lowering, LazyLock/thread_local with(),
+// List::chain, index update rs_list_set, string range slicing, gpui::TypedContext<T>,
+// gpui::rgb/rgba -> Hsla coercion, associated consts (Pixels::ZERO, Style::NOISE),
+// Map::entry, tuple-struct Ref<T> fields, struct destructuring, comment-safe braced
+// closures, and cross-crate --dep + transitive instar.toml wiring.
+
+import std::fs
+import std::map
+import std::path
+
+test v3_w64_set_lazylock_chain_slice_and_index_assign
+  let lib_rs = "use std::collections::HashSet;\nuse std::sync::LazyLock;\nuse std::cell::RefCell;\nthread_local! \u007b\n  static SEEN: RefCell<HashSet<String>> = RefCell::new(std::collections::HashSet::new());\n\u007d\npub static CACHE: LazyLock<i64> = LazyLock::new(|| 42);\npub fn mark_and_check(k: String) -> bool \u007b\n  SEEN.with(|s| \u007b s.borrow_mut().insert(k.clone()); \u007d);\n  SEEN.with(|s| s.borrow().contains(&k))\n\u007d\npub fn combine(a: Vec<i64>, b: Vec<i64>) -> Vec<i64> \u007b\n  let mut out = a.into_iter().chain(b.into_iter()).collect::<Vec<_>>();\n  out[0] = 99;\n  out\n\u007d\npub fn head_slice(s: &str, n: usize) -> String \u007b\n  s[0..n].to_string()\n\u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64-set-", "w64_set", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("set::empty()"))
+  assert(src.contains("set::add("))
+  assert(src.contains("set::has("))
+  assert(src.contains("Ref<Option<Int>>"))
+  assert(src.contains("rs_list_set("))
+  assert(src.contains("text::slice("))
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  assert(not mark_and_check(\"alpha\"))\n  let s = const_seen()\n  s.set(set::add(s.get(), \"alpha\"))\n  assert(set::has(s.get(), \"alpha\"))\n  let c = combine([1, 2], [3])\n  assert(c == [99, 2, 3])\n  assert(head_slice(\"hello\", 3) == \"hel\")\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64 SET CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64 SET RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64_gpui_typed_context_color_and_assoc_consts
+  let src = "pub struct View \u007b count: i64 \u007d\npub fn color_hex(v: u32) -> gpui::Hsla \u007b gpui::rgb(v).into() \u007d\npub fn color_rgba_hex(v: u32) -> gpui::Hsla \u007b gpui::rgba(v).into() \u007d\npub fn zero_px() -> gpui::Pixels \u007b gpui::Pixels::ZERO \u007d\npub fn touch(_cx: &mut gpui::Context<View>) -> i64 \u007b 7 \u007d\npub fn unpack_r(c: gpui::Rgba) -> f32 \u007b let gpui::Rgba \u007b r, g: _ \u007d = c; r \u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("gpui::TypedContext<View>"))
+  assert(r.source.contains(".to_hsla()"))
+  assert(r.source.contains("gpui::px(0.0)"))
+  assert(r.source.contains("let _sp_"))
+  assert(not r.source.contains("let Rgba"))
+
+test v3_w64_map_entry_tuple_ref_and_braced_closure
+  let lib_rs = "use std::collections::HashMap;\npub struct Seed(u64);\nimpl Seed \u007b\n  pub fn bump(&mut self) -> u64 \u007b\n    self.0 = self.0 + 1;\n    self.0\n  \u007d\n\u007d\npub fn count_keys(keys: Vec<String>) -> HashMap<String, i64> \u007b\n  let mut m: HashMap<String, i64> = HashMap::new();\n  for k in keys \u007b\n    let n = *m.entry(k.clone()).or_insert(0);\n    m.insert(k, n + 1);\n  \u007d\n  m\n\u007d\npub fn run_seed() -> u64 \u007b\n  let mut s = Seed(41);\n  s.bump()\n\u007d\npub fn closure_with_match(x: Option<i64>) -> i64 \u007b\n  let f = |v: Option<i64>| \u007b\n    use std::cmp::Ordering;\n    match v \u007b\n      Some(n) => \u007b let d = n + 1; d \u007d,\n      None => 0,\n    \u007d\n  \u007d;\n  f(x)\n\u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64-map-", "w64_map", [("src/lib.rs", lib_rs)], [])
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  assert(run_seed() == 42)\n  let m = count_keys([\"a\", \"b\", \"a\"])\n  assert(m.get(\"a\") == Some(2))\n  assert(m.get(\"b\") == Some(1))\n  assert(closure_with_match(Some(41)) == 42)\n  assert(closure_with_match(None) == 0)\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64 MAP CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64 MAP RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64_cross_crate_dep_and_transitive_toml
+  let root = match fs::temp_dir("rs2ins-w64-deps-")
+    Ok(d) => d
+    Err(_) =>
+      assert(false)
+      return ()
+  let base_dir = path::join(root, "dep_base")
+  let mid_dir = path::join(root, "dep_mid")
+  let app_dir = path::join(root, "dep_app")
+  v3b_mkdir_p(path::join(base_dir, "src"))
+  v3b_mkdir_p(path::join(mid_dir, "src"))
+  v3b_mkdir_p(path::join(app_dir, "src"))
+  let _ = fs::write_file(path::join(base_dir, "Cargo.toml"), "[package]\nname = \"dep_base\"\nversion = \"0.1.0\"\n")
+  let _ = fs::write_file(path::join(base_dir, "src/lib.rs"), "pub struct Token \u007b pub val: i64 \u007d\npub fn base_val() -> i64 \u007b 40 \u007d\n")
+  let _ = fs::write_file(path::join(mid_dir, "Cargo.toml"), "[package]\nname = \"dep_mid\"\nversion = \"0.1.0\"\n[dependencies]\ndep_base = \u007b path = \"../dep_base\" \u007d\n")
+  let _ = fs::write_file(path::join(mid_dir, "src/lib.rs"), "use dep_base::base_val;\npub fn mid_val() -> i64 \u007b base_val() + 2 \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "Cargo.toml"), "[package]\nname = \"dep_app\"\nversion = \"0.1.0\"\n[dependencies]\ndep_mid = \u007b path = \"../dep_mid\" \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "src/lib.rs"), "use dep_mid::mid_val;\npub fn answer() -> i64 \u007b mid_val() \u007d\n")
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let b_ast = path::join(root, "base_ast")
+  let m_ast = path::join(root, "mid_ast")
+  let a_ast = path::join(root, "app_ast")
+  let b_pkg = path::join(root, "base_pkg")
+  let m_pkg = path::join(root, "mid_pkg")
+  let a_pkg = path::join(root, "app_pkg")
+  assert(match os::capture(bin, [base_dir, "--split-modules", b_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match os::capture(bin, [mid_dir, "--split-modules", m_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match os::capture(bin, [app_dir, "--split-modules", a_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match rs2ins::lower_crate_dir(b_ast, b_pkg, rs2ins::wave5_options()) { Ok(_) => true, Err(_) => false })
+  let mut_m = Map::new().insert("dep_base", b_pkg)
+  assert(match rs2ins::lower_crate_dir_with_deps(m_ast, m_pkg, rs2ins::wave5_options(), "", mut_m) { Ok(_) => true, Err(_) => false })
+  let mut_a = Map::new().insert("dep_mid", m_pkg).insert("dep_base", b_pkg)
+  let rep_a = match rs2ins::lower_crate_dir_with_deps(a_ast, a_pkg, rs2ins::wave5_options(), "", mut_a)
+    Ok(r) => r
+    Err(_) =>
+      assert(false)
+      return ()
+  assert(rep_a.instar_toml.contains("dep_mid ="))
+  assert(rep_a.instar_toml.contains("dep_base ="))
+  let _ = fs::write_file(path::join(a_pkg, "src/main.ins"), "fn main() -> Unit\n  assert(answer() == 42)\n")
+  let _ = os::capture(v2_root() + "/instar", ["pkg", "sync", a_pkg])
+  match os::capture(v2_root() + "/instar", ["check", a_pkg])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64 DEPS CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", a_pkg])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64 DEPS RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64_vec_repeat_format_interp_px_and_pair_closure
+  let lib_rs = "pub fn fmt_tag(a: i64, b: String) -> String \u007b\n  format!(\"\u007b\u007d:\u007b\u007d\", a, b.to_uppercase())\n\u007d\npub fn zeros(n: usize) -> Vec<u8> \u007b\n  vec![0u8; n]\n\u007d\npub fn indexed_keys(xs: Vec<String>) -> Vec<String> \u007b\n  xs.into_iter().enumerate().map(|(i, s)| format!(\"\u007b\u007d-\u007b\u007d\", i, s)).collect()\n\u007d\npub fn last_slash(s: &str) -> Option<usize> \u007b\n  s.rfind(\"/\")\n\u007d\npub fn term_as_str_safe(v: String) -> String \u007b\n  v.to_string()\n\u007d\npub fn box_w(n: f32) -> gpui::Div \u007b\n  gpui::div().w(gpui::px(n)).h(gpui::px(12.0)).gap(gpui::px(4.0))\n\u007d\npub fn check_collision_dep() -> i64 \u007b 1 \u007d\n"
+  let r = v2_lower_sample(lib_rs, rs2ins::wave5_options())
+  assert(r.source.contains("bytes::zeroes("))
+  assert(r.source.contains("_p0.index"))
+  assert(r.source.contains("_p0.value"))
+  assert(r.source.contains(".w(n)"))
+  assert(r.source.contains(".h(12.0)"))
+  assert(r.source.contains(".gap(4.0)"))
+  assert(not r.source.contains("\\u007b_fmt_"))
+  assert(r.source.contains("text::split("))
+  assert(not r.source.contains(".w(gpui::px("))

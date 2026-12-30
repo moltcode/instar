@@ -21,10 +21,11 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
       var first_unit_v = ""
       for v in r2_j_arr(item, "variants")
         let vn = r2_j_str(v, "name")
+        let vname = match cur.known_enum_variants.get(owner + "::" + vn)
+          Some(mv) => mv
+          None => vn
         if first_unit_v == "" and r2_j_str(v, "fields_kind") == "unit"
-          first_unit_v = match cur.known_enum_variants.get(owner + "::" + vn)
-            Some(mv) => mv
-            None => vn
+          first_unit_v = vname
         let c = match variant_counts.get(vn)
           Some(n) => n
           None => 0
@@ -111,6 +112,8 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
           cur = R2State { ..cur, known_enum_variants: cur.known_enum_variants.insert(r2_safe_type_name(raw_e) + "::" + vn, safe_v) }
         if count == 1
           cur = R2State { ..cur, known_enum_variants: cur.known_enum_variants.insert(vn, safe_v) }
+        else if cur.type_default_exprs.get(owner) == Some(vn)
+          cur = R2State { ..cur, type_default_exprs: cur.type_default_exprs.insert(owner, safe_v) }
         if r2_j_str(v, "fields_kind") == "named"
           let comp = owner + vn
           cur = R2State { ..cur, enum_named_companions: cur.enum_named_companions.insert(owner + "::" + vn, comp) }
@@ -198,7 +201,7 @@ fn r2_serde_helpers(owner: String, gen_params: String, serde_opt: Option<Json>, 
 fn r2_lower_struct(item: Json, st: R2State) -> (List<String>, R2State)
   let raw_name = r2_j_str(item, "name")
   let name = r3_resolve_decl_type(raw_name, st)
-  let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
+  let vis = r64_item_vis(item, st)
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), st)
   let (serde_notes, st2) = r2_serde_note(r2_j_get(item, "serde"), name, st1)
   let fkind = r2_j_str(item, "fields_kind")
@@ -235,7 +238,7 @@ fn r2_lower_struct(item: Json, st: R2State) -> (List<String>, R2State)
 fn r2_lower_enum(item: Json, st: R2State) -> (List<String>, R2State)
   let raw_name = r2_j_str(item, "name")
   let name = r3_resolve_decl_type(raw_name, st)
-  let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
+  let vis = r64_item_vis(item, st)
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), st)
   let (serde_notes, st2) = r2_serde_note(r2_j_get(item, "serde"), name, st1)
   var cur = st2
@@ -348,7 +351,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
             None =>
               let lt = r2_lower_type(t, self_full, cur)
               cur = lt.state
-              if lt.code == "Int" or lt.code == "Float"
+              if lt.code == "Int" or lt.code == "Float" or lt.code == "Bool"
                 cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
               let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
               cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, r3_type_kind_tag(lt.code)) }
@@ -378,7 +381,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   let sig = match r2_j_get(item, "sig")
     Some(s) => s
     None => return ([], st)
-  let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
+  let vis = r64_item_vis(item, st)
   let is_unsafe = r2_j_bool(sig, "is_unsafe")
   let saved_vt = st.var_types
   let saved_vk = st.var_kinds
@@ -431,11 +434,21 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
         merged_rbv = merged_rbv.insert(rk, true)
       let use_enum_self = cur.opts.target_wave >= 5 and has_mut_self and (r3b_block_has_enum_mut_self(blk, owner, cur) or (ret_code == owner and owner != "" and cur.serde_structs.get(r3_base_type_name(owner)) == Some(true)))
       let esv = if use_enum_self { "_rs_self" } else { "" }
+      var mut_param_inits: List<String> = []
+      for mp in r2_j_arr(sig, "params")
+        if r2_j_str(mp, "kind") == "typed"
+          match r2_j_get(mp, "ty")
+            Some(mpt) =>
+              if r2_j_str(mpt, "kind") == "ref" and r2_j_bool(mpt, "is_mut") and not r3b_is_bytes_mut_ref_ty(mpt)
+                let mpn = r2_safe_ident(r2_j_str(mp, "name"))
+                if mpn != "" and mpn != "_"
+                  mut_param_inits = mut_param_inits + ["var " + mpn + " = " + mpn]
+            None => ()
       let (bl, s_b) = r2_lower_block_lines(blk, owner, R2State { ..cur, closure_mut_vars: cm, ref_bytes_vars: merged_rbv, enum_self_var: esv })
       if use_enum_self
-        (["var _rs_self = self"] + bl, s_b)
+        (["var _rs_self = self"] + mut_param_inits + bl, s_b)
       else
-        (bl, s_b)
+        (mut_param_inits + bl, s_b)
     None => (["()"], cur)
   let body_text = if body_lines.len() == 0 { "()" } else { text::join(body_lines, "\n") }
   var fn_out: List<String> = st2.hoisted_items
@@ -479,7 +492,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
 
 fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
   let name = r3_resolve_decl_type(r2_j_str(item, "name"), st)
-  let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
+  let vis = r64_item_vis(item, st)
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), st)
   var cur = st1
   let trait_mode = match cur.trait_info.get(name)
@@ -575,6 +588,8 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
         for fb in fn_blocks
           lines = lines + [r2_indent(fb, 2)]
     let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, impls: cur.stats.impls + 1 } }
+    if lines.len() == 1
+      return (["// impl " + safe_trait + trait_args_res + " for " + self_out.code + " (no methods)"], s_done)
     return ([text::join(lines, "\n")], s_done)
   if trait_name != "" and cur.opts.emit_comments
     blocks = blocks + ["// impl " + trait_name + " for " + self_out.code]
@@ -700,6 +715,8 @@ fn r2_helpers(st: R2State) -> List<String>
     out = out + [r3_map_helper_source()]
   if not st.crate_mode and st.needs_bytes_helper
     out = out + [r3b_bytes_helper_source()]
+  if not st.crate_mode and st.needs_list_set_helper
+    out = out + [r64_list_set_helper_source()]
   for k in map::keys(st.dyn_stubs)
     out = out + ["// Wave 4 opaque stub for dyn Trait\nstruct " + k + " {}"]
   out
@@ -734,6 +751,12 @@ fn r3_lower_parsed_macro_item(item: Json, st: R2State) -> (List<String>, R2State
         None => r2_expr_ok(cur, "()")
       cur = val_out.state
       let fty = if starts_with(ty_out.code, "Ref<") { ty_out.code } else { "Ref<" + ty_out.code + ">" }
+      let inner_t = if starts_with(ty_out.code, "Ref<") and ends_with(ty_out.code, ">")
+        text::slice(ty_out.code, 4, ty_out.code.len() - 5)
+      else
+        ty_out.code
+      let ik_tag = r3_type_kind_tag(inner_t)
+      cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(cfn, ik_tag) }
       let fval = if starts_with(ty_out.code, "Ref<") or starts_with(val_out.code, "Ref::new(") { val_out.code } else { "Ref::new(" + val_out.code + ")" }
       let body = text::join(val_out.prelude + [fval], "\n")
       out = out + ["// [" + mpath + "] " + raw_n + "\n" + vis + "fn " + cfn + "() -> " + fty + "\n" + r2_indent(body, 2)]

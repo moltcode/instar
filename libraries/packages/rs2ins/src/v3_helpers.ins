@@ -20,6 +20,26 @@ fn r3_lru_helper_source() -> String
     "fn LruMap<K, V>::keys(self) -> List<K>",
     "  self.order.get()",
     "",
+    "fn LruMap<K, V>::iter(self) -> List<(K, V)>",
+    "  let cur = self.entries.get()",
+    "  var out: List<(K, V)> = []",
+    "  for k in self.order.get()",
+    "    match cur.get(k)",
+    "      Some(v) =>",
+    "        out = out + [(k, v)]",
+    "      None => ()",
+    "  out",
+    "",
+    "fn LruMap<K, V>::values(self) -> List<V>",
+    "  let cur = self.entries.get()",
+    "  var out: List<V> = []",
+    "  for k in self.order.get()",
+    "    match cur.get(k)",
+    "      Some(v) =>",
+    "        out = out + [v]",
+    "      None => ()",
+    "  out",
+    "",
     "fn LruMap<K, V>::get(self, key: K) -> Option<V>",
     "  self.entries.get().get(key)",
     "",
@@ -130,7 +150,7 @@ fn r3_gpui_type_list() -> List<String>
     "Rgba", "Hsla", "Point", "Size", "Bounds", "Edges", "Corners", "Pixels",
     "Rems", "Relative", "Length", "DefiniteLength", "AbsoluteLength",
     "Display", "FlexDirection", "FocusHandle", "Keystroke", "KeyBinding",
-    "Keymap", "Context", "AppContext", "Entity", "WeakEntity", "Render",
+    "Keymap", "Context", "TypedContext", "AppContext", "Entity", "WeakEntity", "Render",
     "RenderOnce", "AnyView", "App", "Window", "WindowOptions", "Application",
     "Element", "AnyElement", "Style", "Div", "Stateful", "Styled",
     "TextElement", "ScrollView", "Scene", "TextLayout", "SharedString",
@@ -141,7 +161,12 @@ fn r3_gpui_type_list() -> List<String>
     "Modifiers", "ClipboardItem", "Subscription", "ScrollHandle", "ListState",
     "Focusable", "ParentElement", "IntoElement", "RenderImage",
     "GlobalElementId", "InspectorElementId", "LayoutId", "AnimationExt",
-    "BackgroundExecutor", "Action"
+    "BackgroundExecutor", "ForegroundExecutor", "Action",
+    "Anchored", "Deferred", "Anchor", "ScrollStrategy",
+    "UniformListScrollHandle", "UniformList", "AsyncApp",
+    "AsyncWindowContext", "GlobalKey", "PaintQuad", "PathBuilder",
+    "AssetSource", "SharedUri", "TextStyle", "HighlightStyle",
+    "TextHighlight", "AnyWindowHandle", "WindowHandle"
   ]
 
 fn r3_gpui_fn_list() -> List<String>
@@ -150,7 +175,9 @@ fn r3_gpui_fn_list() -> List<String>
     "hsla_to_rgba", "bound_rect", "focus_handle", "keystroke", "keymap",
     "entity", "any_view", "app", "window", "run", "style", "div", "svg",
     "img", "canvas", "id", "label", "scroll", "any_element", "layout_text",
-    "font", "fill", "linear_gradient", "linear_color_stop", "white", "black",
+    "font", "fill", "outline", "quad", "anchored", "deferred", "uniform_list",
+    "text_style", "highlight_style", "global_key",
+    "linear_gradient", "linear_color_stop", "white", "black",
     "transparent_black"
   ]
 
@@ -254,7 +281,10 @@ fn r3_expr_is_self_field(ex: Json) -> Option<String>
       if r2_j_str(r, "kind") == "path"
         let segs = r2_join_path(r, "path")
         if segs.len() == 1 and List::at(segs, 0) == "self"
-          return Some(r2_safe_field(r2_j_str(ex, "name")))
+          let raw_fn = r2_j_str(ex, "name")
+          if ["0", "1", "2", "3", "4", "5", "6", "7"].contains(raw_fn)
+            return Some("f" + raw_fn)
+          return Some(r2_safe_field(raw_fn))
     None => ()
   None
 
@@ -288,18 +318,25 @@ fn r3_type_kind_tag(ty_code: String) -> String
   if base == "LruMap" { return "lru" }
   if base == "Bytes" { return "bytes" }
   if base == "String" { return "string" }
-  if base == "Set" { return "set" }
+  if base == "Set" or base == "HashSet" or base == "BTreeSet" or base == "FxHashSet" or base == "AHashSet" { return "set" }
   if base == "Int" { return "int" }
   if base == "Float" { return "float" }
+  if base == "Bool" { return "bool" }
   base
 
 fn r3_is_mut_field(owner: String, field: String, st: R2State) -> Bool
   let base = r3_base_type_name(owner)
   if base == ""
     return false
-  match st.mut_fields.get(base + "::" + field)
+  let resolved = r3_resolve_type_name(base, st)
+  if st.serde_structs.get(base) == Some(true) or st.serde_structs.get(resolved) == Some(true)
+    return false
+  match st.mut_fields.get(resolved + "::" + field)
     Some(true) => true
-    _ => false
+    _ =>
+      match st.mut_fields.get(base + "::" + field)
+        Some(true) => true
+        _ => false
 
 fn r3_is_ref_wrapped_var(name: String, st: R2State) -> Bool
   match st.closure_mut_vars.get(name)
@@ -346,7 +383,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     let mn = r2_j_str(ex, "macro_name")
     if mn == "format" or mn == "format_args" or mn == "concat"
       return "string"
-    if mn == "vec"
+    if mn == "vec" or mn == "vec_repeat"
       return "list"
     return ""
   if k == "array" or k == "repeat" { return "list" }
@@ -391,6 +428,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
               let p = List::at(segs, segs.len() - 2)
               if p == "LinkedHashMap" { return "lru" }
               if p == "HashMap" or p == "BTreeMap" or p == "FxHashMap" or p == "IndexMap" { return "map" }
+              if p == "HashSet" or p == "BTreeSet" or p == "FxHashSet" or p == "AHashSet" or p == "IndexSet" { return "set" }
               if p == "Vec" { return "list" }
               if p == "String" { return "string" }
           if r2_j_str(r, "raw") == ""
@@ -401,7 +439,18 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     return ""
   if k == "method_call"
     let m = r2_j_str(ex, "name")
-    if ["iter", "into_iter", "iter_mut", "clone", "as_ref", "as_mut", "copied", "cloned", "to_owned", "keep"].contains(m)
+    if ["iter", "into_iter", "iter_mut"].contains(m)
+      match r2_j_get(ex, "receiver")
+        Some(rv) =>
+          let rvk = r3_infer_expr_kind(rv, self_ty, st)
+          if rvk == "lru" or rvk == "set" { return "list" }
+          return rvk
+        None => ()
+    if (m == "get" or m == "borrow" or m == "borrow_mut") and r2_j_arr(ex, "args").len() == 0
+      match r2_j_get(ex, "receiver")
+        Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
+        None => ()
+    if ["clone", "as_ref", "as_mut", "copied", "cloned", "to_owned", "keep"].contains(m)
       match r2_j_get(ex, "receiver")
         Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
         None => ()
@@ -411,7 +460,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       return "map"
     if m == "as_bytes"
       return "bytes"
-    if m == "to_string" or m == "to_owned" or m == "as_str" or m == "trim"
+    if m == "to_string" or m == "to_owned" or m == "as_str" or m == "trim" or m == "to_ascii_lowercase" or m == "to_ascii_uppercase"
       return "string"
     if m == "take"
       match r2_j_get(ex, "receiver")

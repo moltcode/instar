@@ -116,7 +116,14 @@ struct R2State
   needs_bytes_helper: Bool
   needs_lru_helper: Bool
   needs_map_helper: Bool
+  needs_list_set_helper: Bool
   needs_gpui_import: Bool
+  dep_pkgs: Map<String, Bool>
+  dep_types: Map<String, String>
+  dep_mod_types: Map<String, String>
+  dep_fns: Map<String, String>
+  dep_mod_fns: Map<String, String>
+  dep_consts: Map<String, String>
   native_items: List<String>
   diagnostics: List<LowerDiagnostic>
   stats: LowerStats
@@ -227,7 +234,14 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     needs_bytes_helper: false,
     needs_lru_helper: false,
     needs_map_helper: false,
+    needs_list_set_helper: false,
     needs_gpui_import: false,
+    dep_pkgs: Map::new(),
+    dep_types: Map::new(),
+    dep_mod_types: Map::new(),
+    dep_fns: Map::new(),
+    dep_mod_fns: Map::new(),
+    dep_consts: Map::new(),
     native_items: [],
     diagnostics: [],
     stats: r2_empty_stats(),

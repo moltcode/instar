@@ -645,8 +645,7 @@ fn r3b_read_bytes_expr(r_code: String, st: R2State) -> String
 fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
   if ends_with(r_code, ".get()")
     let base = text::slice(r_code, 0, r_code.len() - 6)
-    if r3b_is_bytes_ref_var(base, st)
-      return base + ".set(" + rhs + ")"
+    return base + ".set(" + rhs + ")"
   if r3b_is_bytes_ref_var(r_code, st)
     return r_code + ".set(" + rhs + ")"
   r_code + " = " + rhs
@@ -729,20 +728,27 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), "bytes::u64_be(" + rv + ")", r_pre))
   if mname == "truncate" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    if rkind == "list"
+      return Some(r2_expr_ok_pre(r2_add_import(s1, "std::list"), r3b_assign_bytes_expr(r_code, "list::take(" + rv + ", " + List::at(ac, 0) + ")", s1), r_pre + ap))
     return Some(r2_expr_ok_pre(r2_add_import(s1, "std::text"), r3b_assign_bytes_expr(r_code, "text::slice(" + rv + ", 0, " + List::at(ac, 0) + ")", s1), r_pre + ap))
   None
 
 fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
   let arg_str = text::join(acodes, ", ")
   if method == "clamp" and acodes.len() == 2
+    let lo_c = List::at(acodes, 0)
+    let hi_c = List::at(acodes, 1)
+    let is_int = (not lo_c.contains(".") and not hi_c.contains(".") and (lo_c == "0" or lo_c == "1" or lo_c == "2" or hi_c == "4" or st1.var_types.get(recv_code) == Some("Int") or st1.var_kinds.get(recv_code) == Some("int")))
+    if is_int
+      return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "min" and acodes.len() == 1
-    let is_int = st1.var_types.get(recv_code) == Some("Int") or st1.var_kinds.get(recv_code) == Some("int") or st1.var_kinds.get(arg_str) == Some("int") or st1.var_types.get(arg_str) == Some("Int")
+    let is_int = (not arg_str.contains(".") and (arg_str == "0" or arg_str == "1" or arg_str == "2" or st1.var_types.get(recv_code) == Some("Int") or st1.var_kinds.get(recv_code) == Some("int") or st1.var_kinds.get(arg_str) == Some("int") or st1.var_types.get(arg_str) == Some("Int")))
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "max" and acodes.len() == 1
-    let is_int = st1.var_types.get(recv_code) == Some("Int") or st1.var_kinds.get(recv_code) == Some("int") or st1.var_kinds.get(arg_str) == Some("int") or st1.var_types.get(arg_str) == Some("Int")
+    let is_int = (not arg_str.contains(".") and (arg_str == "0" or arg_str == "1" or arg_str == "2" or st1.var_types.get(recv_code) == Some("Int") or st1.var_kinds.get(recv_code) == Some("int") or st1.var_kinds.get(arg_str) == Some("int") or st1.var_types.get(arg_str) == Some("Int")))
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max_f(" + recv_code + ", " + arg_str + ")", apre))
@@ -754,6 +760,8 @@ fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::ceil(" + recv_code + ")", apre))
   if method == "round" and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::round(" + recv_code + ")", apre))
+  if method == "fract" and acodes.len() == 0
+    return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "(" + recv_code + " - math::floor(" + recv_code + "))", apre))
   if method == "sqrt" and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::sqrt(" + recv_code + ")", apre))
   if method == "exp" and acodes.len() == 0
@@ -785,5 +793,7 @@ fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>
   if method == "is_multiple_of" and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, "(" + recv_code + " % " + arg_str + " == 0)", apre))
   if method == "rem_euclid" and acodes.len() == 1
+    if recv_code.contains(".") or arg_str.contains(".") or st1.var_types.get(recv_code) == Some("Float") or st1.var_kinds.get(recv_code) == Some("float") or arg_str == "6.0" or arg_str == "2.0"
+      return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "((" + recv_code + ") - ((" + arg_str + ") * math::floor((" + recv_code + ") / (" + arg_str + "))))", apre))
     return Some(r2_expr_ok_pre(st1, "(((" + recv_code + " % " + arg_str + ") + " + arg_str + ") % " + arg_str + ")", apre))
   None

@@ -14,7 +14,7 @@ fn r2_byte_list_lit(csv: String) -> String
   "[" + text::replace(csv, ",", ", ") + "]"
 
 fn r2_is_path_expr(code: String) -> Bool
-  for p in ["home", "config(", "cache(", "state(", "data(", "dir", "path", "root", "base_with(", "home_with("]
+  for p in ["home", "config(", "cache(", "state(", "data(", "dir", "path", "root", "base_with(", "home_with(", "web"]
     if code == p or starts_with(code, p) or ends_with(code, "_" + p) or ends_with(code, "." + p)
       return true
   false
@@ -644,6 +644,12 @@ fn r2_impl_params_ok(g_opt: Option<Json>, receiver_code: String) -> Bool
       true
 
 fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
+  if r2_j_str(left, "kind") == "method_call" and r2_j_str(left, "name") == "get" and r2_j_arr(left, "args").len() == 0
+    match r2_j_get(left, "receiver")
+      Some(r_ex) =>
+        let ro = r2_lower_expr(r_ex, self_ty, st, false)
+        return Some(r2_expr_ok_pre(ro.state, ro.code + ".set(" + rhs_code + ")", pre + ro.prelude))
+      None => ()
   match r3_expr_is_self_field(left)
     Some(fname) =>
       if r3_is_mut_field(self_ty, fname, st)
@@ -663,11 +669,21 @@ fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2Stat
   if r2_j_str(left, "kind") == "field"
     match r2_j_get(left, "receiver")
       Some(recv) =>
-        let rty = r3_infer_expr_kind(recv, self_ty, st)
+        let unwrapped_recv = if r2_j_str(recv, "kind") == "method_call" and r2_j_str(recv, "name") == "get" and r2_j_arr(recv, "args").len() == 0
+          match r2_j_get(recv, "receiver")
+            Some(in_) => in_
+            None => recv
+        else
+          recv
+        let rty = r3_infer_expr_kind(unwrapped_recv, self_ty, st)
         let fname = r2_safe_field(r2_j_str(left, "name"))
         if rty != "" and r3_is_mut_field(rty, fname, st)
           let ro = r2_lower_expr(recv, self_ty, st, false)
           return Some(r2_expr_ok_pre(ro.state, ro.code + "." + fname + ".set(" + rhs_code + ")", pre + ro.prelude))
+        let ro_u = r2_lower_expr(recv, self_ty, st, false)
+        if ends_with(ro_u.code, ".get()") and rty != "" and rty != "Ref" and rty != "option" and rty != "result" and rty != "map" and rty != "list" and rty != "set"
+          let ref_base = text::slice(ro_u.code, 0, ro_u.code.len() - 6)
+          return Some(r2_expr_ok_pre(ro_u.state, ref_base + ".set(" + r3_base_type_name(rty) + " \u007b .." + ro_u.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro_u.prelude))
         if rty != "" and st.serde_structs.get(r3_base_type_name(rty)) == Some(true)
           let ro = r2_lower_expr(recv, self_ty, st, false)
           if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1
@@ -752,7 +768,7 @@ fn r3_lower_typed_method(recv: Json, rkind: String, r_code: String, r_pre: List<
             if r3_field_is_string(self_ty, fname, st)
               return Some(r2_expr_ok_pre(st, fref + ".set(\"\")", []))
       None => ()
-  if rkind == "lru" and st.opts.target_wave >= 5
+  if rkind == "lru" and st.opts.target_wave >= 5 and ["get", "get_mut", "insert", "remove", "to_back", "pop_front", "retain", "clear", "contains_key", "len", "is_empty", "keys", "values", "iter"].contains(mname)
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     return Some(r2_expr_ok_pre(R2State { ..s1, needs_lru_helper: true }, r_code + "." + r2_safe_member_name(mname) + "(" + text::join(ac, ", ") + ")", r_pre + ap))
   if rkind == "map"
@@ -782,11 +798,13 @@ fn r3_lower_typed_method(recv: Json, rkind: String, r_code: String, r_pre: List<
         let stmt = "let " + tmp + " = match " + r_code + "\n  Some(_ov) => Some((" + fcode + ")(_ov))\n  None => None"
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + ap + [stmt]))
   if rkind == "list" and mname == "retain" and margs.len() == 1
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    if ends_with(r_code, ".get()")
-      let base = text::slice(r_code, 0, r_code.len() - 6)
-      return Some(r2_expr_ok_pre(s1, base + ".set(" + r_code + ".keep(" + List::at(ac, 0) + "))", r_pre + ap))
-    return Some(r2_expr_ok_pre(s1, r_code + " = " + r_code + ".keep(" + List::at(ac, 0) + ")", r_pre + ap))
+    match r64_lower_keep_brace(r_code, margs, self_ty, st)
+      Some(ko) =>
+        if ends_with(r_code, ".get()")
+          let base = text::slice(r_code, 0, r_code.len() - 6)
+          return Some(r2_expr_ok_pre(ko.state, base + ".set(" + ko.code + ")", r_pre + ko.prelude))
+        return Some(r2_expr_ok_pre(ko.state, r_code + " = " + ko.code, r_pre + ko.prelude))
+      None => ()
   if rkind == "list" and mname == "map" and margs.len() == 1 and starts_with(st.expected_ret_ty, "Result<List<")
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let fcode = List::at(ac, 0)
@@ -901,23 +919,4 @@ fn r3_braced_match_text(m_text: String) -> String
   head + " \u007b " + text::join(arms, ", ") + " \u007d"
 
 fn r3_braced_closure_lines(lines: List<String>) -> List<String>
-  var out: List<String> = []
-  for ln in lines
-    if ln.contains("\n") and starts_with(ln, "if ") and not ln.contains("if let ")
-      let rest = text::slice(ln, 3, text::chars(ln).len() - 3)
-      out = out + [r3_braced_if_text(rest)]
-    else if ln.contains("\n") and starts_with(ln, "let ") and ln.contains(" = if ") and not ln.contains("if let ")
-      let eq_parts = text::split(ln, " = if ")
-      let lhs = List::at(eq_parts, 0)
-      let rest = text::join(list::drop(eq_parts, 1), " = if ")
-      out = out + [lhs + " = " + r3_braced_if_text(rest)]
-    else if ln.contains("\n") and starts_with(ln, "match ")
-      out = out + [r3_braced_match_text(ln)]
-    else if ln.contains("\n") and starts_with(ln, "let ") and ln.contains(" = match ")
-      let eq_parts = text::split(ln, " = match ")
-      let lhs = List::at(eq_parts, 0)
-      let rest = "match " + text::join(list::drop(eq_parts, 1), " = match ")
-      out = out + [lhs + " = " + r3_braced_match_text(rest)]
-    else
-      out = out + [ln]
-  out
+  r64_braced_closure_lines(lines)

@@ -1388,6 +1388,21 @@ impl Converter {
         ) {
             if let Ok(parsed) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
                 args = parsed.iter().map(|e| self.convert_expr(e)).collect();
+            } else if macro_name == "vec" {
+                if let Ok((val, cnt)) = mac.parse_body_with(|input: syn::parse::ParseStream| {
+                    let e: Expr = input.parse()?;
+                    input.parse::<Token![;]>()?;
+                    let n: Expr = input.parse()?;
+                    Ok((e, n))
+                }) {
+                    return ExprAst {
+                        kind: "macro".to_string(),
+                        macro_name: "vec_repeat".to_string(),
+                        args: vec![self.convert_expr(&val), self.convert_expr(&cnt)],
+                        macro_tokens: compact_str(&mac.tokens.to_string(), 240),
+                        ..Default::default()
+                    };
+                }
             }
         } else if macro_name == "json" || macro_name == "serde_json::json" {
             if let Ok(json_ast) = mac.parse_body_with(|input: syn::parse::ParseStream| {

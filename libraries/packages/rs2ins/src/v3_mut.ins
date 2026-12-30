@@ -383,8 +383,11 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
               else if smart == "map"
                 let margs = r2_j_arr(t, "args")
                 if margs.len() == 2
-                  let vt_raw = r2_j_str(List::at(margs, 1), "name")
-                  if vt_raw != ""
+                  let vt_j = List::at(margs, 1)
+                  let vt_raw = r2_j_str(vt_j, "name")
+                  if r2_j_str(vt_j, "smart_ptr") == "set" or vt_raw == "HashSet" or vt_raw == "BTreeSet" or vt_raw == "FxHashSet"
+                    cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, "set") }
+                  else if vt_raw != ""
                     cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                 "map"
               else if smart == "vec"
@@ -393,7 +396,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                   "bytes"
                 else
                   "list"
-              else if smart == "set"
+              else if smart == "set" or r2_j_str(t, "name") == "HashSet" or r2_j_str(t, "name") == "BTreeSet" or r2_j_str(t, "name") == "FxHashSet" or r2_j_str(t, "name") == "AHashSet"
                 "set"
               else
                 let tn = r2_j_str(t, "name")
@@ -406,8 +409,11 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                 else if tn == "FxHashMap" or tn == "AHashMap" or tn == "IndexMap"
                   let margs = r2_j_arr(t, "args")
                   if margs.len() == 2
-                    let vt_raw = r2_j_str(List::at(margs, 1), "name")
-                    if vt_raw != ""
+                    let vt_j = List::at(margs, 1)
+                    let vt_raw = r2_j_str(vt_j, "name")
+                    if r2_j_str(vt_j, "smart_ptr") == "set" or vt_raw == "HashSet" or vt_raw == "BTreeSet"
+                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, "set") }
+                    else if vt_raw != ""
                       cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                   "map"
                 else
@@ -510,6 +516,24 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
             None => ()
     else if kind == "mod" and r2_j_bool(item, "is_inline") and not r2_j_bool(item, "cfg_test")
       cur = r3_collect_struct_meta(r2_j_arr(item, "items"), cur)
+    else if kind == "macro_call"
+      let mpath = r2_j_str(item, "path")
+      if mpath == "thread_local" or mpath == "std::thread_local" or mpath == "tokio::task_local"
+        for pi in r2_j_arr(item, "parsed_items")
+          let raw_n = r2_j_str(pi, "name")
+          let cfn = match cur.const_renames.get(raw_n)
+            Some(m) => m
+            None => r2_const_fn_name(raw_n)
+          match r2_j_get(pi, "ty")
+            Some(t) =>
+              let lt = r2_lower_type(t, "", cur)
+              let inner_t = if starts_with(lt.code, "Ref<") and ends_with(lt.code, ">")
+                text::slice(lt.code, 4, lt.code.len() - 5)
+              else
+                lt.code
+              let tag = r3_type_kind_tag(inner_t)
+              cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(cfn, tag) }
+            None => ()
   cur
 
 // Detect local `var` bindings mutated inside closures inside a function body

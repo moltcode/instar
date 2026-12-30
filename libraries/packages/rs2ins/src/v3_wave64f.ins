@@ -130,6 +130,9 @@ fn r64f_lookup_free_fn_ret_kind(segs: List<String>, last: String, st: R2State) -
           None => ()
       None => ()
   if segs.len() >= 2
+    match st.fn_ret_kinds.get(r2_safe_fn_name(text::join(segs, "_")))
+      Some(rt) => return Some(rt)
+      None => ()
     let p0 = text::replace(List::at(segs, 0), "-", "_")
     let dkey = p0 + "::" + sfn
     match st.dep_fn_ret_kinds.get(dkey)

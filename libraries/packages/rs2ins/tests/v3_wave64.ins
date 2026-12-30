@@ -628,3 +628,54 @@ test v3_w64i_enum_collision_and_mut_closure_param
     Err(_) => ""
   assert(src.contains("var _cp_s = s") or src.contains("s.set(S"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64j_closure_ann_bytes_pred_and_json_helpers
+  let lib_rs = "use serde_json::Value;\npub fn parse_hex(b: &[u8]) -> Option<u32> \u007b let hex = |c: u8| (c as char).to_digit(16); b.first().copied().and_then(hex) \u007d\npub fn digits(s: &str) -> bool \u007b s.bytes().all(|b| b.is_ascii_digit()) \u007d\npub fn obj_str(v: &Value) -> Option<&str> \u007b v.as_object().and_then(|m| m.get(\"k\")).and_then(Value::as_str) \u007d\npub fn leak_s(s: String) -> &'static str \u007b Box::leak(s.into_boxed_str()) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64j-core-", "w64j_core", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(": fn(Int) -> Option<Int>"))
+  assert(src.contains(">= 48 and") and src.contains("<= 57"))
+  assert(src.contains("rs_json_as_object(") and src.contains("rs_json_as_str"))
+  assert(not src.contains("Box::leak(") and not src.contains("into_boxed_str("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64j_bool_to_int_ord_then_pop_and_replace_range
+  let lib_rs = "pub fn b2i(s: &str) -> usize \u007b usize::from(s.ends_with(' ')) \u007d\npub fn ord_then(a: i64, b: i64, c: i64, d: i64) -> std::cmp::Ordering \u007b a.cmp(&b).then(c.cmp(&d)) \u007d\npub fn pop_last(v: &mut Vec<String>) -> Option<String> \u007b v.pop() \u007d\npub fn rr(s: &mut String) \u007b s.replace_range(0..2, \"xy\"); \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64j-ops-", "w64j_ops", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("if ") and src.contains("\u007b 1 \u007d else \u007b 0 \u007d"))
+  assert(src.contains("!= 0"))
+  assert(src.contains("list::last("))
+  assert(src.contains("rs_str_replace_range("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64j_gpui_pixels_math_async_ctx_and_enum_none
+  let lib_rs = "use gpui::\u007bPixels, Point, px\u007d;\npub enum Mark \u007b None, Glyph(String) \u007d\npub fn is_none(m: Mark) -> bool \u007b matches!(m, Mark::None) \u007d\npub fn min_x(a: Point<Pixels>, b: Point<Pixels>) -> Pixels \u007b a.x.min(b.x) \u007d\npub fn max_px(h: Pixels) -> Pixels \u007b h.max(px(16.0)) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64j-gpui-", "w64j_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("MarkNone"))
+  assert(src.contains("gpui::px(math::min_f(") and src.contains(".as_float()"))
+  assert(src.contains("gpui::px(math::max_f("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64j_pub_crate_reexport_and_collision_safe_fn
+  let mod_a = "pub(crate) fn helper_x() -> i64 \u007b 7 \u007d\npub fn dup_fn() -> i64 \u007b 1 \u007d\n"
+  let mod_b = "pub(crate) use super::a::helper_x;\n"
+  let mod_c = "pub fn dup_fn() -> i64 \u007b 2 \u007d\npub fn a_dup_fn() -> i64 \u007b 3 \u007d\npub fn call_re() -> i64 \u007b super::b::helper_x() + dup_fn() + a_dup_fn() \u007d\n"
+  let lib_rs = "mod a; mod b; mod c;\npub fn top() -> i64 \u007b c::call_re() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64j-re-", "w64j_re", [("src/lib.rs", lib_rs), ("src/a.rs", mod_a), ("src/b.rs", mod_b), ("src/c.rs", mod_c)], [])
+  let src_c = match fs::read_file(path::join(out_dir, "src/c.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let src_a = match fs::read_file(path::join(out_dir, "src/a.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src_a.contains("a_m_dup_fn") or src_c.contains("c_m_dup_fn"))
+  assert(not src_c.contains("b::helper_x("))
+  let _ = os::capture("rm", ["-rf", root])

@@ -388,6 +388,14 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     let rhs = List::at(ac, 0)
     let lc_cmp = r64d_format_display_code(r_code, r_eff_kind, s1)
     let rc_cmp = r64d_format_display_code(rhs, r_eff_kind, s1)
+    let lp_t = r64f_split_top_commas(r64c_strip_parens(lc_cmp))
+    let rp_t = r64f_split_top_commas(r64c_strip_parens(rc_cmp))
+    if lp_t.len() == 2 and rp_t.len() == 2
+      let l0 = text::trim(List::at(lp_t, 0))
+      let l1 = text::trim(List::at(lp_t, 1))
+      let r0 = text::trim(List::at(rp_t, 0))
+      let r1 = text::trim(List::at(rp_t, 1))
+      return Some(r2_expr_ok_pre(s1, "(if (" + l0 + ") < (" + r0 + ") \u007b -1 \u007d else if (" + l0 + ") > (" + r0 + ") \u007b 1 \u007d else if (" + l1 + ") < (" + r1 + ") \u007b -1 \u007d else if (" + l1 + ") > (" + r1 + ") \u007b 1 \u007d else \u007b 0 \u007d)", r_pre + ap))
     return Some(r2_expr_ok_pre(s1, "(if (" + lc_cmp + ") < (" + rc_cmp + ") \u007b -1 \u007d else if (" + lc_cmp + ") > (" + rc_cmp + ") \u007b 1 \u007d else \u007b 0 \u007d)", r_pre + ap))
   if mname == "then_with" and margs.len() == 1
     let a0 = List::at(margs, 0)

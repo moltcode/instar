@@ -376,11 +376,13 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                   if r64h_extract_range_elem_tag(lt.code) == "range"
                     cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, "range") }
                   if starts_with(lt.code, "Option<") and ends_with(lt.code, ">")
-                    let po_in = r3_base_type_name(text::slice(lt.code, 7, lt.code.len() - 8))
+                    let po_raw = r3_base_type_name(text::slice(lt.code, 7, lt.code.len() - 8))
+                    let po_in = if po_raw == "String" { "string" } else { po_raw }
                     if po_in != ""
                       cur = R2State { ..cur, map_val_types: cur.map_val_types.insert("__param_opt__::" + pname, po_in) }
                   if starts_with(lt.code, "List<") and ends_with(lt.code, ">")
-                    let pl_in = r3_base_type_name(text::slice(lt.code, 5, lt.code.len() - 6))
+                    let pl_raw = r3_base_type_name(text::slice(lt.code, 5, lt.code.len() - 6))
+                    let pl_in = if pl_raw == "String" { "string" } else if pl_raw == "Int" { "int" } else if pl_raw == "Float" { "float" } else if pl_raw == "Bool" { "bool" } else { pl_raw }
                     if pl_in != ""
                       cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, pl_in) }
                   if is_bytes_ref

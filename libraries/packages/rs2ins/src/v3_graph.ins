@@ -255,7 +255,7 @@ fn r3_scan_decl_counts(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
     if entries.len() > 0
       uses = uses + entries
     let vis = r2_j_str(u, "vis")
-    if vis == "pub" or vis == ""
+    if vis == "pub" or vis == "pub(crate)" or vis == "pub(super)" or vis == ""
       for e in entries
         let segs = r2_join_path(e, "path")
         if segs.len() >= 1
@@ -361,7 +361,7 @@ fn r3_assign_crate_names(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
           let safe = r2_safe_fn_name(raw)
           let final_fn = if count > 1 and ms != ""
             cur = R3CrateCatalog { ..cur, renamed_collisions: cur.renamed_collisions + 1 }
-            ms + "_" + safe
+            r64j_collision_safe_fn_name(ms, safe, cur.fn_counts)
           else
             safe
           cur = R3CrateCatalog { ..cur, fn_home: cur.fn_home.insert(base + "::" + raw, final_fn) }
@@ -1093,7 +1093,9 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
       helper_imports = helper_imports + ["import std::list"]
     if not need_hex and not need_split_any
       helper_imports = helper_imports + ["import std::text"]
-    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source() + r64i_helper_source()]
+    if not helper_imports.contains("import std::json")
+      helper_imports = helper_imports + ["import std::json"]
+    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source() + r64i_helper_source() + r64j_helper_source()]
   let stub_src = r64i_emit_missing_stubs(missing_stubs)
   if stub_src != ""
     helper_parts = helper_parts + [stub_src]

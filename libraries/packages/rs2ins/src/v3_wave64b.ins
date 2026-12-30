@@ -346,7 +346,10 @@ fn r64b_lower_field_assign_fallback(left: Json, rhs_code: String, self_ty: Strin
 
 fn r64b_lower_compound_fallback(left: Json, bop: String, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> R2ExprOut
   let lkind = r3_infer_expr_kind(left, self_ty, st)
-  let eff_op = r64b_map_compound_op(bop, lkind)
+  let eff_op = if (bop == "|" or bop == "&") and (lkind == "bool" or r64j_is_bool_expr(left, "", self_ty, st) or starts_with(r64c_strip_parens(rhs_code), "_isa_") or starts_with(r64c_strip_parens(rhs_code), "_iss_") or starts_with(r64c_strip_parens(rhs_code), "_isn_"))
+    if bop == "|" { "or" } else { "and" }
+  else
+    r64b_map_compound_op(bop, lkind)
   let lo = r2_lower_expr(left, self_ty, st, false)
   if ends_with(lo.code, ".get()")
     let base = text::slice(lo.code, 0, lo.code.len() - 6)
@@ -399,8 +402,19 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
     if r_eff_kind == "Duration" or rc_s.contains("dur.get()")
       return Some(r2_expr_ok_pre(st, "0.0", r_pre))
   if mname == "spawn" and r64b_is_gpui_spawn_recv(r_eff_kind, r_code)
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    return Some(r2_expr_ok_pre(s1, r_code + ".spawn_task(" + text::join(ac, ", ") + ")", r_pre + ap))
+    let saved_vk_sp = st.var_kinds
+    let saved_vt_sp = st.var_types
+    var s_sp = st
+    if margs.len() == 1 and r2_j_str(List::at(margs, 0), "kind") == "closure"
+      let sp_ps = r2_j_arr(List::at(margs, 0), "params")
+      if sp_ps.len() >= 1
+        let cx_p = List::at(sp_ps, sp_ps.len() - 1)
+        let (cx_n, _) = r2_closure_param(cx_p, sp_ps.len() - 1)
+        if cx_n != "" and cx_n != "_" and not cx_n.contains("(")
+          s_sp = R2State { ..s_sp, var_kinds: s_sp.var_kinds.insert(cx_n, "gpui::AsyncApp"), var_types: s_sp.var_types.insert(cx_n, "gpui::AsyncApp") }
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, s_sp)
+    let s1_r = R2State { ..s1, var_kinds: saved_vk_sp, var_types: saved_vt_sp }
+    return Some(r2_expr_ok_pre(s1_r, r_code + ".spawn_task(" + text::join(ac, ", ") + ")", r_pre + ap))
   if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink" or mname == "fill") and st.needs_gpui_import
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink") and ac.len() == 1
@@ -427,7 +441,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
       if mname == "contains"
         return Some(r2_expr_ok_pre(r2_add_import(s1, "std::text"), "text::chars(" + r_code + ").any(" + fn_c + ")", r_pre + ap))
       return Some(r2_expr_ok_pre(r2_add_import(r2_add_import(s1, "std::text"), "std::list"), "list::take(text::chars(" + r_code + "), 1).any(" + fn_c + ")", r_pre + ap))
-  if mname == "clear" and margs.len() == 0
+  if mname == "clear" and margs.len() == 0 and not r_code.contains(".")
     if r_eff_kind == "map"
       if ends_with(r_code, ".get()")
         let base = text::slice(r_code, 0, r_code.len() - 6)

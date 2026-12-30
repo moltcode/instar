@@ -825,12 +825,12 @@ fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "min" and acodes.len() == 1
-    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1)) and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
+    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1) or (recv_code.contains("[") and not recv_code.contains(".")) or recv_code == "rs_bytes") and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "max" and acodes.len() == 1
-    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1)) and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
+    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1) or (recv_code.contains("[") and not recv_code.contains(".")) or recv_code == "rs_bytes") and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max_f(" + recv_code + ", " + arg_str + ")", apre))

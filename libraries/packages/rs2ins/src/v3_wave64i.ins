@@ -167,6 +167,8 @@ fn r64i_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     if r64i_turbofish_is_vec_like(ex)
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
     if r64i_turbofish_raw_has(ex, "String")
+      if starts_with(r_code, "text::upper(") or starts_with(r_code, "text::lower_ascii(")
+        return Some(r2_expr_ok_pre(st, r_code, r_pre))
       return Some(r2_expr_ok_pre(r2_add_import(st, "std::text"), "text::join(" + r_code + ", \"\")", r_pre))
   if mname == "splice" and margs.len() == 2
     let a0 = List::at(margs, 0)
@@ -197,10 +199,6 @@ fn r64i_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text"))
     let upd = r64e_assign_recv_ast(recv, r_code, "rs_list_insert(" + r_code + ", " + List::at(ac, 0) + ", " + List::at(ac, 1) + ")", self_ty, s1, r_pre + ap)
     return Some(upd)
-  if mname == "flat_map" and margs.len() == 1
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text"))
-    let fn_c = r64_rewrite_pair_closure(r_code, "map", List::at(ac, 0))
-    return Some(r2_expr_ok_pre(s1, "rs_flat_map(" + r_code + ", " + fn_c + ")", r_pre + ap))
   if mname == "take" and margs.len() == 0 and r2_j_str(recv, "kind") == "field" and not ends_with(r_code, ".get()") and r_eff_kind != "bytes" and r_eff_kind != "Reader" and r_eff_kind != "list"
     let r_opt_k = r3_infer_expr_kind(recv, self_ty, st)
     if r_opt_k == "option" or r_eff_kind == "option"
@@ -267,6 +265,9 @@ fn r64i_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
   None
 
 fn r64i_infer_unwrap_or_default(recv: Json, r_code: String, self_ty: String, st: R2State) -> String
+  let jdef = r64j_infer_unwrap_or_default(recv, r_code, self_ty, st)
+  if jdef != ""
+    return jdef
   let exp = st.expected_ret_ty
   if exp == "String" or starts_with(exp, "String")
     return "\"\""
@@ -375,16 +376,18 @@ fn r64i_maybe_wrap_collect_try(inner: Json, inner_code: String, self_ty: String,
   (inner_code, st)
 
 fn r64i_replace_ident_tok(s: String, old_id: String, new_id: String) -> String
-  let bs = bytes(s)
-  let n = bs.len()
+  let chars = text::chars(s)
+  let n = chars.len()
   var out = ""
   var in_str = false
   var esc = false
   var i = 0
   while i < n
-    let b = bs[i]
+    let ch = List::at(chars, i)
+    let cb = bytes(ch)
+    let b = if cb.len() == 1 { cb[0] } else { 0 }
     if in_str
-      out = out + text::slice(s, i, 1)
+      out = out + ch
       if esc
         esc = false
       else if b == 92
@@ -399,22 +402,28 @@ fn r64i_replace_ident_tok(s: String, old_id: String, new_id: String) -> String
       i = i + 1
       continue
     if r64g_is_ident_start_b(b)
+      var tok = ch
       var j = i + 1
-      while j < n and r64g_is_ident_cont_b(bs[j])
+      while j < n
+        let cj = List::at(chars, j)
+        let cjb = bytes(cj)
+        let bj = if cjb.len() == 1 { cjb[0] } else { 0 }
+        if not r64g_is_ident_cont_b(bj)
+          break
+        tok = tok + cj
         j = j + 1
-      let tok = text::slice(s, i, j - i)
-      let prev_dot = i >= 1 and bs[i - 1] == 46 and not (i >= 2 and bs[i - 2] == 46)
+      let prev_dot = i >= 1 and List::at(chars, i - 1) == "." and not (i >= 2 and List::at(chars, i - 2) == ".")
       var k = j
-      while k < n and bs[k] == 32
+      while k < n and List::at(chars, k) == " "
         k = k + 1
-      let next_colon = k < n and bs[k] == 58 and not (k + 1 < n and bs[k + 1] == 58)
+      let next_colon = k < n and List::at(chars, k) == ":" and not (k + 1 < n and List::at(chars, k + 1) == ":")
       if tok == old_id and not prev_dot and not next_colon
         out = out + new_id
       else
         out = out + tok
       i = j
       continue
-    out = out + text::slice(s, i, 1)
+    out = out + ch
     i = i + 1
   out
 
@@ -456,7 +465,7 @@ fn r64i_opt_stub_def(name: String) -> String
   if name == "Location"
     return "pub struct Location\n  file: String\n  line: Int\n  column: Int"
   if name == "LiveSource"
-    return "pub struct LiveSource\n  id: Int"
+    return r64j_live_source_stub_def()
   if name == "LiveControl"
     return "pub struct LiveControl\n  id: Int"
   if name == "ProviderOption"
@@ -514,7 +523,7 @@ fn r64i_lower_set_insert_bool(stmt_pos: Bool, r_eff_kind: String, r_code: String
   let item = List::at(ac, 0)
   let (ins_t, s2) = r2_fresh_temp(s1, "_ins")
   let upd = if ends_with(r_code, ".get()")
-    let rbase = text::slice(r_code, 0, r_code.len() - 6)
+    let rbase = r64f_drop_suffix(r_code, 6)
     rbase + ".set(set::add(" + r_code + ", " + item + "))"
   else
     r_code + " = set::add(" + r_code + ", " + item + ")"

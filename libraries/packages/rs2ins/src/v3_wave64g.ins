@@ -238,6 +238,7 @@ fn r64g_lookup_cx_spec(fn_key: String, st: R2State) -> String
 fn r64g_coerce_cx_arg(arg_code: String, arg_kind: String, want: String) -> String
   let base = r3_base_type_name(arg_kind)
   let is_tcx = base == "gpui::TypedContext" or base == "TypedContext"
+  let is_async = base == "gpui::AsyncApp" or base == "AsyncApp" or base == "gpui::AsyncWindowContext" or base == "AsyncWindowContext"
   let is_app = base == "gpui::App" or base == "App"
   let is_cx = base == "gpui::Context" or base == "Context"
   if want == "app"
@@ -245,9 +246,13 @@ fn r64g_coerce_cx_arg(arg_code: String, arg_kind: String, want: String) -> Strin
       return arg_code + ".as_app()"
     if is_cx and not ends_with(arg_code, ".as_app()")
       return arg_code + ".as_app()"
+    if is_async and not ends_with(arg_code, ".as_context().as_app()")
+      return arg_code + ".as_context().as_app()"
   else if want == "cx"
-    if is_tcx and not ends_with(arg_code, ".app")
-      return arg_code + ".app"
+    if is_async and not ends_with(arg_code, ".as_context()")
+      return arg_code + ".as_context()"
+    if is_tcx and not ends_with(arg_code, ".as_context()") and not ends_with(arg_code, ".app")
+      return arg_code + ".as_context()"
     if is_app and not ends_with(arg_code, ".context")
       return arg_code + ".context"
   arg_code

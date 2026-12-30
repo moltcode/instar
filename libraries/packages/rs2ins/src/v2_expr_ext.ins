@@ -67,7 +67,7 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
         let stmt = "let " + tmp + " = if " + r_code + "\n" + r2_indent(text::join(bo.prelude + ["Some(" + bo.code + ")"], "\n"), 2) + "\nelse\n  None"
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
       None => return None
-  if mname == "filter" and (r3_infer_expr_kind(recv, self_ty, st) == "option" or r64f_is_option_temp(r_code) or r64f_is_option_map_expr(recv, self_ty, st) or not r2_is_iter_expr(recv))
+  if mname == "filter" and (r3_infer_expr_kind(recv, self_ty, st) == "option" or r64f_is_option_temp(r_code) or r64f_is_option_map_expr(recv, self_ty, st) or (r2_j_str(recv, "kind") == "method_call" and r2_j_str(recv, "name") == "map" and (match r2_j_get(recv, "receiver") { Some(mr) => r3_infer_expr_kind(mr, self_ty, st) == "option", None => false })) or not r2_is_iter_expr(recv))
     let (tmp, s1) = r2_fresh_temp(st, "_optf")
     let elem_k = r3_infer_opt_inner_kind(recv, self_ty, s1.var_kinds, s1)
     match r2_inline_closure1_k(a0, "_ov", elem_k, self_ty, s1)
@@ -127,7 +127,7 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
       None => return None
   if mname == "and_then" and r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() == 1
     let (tmp, s1) = r2_fresh_temp(st, "_at")
-    let is_res_at = r3_infer_expr_kind(recv, self_ty, st) == "result" or starts_with(r_code, "Ok(") or starts_with(r_code, "Err(") or starts_with(r_code, "_at_")
+    let is_res_at = r3_infer_expr_kind(recv, self_ty, st) == "result" or starts_with(r_code, "Ok(") or starts_with(r_code, "Err(")
     let tk_opt_tmp = st.map_val_types.get("__opt_tmp__::" + r_code)
     let tkind_at = match tk_opt_tmp
       Some(ov) => ov
@@ -765,7 +765,11 @@ fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2Stat
         return Some(r2_expr_ok_pre(st, safe_v + ".set(" + rhs_code + ")", pre))
   None
 
-fn r3_lower_ref_compound_assign(left: Json, bop: String, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
+fn r3_lower_ref_compound_assign(left: Json, bop_in: String, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
+  let bop = if (bop_in == "|" or bop_in == "&") and (r3_infer_expr_kind(left, self_ty, st) == "bool" or r64j_is_bool_expr(left, "", self_ty, st) or starts_with(r64c_strip_parens(rhs_code), "_isa_") or starts_with(r64c_strip_parens(rhs_code), "_iss_") or starts_with(r64c_strip_parens(rhs_code), "_isn_"))
+    if bop_in == "|" { "or" } else { "and" }
+  else
+    bop_in
   match r3_expr_is_self_field(left)
     Some(fname) =>
       if r3_is_mut_field(self_ty, fname, st)

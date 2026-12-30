@@ -790,7 +790,7 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
     None => return None
   let ro = r2_lower_expr(recv, self_ty, st, false)
   let io = r2_lower_expr(idx_ex, self_ty, ro.state, false)
-  let is_bytes_idx = r3_infer_expr_kind(recv, self_ty, io.state) == "bytes" or starts_with(ro.code, "bytes::zeroes(")
+  let is_bytes_idx = r3_infer_expr_kind(recv, self_ty, io.state) == "bytes" or starts_with(ro.code, "bytes::zeroes(") or ro.code == "rs_bytes"
   if is_bytes_idx
     let sb = R2State { ..io.state, needs_bytes_helper: true }
     let all_pre_b = pre + ro.prelude + io.prelude

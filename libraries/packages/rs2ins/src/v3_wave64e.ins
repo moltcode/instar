@@ -224,18 +224,19 @@ fn r64e_lower_entity_read_or_update(r_eff_kind: String, r_code: String, r_pre: L
     let a0 = List::at(margs, 0)
     let a1 = List::at(margs, 1)
     let ak = r3_base_type_name(r3_infer_expr_kind(a0, self_ty, st))
-    let is_cx_u = ak == "gpui::TypedContext" or ak == "TypedContext" or ak == "gpui::App" or ak == "App" or ak == "gpui::Context" or ak == "Context" or (r2_j_str(a0, "kind") == "path" and r2_last_seg(r2_join_path(a0, "path")) == "cx")
+    let is_cx_u = ak == "gpui::TypedContext" or ak == "TypedContext" or ak == "gpui::App" or ak == "App" or ak == "gpui::Context" or ak == "Context" or ak == "gpui::AsyncApp" or ak == "AsyncApp" or ak == "gpui::AsyncWindowContext" or ak == "AsyncWindowContext" or (r2_j_str(a0, "kind") == "path" and r2_last_seg(r2_join_path(a0, "path")) == "cx")
     let is_weak = base_k == "gpui::WeakEntity" or base_k == "WeakEntity"
     if is_cx_u and (is_ent or is_weak or (r2_j_str(a1, "kind") == "closure" and r2_j_arr(a1, "params").len() == 2))
       let co0 = r2_lower_expr(a0, self_ty, st, false)
-      let cx_arg = if ak == "gpui::TypedContext" or ak == "TypedContext" { co0.code + ".app" } else if ak == "gpui::App" or ak == "App" { co0.code + ".context" } else { co0.code }
+      let is_async = ak == "gpui::AsyncApp" or ak == "AsyncApp" or ak == "gpui::AsyncWindowContext" or ak == "AsyncWindowContext"
+      let cx_arg = if is_async { co0.code + ".as_context()" } else if ak == "gpui::TypedContext" or ak == "TypedContext" { co0.code + ".as_context()" } else if ak == "gpui::App" or ak == "App" { co0.code + ".context" } else { co0.code }
       match r64f_drop_second_closure_param(a1, self_ty, co0.state)
         Some((cl1, cl_pre, s_cl)) =>
           return Some(r2_expr_ok_pre(s_cl, r_code + ".update(" + cx_arg + ", " + cl1 + ")", r_pre + co0.prelude + cl_pre))
         None =>
           let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
           let c0 = List::at(ac, 0)
-          let eff_c0 = if ak == "gpui::TypedContext" or ak == "TypedContext" { c0 + ".app" } else if ak == "gpui::App" or ak == "App" { c0 + ".context" } else { c0 }
+          let eff_c0 = if is_async or ak == "gpui::TypedContext" or ak == "TypedContext" { c0 + ".as_context()" } else if ak == "gpui::App" or ak == "App" { c0 + ".context" } else { c0 }
           return Some(r2_expr_ok_pre(s1, r_code + ".update(" + eff_c0 + ", " + List::at(ac, 1) + ")", r_pre + ap))
   None
 
@@ -661,9 +662,13 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     return Some(r2_expr_ok_pre(s_n, r_code + ".get(" + List::at(ac_n, 0) + ")", r_pre + ap_n))
   if ["all", "any", "map", "filter", "keep", "find", "count", "fold"].contains(mname) and (ends_with(r_code, ".bytes()") or r_code == "rs_bytes")
     let (br_c, s_br) = r64f_wrap_bytes_list_arg(r_code, st)
-    let (ac_b, ap_b, s_b) = r2_lower_args(margs, self_ty, s_br)
+    let saved_vk_b = s_br.var_kinds
+    let saved_vt_b = s_br.var_types
+    let s_br_t = r64j_bind_bytes_closure_param(recv, r_code, margs, self_ty, s_br)
+    let (ac_b, ap_b, s_b) = r2_lower_args(margs, self_ty, s_br_t)
+    let s_b2 = R2State { ..s_b, var_kinds: saved_vk_b, var_types: saved_vt_b }
     let m_b = if mname == "filter" { "keep" } else { mname }
-    return Some(r2_expr_ok_pre(s_b, br_c + "." + m_b + "(" + text::join(ac_b, ", ") + ")", r_pre + ap_b))
+    return Some(r2_expr_ok_pre(s_b2, br_c + "." + m_b + "(" + text::join(ac_b, ", ") + ")", r_pre + ap_b))
   if mname == "collect" and margs.len() == 0 and r64e_is_collect_to_string(recv, r_code, ex, st)
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::text"), "text::join(" + r_code + ", \"\")", r_pre))
   if r2_j_str(recv, "kind") == "field" and margs.len() >= 1 and ["push", "push_str", "insert", "extend_from_slice"].contains(mname) and r_eff_kind != "lru" and r_eff_kind != "set" and r_eff_kind != "Ref" and ["map", "Map", "list", "List", "string", "String", "bytes", ""].contains(r_eff_kind)
@@ -672,16 +677,24 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let is_str_f = r_eff_kind == "string" or r_eff_kind == "String"
     let is_map_f = r_eff_kind == "map" or r_eff_kind == "Map"
     let is_list_f = r_eff_kind == "list" or r_eff_kind == "List"
+    let r_read_f = if r2_j_str(recv, "kind") == "field" and not ends_with(r_code, ".get()")
+      match r2_j_get(recv, "receiver")
+        Some(rfv) =>
+          let rfk = r3_base_type_name(r3_infer_expr_kind(rfv, self_ty, s_f))
+          if rfk != "" and r3_is_mut_field(rfk, r2_safe_field(r2_j_str(recv, "name")), s_f) { r_code + ".get()" } else { r_code }
+        None => r_code
+    else
+      r_code
     let rhs_f = if mname == "push" and ac_f.len() == 1 and is_str_f
-      r_code + " + " + fa_str
+      r_read_f + " + " + fa_str
     else if mname == "push" and ac_f.len() == 1
-      r_code + " + [" + fa_str + "]"
+      r_read_f + " + [" + fa_str + "]"
     else if mname == "insert" and ac_f.len() == 2 and is_map_f
-      r_code + ".insert(" + fa_str + ")"
+      r_read_f + ".insert(" + fa_str + ")"
     else if mname == "insert" and ac_f.len() == 2 and is_list_f
-      "rs_list_insert(" + r_code + ", " + fa_str + ")"
+      "rs_list_insert(" + r_read_f + ", " + fa_str + ")"
     else if (mname == "push_str" or mname == "extend_from_slice") and ac_f.len() == 1
-      r_code + " + " + fa_str
+      r_read_f + " + " + fa_str
     else
       ""
     if rhs_f != ""

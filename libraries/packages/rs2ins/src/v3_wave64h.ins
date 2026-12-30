@@ -611,17 +611,18 @@ fn r64h_infer_ret_ty_from_body(body_ex: Json, body_code: String, body_pre: List<
   ""
 
 fn r64h_replace_var_reads_with_get(s: String, vname: String) -> String
-  let bs = bytes(s)
-  let n = bs.len()
-  let vlen = vname.len()
+  let chars = text::chars(s)
+  let n = chars.len()
   var out = ""
   var in_str = false
   var esc = false
   var i = 0
   while i < n
-    let b = bs[i]
+    let ch = List::at(chars, i)
+    let cb = bytes(ch)
+    let b = if cb.len() == 1 { cb[0] } else { 0 }
     if in_str
-      out = out + text::slice(s, i, 1)
+      out = out + ch
       if esc
         esc = false
       else if b == 92
@@ -636,15 +637,21 @@ fn r64h_replace_var_reads_with_get(s: String, vname: String) -> String
       i = i + 1
       continue
     if r64g_is_ident_start_b(b)
+      var tok = ch
       var j = i + 1
-      while j < n and r64g_is_ident_cont_b(bs[j])
+      while j < n
+        let cj = List::at(chars, j)
+        let cjb = bytes(cj)
+        let bj = if cjb.len() == 1 { cjb[0] } else { 0 }
+        if not r64g_is_ident_cont_b(bj)
+          break
+        tok = tok + cj
         j = j + 1
-      let tok = text::slice(s, i, j - i)
-      let prev_dot = i >= 1 and bs[i - 1] == 46 and not (i >= 2 and bs[i - 2] == 46)
+      let prev_dot = i >= 1 and List::at(chars, i - 1) == "." and not (i >= 2 and List::at(chars, i - 2) == ".")
       var k = j
-      while k < n and bs[k] == 32
+      while k < n and List::at(chars, k) == " "
         k = k + 1
-      let next_colon = k < n and bs[k] == 58 and not (k + 1 < n and bs[k + 1] == 58)
+      let next_colon = k < n and List::at(chars, k) == ":" and not (k + 1 < n and List::at(chars, k + 1) == ":")
       let next_get = j + 6 <= n and text::slice(s, j, 6) == ".get()"
       let next_set = j + 5 <= n and text::slice(s, j, 5) == ".set("
       if tok == vname and not prev_dot and not next_colon and not next_get and not next_set
@@ -653,7 +660,7 @@ fn r64h_replace_var_reads_with_get(s: String, vname: String) -> String
         out = out + tok
       i = j
       continue
-    out = out + text::slice(s, i, 1)
+    out = out + ch
     i = i + 1
   out
 

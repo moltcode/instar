@@ -139,7 +139,7 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
       let lt_tg = r2_lower_type(List::at(r2_j_arr(t_ex, "turbofish"), 0), owner, cur)
       if lt_tg.code != "" and lt_tg.code != "_"
         return r3_base_type_name(lt_tg.code)
-    if ["filter", "cloned", "copied", "as_ref", "as_mut", "ok", "unwrap_or", "borrow", "borrow_mut", "get", "lock"].contains(mn) and (mn != "get" or r2_j_arr(t_ex, "args").len() == 0)
+    if ["clone", "filter", "cloned", "copied", "as_ref", "as_mut", "as_deref", "as_deref_mut", "ok", "unwrap_or", "borrow", "borrow_mut", "get", "lock", "take"].contains(mn) and (mn != "get" or r2_j_arr(t_ex, "args").len() == 0)
       match r2_j_get(t_ex, "receiver")
         Some(rv) =>
           let rk = r3_infer_opt_inner_kind(rv, owner, lvt, cur)
@@ -196,6 +196,9 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
             Some(vt) => return vt
             None => ()
       None => ()
+  let nk = r64j_nested_opt_inner_kind(t_ex, owner, lvt, cur)
+  if nk != "" and nk != "option" and nk != "result"
+    return nk
   r3_infer_expr_kind(t_ex, owner, s_t)
 
 fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st: R2State) -> R2State
@@ -494,9 +497,13 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
               if smart == "option"
                 let oargs = r2_j_arr(t, "args")
                 if oargs.len() == 1
-                  let vt_raw = r2_j_str(List::at(oargs, 0), "name")
+                  let oa0 = match r2_j_str(List::at(oargs, 0), "kind")
+                    "ref" => match r2_j_get(List::at(oargs, 0), "elem") { Some(e) => e, None => List::at(oargs, 0) }
+                    _ => List::at(oargs, 0)
+                  let vt_raw = r2_j_str(oa0, "name")
                   if vt_raw != ""
-                    cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
+                    let vt_tag = if ["String", "str", "PathBuf", "Path"].contains(vt_raw) { "string" } else { r3_resolve_type_name(vt_raw, cur) }
+                    cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, vt_tag) }
                 "option"
               else if smart == "refcell" or smart == "mutex" or smart == "rwlock" or smart == "arc_mutex" or smart == "arc_rwlock" or smart == "rc_refcell"
                 let iw = r64b_unwrap_ref_elem(t)

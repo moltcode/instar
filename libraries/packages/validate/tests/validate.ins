@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: MIT
+import std::http
+import std::json
+import std::web
+
+struct AddressInput
+  postcode: String
+
+struct SignupInput
+  email: String
+  homepage: Option<String>
+  age: Int
+  name: String
+  score: Float
+  address: AddressInput
+  tags: List<String>
+
+fn signup_schema() -> List<Field>
+  [
+    validate::field("email", [Rule::Required, Rule::Email]),
+    validate::field("homepage", [Rule::Url]),
+    validate::field("age", [Rule::Required, Rule::IntRange(18, 130)]),
+    validate::field("name", [Rule::Required, Rule::MinLen(2), Rule::MaxLen(4),
+      Rule::Custom(|value| if value == Text("root") { Some("Reserved name") } else { None })]),
+    validate::field("score", [Rule::NumberRange(0.0, 1.0)]),
+    validate::field("address", [Rule::Required, Rule::Nested([
+      validate::field("postcode", [Rule::Required, Rule::Regex("^[0-9]{{4}}$")]),
+    ])]),
+    validate::field("tags", [Rule::Required, Rule::MaxLen(3),
+      Rule::Each([Rule::Required, Rule::MinLen(2)])]),
+  ]
+
+test validation_returns_typed_input_with_unicode_scalar_lengths
+  let source = "{\"email\":\"a+tag@example.test\",\"age\":18,\"name\":\"λ🦋\",\"score\":0.25,
+    \"address\":{\"postcode\":\"1234\"},\"tags\":[\"ok\"]}"
+  let expected = SignupInput { email: "a+tag@example.test", homepage: None, age: 18, name: "λ🦋", score: 0.25,
+    address: AddressInput { postcode: "1234" }, tags: ["ok"] }
+  assert(validate::json<SignupInput>(source, signup_schema()) == Ok(expected))
+
+test validation_collects_ordered_field_errors
+  let source = "{\"email\":\"a@b\",\"homepage\":\"javascript:alert(1)\",\"age\":17,\"name\":\"root\",\"score\":1.1,
+    \"address\":{\"postcode\":null},\"tags\":[\"ok\",\"x\",\" \"]}"
+  match validate::json<SignupInput>(source, signup_schema())
+    Err(errors) =>
+      let expected = [
+        (["email"], "email"), (["homepage"], "url"), (["age"], "range"), (["name"], "custom"), (["score"], "range"),
+        (["address", "postcode"], "required"), (["tags", "1"], "min_len"), (["tags", "2"], "required"),
+      ]
+      assert(errors.map { (it.path, it.code) } == expected)
+    Ok(_) => panic("invalid signup passed validation")
+
+test malformed_json_type_mismatch_and_invalid_pattern
+  let malformed = validate::json<SignupInput>("{", [])
+  match malformed
+    Err(errors) => assert(errors[0].code == "json" and errors[0].path == [])
+    _ => panic("expected a JSON error")
+  let mismatched = validate::input<SignupInput>(Object({}), [])
+  match mismatched
+    Err(errors) => assert(errors[0].code == "decode")
+    _ => panic("expected a typed decoding error")
+  let rule = validate::field("name", [Rule::Regex("[")])
+  let errors = validate::errors(Object({ "name": Text("alice") }), [rule])
+  assert(errors[0].code == "invalid_pattern")
+  let url_rule = validate::field("site", [Rule::Url])
+  assert(validate::errors(Object({ "site": Text("https://example.test/a?q=b") }), [url_rule]).len() == 0)
+  assert(validate::errors(Object({ "site": Text("https://user@example.test/") }), [url_rule]).len() == 1)
+
+fn validate_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(message) => panic(message)
+
+fn signup_handler(req: web::WebRequest) -> web::WebResponse
+  match validate::json<SignupInput>(req.http.body, signup_schema())
+    Ok(record) => web::json(201, json::from(record))
+    Err(errors) => web::json(422, json::from(errors))
+
+test validation_integrates_with_json_http_routes
+  let route = validate_ok(web::route(web::WebMethod::WebPost, "/signup", signup_handler))
+  let server = validate_ok(web::serve("127.0.0.1", 0, web::add(web::router(), route)))
+  let url = "http://127.0.0.1:{server.port}/signup"
+  let data = SignupInput { email: "a@example.test", homepage: Some("https://example.test/"), age: 18, name: "Amy", score: 1.0,
+    address: AddressInput { postcode: "1234" }, tags: [] }
+  let good = validate_ok(http::post_json(url, json::from(data)))
+  assert(good.status == 201 and json::parse<SignupInput>(good.body) == Ok(data))
+  let bad = validate_ok(http::post_json(url, json::from({ ..data, tags: ["x"] })))
+  assert(bad.status == 422)
+  let errors = validate_ok(json::parse<List<FieldError>>(bad.body))
+  assert(errors[0].path == ["tags", "0"] and errors[0].code == "min_len")
+  validate_ok(http::shutdown(server, 3000))

@@ -1,0 +1,147 @@
+// SPDX-License-Identifier: MIT
+import std::fs
+import std::html
+import std::http
+import std::json
+import std::live
+import std::text
+import std::ws
+
+fn ui_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(message) => panic(message)
+
+fn sample_field() -> FormField
+  FormField { id: "profile", name: "profile", label: "Profile <name>", value: "\"><img src=x>", required: true,
+    kind: InputKind::TextInput, errors: ["Enter <name>"] }
+
+fn sample_tabs(active: Int, event: Option<String>) -> html::Html
+  ui_kit::tabs("settings", "Settings", [
+    Tab { label: "General", panel: html::text("General settings") },
+    Tab { label: "Privacy", panel: html::text("Privacy settings") },
+  ], active, event)
+
+test fields_and_tables_escape_content_and_describe_errors
+  let field = html::render(ui_kit::field(sample_field()))
+  assert(field.contains("for=\"profile\"") and field.contains("id=\"profile\""))
+  assert(field.contains("aria-describedby=\"profile-errors\"") and field.contains("aria-invalid=\"true\""))
+  assert(field.contains("Profile &lt;name&gt;") and field.contains("Enter &lt;name&gt;"))
+  assert(field.contains("&lt;img") and not field.contains("<img"))
+  let password = html::render(ui_kit::field({ ..sample_field(), kind: InputKind::PasswordInput, value: "secret", errors: [] }))
+  assert(password.contains("type=\"password\"") and not password.contains("secret") and not password.contains("aria-invalid"))
+  let table = html::render(ui_kit::data_table("Accounts <3", ["Name", "Role"], [["<script>", "member"], ["<guest>"]]))
+  assert(table.contains("<caption>Accounts &lt;3</caption>"))
+  assert(table.contains("<th scope=\"col\">Name</th>") and table.contains("<td>&lt;script&gt;</td>"))
+  assert(table.contains("<td>&lt;guest&gt;</td><td></td>"))
+
+test nav_pagination_dialog_and_toast_markup
+  let nav = html::render(ui_kit::nav_bar("Primary", [
+    Link { label: "Dashboard", href: "/dashboard", current: true },
+    Link { label: "<unsafe>", href: "javascript:alert(1)", current: false },
+    Link { label: "Other origin", href: "//external.test/", current: false },
+    Link { label: "Backslash", href: "/\\external.test/", current: false },
+  ], true))
+  assert(nav.contains("aria-current=\"page\"") and nav.contains("href=\"/dashboard\" ins-nav"))
+  assert(nav.contains("&lt;unsafe&gt;") and not nav.contains("javascript:") and not nav.contains("external.test"))
+  let page = html::render(ui_kit::pagination("Accounts pages", 4, 8, |n| "/accounts?page={n}", false))
+  assert(page.contains("aria-label=\"Previous page\" href=\"/accounts?page=3\""))
+  assert(page.contains("aria-current=\"page\" aria-label=\"Page 4\""))
+  assert(page.contains("aria-label=\"Next page\" href=\"/accounts?page=5\""))
+  assert(not page.contains("?page=8"))
+  let modal = html::render(ui_kit::modal("confirm", "Open <modal>", "Confirm & save", html::text("Modal body")))
+  assert(modal.contains("Open &lt;modal&gt;") and modal.contains("aria-haspopup=\"dialog\""))
+  assert(modal.contains("aria-labelledby=\"confirm-title\"") and modal.contains("Confirm &amp; save"))
+  let toast = html::render(ui_kit::toast("status", "<Saved>", true, Some("dismiss")))
+  assert(toast.contains("role=\"alert\"") and toast.contains("ins-click=\"dismiss\"") and toast.contains("&lt;Saved&gt;"))
+
+struct UiState
+  active: Int
+  message: String
+
+fn ui_event(state: UiState, event: String, payload: Json) -> UiState
+  match event
+    "select-tab" =>
+      let active = text::parse_int(json::string(payload, "value").unwrap_or("")).unwrap_or(state.active)
+      { ..state, active }
+    "dismiss" => { ..state, message: "" }
+    _ => state
+
+fn ui_render(state: UiState) -> html::Html
+  html::frag([
+    ui_kit::browser_script(),
+    sample_tabs(state.active, Some("select-tab")),
+    ui_kit::toast("notice", state.message, false, Some("dismiss")),
+  ])
+
+fn ui_wire(socket: WsConn) -> Json
+  match ui_ok(ws::recv(socket, 3000))
+    WsText(value) => ui_ok(json::decode(value))
+    _ => panic("expected Live markup")
+
+fn ui_apply(before: String, message: Json) -> String
+  match json::get(message, "patch")
+    Some(Array([Integer(start), Integer(remove), Text(insert)])) =>
+      let prior = bytes(before)
+      let prefix = utf8(prior.slice(0, start).unwrap_or(bytes(""))).unwrap_or("")
+      let suffix = utf8(prior.slice(start + remove, prior.len() - start - remove).unwrap_or(bytes(""))).unwrap_or("")
+      prefix + insert + suffix
+    _ => panic("expected a Live patch")
+
+test components_render_on_http_and_change_over_live_websocket
+  let view: live::LiveView<UiState> = live::LiveView {
+    title: "UI kit", ws_path: "/live", mount: |req| UiState { active: 0, message: "Saved>" },
+    handle_event: ui_event, handle_info: |state, topic, info| state, render: ui_render, topics: None,
+  }
+  let server = ui_ok(live::serve("127.0.0.1", 0, "/", view))
+  let host = "127.0.0.1:{server.listener.port}"
+  let response = ui_ok(http::get("http://" + host + "/"))
+  assert(response.status == 200 and response.body.contains("aria-controls=\"settings-panel-0\" aria-selected=\"true\""))
+  assert(response.body.contains("ins-click=\"select-tab\" ins-value=\"1\"") and response.body.contains("Saved&gt;"))
+  let socket = ui_ok(ws::connect("ws://" + host + "/live", { "Origin": "http://" + host }, 3000))
+  let initial = json::string(ui_wire(socket), "html").unwrap_or("")
+  assert(initial.contains("aria-controls=\"settings-panel-1\" aria-selected=\"false\""))
+  ui_ok(ws::send_text(socket, json::encode(Object({ "event": Text("select-tab"), "payload": Object({ "value": Text("1") }) }))))
+  let selected = ui_apply(initial, ui_wire(socket))
+  assert(selected.contains("aria-controls=\"settings-panel-1\" aria-selected=\"true\""))
+  assert(selected.contains("aria-controls=\"settings-panel-0\" aria-selected=\"false\""))
+  ui_ok(ws::send_text(socket, json::encode(Object({ "event": Text("dismiss"), "payload": json::object() }))))
+  let dismissed = ui_apply(selected, ui_wire(socket))
+  assert(dismissed.contains("role=\"status\" aria-atomic=\"true\"></span>") and not dismissed.contains("Saved&gt;"))
+  ui_ok(ws::close(socket))
+  ui_ok(live::shutdown(server, 3000))
+
+fn browser_fixture() -> String
+  let probe = "(() => {
+    const first = document.getElementById('settings-tab-0')
+    const second = document.getElementById('settings-tab-1')
+    first.focus()
+    first.dispatchEvent(new KeyboardEvent('keydown', Object.assign(Object.create(null), {{key:'ArrowRight', bubbles:true, cancelable:true}})))
+    const panel = document.getElementById('settings-panel-1')
+    const tabsOK = document.activeElement === second && !panel.hidden && second.getAttribute('aria-selected') === 'true'
+    const trigger = document.querySelector('[command=show-modal]')
+    trigger.focus()
+    trigger.click()
+    const dialog = document.getElementById('confirm')
+    const opened = dialog.matches(':modal') && dialog.contains(document.activeElement)
+    dialog.querySelector('button').click()
+    const closed = !dialog.open && document.activeElement === trigger
+    document.documentElement.setAttribute('data-ui-tested', String(tabsOK && opened && closed))
+  })()"
+  html::render(html::document("UI kit keyboard test", [], [
+    sample_tabs(0, None),
+    ui_kit::modal("confirm", "Open dialog", "Confirm", html::text("Check keyboard focus")),
+    ui_kit::browser_script(),
+    html::script([], [html::raw(probe)]),
+  ]))
+
+test chromium_tabs_keyboard_navigation_and_modal_focus
+  let chrome = env::get("INSTAR_TEST_CHROME").unwrap_or("/usr/bin/google-chrome")
+  if not fs::exists(chrome) { return () }
+  let dir = ui_ok(fs::temp_dir("instar-ui-kit"))
+  let path = dir + "/fixture.html"
+  ui_ok(fs::write_file(path, browser_fixture()))
+  let output = ui_ok(os::capture(chrome, ["--headless", "--no-first-run", "--disable-dev-shm-usage",
+    "--disable-background-networking", "--user-data-dir=" + dir + "/profile", "--dump-dom", "file://" + path]))
+  ui_ok(fs::remove_all(dir))
+  assert(output.contains("data-ui-tested=\"true\""))

@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: MIT
+import std::bytes
+import std::crypto
+import std::http
+import std::json
+import std::text
+import std::url
+
+fn s3_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(message) => panic(message)
+
+fn s3_failed<T>(result: Result<T, String>) -> Bool
+  match result
+    Err(_) => true
+    Ok(_) => false
+
+fn aws_example() -> Credentials
+  // Public fixture from the AWS S3 SigV4 documentation.
+  Credentials { access_key: "AKIAIOSFODNN7EXAMPLE", secret_key: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY", session_token: None }
+
+test aws_published_get_put_and_presigned_signatures
+  let credentials = aws_example()
+  let host = "examplebucket.s3.amazonaws.com"
+  let stamp = "20130524T000000Z"
+  let region = "us-east-1"
+  let get = s3_ok(s3::sign(credentials, region, stamp, "GET", host, "/test.txt", [], { "Range": "bytes=0-9" }, bytes("")))
+  let auth = get.headers["authorization"].unwrap_or("")
+  assert(auth.contains("SignedHeaders=host;range;x-amz-content-sha256;x-amz-date"))
+  assert(ends_with(auth, "Signature=f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"))
+  let put = s3_ok(s3::sign(credentials, region, stamp, "PUT", host, "/test$file.text", [],
+    { "Date": "Fri, 24 May 2013 00:00:00 GMT", "x-amz-storage-class": "REDUCED_REDUNDANCY" }, bytes("Welcome to Amazon S3.")))
+  assert(put.target == "/test%24file.text")
+  assert(ends_with(put.headers["authorization"].unwrap_or(""), "Signature=98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"))
+  let client = Client { endpoint: "https://s3.amazonaws.com", region, bucket: "examplebucket",
+    credentials, path_style: false, timeout_ms: 3000 }
+  let signed = s3_ok(s3::presign_at(client, stamp, "GET", "test.txt", [], 86400))
+  assert(starts_with(signed, "https://examplebucket.s3.amazonaws.com/test.txt?"))
+  assert(ends_with(signed, "X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"))
+  assert(s3_failed(s3::presign_at(client, stamp, "GET", "test.txt", [], 604801)))
+
+test canonical_encoding_and_temporary_credentials
+  let credentials = { ..aws_example(), session_token: Some("a+b/=") }
+  let stamp = "20130524T000000Z"
+  let host = "localhost:9000"
+  let signed = s3_ok(s3::sign(credentials, "auto", stamp, "GET", host, "/a//./λ +%",
+    [("z", ""), ("α", "/"), ("a", "+"), ("a", " ")], { "X-Amz-Meta-Tag": "  one\t  two  " }, bytes("")))
+  assert(signed.target == "/a//./%CE%BB%20%2B%25?%CE%B1=%2F&a=%20&a=%2B&z=")
+  assert(signed.headers["x-amz-security-token"] == Some("a+b/="))
+  assert(signed.headers["x-amz-meta-tag"] == Some("one\t  two"))
+  assert(s3_failed(s3::sign(credentials, "auto", stamp, "GET", host, "/", [], { "HOST": "other" }, bytes(""))))
+  assert(s3_failed(s3::sign(credentials, "auto", stamp, "GET", host, "/", [], { "tag": "a\r\nb" }, bytes(""))))
+  let client = Client { endpoint: "https://account.r2.cloudflarestorage.com", region: "auto", bucket: "demo",
+    credentials, path_style: true, timeout_ms: 3000 }
+  let presigned = s3_ok(s3::presign_at(client, stamp, "PUT", "test.txt", [], 60))
+  assert(presigned.contains("X-Amz-Security-Token=a%2Bb%2F%3D"))
+
+test list_xml_preserves_object_keys_and_opaque_tokens
+  let xml = "<?xml version=\"1.0\"?><ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">
+    <EncodingType>url</EncodingType><IsTruncated>true</IsTruncated><NextContinuationToken>a+b&amp;&#x3BB;</NextContinuationToken>
+    <Contents><Key>dir%2F%CE%BB%20%2B</Key><Size>2</Size><ETag>&quot;tag&quot;</ETag></Contents>
+    </ListBucketResult>"
+  let page = s3_ok(s3::parse_list(xml))
+  assert(page.objects[0].key == "dir/λ +")
+  assert(page.objects[0].etag == "\"tag\"" and page.objects[0].size == 2)
+  assert(page.next_token == Some("a+b&λ"))
+  assert(s3_failed(s3::parse_list("<!DOCTYPE e [<!ENTITY x SYSTEM 'file:///somewhere'>]><ListBucketResult/>")))
+  assert(s3_failed(s3::parse_list("<ListBucketResult><IsTruncated>true</IsTruncated></ListBucketResult>")))
+  assert(s3_failed(s3::parse_list("<ListBucketResult><IsTruncated>false</wrong></ListBucketResult>")))
+
+fn fixture_body(upload: HttpUpload) -> Bytes
+  let builder = bytes::builder()
+  while true
+    match s3_ok(http::read_upload(upload))
+      Some(part) => bytes::push(builder, part)
+      None => return bytes::finish(builder)
+  bytes::finish(builder)
+
+fn mock_s3(objects: Table<String, Bytes>, conn: TcpConn, req: HttpReq, upload: HttpUpload) -> Unit
+  let body = fixture_body(upload)
+  let host = http::header(req, "host").unwrap_or("")
+  let stamp = http::header(req, "x-amz-date").unwrap_or("")
+  let path = s3_ok(url::decode_component(req.path))
+  var pairs: List<(String, String)> = []
+  for (name, value) in url::parse_query(req.query)
+    pairs = pairs + [(name, value)]
+  let headers: Map<String, String> = match http::header(req, "content-type")
+    Some(value) => { "content-type": value }
+    None => {}
+  let expected = s3_ok(s3::sign(aws_example(), "us-east-1", stamp, req.method, host, path, pairs, headers, body))
+  assert(http::header(req, "authorization") == expected.headers["authorization"])
+  assert(http::header(req, "x-amz-content-sha256") == Some(crypto::hex(crypto::sha256(body))))
+  if req.path == "/demo"
+    let filters = url::parse_query(req.query)
+    assert(filters["list-type"] == Some("2") and filters["encoding-type"] == Some("url"))
+    assert(filters["prefix"] == Some("dir/"))
+    let xml = if filters["continuation-token"] == Some("a+b&=")
+      "<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"
+    else
+      "<ListBucketResult><EncodingType>url</EncodingType><IsTruncated>true</IsTruncated>
+       <Contents><Key>dir%2F%CE%BB%20%2B%3F</Key><Size>4</Size></Contents>
+       <NextContinuationToken>a+b&amp;=</NextContinuationToken></ListBucketResult>"
+    return s3_ok(http::send(conn, 200, "application/xml", xml))
+  assert(req.path == "/demo/dir/%CE%BB%20%2B%3F")
+  match req.method
+    "PUT" =>
+      let _ = objects.put(path, body)
+      s3_ok(http::send_text(conn, 200, ""))
+    "DELETE" =>
+      let _ = objects.delete(path)
+      s3_ok(http::send_text(conn, 204, ""))
+    _ => match objects.get(path)
+      Some(payload) => s3_ok(http::send_bytes(conn, 200, "application/octet-stream", "ETag: \"mock\"\r\n", payload))
+      None => s3_ok(http::send_text(conn, 404, "missing"))
+
+test s3_object_lifecycle_on_loopback_http
+  let objects: Table<String, Bytes> = Table::new(TableOpts { kind: Hash, heir: None, max_entries: Some(8) })
+  let server = s3_ok(http::serve_upload("127.0.0.1", 0, 3000, 1024, |conn, req, upload| mock_s3(objects, conn, req, upload)))
+  let client = Client { endpoint: "http://127.0.0.1:{server.port}", region: "us-east-1", bucket: "demo",
+    credentials: aws_example(), path_style: true, timeout_ms: 3000 }
+  let key = "dir/λ +?"
+  let binary = s3_ok(crypto::from_hex("00ff1020"))
+  s3_ok(s3::put_object(client, key, "application/octet-stream", binary))
+  assert(s3::get_object(client, key) == Ok(binary))
+  let head = s3_ok(s3::head_object(client, key))
+  assert(head.body.len() == 0 and json::string(head.headers, "content-length") == Some("4"))
+  assert(json::string(head.headers, "etag") == Some("\"mock\""))
+  let first = s3_ok(s3::list_objects(client, "dir/", None))
+  assert(first.objects[0].key == key and first.next_token == Some("a+b&="))
+  assert(s3::list_objects(client, "dir/", first.next_token) == Ok(ObjectPage { objects: [], next_token: None }))
+  s3_ok(s3::delete_object(client, key))
+  assert(s3::get_object(client, key) == Err("S3 GET returned HTTP 404"))
+  s3_ok(http::shutdown(server, 3000))

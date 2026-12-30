@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::sql
+
+pub struct Job
+  id: Int
+  kind: String
+  payload: String
+  attempt: Int
+  max_attempts: Int
+
+pub struct JobStatus
+  state: String
+  attempt: Int
+  available_at: Int
+  last_error: String
+
+pub type Recurrence
+  EveryMs(Int)
+  DailyUtc(Int, Int)
+  WeeklyUtc(Int, Int, Int)
+
+fn initialize(db: SqlDb) -> Result<Unit, String>
+  sql::exec_batch(db, "PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS instar_jobs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, payload TEXT NOT NULL,
+      attempt INTEGER NOT NULL DEFAULT 0, max_attempts INTEGER NOT NULL, retry_ms INTEGER NOT NULL,
+      state TEXT NOT NULL DEFAULT 'queued', available_at INTEGER NOT NULL,
+      lease_until INTEGER NOT NULL DEFAULT 0, last_error TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX IF NOT EXISTS instar_jobs_due ON instar_jobs (state, available_at, id);
+    CREATE INDEX IF NOT EXISTS instar_jobs_lease ON instar_jobs (state, lease_until);
+    CREATE TABLE IF NOT EXISTS instar_job_schedules (
+      name TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL, max_attempts INTEGER NOT NULL,
+      retry_ms INTEGER NOT NULL, period_ms INTEGER NOT NULL, calendar_offset INTEGER NOT NULL, next_at INTEGER NOT NULL
+    );")
+
+fn valid_work(kind: String, payload: String, max_attempts: Int) -> Bool
+  kind != "" and kind.len() <= 128 and payload.len() <= 65536 and max_attempts >= 1 and max_attempts <= 30
+
+fn insert_job(db: SqlDb, kind: String, payload: String, max_attempts: Int, retry_ms: Int, due: Int) -> Result<Int, String>
+  if not valid_work(kind, payload, max_attempts) or due < 0 { return Err("invalid job parameters") }
+  sql::scalar_int(db, "INSERT INTO instar_jobs (kind, payload, max_attempts, retry_ms, available_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+    [Text(kind), Text(payload), Integer(max_attempts), Integer(retry_ms), Integer(due)], "id")
+
+fn recurrence_parts(recurrence: Recurrence, now: Int) -> Result<(Int, Int), String>
+  match recurrence
+    EveryMs(period) =>
+      if period < 1 or period > 31536000000 { return Err("invalid job interval") }
+      Ok((period, now + period))
+    DailyUtc(hour, minute) => calendar_occurrence(86400000, 0, hour, minute, now)
+    WeeklyUtc(weekday, hour, minute) =>
+      if weekday < 0 or weekday > 6 { return Err("invalid weekday, use 0 (Sunday) through 6") }
+      calendar_occurrence(604800000, ((weekday + 3) % 7) * 86400000, hour, minute, now)
+
+fn calendar_occurrence(period: Int, offset: Int, hour: Int, minute: Int, now: Int) -> Result<(Int, Int), String>
+  if hour < 0 or hour > 23 or minute < 0 or minute > 59 { return Err("invalid UTC schedule time") }
+  let within_period = offset + hour * 3600000 + minute * 60000
+  let candidate = now - now % period + within_period
+  Ok((period, if candidate > now { candidate } else { candidate + period }))
+
+fn save_schedule(db: SqlDb, name: String, spec: Schedule, retry_ms: Int, now: Int) -> Result<Unit, String>
+  if name == "" or name.len() > 128 or not valid_work(spec.kind, spec.payload, spec.max_attempts)
+    return Err("invalid job schedule parameters")
+  let (period, next_at) = recurrence_parts(spec.recurrence, now)?
+  let calendar_offset = match spec.recurrence { EveryMs(_) => -1, _ => next_at % period }
+  let _ = sql::exec(db, "INSERT INTO instar_job_schedules VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(name) DO UPDATE SET kind=excluded.kind, payload=excluded.payload,
+      max_attempts=excluded.max_attempts, retry_ms=excluded.retry_ms, period_ms=excluded.period_ms,
+      calendar_offset=excluded.calendar_offset,
+      next_at=CASE WHEN period_ms=excluded.period_ms AND calendar_offset=excluded.calendar_offset
+                   THEN next_at ELSE excluded.next_at END",
+    [Text(name), Text(spec.kind), Text(spec.payload), Integer(spec.max_attempts),
+      Integer(retry_ms), Integer(period), Integer(calendar_offset), Integer(next_at)])?
+  Ok(())
+
+fn remove_schedule(db: SqlDb, name: String) -> Result<Bool, String>
+  let count = sql::exec(db, "DELETE FROM instar_job_schedules WHERE name=?", [Text(name)])?
+  Ok(count == 1)
+
+fn plan_due(db: SqlDb, now: Int) -> Result<Unit, String>
+  sql::transaction(db, |tx| {
+    let _ = sql::exec(tx, "INSERT INTO instar_jobs(kind, payload, max_attempts, retry_ms, available_at)
+      SELECT kind, payload, max_attempts, retry_ms, next_at FROM instar_job_schedules WHERE next_at <= ?", [Integer(now)])?;
+    let _ = sql::exec(tx, "UPDATE instar_job_schedules
+      SET next_at=next_at+((?-next_at)/period_ms+1)*period_ms WHERE next_at <= ?", [Integer(now), Integer(now)])?;
+    Ok(())
+  })
+
+fn fail_expired(db: SqlDb, now: Int) -> Result<Unit, String>
+  let _ = sql::exec(db, "UPDATE instar_jobs SET state=CASE WHEN attempt >= max_attempts THEN 'dead' ELSE 'queued' END,
+    available_at=lease_until+min(3600000, retry_ms*(1 << (attempt-1))), last_error='lease expired', lease_until=0
+    WHERE state='running' AND lease_until <= ?", [Integer(now)])?
+  Ok(())
+
+fn claim_due(db: SqlDb, concurrency: Int, now: Int, lease_ms: Int) -> Result<Option<Job>, String>
+  sql::one_as<Job>(db, "UPDATE instar_jobs SET state='running', attempt=attempt+1, lease_until=?
+    WHERE id=(SELECT id FROM instar_jobs WHERE state='queued' AND available_at <= ?
+      ORDER BY available_at, id LIMIT 1)
+      AND (SELECT count(*) FROM instar_jobs WHERE state='running') < ?
+    RETURNING id, kind, payload, attempt, max_attempts", [Integer(now + lease_ms), Integer(now), Integer(concurrency)])
+
+fn extend_job(db: SqlDb, job: Job, now: Int, lease_ms: Int) -> Result<Unit, String>
+  let _ = sql::exec(db, "UPDATE instar_jobs SET lease_until=? WHERE id=? AND attempt=? AND state='running'
+    AND lease_until > ? AND lease_until <= ?", [Integer(now + lease_ms), Integer(job.id),
+    Integer(job.attempt), Integer(now), Integer(now + lease_ms / 2)])?
+  Ok(())
+
+fn finish_job(db: SqlDb, job: Job, outcome: Result<Unit, String>, now: Int) -> Result<Bool, String>
+  let changed = match outcome
+    Ok(_) => sql::exec(db, "UPDATE instar_jobs SET state='done', lease_until=0, last_error=''
+      WHERE id=? AND attempt=? AND state='running' AND lease_until > ?", [Integer(job.id), Integer(job.attempt), Integer(now)])
+    Err(message) => sql::exec(db, "UPDATE instar_jobs SET state=CASE WHEN attempt >= max_attempts THEN 'dead' ELSE 'queued' END,
+      available_at=?+min(3600000, retry_ms*(1 << (attempt-1))), lease_until=0, last_error=?
+      WHERE id=? AND attempt=? AND state='running' AND lease_until > ?", [Integer(now), Text(message),
+      Integer(job.id), Integer(job.attempt), Integer(now)])
+  Ok(changed? == 1)
+
+fn read_status(db: SqlDb, id: Int) -> Result<Option<JobStatus>, String>
+  sql::one_as<JobStatus>(db, "SELECT state, attempt, available_at, last_error FROM instar_jobs WHERE id=?", [Integer(id)])
+
+fn list_dead(db: SqlDb, limit: Int) -> Result<List<Job>, String>
+  if limit < 1 or limit > 100 { return Err("dead letter limit must be 1..100") }
+  sql::query_as<Job>(db, "SELECT id, kind, payload, attempt, max_attempts FROM instar_jobs
+    WHERE state='dead' ORDER BY id LIMIT ?", [Integer(limit)])

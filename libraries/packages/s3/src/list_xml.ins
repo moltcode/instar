@@ -1,0 +1,170 @@
+// SPDX-License-Identifier: MIT
+import std::bytes
+import std::option
+import std::text
+import std::url
+import std::vec
+
+struct XmlNode
+  tag: String
+  value: String
+  children: List<XmlNode>
+
+fn part(raw: Bytes, start: Int, end: Int) -> String
+  utf8(raw.slice(start, end - start).unwrap_or(bytes(""))).unwrap_or("")
+
+fn xml_space(byte: Int) -> Bool
+  byte == 32 or byte == 9 or byte == 10 or byte == 13
+
+fn skip_space(raw: Bytes, offset: Int) -> Int
+  var i = offset
+  while i < raw.len() and xml_space(raw[i]) { i = i + 1 }
+  i
+
+fn tag_end(raw: Bytes, offset: Int) -> Int
+  var quote = 0
+  for i in offset..raw.len()
+    let byte = raw[i]
+    if quote != 0
+      if byte == quote { quote = 0 }
+    else if byte == 34 or byte == 39
+      quote = byte
+    else if byte == 62
+      return i
+    else if byte == 60
+      return -1
+  -1
+
+fn xml_codepoint(entity: String) -> Result<Int, String>
+  let raw = bytes(entity)
+  let hex = starts_with(entity, "#x")
+  let start = if hex { 2 } else { 1 }
+  let base = if hex { 16 } else { 10 }
+  if raw.len() <= start or raw.len() > 9 { return Err("invalid XML character reference") }
+  var code = 0
+  for i in start..raw.len()
+    let byte = raw[i]
+    let digit = if byte >= 48 and byte <= 57 { byte - 48 } else if byte >= 65 and byte <= 70
+      byte - 55
+    else if byte >= 97 and byte <= 102
+      byte - 87
+    else
+      -1
+    if digit < 0 or digit >= base { return Err("invalid XML character reference") }
+    code = code * base + digit
+    if code > 1114111 { return Err("invalid XML character reference") }
+  if (code < 32 and not xml_space(code)) or (code >= 55296 and code <= 57343) or code == 65534 or code == 65535
+    return Err("invalid XML character reference")
+  Ok(code)
+
+fn xml_entity(out: BytesBuilder, entity: String) -> Result<Unit, String>
+  match entity
+    "amp" => bytes::push_u8(out, 38)
+    "lt" => bytes::push_u8(out, 60)
+    "gt" => bytes::push_u8(out, 62)
+    "quot" => bytes::push_u8(out, 34)
+    "apos" => bytes::push_u8(out, 39)
+    _ =>
+      if not starts_with(entity, "#") { return Err("unknown XML entity") }
+      let code = xml_codepoint(entity)?
+      if code <= 127
+        bytes::push_u8(out, code)
+      else
+        if code <= 2047
+          bytes::push_u8(out, 192 + code / 64)
+        else
+          if code <= 65535
+            bytes::push_u8(out, 224 + code / 4096)
+          else
+            bytes::push_u8(out, 240 + code / 262144)
+            bytes::push_u8(out, 128 + code / 4096 % 64)
+          bytes::push_u8(out, 128 + code / 64 % 64)
+        bytes::push_u8(out, 128 + code % 64)
+  Ok(())
+
+fn xml_text(out: BytesBuilder, raw: Bytes, start: Int, end: Int) -> Result<Unit, String>
+  let data = raw.slice(start, end - start).unwrap_or(bytes(""))
+  var i = 0
+  while i < data.len()
+    let amp = bytes::index_of_byte(data, 38, i)
+    if amp < 0
+      bytes::push(out, data.slice(i, data.len() - i).unwrap_or(bytes("")))
+      return Ok(())
+    bytes::push(out, data.slice(i, amp - i).unwrap_or(bytes("")))
+    let semi = bytes::index_of_byte(data, 59, amp + 1)
+    if semi < 0 or semi - amp > 10 { return Err("invalid XML entity") }
+    let _ = xml_entity(out, part(data, amp + 1, semi))?
+    i = semi + 1
+  Ok(())
+
+fn xml_node(raw: Bytes, offset: Int, depth: Int) -> Result<(XmlNode, Int), String>
+  if depth > 16 or raw.get(offset) != Some(60) { return Err("invalid S3 XML nesting") }
+  let end = tag_end(raw, offset + 1)
+  if end <= offset + 1 { return Err("invalid S3 XML tag") }
+  let empty = raw[end - 1] == 47
+  let last = if empty { end - 1 } else { end }
+  let names = text::words(part(raw, offset + 1, last))
+  if names.len() == 0 { return Err("invalid S3 XML tag") }
+  let tag = names[0]
+  let first = bytes(tag)[0]
+  if not ((first >= 65 and first <= 90) or (first >= 97 and first <= 122) or first == 95)
+    return Err("invalid S3 XML element")
+  if empty { return Ok((XmlNode { tag, value: "", children: [] }, end + 1)) }
+  let children: Vec<XmlNode> = vec::new()
+  let value = bytes::builder()
+  var i = end + 1
+  while i < raw.len()
+    let next = bytes::index_of_byte(raw, 60, i)
+    if next < 0 { break }
+    let _ = xml_text(value, raw, i, next)?
+    if raw.get(next + 1) == Some(47)
+      let close = bytes::index_of_byte(raw, 62, next + 2)
+      if close < 0 or text::trim(part(raw, next + 2, close)) != tag { return Err("mismatched S3 XML tag") }
+      let decoded = utf8(bytes::finish(value)).unwrap_or("")
+      return Ok((XmlNode { tag, value: decoded, children: vec::to_list(children) }, close + 1))
+    let (child, next_offset) = xml_node(raw, next, depth + 1)?
+    vec::push(children, child)
+    i = next_offset
+  Err("unclosed S3 XML element")
+
+fn child_text(node: XmlNode, tag: String) -> Option<String>
+  match node.children.find { it.tag == tag }
+    Some(child) if child.children.len() == 0 => Some(child.value)
+    _ => None
+
+fn listed_object(node: XmlNode, encoded: Bool) -> Result<ObjectInfo, String>
+  let key = match child_text(node, "Key")
+    Some(value) if value != "" => value
+    _ => return Err("missing S3 object key")
+  let size = text::parse_int(child_text(node, "Size").unwrap_or("")).unwrap_or(-1)
+  if size < 0 { return Err("invalid S3 object size") }
+  // decode_component uses form semantics for '+'. Object keys use percent encoding.
+  let decoded = if encoded { url::decode_component(text::replace(key, "+", "%2B"))? } else { key }
+  Ok(ObjectInfo {
+    key: decoded, size, etag: child_text(node, "ETag").unwrap_or(""),
+    last_modified: child_text(node, "LastModified").unwrap_or(""),
+  })
+
+pub fn s3::parse_list(source: String) -> Result<ObjectPage, String>
+  if source.len() > 8388608 { return Err("S3 list XML exceeds 8 MiB") }
+  let raw = bytes(source)
+  var offset = skip_space(raw, 0)
+  if part(raw, offset, offset + 5) == "<?xml"
+    let end = tag_end(raw, offset + 5)
+    if end < 0 or raw[end - 1] != 63 { return Err("invalid XML declaration") }
+    offset = skip_space(raw, end + 1)
+  let (root, next) = xml_node(raw, offset, 0)?
+  if root.tag != "ListBucketResult" or skip_space(raw, next) != raw.len()
+    return Err("invalid S3 list response")
+  let encoded = child_text(root, "EncodingType") == Some("url")
+  let next_token = match child_text(root, "IsTruncated")
+    Some("true") => match child_text(root, "NextContinuationToken")
+      Some(token) if token != "" => Some(token)
+      _ => return Err("truncated S3 list has no continuation token")
+    Some("false") => None
+    _ => return Err("invalid S3 list truncation flag")
+  let objects: Vec<ObjectInfo> = vec::new()
+  for node in root.children
+    if node.tag == "Contents"
+      vec::push(objects, listed_object(node, encoded)?)
+  Ok(ObjectPage { objects: vec::to_list(objects), next_token })

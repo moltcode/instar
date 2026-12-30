@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+import std::crypto
+import std::encoding
+import std::http
+import std::json
+import std::option
+import std::regex
+import std::time
+import std::url
+
+pub struct OAuthClient
+  authorization_url: String
+  token_url: String
+  client_id: String
+  client_secret: Option<String>
+  redirect_uri: String
+
+pub struct OAuthAttempt
+  state: String
+  verifier: String
+  expires_at: Int
+  binding: (String, String, String, String)
+
+fn oauth_url(value: String, allow_query: Bool) -> Bool
+  // Loopback HTTP permits local clients and local provider fixtures.
+  let pattern = "^https?://([A-Za-z0-9.-]+|\\[[A-Fa-f0-9:]+\\])(:[0-9]+)?([/?][^# \t\r\n]*)?$"
+  if regex::is_match(pattern, value) != Ok(true) or value.contains("\\") or (not allow_query and value.contains("?"))
+    return false
+  match url::parse(value)
+    Ok(parsed) => parsed.host != "" and (parsed.scheme == "https" or
+      (parsed.scheme == "http" and ["127.0.0.1", "::1"].contains(parsed.host)))
+    Err(_) => false
+
+fn oauth_config(client: OAuthClient) -> Bool
+  client.client_id != "" and oauth_url(client.authorization_url, false) and
+    oauth_url(client.token_url, true) and oauth_url(client.redirect_uri, true)
+
+fn form_field(name: String, value: String) -> String
+  name + "=" + url::encode_component(value)
+
+pub fn oauth::pkce_challenge(verifier: String) -> Result<String, String>
+  if verifier.len() < 43 or verifier.len() > 128 or regex::is_match("^[A-Za-z0-9_~.-]+$", verifier) != Ok(true)
+    return Err("invalid PKCE verifier")
+  Ok(crypto::base64url(crypto::sha256(bytes(verifier))))
+
+pub fn oauth::begin(client: OAuthClient, scope: List<String>) -> Result<(String, OAuthAttempt), String>
+  if not oauth_config(client) { return Err("invalid OAuth client") }
+  let state = crypto::token(32)?
+  let verifier = crypto::token(32)?
+  let challenge = oauth::pkce_challenge(verifier)?
+  let expires_at = time::epoch_ms() + 600000
+  let query = [
+    "response_type=code", form_field("client_id", client.client_id),
+    form_field("redirect_uri", client.redirect_uri), form_field("scope", join(scope, " ")),
+    form_field("state", state), "code_challenge_method=S256", form_field("code_challenge", challenge),
+  ]
+  let binding = (client.authorization_url, client.token_url, client.client_id, client.redirect_uri)
+  Ok((client.authorization_url + "?" + join(query, "&"), OAuthAttempt { state, verifier, expires_at, binding }))
+
+// Pass the attempt consumed from the initiating browser's server-side session.
+pub fn oauth::exchange(client: OAuthClient, attempt: OAuthAttempt, state: String, code: String, timeout_ms: Int) -> Result<Json, String>
+  if not oauth_config(client) { return Err("invalid OAuth client") }
+  if state == "" or attempt.expires_at <= time::epoch_ms() or not crypto::secure_eq_str(attempt.state, state)
+    return Err("invalid OAuth state")
+  if attempt.binding != (client.authorization_url, client.token_url, client.client_id, client.redirect_uri)
+    return Err("OAuth attempt belongs to another client")
+  if code == "" { return Err("missing OAuth authorization code") }
+  let _ = oauth::pkce_challenge(attempt.verifier)?
+  let fields = [
+    "grant_type=authorization_code", form_field("code", code),
+    form_field("redirect_uri", client.redirect_uri), form_field("code_verifier", attempt.verifier),
+  ]
+  let headers = { "Content-Type": "application/x-www-form-urlencoded", "Accept": "application/json" }
+  let (request_headers, body) = match client.client_secret
+    Some(secret) =>
+      let material = url::encode_component(client.client_id) + ":" + url::encode_component(secret)
+      (headers.insert("Authorization", "Basic " + encoding::base64_encode(bytes(material))), join(fields, "&"))
+    None => (headers, join(fields + [form_field("client_id", client.client_id)], "&"))
+  let response = http::request("POST", client.token_url, request_headers, body, timeout_ms)?
+  if response.status != 200 { return Err("OAuth token endpoint returned HTTP {response.status}") }
+  let token = json::decode(response.body)?
+  if json::string(token, "access_token").unwrap_or("") == "" or json::string(token, "token_type").unwrap_or("") == ""
+    return Err("invalid OAuth token response")
+  Ok(token)

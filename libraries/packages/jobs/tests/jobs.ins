@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+import std::fs
+import std::sql
+import std::task
+import std::time
+
+fn jobs_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(message) => panic(message)
+
+fn manual_claim(queue: Queue) -> Job
+  match jobs_ok(jobs::claim(queue))
+    Some(job) => job
+    None => panic("expected a due job")
+
+fn job_status(queue: Queue, id: Int) -> JobStatus
+  match jobs_ok(jobs::status(queue, id))
+    Some(status) => status
+    None => panic("expected a stored job")
+
+fn wait_state(queue: Queue, id: Int, state: String) -> JobStatus
+  let deadline = time::mono_ms() + 5000
+  while time::mono_ms() < deadline
+    let current = job_status(queue, id)
+    if current.state == state { return current }
+    sleep(10ms)
+  panic("job {id} did not reach {state}")
+
+fn wait_due(queue: Queue, id: Int) -> Unit
+  let remaining = job_status(queue, id).available_at - time::epoch_ms()
+  if remaining > 0 { time::sleep_ms(remaining + 10) }
+
+test manual_claim_retry_backoff_dead_letter_and_stale_completion
+  let settings = { ..jobs::options(), concurrency: 1, retry_ms: 140 }
+  let queue = jobs_ok(jobs::open(":memory:", settings, None))
+  let id = jobs_ok(jobs::enqueue(queue, "send", "data", 3))
+  let first = manual_claim(queue)
+  assert(first.id == id and first.attempt == 1 and first.payload == "data")
+  assert(jobs::claim(queue) == Ok(None))
+  let before = time::epoch_ms()
+  assert(jobs::finish(queue, first, Err("offline")) == Ok(true))
+  let delayed = job_status(queue, id)
+  assert(delayed.state == "queued" and delayed.available_at >= before + 140 and delayed.last_error == "offline")
+  assert(jobs::claim(queue) == Ok(None))
+  wait_due(queue, id)
+  let second = manual_claim(queue)
+  assert(second.attempt == 2)
+  assert(jobs::finish(queue, first, Ok(())) == Ok(false))
+  let second_at = time::epoch_ms()
+  assert(jobs::finish(queue, second, Err("still offline")) == Ok(true))
+  assert(job_status(queue, id).available_at >= second_at + 280)
+  wait_due(queue, id)
+  let third = manual_claim(queue)
+  assert(third.attempt == 3 and jobs::finish(queue, third, Err("last try")) == Ok(true))
+  assert(job_status(queue, id).state == "dead")
+  assert(jobs::dead_letters(queue, 5) == Ok([third]))
+  jobs_ok(jobs::drain(queue, 1000))
+
+test sqlite_restart_two_queues_and_expired_leases
+  let dir = jobs_ok(fs::temp_dir("instar-jobs"))
+  let path = dir + "/queue.db"
+  let settings = { ..jobs::options(), concurrency: 1, lease_ms: 300, retry_ms: 20 }
+  let first = jobs_ok(jobs::open(path, settings, None))
+  let id = jobs_ok(jobs::enqueue(first, "mail", "durable", 2))
+  jobs_ok(jobs::drain(first, 1000))
+  let left = jobs_ok(jobs::open(path, settings, None))
+  let right = jobs_ok(jobs::open(path, settings, None))
+  let attempt = task::async(|| jobs::claim(left))
+  let other = jobs_ok(jobs::claim(right))
+  let contender = jobs_ok(jobs_ok(task::await(attempt, 5s)))
+  let original = match (contender, other)
+    (Some(job), None) => job
+    (None, Some(job)) => job
+    _ => panic("one SQLite job was assigned more than once")
+  assert(original.id == id and original.payload == "durable" and original.attempt == 1)
+  time::sleep_ms(340)
+  let retried = manual_claim(right)
+  assert(retried.id == id and retried.attempt == 2)
+  assert(jobs::finish(left, original, Ok(())) == Ok(false))
+  assert(jobs::finish(right, retried, Ok(())) == Ok(true))
+  assert(job_status(left, id).state == "done")
+  jobs_ok(jobs::drain(right, 1000))
+  jobs_ok(jobs::drain(left, 1000))
+  jobs_ok(fs::remove_all(dir))
+
+fn tracked_worker(tally: Table<String, Int>, job: Job) -> Result<Unit, String>
+  let active = tally.update_counter("active", 1)
+  assert(active <= 2)
+  let _ = tally.update_counter("started", 1)
+  sleep(550ms)
+  let _ = tally.update_counter("active", -1)
+  Ok(())
+
+test automatic_workers_keep_leases_and_drain_active_jobs_only
+  let counts: Table<String, Int> = Table::new(TableOpts { kind: Hash, heir: None, max_entries: Some(4) })
+  let dir = jobs_ok(fs::temp_dir("instar-jobs-drain"))
+  let path = dir + "/queue.db"
+  let settings = { ..jobs::options(), concurrency: 2, lease_ms: 250, retry_ms: 20 }
+  let queue = jobs_ok(jobs::open(path, settings, Some(|job| tracked_worker(counts, job))))
+  let first = jobs_ok(jobs::enqueue(queue, "work", "a", 2))
+  let second = jobs_ok(jobs::enqueue(queue, "work", "b", 2))
+  let third = jobs_ok(jobs::enqueue(queue, "work", "c", 2))
+  let _ = wait_state(queue, first, "running")
+  let _ = wait_state(queue, second, "running")
+  let deadline = time::mono_ms() + 1000
+  while counts.get("active") != Some(2) and time::mono_ms() < deadline { sleep(5ms) }
+  assert(counts.get("active") == Some(2))
+  assert(jobs::drain(queue, 5) == Err("job drain timed out"))
+  assert(jobs::enqueue(queue, "work", "late", 2) == Err("job queue is draining"))
+  jobs_ok(jobs::drain(queue, 3000))
+  assert(counts.get("active") == Some(0) and counts.get("started") == Some(2))
+  let reopened = jobs_ok(jobs::open(path, settings, None))
+  assert(job_status(reopened, first).state == "done" and job_status(reopened, second).state == "done")
+  let pending = manual_claim(reopened)
+  assert(pending.id == third and pending.attempt == 1)
+  assert(jobs::finish(reopened, pending, Ok(())) == Ok(true))
+  jobs_ok(jobs::drain(reopened, 1000))
+  jobs_ok(fs::remove_all(dir))
+
+test automatic_worker_panic_is_retried
+  let settings = { ..jobs::options(), concurrency: 1, retry_ms: 10 }
+  let queue = jobs_ok(jobs::open(":memory:", settings, Some(|job| if job.attempt == 1 { panic("fixture failure") } else { Ok(()) })))
+  let id = jobs_ok(jobs::enqueue(queue, "panic once", "", 2))
+  let result = wait_state(queue, id, "done")
+  assert(result.attempt == 2 and result.last_error == "")
+  jobs_ok(jobs::drain(queue, 1000))
+
+test scheduled_jobs_survive_restart
+  let dir = jobs_ok(fs::temp_dir("instar-jobs-schedule"))
+  let path = dir + "/queue.db"
+  let settings = jobs::options()
+  let queue = jobs_ok(jobs::open(path, settings, None))
+  let spec = Schedule { kind: "heartbeat", payload: "tick", recurrence: Recurrence::EveryMs(75), max_attempts: 2 }
+  assert(jobs::schedule(queue, "invalid", { ..spec, recurrence: Recurrence::WeeklyUtc(7, 0, 0) }) ==
+    Err("invalid weekday, use 0 (Sunday) through 6"))
+  jobs_ok(jobs::schedule(queue, "heartbeat", spec))
+  jobs_ok(jobs::drain(queue, 1000))
+  time::sleep_ms(250)
+  let resumed = jobs_ok(jobs::open(path, settings, None))
+  let deadline = time::mono_ms() + 2000
+  var generated: Option<Job> = None
+  while generated == None and time::mono_ms() < deadline
+    generated = jobs_ok(jobs::claim(resumed))
+    if generated == None { sleep(10ms) }
+  match generated
+    Some(job) =>
+      assert(job.kind == "heartbeat" and job.payload == "tick")
+      assert(jobs::finish(resumed, job, Ok(())) == Ok(true))
+    None => panic("persisted recurring job did not fire")
+  assert(jobs::unschedule(resumed, "heartbeat") == Ok(true))
+  assert(jobs::unschedule(resumed, "heartbeat") == Ok(false))
+  jobs_ok(jobs::drain(resumed, 1000))
+  jobs_ok(fs::remove_all(dir))
+
+test utc_schedule_boundaries
+  // Epoch began on a Thursday. Slots strictly follow the supplied instant.
+  assert(recurrence_parts(Recurrence::DailyUtc(1, 30), 0) == Ok((86400000, 5400000)))
+  assert(recurrence_parts(Recurrence::DailyUtc(0, 0), 0) == Ok((86400000, 86400000)))
+  assert(recurrence_parts(Recurrence::WeeklyUtc(0, 0, 0), 0) == Ok((604800000, 259200000)))
+  assert(recurrence_parts(Recurrence::WeeklyUtc(4, 0, 0), 0) == Ok((604800000, 604800000)))
+
+test recurring_intervals_coalesce_and_reregistration_keeps_the_phase
+  let db = jobs_ok(sql::open_memory())
+  jobs_ok(initialize(db))
+  let spec = Schedule { kind: "tick", payload: "", recurrence: Recurrence::EveryMs(75), max_attempts: 2 }
+  jobs_ok(save_schedule(db, "tick", spec, 10, 1000))
+  jobs_ok(save_schedule(db, "tick", spec, 10, 1090))
+  jobs_ok(plan_due(db, 1240))
+  jobs_ok(plan_due(db, 1240))
+  let first = jobs_ok(claim_due(db, 2, 1240, 250))
+  match first
+    Some(job) => assert(job.kind == "tick")
+    None => panic("expected one coalesced job")
+  assert(claim_due(db, 2, 1240, 250) == Ok(None))
+  let next_at = jobs_ok(sql::scalar_int(db, "SELECT next_at FROM instar_job_schedules", [], "next_at"))
+  assert(next_at == 1300)
+  jobs_ok(sql::close(db))

@@ -1,0 +1,255 @@
+// SPDX-License-Identifier: MIT
+import std::sql
+import std::time
+
+pub struct QueueOptions
+  concurrency: Int
+  lease_ms: Int
+  retry_ms: Int
+
+pub struct Schedule
+  kind: String
+  payload: String
+  recurrence: Recurrence
+  max_attempts: Int
+
+pub struct Queue
+  pid: Pid<QueueMsg>
+
+type QueueMsg
+  AddJob(String, String, Int, Int, Reply<Result<Int, String>>)
+  AddSchedule(String, Schedule, Reply<Result<Unit, String>>)
+  DropSchedule(String, Reply<Result<Bool, String>>)
+  ClaimJob(Reply<Result<Option<Job>, String>>)
+  FinishJob(Job, Result<Unit, String>, Reply<Result<Bool, String>>)
+  ReadJob(Int, Reply<Result<Option<JobStatus>, String>>)
+  ReadDead(Int, Reply<Result<List<Job>, String>>)
+  WorkerExited(Job, ExitReason)
+  StartDrain(Reply<Unit>)
+  DrainStatus(Reply<Result<Bool, String>>)
+  QueueTick(Reply<Unit>)
+
+type TickMsg
+  StopTicks
+
+type WorkerMsg
+  RunJob
+
+type WorkerMonitor
+  JobWorkerDown(ExitReason)
+
+struct Active
+  job: Job
+  manual_until: Int
+  outcome: Option<Result<Unit, String>>
+
+struct QueueState
+  db: SqlDb
+  options: QueueOptions
+  handler: Option<fn(Job) -> Result<Unit, String>>
+  active: Map<Int, Active>
+  draining: Bool
+
+pub fn jobs::options() -> QueueOptions
+  QueueOptions { concurrency: 4, lease_ms: 30000, retry_ms: 1000 }
+
+pub fn jobs::open(path: String, options: QueueOptions, handler: Option<fn(Job) -> Result<Unit, String>>) -> Result<Queue, String>
+  if options.concurrency < 1 or options.concurrency > 128 or options.lease_ms < 250 or options.lease_ms > 86400000 or
+    options.retry_ms < 1 or options.retry_ms > 3600000
+    return Err("invalid job queue options")
+  let db = sql::open(path)?
+  match initialize(db)
+    Ok(_) =>
+      let pid = spawn queue_actor(QueueState { db, options, handler, active: {}, draining: false })
+      let _ = spawn queue_clock(pid)
+      Ok(Queue { pid })
+    Err(message) =>
+      let _ = sql::close(db)
+      Err(message)
+
+pub fn jobs::enqueue(queue: Queue, kind: String, payload: String, max_attempts: Int) -> Result<Int, String>
+  jobs::enqueue_at(queue, kind, payload, max_attempts, time::epoch_ms())
+
+pub fn jobs::enqueue_at(queue: Queue, kind: String, payload: String, max_attempts: Int, due: Int) -> Result<Int, String>
+  queue_reply(call(queue.pid, |r| AddJob(kind, payload, max_attempts, due, r), 10s))
+
+pub fn jobs::schedule(queue: Queue, name: String, spec: Schedule) -> Result<Unit, String>
+  queue_reply(call(queue.pid, |r| AddSchedule(name, spec, r), 10s))
+
+pub fn jobs::unschedule(queue: Queue, name: String) -> Result<Bool, String>
+  queue_reply(call(queue.pid, |r| DropSchedule(name, r), 10s))
+
+// Manual workers must finish within the configured lease.
+pub fn jobs::claim(queue: Queue) -> Result<Option<Job>, String>
+  queue_reply(call(queue.pid, ClaimJob, 10s))
+
+pub fn jobs::finish(queue: Queue, job: Job, outcome: Result<Unit, String>) -> Result<Bool, String>
+  queue_reply(call(queue.pid, |r| FinishJob(job, outcome, r), 10s))
+
+pub fn jobs::status(queue: Queue, id: Int) -> Result<Option<JobStatus>, String>
+  queue_reply(call(queue.pid, |r| ReadJob(id, r), 10s))
+
+pub fn jobs::dead_letters(queue: Queue, limit: Int) -> Result<List<Job>, String>
+  queue_reply(call(queue.pid, |r| ReadDead(limit, r), 10s))
+
+fn queue_reply<T>(response: Result<Result<T, String>, CallError>) -> Result<T, String>
+  match response
+    Ok(result) => result
+    Err(_) => Err("job queue call failed")
+
+pub fn jobs::drain(queue: Queue, timeout_ms: Int) -> Result<Unit, String>
+  if timeout_ms < 0 or timeout_ms > 86400000 { return Err("invalid job drain timeout") }
+  match call(queue.pid, StartDrain, 10s)
+    Ok(_) => ()
+    Err(_) => return Err("job drain call failed")
+  let deadline = time::mono_ms() + timeout_ms
+  while true
+    if queue_reply(call(queue.pid, DrainStatus, 10s))? { return Ok(()) }
+    if time::mono_ms() >= deadline { return Err("job drain timed out") }
+    sleep(20ms)
+  Ok(())
+
+actor queue_clock(owner: Pid<QueueMsg>) receives TickMsg
+  receive
+    StopTicks => stop
+    after 50ms =>
+      match call(owner, QueueTick, 30s)
+        Ok(_) => queue_clock(owner)
+        Err(Timeout) => queue_clock(owner)
+        Err(_) => stop
+
+actor job_worker(owner: Pid<QueueMsg>, job: Job, handler: fn(Job) -> Result<Unit, String>) receives WorkerMsg
+  receive
+    RunJob =>
+      let outcome = handler(job)
+      let _ = call(owner, |r| FinishJob(job, outcome, r), 10s)
+      stop
+
+actor job_runner(owner: Pid<QueueMsg>, job: Job, handler: fn(Job) -> Result<Unit, String>) receives WorkerMonitor
+  let worker = spawn job_worker(owner, job, handler)
+  let _ = monitor(worker, |reason| JobWorkerDown(reason))
+  let _ = send(worker, RunJob)
+  receive
+    JobWorkerDown(reason) =>
+      let _ = send(owner, WorkerExited(job, reason))
+      stop
+
+fn worker_error(reason: ExitReason) -> String
+  match reason
+    Panic(message) => "worker panicked: " + message
+    _ => "job worker exited before completion"
+
+fn bounded_error(outcome: Result<Unit, String>) -> Result<Unit, String>
+  match outcome
+    Err(message) if message.len() > 4096 => Err("worker error exceeds 4096 bytes")
+    _ => outcome
+
+fn settle(state: QueueState, job: Job, outcome: Result<Unit, String>) -> (QueueState, Result<Bool, String>)
+  match state.active[job.id]
+    Some(work) if work.job.attempt == job.attempt =>
+      let result = bounded_error(outcome)
+      match finish_job(state.db, job, result, time::epoch_ms())
+        Ok(changed) => ({ ..state, active: state.active.remove(job.id) }, Ok(changed))
+        Err(message) =>
+          let active = if work.manual_until == 0 { state.active.insert(job.id, { ..work, outcome: Some(result) }) } else { state.active }
+          return ({ ..state, active }, Err(message))
+    _ => (state, Ok(false))
+
+fn maintain(state: QueueState, now: Int) -> QueueState
+  var updated = state
+  for (id, work) in state.active
+    if work.manual_until > 0
+      if work.manual_until <= now { updated = { ..updated, active: updated.active.remove(id) } }
+    else
+      let _ = extend_job(state.db, work.job, now, state.options.lease_ms)
+      if let Some(outcome) = work.outcome
+        let (next, _) = settle(updated, work.job, outcome)
+        updated = next
+  let _ = fail_expired(state.db, now)
+  updated
+
+fn take_job(state: QueueState, now: Int) -> Result<Option<Job>, String>
+  if state.draining { return Err("job queue is draining") }
+  claim_due(state.db, state.options.concurrency, now, state.options.lease_ms)
+
+fn dispatch(state: QueueState, owner: Pid<QueueMsg>, handler: fn(Job) -> Result<Unit, String>, now: Int) -> QueueState
+  var active = state.active
+  for _slot in active.len()..state.options.concurrency
+    match take_job(state, now)
+      Ok(Some(job)) =>
+        let _ = spawn job_runner(owner, job, handler)
+        active = active.insert(job.id, Active { job, manual_until: 0, outcome: None })
+      _ => break
+  { ..state, active }
+
+actor queue_actor(state: QueueState) receives QueueMsg
+  receive
+    AddJob(kind, payload, max_attempts, due, r) =>
+      let outcome = if state.draining { Err("job queue is draining") } else
+        insert_job(state.db, kind, payload, max_attempts, state.options.retry_ms, due)
+      reply(r, outcome)
+      queue_actor(state)
+    AddSchedule(name, spec, r) =>
+      let outcome = if state.draining { Err("job queue is draining") } else
+        save_schedule(state.db, name, spec, state.options.retry_ms, time::epoch_ms())
+      reply(r, outcome)
+      queue_actor(state)
+    DropSchedule(name, r) =>
+      reply(r, remove_schedule(state.db, name))
+      queue_actor(state)
+    ClaimJob(r) =>
+      let now = time::epoch_ms()
+      let updated = maintain(state, now)
+      let outcome = match state.handler
+        Some(_) => Err("manual claim requires a queue without an automatic handler")
+        None => take_job(updated, now)
+      let next = match outcome
+        Ok(Some(job)) =>
+          let work = Active { job, manual_until: now + state.options.lease_ms, outcome: None }
+          { ..updated, active: updated.active.insert(job.id, work) }
+        _ => updated
+      reply(r, outcome)
+      queue_actor(next)
+    FinishJob(job, outcome, r) =>
+      let (next, result) = settle(state, job, outcome)
+      reply(r, result)
+      queue_actor(next)
+    ReadJob(id, r) =>
+      reply(r, read_status(state.db, id))
+      queue_actor(state)
+    ReadDead(limit, r) =>
+      reply(r, list_dead(state.db, limit))
+      queue_actor(state)
+    WorkerExited(job, reason) =>
+      let next = match state.active[job.id]
+        Some(work) if work.outcome == None =>
+          let (updated, _) = settle(state, job, Err(worker_error(reason)))
+          updated
+        _ => state
+      queue_actor(next)
+    StartDrain(r) =>
+      reply(r, ())
+      queue_actor({ ..state, draining: true })
+    DrainStatus(r) =>
+      if state.draining and state.active.len() == 0
+        match sql::close(state.db)
+          Ok(_) =>
+            reply(r, Ok(true))
+            stop
+          Err(message) =>
+            reply(r, Err(message))
+            queue_actor(state)
+      else
+        reply(r, Ok(false))
+        queue_actor(state)
+    QueueTick(r) =>
+      let now = time::epoch_ms()
+      let updated = maintain(state, now)
+      reply(r, ())
+      if updated.draining
+        queue_actor(updated)
+      else
+        let _ = plan_due(state.db, now)
+        match state.handler
+          Some(handler) => queue_actor(dispatch(updated, self(), handler, now))
+          None => queue_actor(updated)

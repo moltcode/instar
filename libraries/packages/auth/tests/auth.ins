@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+import std::crypto
+import std::http
+import std::json
+import std::sql
+import std::text
+import std::time
+import std::url
+import std::web
+
+fn auth_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(message) => panic(message)
+
+fn auth_failed<T>(result: Result<T, String>) -> Bool
+  match result
+    Err(_) => true
+    Ok(_) => false
+
+fn auth_request(headers: Map<String, Json>) -> HttpReq
+  HttpReq { method: "GET", path: "/", query: "", headers: Object(headers), body: "", is_ws_upgrade: false }
+
+test credentials_use_argon2id_for_creation_and_replacement
+  let db = auth_ok(sql::open_memory())
+  let store = auth_ok(auth::credentials(db))
+  assert(auth::verify_password(store, "missing", "password") == Ok(false))
+  assert(auth_failed(auth::set_password(store, "", "password")))
+  auth_ok(auth::set_password(store, "a'lice", "password"))
+  let row = auth_ok(sql::query_one(db, "SELECT hash FROM auth_credentials WHERE subject=?", [Text("a'lice")]))
+  let hash = json::string(row.unwrap_or(Null), "hash").unwrap_or("")
+  assert(starts_with(hash, "$argon2id$"))
+  assert(auth::verify_password(store, "a'lice", "password") == Ok(true))
+  assert(auth::verify_password(store, "a'lice", "wrong") == Ok(false))
+  auth_ok(auth::set_password(store, "a'lice", "new"))
+  assert(auth::verify_password(store, "a'lice", "password") == Ok(false))
+  assert(auth::verify_password(store, "a'lice", "new") == Ok(true))
+  auth_ok(sql::close(db))
+
+test cookie_session_is_authenticated_and_bound_to_its_name
+  let key = auth_ok(crypto::random_bytes(32))
+  let principal = Principal { subject: "alice", roles: ["admin"] }
+  let name = "__Host-session"
+  let cookie = auth_ok(auth::session_cookie(name, key, principal, 60))
+  assert(cookie.contains("HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60"))
+  let pair = text::split(cookie, ";")[0]
+  let source = SessionSource::CookieSession(name, key)
+  assert(auth::principal(source, auth_request({ "cookie": Text(pair) })) == Ok(principal))
+  let value = text::split(pair, "=")[1]
+  let first = if starts_with(value, "A") { "B" } else { "A" }
+  let edited = first + text::slice(value, 1, value.len() - 1)
+  assert(auth_failed(auth::principal(source, auth_request({ "cookie": Text(name + "=" + edited) }))))
+  let other = SessionSource::CookieSession("__Host-other", key)
+  assert(auth_failed(auth::principal(other, auth_request({ "cookie": Text("__Host-other=" + value) }))))
+  assert(auth_failed(auth::session_cookie("session", key, principal, 60)))
+
+test jwt_and_role_guard_over_http
+  let key = auth_ok(crypto::random_bytes(32))
+  let sign = web::JwtSigningKey::JwtHmacKey(key)
+  let verify = web::JwtVerificationKey::JwtVerifyHmac(key)
+  let source = SessionSource::BearerSession(verify, "instar-test", "protected")
+  let principal = Principal { subject: "alice", roles: ["admin"] }
+  let admin = auth_ok(auth::jwt(sign, principal, "instar-test", "protected", 60))
+  let user = auth_ok(auth::jwt(sign, { ..principal, roles: ["member"] }, "instar-test", "protected", 60))
+  let other = auth_ok(auth::jwt(sign, principal, "instar-test", "other", 60))
+  let outsider = auth_ok(auth::jwt(sign, principal, "outside", "protected", 60))
+  let route = auth_ok(web::route(web::WebMethod::WebGet, "/", |req| web::text(200, "protected")))
+  let router = web::add(web::use(web::router(), auth::require_role(source, "admin")), route)
+  let listener = auth_ok(web::serve("127.0.0.1", 0, router))
+  let endpoint = "http://127.0.0.1:{listener.port}/"
+  let denied = auth_ok(http::get(endpoint))
+  assert(denied.status == 401 and http::resp_header(denied, "www-authenticate") == Some("Bearer"))
+  for (token, status) in [(admin, 200), (user, 403), (other, 401), (outsider, 401), ("bad.jwt.value", 401)]
+    let response = auth_ok(http::request("GET", endpoint, { "Authorization": "Bearer " + token }, "", 3000))
+    assert(response.status == status)
+  auth_ok(http::shutdown(listener, 3000))
+
+fn token_endpoint(conn: TcpConn, req: HttpReq) -> Unit
+  let form = auth_ok(web::form(req))
+  let verifier = form["code_verifier"].unwrap_or("")
+  assert(req.method == "POST" and form["grant_type"] == Some("authorization_code") and verifier.len() == 43)
+  assert(form["redirect_uri"] == Some("https://app.test/callback"))
+  if form["code"] == Some("public+code")
+    assert(form["client_id"] == Some("demo+client"))
+    assert(http::header(req, "authorization") == None)
+  else
+    assert(form["code"] == Some("private-code") and form["client_id"] == None)
+    assert(http::header(req, "authorization") == Some("Basic ZGVtbyUyQmNsaWVudDp0ZXN0JTNBc2VjcmV0"))
+  auth_ok(http::send_json(conn, 200, Object({ "access_token": Text("fixture-token"), "token_type": Text("Bearer") })))
+
+test pkce_rfc_7636_and_oauth_loopback_exchange
+  assert(oauth::pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk") ==
+    Ok("E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"))
+  assert(auth_failed(oauth::pkce_challenge("short")))
+  let listener = auth_ok(http::serve("127.0.0.1", 0, token_endpoint))
+  let client = OAuthClient {
+    authorization_url: "https://provider.test/authorize", token_url: "http://127.0.0.1:{listener.port}/token",
+    client_id: "demo+client", client_secret: None, redirect_uri: "https://app.test/callback",
+  }
+  let (redirect, attempt) = auth_ok(oauth::begin(client, ["profile", "read"]))
+  let query = url::parse_query(auth_ok(url::parse(redirect)).query)
+  assert(query["client_id"] == Some("demo+client") and query["scope"] == Some("profile read"))
+  assert(query["state"] == Some(attempt.state) and query["code_challenge_method"] == Some("S256"))
+  assert(query["code_challenge"] == Some(auth_ok(oauth::pkce_challenge(attempt.verifier))))
+  assert(not redirect.contains(attempt.verifier))
+  assert(auth_failed(oauth::exchange(client, attempt, "invalid", "public+code", 3000)))
+  assert(auth_failed(oauth::exchange(client, { ..attempt, expires_at: 1 }, attempt.state, "public+code", 3000)))
+  assert(auth_failed(oauth::exchange({ ..client, redirect_uri: "https://another.test/callback" },
+    attempt, attempt.state, "public+code", 3000)))
+  let token = auth_ok(oauth::exchange(client, attempt, attempt.state, "public+code", 3000))
+  assert(json::string(token, "access_token") == Some("fixture-token"))
+  let confidential = { ..client, client_secret: Some("test:secret") }
+  let (_, second) = auth_ok(oauth::begin(confidential, []))
+  assert(second.state != attempt.state and second.verifier != attempt.verifier)
+  assert(oauth::exchange(confidential, second, second.state, "private-code", 3000) == Ok(token))
+  auth_ok(http::shutdown(listener, 3000))

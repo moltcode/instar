@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: MIT
+import std::crypto
+import std::http
+import std::json
+import std::option
+import std::sql
+import std::text
+import std::time
+import std::web
+
+pub struct CredentialStore
+  db: SqlDb
+  dummy_hash: String
+
+pub struct Principal
+  subject: String
+  roles: List<String>
+
+pub type SessionSource
+  CookieSession(String, Bytes)
+  BearerSession(web::JwtVerificationKey, String, String)
+
+pub fn auth::credentials(db: SqlDb) -> Result<CredentialStore, String>
+  let _ = sql::exec(db, "CREATE TABLE IF NOT EXISTS auth_credentials (subject TEXT PRIMARY KEY NOT NULL, hash TEXT NOT NULL)", [])?
+  let dummy = crypto::token(32)?
+  let dummy_hash = crypto::hash_password(dummy)?
+  Ok(CredentialStore { db, dummy_hash })
+
+pub fn auth::set_password(store: CredentialStore, subject: String, password: String) -> Result<Unit, String>
+  if subject == "" or password == "" { return Err("subject and password are required") }
+  let hash = crypto::hash_password(password)?
+  let _ = sql::exec(store.db, "INSERT INTO auth_credentials VALUES (?, ?) ON CONFLICT(subject) DO UPDATE SET hash=excluded.hash",
+    [Text(subject), Text(hash)])?
+  Ok(())
+
+pub fn auth::verify_password(store: CredentialStore, subject: String, password: String) -> Result<Bool, String>
+  let row = sql::query_one(store.db, "SELECT hash FROM auth_credentials WHERE subject=?", [Text(subject)])?
+  let stored = match row
+    Some(value) => json::string(value, "hash")
+    None => None
+  let valid = crypto::verify_password(stored.unwrap_or(store.dummy_hash), password)?
+  Ok(stored != None and valid)
+
+pub fn auth::session_cookie(name: String, key: Bytes, principal: Principal, ttl_seconds: Int) -> Result<String, String>
+  if not starts_with(name, "__Host-") or principal.subject == "" { return Err("expected a __Host- cookie and subject") }
+  web::session_cookie(name, key, bytes(json::encode(json::from(principal))), ttl_seconds)
+
+pub fn auth::jwt(key: web::JwtSigningKey, principal: Principal, issuer: String, audience: String, ttl_seconds: Int) -> Result<String, String>
+  if issuer == "" or audience == "" or principal.subject == "" or ttl_seconds < 1 or ttl_seconds > 2592000
+    return Err("invalid JWT session claims or lifetime")
+  let now = time::epoch_ms() / 1000
+  web::jwt_sign(key, Object({
+    "sub": Text(principal.subject), "roles": json::from(principal.roles),
+    "iss": Text(issuer), "aud": Text(audience), "iat": Integer(now), "exp": Integer(now + ttl_seconds),
+  }))
+
+fn cookie_principal(req: HttpReq, name: String, key: Bytes) -> Result<Principal, String>
+  if not starts_with(name, "__Host-") { return Err("invalid session cookie name") }
+  let value = web::cookies(req)[name].unwrap_or("")
+  let data = web::session_open(name, key, value)?
+  match utf8(data)
+    Some(raw) => json::parse<Principal>(raw)
+    None => Err("invalid session encoding")
+
+fn jwt_audience(value: Json) -> Bool
+  match value
+    Text(item) => item != ""
+    _ => false
+
+fn bearer_principal(req: HttpReq, key: web::JwtVerificationKey, issuer: String, audience: String) -> Result<Principal, String>
+  let parts = text::words(http::header(req, "authorization").unwrap_or(""))
+  if parts.len() != 2 or text::lower_ascii(parts[0]) != "bearer"
+    return Err("missing bearer session")
+  let claims = web::jwt_verify(key, parts[1])?
+  let aud = json::get(claims, "aud")
+  let matches_aud = match aud
+    Some(Text(value)) => value == audience
+    Some(Array(values)) => values.contains(Text(audience)) and values.all { jwt_audience(it) }
+    _ => false
+  if issuer == "" or audience == "" or json::string(claims, "iss") != Some(issuer) or not matches_aud
+    return Err("invalid JWT session issuer or audience")
+  let subject = json::string(claims, "sub").unwrap_or("")
+  let roles = json::into<List<String>>(json::get(claims, "roles").unwrap_or(Array([])))?
+  Ok(Principal { subject, roles })
+
+pub fn auth::principal(source: SessionSource, req: HttpReq) -> Result<Principal, String>
+  let principal = match source
+    CookieSession(name, key) => cookie_principal(req, name, key)
+    BearerSession(key, issuer, audience) => bearer_principal(req, key, issuer, audience)
+  let identity = principal?
+  if identity.subject == "" { return Err("missing session subject") }
+  Ok(identity)
+
+pub fn auth::has_role(principal: Principal, role: String) -> Bool
+  principal.roles.contains(role)
+
+fn guard(source: SessionSource, roles: List<String>, req: web::WebRequest, next: fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  match auth::principal(source, req.http)
+    Ok(identity) =>
+      if roles.len() == 0 or roles.any { auth::has_role(identity, it) }
+        next(req)
+      else
+        web::text(403, "Forbidden")
+    Err(_) =>
+      let denied = web::text(401, "Authentication required")
+      match source
+        BearerSession(_, _, _) => web::with_header(denied, "WWW-Authenticate", "Bearer")
+        _ => denied
+
+pub fn auth::session(source: SessionSource) -> fn(web::WebRequest, fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  let middleware: fn(web::WebRequest, fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse = |req, next| guard(source, [], req, next)
+  middleware
+
+pub fn auth::require_role(source: SessionSource, role: String) -> fn(web::WebRequest, fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse
+  let middleware: fn(web::WebRequest, fn(web::WebRequest) -> web::WebResponse) -> web::WebResponse = |req, next| guard(source, [role], req, next)
+  middleware

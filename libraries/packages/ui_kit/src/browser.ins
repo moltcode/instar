@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: MIT
+import std::html
+
+// Serve as a static asset when the page uses a Content Security Policy.
+pub fn ui_kit::browser_js() -> String
+  "(() => {
+  if (document.documentElement.hasAttribute('data-ui-kit-ready')) return
+  document.documentElement.setAttribute('data-ui-kit-ready', '')
+  const tab = event => event.target.closest('[data-ui-tabs] [role=tab]')
+  const group = el => [...el.parentElement.querySelectorAll(':scope > [role=tab]')]
+  document.addEventListener('click', event => {
+    const current = tab(event)
+    if (current) {
+      for (const item of group(current)) {
+        const active = item === current
+        item.setAttribute('aria-selected', String(active))
+        item.tabIndex = active ? 0 : -1
+        const panel = document.getElementById(item.getAttribute('aria-controls'))
+        if (panel) panel.hidden = !active
+      }
+    }
+    const trigger = event.target.closest('button[commandfor]')
+    if (!trigger || 'commandForElement' in trigger) return
+    const dialog = document.getElementById(trigger.getAttribute('commandfor'))
+    if (!(dialog instanceof HTMLDialogElement)) return
+    const command = trigger.getAttribute('command')
+    if (command === 'show-modal' && !dialog.open) dialog.showModal()
+    if (command === 'close' && dialog.open) dialog.close()
+  })
+  document.addEventListener('keydown', event => {
+    const current = tab(event)
+    if (!current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    const tabs = group(current)
+    const index = tabs.indexOf(current)
+    let next
+    switch (event.key) {
+      case 'ArrowRight': next = tabs[(index + 1) % tabs.length]; break
+      case 'ArrowLeft': next = tabs[(index + tabs.length - 1) % tabs.length]; break
+      case 'Home': next = tabs[0]; break
+      case 'End': next = tabs[tabs.length - 1]; break
+      default: return
+    }
+    event.preventDefault()
+    next.focus()
+    next.click()
+  })
+})()"
+
+pub fn ui_kit::browser_script() -> html::Html
+  html::script([], [html::raw(ui_kit::browser_js())])

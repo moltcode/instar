@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::option
+import std::regex
+import std::text
+import std::url
+import std::vec
+
+pub struct FieldError
+  path: List<String>
+  code: String
+  message: String
+
+pub struct Field
+  name: String
+  rules: List<Rule>
+
+pub type Rule
+  Required
+  MinLen(Int)
+  MaxLen(Int)
+  IntRange(Int, Int)
+  NumberRange(Float, Float)
+  Email
+  Url
+  Regex(String)
+  Nested(List<Field>)
+  Each(List<Rule>)
+  Custom(fn(Json) -> Option<String>)
+
+pub fn validate::field(name: String, rules: List<Rule>) -> Field
+  Field { name, rules }
+
+fn invalid(path: List<String>, code: String, message: String) -> FieldError
+  FieldError { path, code, message }
+
+fn scalar_count(value: String) -> Int
+  let raw = bytes(value)
+  var count = 0
+  for i in 0..raw.len()
+    if raw[i] < 128 or raw[i] >= 192 { count = count + 1 }
+  count
+
+fn value_length(value: Json) -> Option<Int>
+  match value
+    Text(s) => Some(scalar_count(s))
+    Array(items) => Some(items.len())
+    _ => None
+
+fn length_error(value: Json, limit: Int, minimum: Bool) -> Option<(String, String)>
+  match value_length(value)
+    Some(n) =>
+      if minimum and n < limit { return Some(("min_len", "Use at least {limit} characters or items")) }
+      if not minimum and n > limit { return Some(("max_len", "Use at most {limit} characters or items")) }
+      None
+    None => Some(("type", "Expected text or an array"))
+
+fn pattern_error(value: Json, pattern: String, code: String, message: String) -> Option<(String, String)>
+  match value
+    Text(raw) => match regex::is_match(pattern, raw)
+      Ok(true) => None
+      Ok(false) => Some((code, message))
+      Err(_) => Some(("invalid_pattern", "Invalid validation pattern"))
+    _ => Some(("type", "Expected text"))
+
+fn absolute_http(value: Json) -> Option<(String, String)>
+  let bad = Some(("url", "Enter an absolute HTTP or HTTPS URL"))
+  match value
+    Text(s) => match url::parse(s)
+      Ok(parsed) if (parsed.scheme == "http" or parsed.scheme == "https") and parsed.host != "" and not s.contains("\\") =>
+        pattern_error(value, "^https?://([A-Za-z0-9][A-Za-z0-9.-]*|\\[[A-Fa-f0-9:]+\\])(:[0-9]+)?([/?#][^\\s]*)?$", "url", "Enter an absolute HTTP or HTTPS URL")
+      _ => bad
+    _ => Some(("type", "Expected text"))
+
+fn numeric_error(value: Float, low: Float, high: Float) -> Option<(String, String)>
+  if value >= low and value <= high { None } else { Some(("range", "Number is outside the allowed range")) }
+
+fn rule_error(value: Json, rule: Rule) -> Option<(String, String)>
+  match rule
+    Required => match value
+      Null => Some(("required", "This field is required"))
+      Text(s) if text::trim(s) == "" => Some(("required", "This field is required"))
+      _ => None
+    MinLen(n) => length_error(value, n, true)
+    MaxLen(n) => length_error(value, n, false)
+    IntRange(low, high) => match value
+      Integer(n) if n >= low and n <= high => None
+      Integer(_) => Some(("range", "Use a number between {low} and {high}"))
+      _ => Some(("type", "Expected an integer"))
+    NumberRange(low, high) => match value
+      Integer(n) => numeric_error(n.to_float(), low, high)
+      Decimal(n) => numeric_error(n, low, high)
+      _ => Some(("type", "Expected a number"))
+    Email => pattern_error(value, "^[A-Za-z0-9!#$%&'*+/=?^_~|-]+(\\.[A-Za-z0-9!#$%&'*+/=?^_~|-]+)*@[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$", "email", "Enter an email address")
+    Url => absolute_http(value)
+    Regex(pattern) => pattern_error(value, pattern, "regex", "Value does not match the expected pattern")
+    Custom(check) => match check(value)
+      Some(message) => Some(("custom", message))
+      None => None
+    _ => None
+
+fn collect_fields(errors: Vec<FieldError>, value: Json, schema: List<Field>, path: List<String>) -> Unit
+  match value
+    Object(fields) =>
+      for field in schema
+        collect_rules(errors, fields[field.name].unwrap_or(Null), field.rules, path + [field.name])
+    _ => vec::push(errors, invalid(path, "type", "Expected an object"))
+
+fn collect_rules(errors: Vec<FieldError>, value: Json, rules: List<Rule>, path: List<String>) -> Unit
+  for rule in rules
+    match rule
+      Required =>
+        if let Some((code, message)) = rule_error(value, rule)
+          vec::push(errors, invalid(path, code, message))
+          return ()
+      _ => ()
+  if value == Null { return () }
+  for rule in rules
+    match rule
+      Nested(schema) => collect_fields(errors, value, schema, path)
+      Each(rules) => match value
+        Array(items) =>
+          for i in 0..items.len()
+            collect_rules(errors, items[i], rules, path + [text(i)])
+        _ => vec::push(errors, invalid(path, "type", "Expected an array"))
+      Required => ()
+      _ =>
+        if let Some((code, message)) = rule_error(value, rule)
+          vec::push(errors, invalid(path, code, message))
+
+pub fn validate::errors(value: Json, schema: List<Field>) -> List<FieldError>
+  let errors: Vec<FieldError> = vec::new()
+  collect_fields(errors, value, schema, [])
+  vec::to_list(errors)
+
+pub fn validate::input<T>(value: Json, schema: List<Field>) -> Result<T, List<FieldError>>
+  let errors = validate::errors(value, schema)
+  if errors.len() > 0 { return Err(errors) }
+  match json::into<T>(value)
+    Ok(typed) => Ok(typed)
+    Err(message) => Err([invalid([], "decode", message)])
+
+pub fn validate::json<T>(source: String, schema: List<Field>) -> Result<T, List<FieldError>>
+  match json::decode(source)
+    Ok(value) => validate::input<T>(value, schema)
+    Err(message) => Err([invalid([], "json", message)])

@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+import std::html
+import std::option
+
+pub type InputKind
+  TextInput
+  EmailInput
+  PasswordInput
+  NumberInput
+  UrlInput
+  TextArea
+  CheckboxInput
+
+pub struct FormField
+  id: String
+  name: String
+  label: String
+  value: String
+  required: Bool
+  kind: InputKind
+  errors: List<String>
+
+pub struct Link
+  label: String
+  href: String
+  current: Bool
+
+pub struct Tab
+  label: String
+  panel: html::Html
+
+fn input_name(kind: InputKind) -> String
+  match kind
+    EmailInput => "email"
+    PasswordInput => "password"
+    NumberInput => "number"
+    UrlInput => "url"
+    CheckboxInput => "checkbox"
+    _ => "text"
+
+pub fn ui_kit::field(field: FormField) -> html::Html
+  let invalid = field.errors.len() > 0
+  let error_id = field.id + "-errors"
+  let attrs = [html::attr("id", field.id), html::attr("name", field.name), html::flag("required", field.required)]
+  let described = if invalid
+    attrs + [html::attr("aria-invalid", "true"), html::attr("aria-describedby", error_id)]
+  else
+    attrs
+  let control = match field.kind
+    TextArea => html::textarea(described, [html::text(field.value)])
+    CheckboxInput => html::input(described + [html::attr("type", "checkbox"), html::flag("checked", field.value == "true")])
+    PasswordInput => html::input(described + [html::attr("type", "password")])
+    _ => html::input(described + [html::attr("type", input_name(field.kind)), html::attr("value", field.value)])
+  let errors = html::when(invalid, html::ul([html::attr("id", error_id), html::attr("class", "ui-errors")],
+    field.errors.map { html::li([], [html::text(it)]) }))
+  html::div([html::attr("class", "ui-field")], [
+    html::label([html::attr("for", field.id)], [html::text(field.label)]), control, errors,
+  ])
+
+pub fn ui_kit::data_table(caption: String, columns: List<String>, rows: List<List<String>>) -> html::Html
+  let header = columns.map { html::th([html::attr("scope", "col")], [html::text(it)]) }
+  let body = rows.map { |row|
+    html::tr([], columns.len().map { html::td([], [html::text(row.get(it).unwrap_or(""))]) })
+  }
+  html::table([html::attr("class", "ui-table")], [
+    html::el("caption", [], [html::text(caption)]), html::thead([], [html::tr([], header)]), html::tbody([], body),
+  ])
+
+pub fn ui_kit::modal(id: String, trigger: String, title: String, content: html::Html) -> html::Html
+  let title_id = id + "-title"
+  html::frag([
+    html::button([html::attr("type", "button"), html::attr("aria-haspopup", "dialog"),
+      html::attr("command", "show-modal"), html::attr("commandfor", id)], [html::text(trigger)]),
+    html::el("dialog", [html::attr("id", id), html::attr("aria-labelledby", title_id), html::attr("class", "ui-modal")], [
+      html::h2([html::attr("id", title_id)], [html::text(title)]),
+      content,
+      html::button([html::attr("type", "button"), html::attr("command", "close"),
+        html::attr("commandfor", id)], [html::text("Close")]),
+    ]),
+  ])
+
+// Keep the same toast node in a Live view so changes reach its live region.
+pub fn ui_kit::toast(id: String, message: String, urgent: Bool, dismiss_event: Option<String>) -> html::Html
+  let role = if urgent { "alert" } else { "status" }
+  let control = match dismiss_event
+    Some(event) if message != "" => html::button([html::attr("type", "button"), html::attr("ins-click", event)], [html::text("Dismiss")])
+    _ => html::empty()
+  html::div([html::attr("id", id), html::attr("class", "ui-toast")], [
+    html::span([html::attr("role", role), html::attr("aria-atomic", "true")], [html::text(message)]), control,
+  ])
+
+fn local_href(href: String) -> Bool
+  if not starts_with(href, "/") or starts_with(href, "//") { return false }
+  let raw = bytes(href)
+  for i in 0..raw.len()
+    if raw[i] <= 32 or raw[i] == 92 or raw[i] == 127 { return false }
+  true
+
+fn nav_link(link: Link, current_kind: String, live: Bool, label: String) -> html::Html
+  var attrs: List<html::Attr> = []
+  if link.current { attrs = attrs + [html::attr("aria-current", current_kind)] }
+  if label != "" { attrs = attrs + [html::attr("aria-label", label)] }
+  if not local_href(link.href) { return html::span(attrs, [html::text(link.label)]) }
+  html::a(attrs + [html::attr("href", link.href), html::flag("ins-nav", live)], [html::text(link.label)])
+
+fn navigation(label: String, css: String, items: List<html::Html>) -> html::Html
+  html::nav([html::attr("aria-label", label), html::attr("class", css)], [
+    html::ul([], items.map { html::li([], [it]) }),
+  ])
+
+pub fn ui_kit::nav_bar(label: String, links: List<Link>, live: Bool) -> html::Html
+  navigation(label, "ui-nav", links.map { nav_link(it, "page", live, "") })
+
+pub fn ui_kit::pagination(label: String, page: Int, total: Int, href_for: fn(Int) -> String, live: Bool) -> html::Html
+  if total < 1 or page < 1 or page > total { return html::empty() }
+  let before = if page > 3 { 2 } else { page - 1 }
+  let remaining = total - page
+  let following = if remaining > 2 { 2 } else { remaining }
+  var items: List<html::Html> = []
+  if page > 1
+    items = [nav_link(Link { label: "Previous", href: href_for(page - 1), current: false }, "page", live, "Previous page")]
+  for offset in 0..(before + following + 1)
+    let n = page - before + offset
+    let href = if n == page { "" } else { href_for(n) }
+    items = items + [nav_link(Link { label: text(n), href, current: n == page }, "page", live, "Page {n}")]
+  if page < total
+    items = items + [nav_link(Link { label: "Next", href: href_for(page + 1), current: false }, "page", live, "Next page")]
+  navigation(label, "ui-pagination", items)
+
+fn tab_button(id: String, tab: Tab, index: Int, selected: Int, live_event: Option<String>) -> html::Html
+  let panel_id = "{id}-panel-{index}"
+  let attrs = [
+    html::attr("type", "button"), html::attr("role", "tab"), html::attr("id", "{id}-tab-{index}"),
+    html::attr("aria-controls", panel_id), html::attr("aria-selected", if index == selected { "true" } else { "false" }),
+    html::attr("tabindex", if index == selected { "0" } else { "-1" }),
+  ]
+  let event = match live_event
+    Some(name) => [html::attr("ins-click", name), html::attr("ins-value", text(index))]
+    None => []
+  html::button(attrs + event, [html::text(tab.label)])
+
+fn tab_panel(id: String, tab: Tab, index: Int, selected: Int) -> html::Html
+  html::div([
+    html::attr("role", "tabpanel"), html::attr("id", "{id}-panel-{index}"),
+    html::attr("aria-labelledby", "{id}-tab-{index}"), html::attr("tabindex", "0"),
+    html::flag("hidden", index != selected),
+  ], [tab.panel])
+
+pub fn ui_kit::tabs(id: String, label: String, tabs: List<Tab>, active: Int, live_event: Option<String>) -> html::Html
+  if tabs.len() == 0 { return html::empty() }
+  let selected = if active >= 0 and active < tabs.len() { active } else { 0 }
+  let buttons = tabs.len().map { tab_button(id, tabs[it], it, selected, live_event) }
+  let panels = tabs.len().map { tab_panel(id, tabs[it], it, selected) }
+  let list = html::div([html::attr("role", "tablist"), html::attr("aria-label", label)], buttons)
+  html::div([html::attr("id", id), html::attr("class", "ui-tabs"), html::flag("data-ui-tabs", true)], [list] + panels)

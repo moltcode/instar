@@ -1,10 +1,15 @@
 import rs2ins
 import std::fs
 import std::json
+import std::map
 import std::text
 
 struct CliConfig
   input: String
+  crate_dir: String
+  out_dir: String
+  gpui_path: String
+  dep_map: Map<String, String>
   out_file: String
   report_file: String
   opts: LowerOptions
@@ -13,6 +18,10 @@ struct CliConfig
 fn parse_cli(argv: List<String>) -> CliConfig
   var cfg = CliConfig {
     input: "",
+    crate_dir: "",
+    out_dir: "",
+    gpui_path: "",
+    dep_map: Map::new(),
     out_file: "",
     report_file: "",
     opts: rs2ins::default_options(),
@@ -24,6 +33,28 @@ fn parse_cli(argv: List<String>) -> CliConfig
     if a == "--input" or a == "-i"
       if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --input" } }
       cfg = CliConfig { ..cfg, input: List::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--crate-dir"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --crate-dir" } }
+      cfg = CliConfig { ..cfg, crate_dir: List::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--out-dir"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --out-dir" } }
+      cfg = CliConfig { ..cfg, out_dir: List::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--gpui-path"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --gpui-path" } }
+      cfg = CliConfig { ..cfg, gpui_path: List::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--dep"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing name=path after --dep" } }
+      let spec = List::at(argv, i + 1)
+      let parts = text::split(spec, "=")
+      if parts.len() < 2
+        return CliConfig { ..cfg, error: "--dep expects name=path" }
+      let dname = List::at(parts, 0)
+      let dpath = text::join(list::drop(parts, 1), "=")
+      cfg = CliConfig { ..cfg, dep_map: cfg.dep_map.insert(dname, dpath) }
       i = i + 2
     else if a == "--out" or a == "-o"
       if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --out" } }
@@ -56,8 +87,12 @@ fn parse_cli(argv: List<String>) -> CliConfig
     else
       cfg = CliConfig { ..cfg, input: a }
       i = i + 1
+  if cfg.crate_dir != ""
+    if cfg.out_dir == ""
+      return CliConfig { ..cfg, error: "--crate-dir requires --out-dir" }
+    return cfg
   if cfg.input == ""
-    return CliConfig { ..cfg, error: "usage: rs2ins_cli <ast.json> [--out file.ins] [--report file.json] [--target-wave 4|5] [--include-tests] [--no-serde] [--no-comments]" }
+    return CliConfig { ..cfg, error: "usage: rs2ins_cli <ast.json> [--out file.ins] [--report file.json] [--target-wave 4|5] | --crate-dir <ast_dir> --out-dir <pkg_dir> [--gpui-path path] [--dep name=path]" }
   cfg
 
 struct ReportDoc
@@ -81,6 +116,17 @@ fn main() -> Unit
   let cfg = parse_cli(args())
   if cfg.error != ""
     eprint(cfg.error)
+    return ()
+  if cfg.crate_dir != ""
+    let res = rs2ins::lower_crate_dir_with_deps(cfg.crate_dir, cfg.out_dir, cfg.opts, cfg.gpui_path, cfg.dep_map)
+    match res
+      Ok(rep) =>
+        let rjson = json::encode(json::from(rep))
+        if cfg.report_file != ""
+          let _ = fs::write_file(cfg.report_file, rjson)
+        print(rjson)
+      Err(err) =>
+        eprint(err.code + ": " + err.reason)
     return ()
   let raw = match fs::read_file(cfg.input)
     Ok(s) => s

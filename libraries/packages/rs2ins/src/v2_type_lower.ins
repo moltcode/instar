@@ -121,6 +121,8 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   if kind == "dyn_trait" or kind == "impl_trait"
     let bounds = r2_j_arr(ty, "trait_bounds")
     let raw = r2_j_str(ty, "raw")
+    if raw == "dyn Any" or raw == "dyn Any + Send + Sync" or raw == "dyn std :: any :: Any" or raw.contains("dyn Any")
+      return R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") }
     if raw.contains("FnOnce") or raw.contains("FnMut") or raw.contains("Fn(") or raw.contains("Fn (") or raw.contains("Fn ")
       let s0 = if kind == "dyn_trait" { R2State { ..st, stats: { ..st.stats, dyn_trait_lowers: st.stats.dyn_trait_lowers + 1 } } } else { st }
       let fn_elems = r2_j_arr(ty, "elems")
@@ -187,7 +189,7 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     let s1 = r2_add_import(R2State { ..s0, needs_ref_helper: true }, "std::vec")
     return R2TypeOut { code: "RsRef<" + inner_ty.code + ">", state: s1 }
 
-  if smart == "refcell" and args.len() == 1
+  if (smart == "refcell" or name == "Cell") and args.len() == 1
     let inner_ty = r2_lower_type(List::at(args, 0), self_ty, st)
     let s0 = R2State { ..inner_ty.state, stats: { ..inner_ty.state.stats, refcell_lowers: inner_ty.state.stats.refcell_lowers + 1 } }
     if s0.opts.target_wave >= 5
@@ -215,6 +217,12 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
 
   if (smart == "box" or smart == "rc" or smart == "arc" or smart == "cow") and args.len() >= 1
     return r2_lower_type(List::at(args, 0), self_ty, st)
+  if (name == "Weak" or name == "Into" or name == "MutexGuard" or name == "RwLockReadGuard" or name == "RwLockWriteGuard" or name == "RefMut") and args.len() >= 1
+    return r2_lower_type(List::at(args, 0), self_ty, st)
+  if name == "Receiver"
+    return R2TypeOut { code: "AnyPid", state: st }
+  if name == "File"
+    return R2TypeOut { code: "File", state: r2_add_import(st, "std::fs") }
   if name == "Pin" and args.len() == 1
     return r2_lower_type(List::at(args, 0), self_ty, st)
   if name == "OnceLock" and args.len() == 1
@@ -273,13 +281,27 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       return R2TypeOut { code: "Ref<Bool>", state: s0 }
     let s1 = r2_add_import(R2State { ..s0, needs_ref_helper: true }, "std::vec")
     return R2TypeOut { code: "RsRef<Bool>", state: s1 }
-  if (name == "LinkedHashMap" or name == "FxHashMap" or name == "AHashMap" or name == "IndexMap") and args.len() == 2
+  if name == "LinkedHashMap" and args.len() == 2
+    let k = r2_lower_type(List::at(args, 0), self_ty, st)
+    let v = r2_lower_type(List::at(args, 1), self_ty, k.state)
+    if v.state.opts.target_wave >= 5
+      return R2TypeOut { code: "LruMap<" + k.code + ", " + v.code + ">", state: R2State { ..v.state, needs_lru_helper: true } }
+    return R2TypeOut { code: "Map<" + k.code + ", " + v.code + ">", state: v.state }
+  if (name == "FxHashMap" or name == "AHashMap" or name == "IndexMap") and args.len() == 2
     let k = r2_lower_type(List::at(args, 0), self_ty, st)
     let v = r2_lower_type(List::at(args, 1), self_ty, k.state)
     return R2TypeOut { code: "Map<" + k.code + ", " + v.code + ">", state: v.state }
   if (name == "FxHashSet" or name == "AHashSet") and args.len() == 1
     let elem = r2_lower_type(List::at(args, 0), self_ty, st)
     return R2TypeOut { code: "Set<" + elem.code + ">", state: r2_add_import(elem.state, "std::set") }
+  if name == "Notify"
+    return R2TypeOut { code: "Ref<Int>", state: st }
+  if name == "BufWriter" or name == "LineWriter"
+    if args.len() == 1
+      return r2_lower_type(List::at(args, 0), self_ty, st)
+    return R2TypeOut { code: "String", state: st }
+  if name == "Any"
+    return R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") }
 
   match st.type_aliases.get(name)
     Some(aliased) =>
@@ -287,7 +309,36 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
         return R2TypeOut { code: aliased, state: st }
     None => ()
 
-  let mapped = r2_safe_type_name(name)
+  // Bind explicit gpui::* paths and imported gpui symbols to libraries/packages/gpui.
+  if path.len() >= 2 and List::at(path, 0) == "gpui" and r3_is_gpui_type(name)
+    let s_gpui = r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")
+    if args.len() > 0
+      let (largs, st1) = r2_lower_type_list(args, self_ty, s_gpui)
+      return R2TypeOut { code: "gpui::" + name + "<" + text::join(largs, ", ") + ">", state: st1 }
+    return R2TypeOut { code: "gpui::" + name, state: s_gpui }
+
+  match r3_bind_gpui_type(name, st)
+    Some((gty, s_gpui)) =>
+      if args.len() > 0
+        let (largs, st1) = r2_lower_type_list(args, self_ty, s_gpui)
+        return R2TypeOut { code: gty + "<" + text::join(largs, ", ") + ">", state: st1 }
+      return R2TypeOut { code: gty, state: s_gpui }
+    None => ()
+
+  // Resolve crate-local qualified paths (crate:: / super:: / self:: / mod::Type).
+  var resolved_opt: Option<String> = None
+  if path.len() >= 2
+    let rsegs = r3_resolve_use_mod_path(st.mod_path, path)
+    if rsegs.len() >= 1
+      let rsym = r2_last_seg(rsegs)
+      let rmod = if rsegs.len() == 1 { "crate" } else { text::join(list::take(rsegs, rsegs.len() - 1), "::") }
+      resolved_opt = st.crate_types.get(rmod + "::" + rsym)
+      if resolved_opt == None and st.mod_path != "" and st.mod_path != "crate"
+        resolved_opt = st.crate_types.get(st.mod_path + "::" + rmod + "::" + rsym)
+
+  let mapped = match resolved_opt
+    Some(r) => r
+    None => r3_resolve_type_name(name, st)
   if args.len() > 0
     let (largs, st1) = r2_lower_type_list(args, self_ty, st)
     return R2TypeOut { code: mapped + "<" + text::join(largs, ", ") + ">", state: st1 }

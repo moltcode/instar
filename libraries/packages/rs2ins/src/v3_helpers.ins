@@ -1,0 +1,431 @@
+// Wave 6.3 rs2ins v3 runtime helpers and gpui::* binding table.
+// Helpers are emitted only when referenced (zero bloat for crates that don't use them).
+
+fn r3_lru_helper_source() -> String
+  let lines = [
+    "// Ordered LRU map helper emitted by rs2ins v3 (replaces hashlink::LinkedHashMap).",
+    "struct LruMap<K, V>",
+    "  entries: Ref<Map<K, V>>",
+    "  order: Ref<List<K>>",
+    "",
+    "fn LruMap<K, V>::new() -> LruMap<K, V>",
+    "  LruMap \u007b entries: Ref::new(Map::new()), order: Ref::new([]) \u007d",
+    "",
+    "fn LruMap<K, V>::len(self) -> Int",
+    "  self.entries.get().len()",
+    "",
+    "fn LruMap<K, V>::is_empty(self) -> Bool",
+    "  self.entries.get().len() == 0",
+    "",
+    "fn LruMap<K, V>::keys(self) -> List<K>",
+    "  self.order.get()",
+    "",
+    "fn LruMap<K, V>::get(self, key: K) -> Option<V>",
+    "  self.entries.get().get(key)",
+    "",
+    "fn LruMap<K, V>::to_back(self, key: K) -> Option<V>",
+    "  let cur = self.entries.get()",
+    "  match cur.get(key)",
+    "    Some(val) =>",
+    "      self.order.set(self.order.get().keep \u007b it != key \u007d + [key])",
+    "      Some(val)",
+    "    None => None",
+    "",
+    "fn LruMap<K, V>::insert(self, key: K, value: V) -> Option<V>",
+    "  let cur = self.entries.get()",
+    "  let prev = cur.get(key)",
+    "  self.entries.set(cur.insert(key, value))",
+    "  self.order.set(self.order.get().keep \u007b it != key \u007d + [key])",
+    "  prev",
+    "",
+    "fn LruMap<K, V>::remove(self, key: K) -> Option<V>",
+    "  let cur = self.entries.get()",
+    "  match cur.get(key)",
+    "    Some(val) =>",
+    "      self.entries.set(cur.remove(key))",
+    "      self.order.set(self.order.get().keep \u007b it != key \u007d)",
+    "      Some(val)",
+    "    None => None",
+    "",
+    "fn LruMap<K, V>::pop_front(self) -> Option<(K, V)>",
+    "  let ord = self.order.get()",
+    "  if ord.len() == 0 \u007b return None \u007d",
+    "  let head = List::at(ord, 0)",
+    "  let cur = self.entries.get()",
+    "  self.order.set(list::drop(ord, 1))",
+    "  match cur.get(head)",
+    "    Some(val) =>",
+    "      self.entries.set(cur.remove(head))",
+    "      Some((head, val))",
+    "    None => None",
+    "",
+    "fn LruMap<K, V>::retain(self, keep: fn(K, V) -> Bool) -> Unit",
+    "  let cur = self.entries.get()",
+    "  var next_m: Map<K, V> = Map::new()",
+    "  var next_o: List<K> = []",
+    "  for k in self.order.get()",
+    "    match cur.get(k)",
+    "      Some(v) =>",
+    "        if keep(k, v)",
+    "          next_m = next_m.insert(k, v)",
+    "          next_o = next_o + [k]",
+    "      None => ()",
+    "  self.entries.set(next_m)",
+    "  self.order.set(next_o)",
+    "",
+    "fn LruMap<K, V>::clear(self) -> Unit",
+    "  self.entries.set(Map::new())",
+    "  self.order.set([])"
+  ]
+  text::join(lines, "\n")
+
+fn r3_map_helper_source() -> String
+  let lines = [
+    "// Map & Result collection helpers emitted by rs2ins v3.",
+    "fn rs_map_entries<K, V>(m: Map<K, V>) -> List<(K, V)>",
+    "  let ks = map::keys(m)",
+    "  let vs = map::values(m)",
+    "  List::build(ks.len(), |i| (List::at(ks, i), List::at(vs, i)))",
+    "",
+    "fn rs_map_keep<K, V>(m: Map<K, V>, pred: fn((K, V)) -> Bool) -> Map<K, V>",
+    "  let ks = map::keys(m)",
+    "  let vs = map::values(m)",
+    "  var out: Map<K, V> = Map::new()",
+    "  var i = 0",
+    "  while i < ks.len()",
+    "    let k = List::at(ks, i)",
+    "    let v = List::at(vs, i)",
+    "    if pred((k, v))",
+    "      out = out.insert(k, v)",
+    "    i = i + 1",
+    "  out",
+    "",
+    "fn rs_map_from_pairs<K, V>(pairs: List<(K, V)>) -> Map<K, V>",
+    "  var out: Map<K, V> = Map::new()",
+    "  for (k, v) in pairs",
+    "    out = out.insert(k, v)",
+    "  out",
+    "",
+    "fn rs_collect_results<T, E>(xs: List<Result<T, E>>) -> Result<List<T>, E>",
+    "  var out: List<T> = []",
+    "  for item in xs",
+    "    match item",
+    "      Ok(v) =>",
+    "        out = out + [v]",
+    "      Err(e) => return Err(e)",
+    "  Ok(out)"
+  ]
+  text::join(lines, "\n")
+
+// Wave 5.3 exports guaranteed present in libraries/packages/gpui right now,
+// plus Wave 6.2 public GPUI symbols bound directly to gpui::*.
+fn r3_gpui_type_list() -> List<String>
+  [
+    "Rgba", "Hsla", "Point", "Size", "Bounds", "Edges", "Corners", "Pixels",
+    "Rems", "Relative", "Length", "DefiniteLength", "AbsoluteLength",
+    "Display", "FlexDirection", "FocusHandle", "Keystroke", "KeyBinding",
+    "Keymap", "Context", "AppContext", "Entity", "WeakEntity", "Render",
+    "RenderOnce", "AnyView", "App", "Window", "WindowOptions", "Application",
+    "Element", "AnyElement", "Style", "Div", "Stateful", "Styled",
+    "TextElement", "ScrollView", "Scene", "TextLayout", "SharedString",
+    "ElementId", "FontWeight", "FontStyle", "Font", "TextRun", "StyledText",
+    "InteractiveText", "UnderlineStyle", "StrikethroughStyle", "BoxShadow",
+    "CursorStyle", "ObjectFit", "Role", "DispatchPhase", "ClickEvent",
+    "MouseDownEvent", "MouseMoveEvent", "KeyDownEvent", "MouseButton",
+    "Modifiers", "ClipboardItem", "Subscription", "ScrollHandle", "ListState",
+    "Focusable", "ParentElement", "IntoElement", "RenderImage",
+    "GlobalElementId", "InspectorElementId", "LayoutId", "AnimationExt",
+    "BackgroundExecutor", "Action"
+  ]
+
+fn r3_gpui_fn_list() -> List<String>
+  [
+    "px", "rems", "relative", "point", "size", "bounds", "rgba", "rgb", "hsla",
+    "hsla_to_rgba", "bound_rect", "focus_handle", "keystroke", "keymap",
+    "entity", "any_view", "app", "window", "run", "style", "div", "svg",
+    "img", "canvas", "id", "label", "scroll", "any_element", "layout_text",
+    "font", "fill", "linear_gradient", "linear_color_stop", "white", "black",
+    "transparent_black"
+  ]
+
+fn r3_is_gpui_type(name: String) -> Bool
+  r3_gpui_type_list().contains(name)
+
+fn r3_is_gpui_fn(name: String) -> Bool
+  r3_gpui_fn_list().contains(name)
+
+fn r3_has_gpui_sym(name: String, st: R2State) -> Bool
+  match st.gpui_symbols.get(name)
+    Some(true) => true
+    _ => false
+
+fn r3_bind_gpui_type(name: String, st: R2State) -> Option<(String, R2State)>
+  match st.type_renames.get(name)
+    Some(_) => return None
+    None => ()
+  match st.known_types.get(name)
+    Some(_) => return None
+    None => ()
+  if r3_has_gpui_sym(name, st) and r3_is_gpui_type(name)
+    return Some(("gpui::" + name, r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")))
+  if st.needs_gpui_import and r3_is_gpui_type(name)
+    return Some(("gpui::" + name, r2_add_import(st, "gpui")))
+  None
+
+fn r3_bind_gpui_fn(name: String, st: R2State) -> Option<(String, R2State)>
+  match st.fn_renames.get(name)
+    Some(_) => return None
+    None => ()
+  match st.local_fns.get(name)
+    Some(_) => return None
+    None => ()
+  if r3_has_gpui_sym(name, st) and r3_is_gpui_fn(name)
+    return Some(("gpui::" + name, r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")))
+  None
+
+fn r3_is_cargo_only_dep(name: String) -> Bool
+  if ends_with(name, "_workspace_hack") or name == "workspace_hack"
+    return true
+  [
+    "serde", "serde_json", "serde_derive", "tokio", "hashlink", "log",
+    "env_logger", "tracing", "base64", "backtrace", "libc", "anyhow",
+    "thiserror", "image", "resvg", "x11rb", "raw-window-handle",
+    "raw_window_handle", "futures", "gpui_wgpu", "gpui_platform",
+    "gpui_macos", "gpui_linux", "gpui_windows", "uuid", "chrono", "time",
+    "regex", "once_cell", "parking_lot", "smallvec", "bitflags", "bytes",
+    "http", "reqwest", "rustls", "rand", "sha2", "hex", "zstd", "flate2"
+  ].contains(name)
+
+fn r3_lower_json_ast(node: Json, self_ty: String, st: R2State) -> R2ExprOut
+  let k = r2_j_str(node, "kind")
+  let s0 = r2_add_import(st, "std::json")
+  if k == "json_null"
+    return r2_expr_ok(s0, "Json::Null")
+  if k == "json_expr"
+    match r2_j_get(node, "expr")
+      Some(inner) =>
+        let io = r2_lower_expr(inner, self_ty, s0, false)
+        return r2_expr_ok_pre(io.state, "json::from(" + io.code + ")", io.prelude)
+      None => return r2_expr_ok(s0, "Json::Null")
+  if k == "json_array"
+    var elems: List<String> = []
+    var pre: List<String> = []
+    var cur = s0
+    for a in r2_j_arr(node, "args")
+      let ao = r3_lower_json_ast(a, self_ty, cur)
+      elems = elems + [ao.code]
+      pre = pre + ao.prelude
+      cur = ao.state
+    return r2_expr_ok_pre(cur, "json::array([" + text::join(elems, ", ") + "])", pre)
+  if k == "json_object"
+    var cur = s0
+    var pre: List<String> = []
+    var expr_code = "json::object()"
+    for fv in r2_j_arr(node, "fields")
+      let key = r2_j_str(fv, "name")
+      match r2_j_get(fv, "value")
+        Some(v) =>
+          let vo = r3_lower_json_ast(v, self_ty, cur)
+          cur = vo.state
+          pre = pre + vo.prelude
+          expr_code = "json::put(" + expr_code + ", " + r2_escape_str(key) + ", " + vo.code + ")"
+        None => ()
+    return r2_expr_ok_pre(cur, expr_code, pre)
+  r2_expr_ok(s0, "json::object()")
+
+fn r3_is_mut_vec_method(method: String) -> Bool
+  ["push", "push_str", "extend_from_slice", "insert", "remove", "clear", "retain", "pop", "truncate"].contains(method)
+
+fn r3_is_lru_type(ty: Json) -> Bool
+  let name = r2_j_str(ty, "name")
+  name == "LinkedHashMap" or name == "LruMap"
+
+fn r3_expr_is_self_field(ex: Json) -> Option<String>
+  if r2_j_str(ex, "kind") != "field"
+    return None
+  match r2_j_get(ex, "receiver")
+    Some(r) =>
+      if r2_j_str(r, "kind") == "path"
+        let segs = r2_join_path(r, "path")
+        if segs.len() == 1 and List::at(segs, 0) == "self"
+          return Some(r2_safe_field(r2_j_str(ex, "name")))
+    None => ()
+  None
+
+fn r3_expr_is_var_field(ex: Json) -> Option<(String, String)>
+  if r2_j_str(ex, "kind") != "field"
+    return None
+  match r2_j_get(ex, "receiver")
+    Some(r) =>
+      if r2_j_str(r, "kind") == "path"
+        let segs = r2_join_path(r, "path")
+        if segs.len() == 1
+          let v = List::at(segs, 0)
+          if v != "self"
+            return Some((r2_safe_ident(v), r2_safe_field(r2_j_str(ex, "name"))))
+    None => ()
+  None
+
+fn r3_base_type_name(ty_code: String) -> String
+  let no_ref = if starts_with(ty_code, "Ref<") and ends_with(ty_code, ">")
+    text::slice(ty_code, 4, ty_code.len() - 5)
+  else
+    ty_code
+  List::at(text::split(no_ref, "<"), 0)
+
+fn r3_type_kind_tag(ty_code: String) -> String
+  let base = r3_base_type_name(ty_code)
+  if base == "Option" { return "option" }
+  if base == "Result" { return "result" }
+  if base == "Map" { return "map" }
+  if base == "List" { return "list" }
+  if base == "LruMap" { return "lru" }
+  if base == "Bytes" { return "bytes" }
+  if base == "String" { return "string" }
+  if base == "Set" { return "set" }
+  base
+
+fn r3_is_mut_field(owner: String, field: String, st: R2State) -> Bool
+  let base = r3_base_type_name(owner)
+  if base == ""
+    return false
+  match st.mut_fields.get(base + "::" + field)
+    Some(true) => true
+    _ => false
+
+fn r3_is_ref_wrapped_var(name: String, st: R2State) -> Bool
+  match st.closure_mut_vars.get(name)
+    Some(true) => true
+    _ => false
+
+fn r3_field_is_lru(owner: String, field: String, st: R2State) -> Bool
+  let base = r3_base_type_name(owner)
+  match st.field_kinds.get(base + "::" + field)
+    Some("lru") => true
+    _ => false
+
+fn r3_field_is_map(owner: String, field: String, st: R2State) -> Bool
+  let base = r3_base_type_name(owner)
+  match st.field_kinds.get(base + "::" + field)
+    Some("map") => true
+    _ => false
+
+fn r3_field_is_list(owner: String, field: String, st: R2State) -> Bool
+  let base = r3_base_type_name(owner)
+  match st.field_kinds.get(base + "::" + field)
+    Some("list") => true
+    _ => false
+
+fn r3_field_is_string(owner: String, field: String, st: R2State) -> Bool
+  let base = r3_base_type_name(owner)
+  match st.field_kinds.get(base + "::" + field)
+    Some("string") => true
+    _ => false
+
+fn r3_field_is_option(owner: String, field: String, st: R2State) -> Bool
+  let base = r3_base_type_name(owner)
+  match st.field_kinds.get(base + "::" + field)
+    Some("option") => true
+    _ => false
+
+fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
+  let k = r2_j_str(ex, "kind")
+  if k == "array" or k == "repeat" { return "list" }
+  if k == "path"
+    let segs = r2_join_path(ex, "path")
+    if segs.len() == 1
+      let v = r2_safe_ident(List::at(segs, 0))
+      if v == "None" { return "option" }
+      match st.var_kinds.get(v)
+        Some(tag) => return tag
+        None => ()
+    return ""
+  if k == "field"
+    match r3_expr_is_self_field(ex)
+      Some(fname) =>
+        let base = r3_base_type_name(self_ty)
+        match st.field_kinds.get(base + "::" + fname)
+          Some(tag) => return tag
+          None => ()
+      None => ()
+    match r3_expr_is_var_field(ex)
+      Some((v, fname)) =>
+        match st.var_kinds.get(v)
+          Some(vty) =>
+            match st.field_kinds.get(r3_base_type_name(vty) + "::" + fname)
+              Some(tag) => return tag
+              None => ()
+          None => ()
+      None => ()
+    return ""
+  if k == "call"
+    match r2_j_get(ex, "receiver")
+      Some(r) =>
+        if r2_j_str(r, "kind") == "path"
+          let last = r2_last_seg(r2_join_path(r, "path"))
+          if last == "Some" { return "option" }
+          if last == "Ok" or last == "Err" { return "result" }
+          if last == "new" or last == "with_capacity"
+            let segs = r2_join_path(r, "path")
+            if segs.len() >= 2
+              let p = List::at(segs, segs.len() - 2)
+              if p == "LinkedHashMap" { return "lru" }
+              if p == "HashMap" or p == "BTreeMap" or p == "FxHashMap" or p == "IndexMap" { return "map" }
+              if p == "Vec" { return "list" }
+              if p == "String" { return "string" }
+          if r2_j_str(r, "raw") == ""
+            match st.fn_ret_kinds.get(r2_safe_fn_name(last))
+              Some(tag) => return tag
+              None => ()
+      None => ()
+    return ""
+  if k == "method_call"
+    let m = r2_j_str(ex, "name")
+    if ["iter", "into_iter", "iter_mut", "clone", "as_ref", "as_mut", "copied", "cloned", "to_owned", "keep"].contains(m)
+      match r2_j_get(ex, "receiver")
+        Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
+        None => ()
+    if m == "as_list"
+      return "list"
+    if m == "as_map"
+      return "map"
+    if m == "filter"
+      match r2_j_get(ex, "receiver")
+        Some(rv) =>
+          let rvk = r3_infer_expr_kind(rv, self_ty, st)
+          if rvk == "map" or rvk == "list" or r2_is_iter_expr(rv)
+            return rvk
+        None => ()
+    if ["get", "first", "last", "pop", "pop_front", "to_back", "remove", "find", "find_map", "position", "rposition", "strip_prefix", "strip_suffix", "ok", "err", "and_then", "or_else", "flatten", "filter"].contains(m)
+      if m == "filter"
+        match r2_j_get(ex, "receiver")
+          Some(rv) =>
+            if r3_infer_expr_kind(rv, self_ty, st) == "list" or r2_is_iter_expr(rv)
+              return "list"
+          None => ()
+      if m == "remove"
+        match r2_j_get(ex, "receiver")
+          Some(rv) =>
+            if r3_infer_expr_kind(rv, self_ty, st) == "lru"
+              return "option"
+          None => ()
+      if m == "get" or m == "to_back" or m == "pop_front" or m == "first" or m == "last" or m == "find" or m == "find_map" or m == "position" or m == "rposition" or m == "strip_prefix" or m == "strip_suffix" or m == "ok" or m == "err" or m == "and_then" or m == "or_else" or m == "flatten" or m == "filter"
+        return "option"
+    if ["as_list", "as_map", "as_str", "as_int", "as_double", "as_bool", "as_bytes"].contains(m)
+      return "option"
+    if ["ok_or", "ok_or_else", "map_err", "transpose"].contains(m)
+      return "result"
+    if ["lines", "chars", "split", "split_whitespace", "filter_map", "collect", "enumerate", "zip", "keys", "values"].contains(m)
+      return "list"
+    if m == "map"
+      match r2_j_get(ex, "receiver")
+        Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
+        None => ()
+    return ""
+  if k == "try"
+    match r2_j_get(ex, "expr")
+      Some(inner) =>
+        let ik = r3_infer_expr_kind(inner, self_ty, st)
+        if ik == "option" or ik == "result" { return "" }
+      None => ()
+  ""

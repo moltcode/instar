@@ -62,10 +62,13 @@ impl Converter {
                 if tree.contains("Mutex") || tree.contains("RwLock") {
                     self.markers.has_mutex = true;
                 }
+                let mut entries = Vec::new();
+                flatten_use_tree(Vec::new(), &u.tree, &mut entries);
                 uses.push(UseAst {
                     vis: vis_str(&u.vis),
-                    is_glob: tree.ends_with("::*"),
+                    is_glob: tree.ends_with("::*") || entries.iter().any(|e| e.is_glob),
                     tree,
+                    entries,
                 });
             }
             if let Item::Mod(m) = item {
@@ -298,10 +301,13 @@ impl Converter {
             }
             Item::Use(u) => {
                 let tree = compact_tokens(&u.tree, 300);
+                let mut entries = Vec::new();
+                flatten_use_tree(Vec::new(), &u.tree, &mut entries);
                 ItemAst::Use {
                     vis: vis_str(&u.vis),
-                    is_glob: tree.ends_with("::*"),
+                    is_glob: tree.ends_with("::*") || entries.iter().any(|e| e.is_glob),
                     tree,
+                    entries,
                 }
             }
             Item::Macro(m) => {
@@ -324,9 +330,12 @@ impl Converter {
                         raw: compact_tokens(&m.mac, 400),
                     }
                 } else {
+                    let (macro_ns, parsed_items) = self.parse_macro_item(&path, &m.mac);
                     ItemAst::MacroCall {
                         path,
                         tokens: compact_str(&m.mac.tokens.to_string(), 400),
+                        macro_ns,
+                        parsed_items,
                     }
                 }
             }
@@ -1321,9 +1330,12 @@ impl Converter {
                 | "include_bytes"
                 | "write"
                 | "writeln"
+                | "format_args"
                 | "dbg"
                 | "cfg"
                 | "env"
+                | "tokio::pin"
+                | "pin"
                 | "log::warn"
                 | "log::info"
                 | "log::debug"
@@ -1336,6 +1348,28 @@ impl Converter {
             if let Ok(parsed) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
                 args = parsed.iter().map(|e| self.convert_expr(e)).collect();
             }
+        } else if macro_name == "json" || macro_name == "serde_json::json" {
+            if let Ok(json_ast) = mac.parse_body_with(|input: syn::parse::ParseStream| {
+                self.parse_json_value(input)
+            }) {
+                return ExprAst {
+                    kind: "macro".to_string(),
+                    macro_name,
+                    expr: Some(Box::new(json_ast)),
+                    macro_tokens: compact_str(&mac.tokens.to_string(), 240),
+                    ..Default::default()
+                };
+            }
+        } else if macro_name == "thread_local" {
+            self.markers.has_thread_local = true;
+            let (_, parsed_items) = self.parse_macro_item(&macro_name, mac);
+            return ExprAst {
+                kind: "macro".to_string(),
+                macro_name,
+                macro_items: parsed_items,
+                macro_tokens: compact_str(&mac.tokens.to_string(), 240),
+                ..Default::default()
+            };
         } else if macro_name == "matches" {
             // Try parsing `matches!(expr, pat [if guard] [,])`
             let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
@@ -1372,6 +1406,229 @@ impl Converter {
                 compact_str(&mac.tokens.to_string(), 240)
             },
             ..Default::default()
+        }
+    }
+
+    fn parse_macro_item(&mut self, path: &str, mac: &syn::Macro) -> (String, Vec<ItemAst>) {
+        if path == "thread_local" || path == "std::thread_local" {
+            let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
+                let mut out = Vec::new();
+                while !input.is_empty() {
+                    let st: syn::ItemStatic = input.parse()?;
+                    out.push(st);
+                }
+                Ok(out)
+            });
+            if let Ok(statics) = parsed {
+                let mut items = Vec::new();
+                for st in statics {
+                    let unwrapped = match &*st.expr {
+                        Expr::Const(c) if c.block.stmts.len() == 1 => {
+                            if let syn::Stmt::Expr(inner, _) = &c.block.stmts[0] {
+                                inner.clone()
+                            } else {
+                                (*st.expr).clone()
+                            }
+                        }
+                        other => other.clone(),
+                    };
+                    items.push(ItemAst::Const {
+                        name: st.ident.to_string(),
+                        vis: vis_str(&st.vis),
+                        docs: extract_docs(&st.attrs),
+                        ty: self.convert_type(&st.ty),
+                        value: self.convert_expr(&unwrapped),
+                        is_static: true,
+                        is_mut: true,
+                        cfg_test: false,
+                    });
+                }
+                return (String::new(), items);
+            }
+        } else if path == "tokio::task_local" || path == "task_local" {
+            let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
+                let mut out = Vec::new();
+                while !input.is_empty() {
+                    let attrs = input.call(Attribute::parse_outer)?;
+                    let vis: syn::Visibility = input.parse()?;
+                    let _static: Token![static] = input.parse()?;
+                    let ident: syn::Ident = input.parse()?;
+                    let _colon: Token![:] = input.parse()?;
+                    let ty: Type = input.parse()?;
+                    let _semi: Token![;] = input.parse()?;
+                    out.push((attrs, vis, ident, ty));
+                }
+                Ok(out)
+            });
+            if let Ok(entries) = parsed {
+                let mut items = Vec::new();
+                for (attrs, vis, ident, ty) in entries {
+                    items.push(ItemAst::Const {
+                        name: ident.to_string(),
+                        vis: vis_str(&vis),
+                        docs: extract_docs(&attrs),
+                        ty: TypeAst {
+                            kind: "path".to_string(),
+                            name: "Option".to_string(),
+                            path: vec!["Option".to_string()],
+                            args: vec![self.convert_type(&ty)],
+                            smart_ptr: "option".to_string(),
+                            ..Default::default()
+                        },
+                        value: ExprAst {
+                            kind: "path".to_string(),
+                            path: vec!["None".to_string()],
+                            ..Default::default()
+                        },
+                        is_static: true,
+                        is_mut: true,
+                        cfg_test: false,
+                    });
+                }
+                return ("tokio::task_local".to_string(), items);
+            }
+        } else if path == "actions" || path == "gpui::actions" {
+            let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
+                let ns: syn::Ident = input.parse()?;
+                let _: Token![,] = input.parse()?;
+                let inner;
+                syn::bracketed!(inner in input);
+                let names = Punctuated::<syn::Ident, Token![,]>::parse_terminated(&inner)?;
+                let _ = input.parse::<Option<Token![,]>>();
+                Ok((ns.to_string(), names.into_iter().map(|i| i.to_string()).collect::<Vec<_>>()))
+            });
+            if let Ok((ns, names)) = parsed {
+                let mut items = Vec::new();
+                for n in names {
+                    items.push(ItemAst::Struct {
+                        name: n,
+                        vis: "pub".to_string(),
+                        docs: vec![format!("gpui_action:{ns}")],
+                        derives: vec!["Clone".to_string(), "PartialEq".to_string()],
+                        serde: None,
+                        generics: GenericsAst::default(),
+                        fields_kind: "unit".to_string(),
+                        fields: Vec::new(),
+                        cfg_test: false,
+                    });
+                }
+                return (ns, items);
+            }
+        }
+        (String::new(), Vec::new())
+    }
+
+    fn parse_json_value(&mut self, input: syn::parse::ParseStream) -> syn::Result<ExprAst> {
+        if input.peek(syn::token::Brace) {
+            let inner;
+            syn::braced!(inner in input);
+            let mut fields = Vec::new();
+            while !inner.is_empty() {
+                let key = if inner.peek(syn::LitStr) {
+                    let s: syn::LitStr = inner.parse()?;
+                    s.value()
+                } else if inner.peek(syn::Ident) {
+                    let id: syn::Ident = inner.parse()?;
+                    id.to_string()
+                } else {
+                    let tt: proc_macro2::TokenTree = inner.parse()?;
+                    tt.to_string()
+                };
+                let _: Token![:] = inner.parse()?;
+                let val = self.parse_json_value(&inner)?;
+                fields.push(FieldValueAst { name: key, value: val });
+                if inner.peek(Token![,]) {
+                    let _: Token![,] = inner.parse()?;
+                } else {
+                    break;
+                }
+            }
+            return Ok(ExprAst {
+                kind: "json_object".to_string(),
+                fields,
+                ..Default::default()
+            });
+        }
+        if input.peek(syn::token::Bracket) {
+            let inner;
+            syn::bracketed!(inner in input);
+            let mut args = Vec::new();
+            while !inner.is_empty() {
+                args.push(self.parse_json_value(&inner)?);
+                if inner.peek(Token![,]) {
+                    let _: Token![,] = inner.parse()?;
+                } else {
+                    break;
+                }
+            }
+            return Ok(ExprAst {
+                kind: "json_array".to_string(),
+                args,
+                ..Default::default()
+            });
+        }
+        if input.peek(syn::Ident) {
+            let fork = input.fork();
+            let id: syn::Ident = fork.parse()?;
+            if id == "null" && (fork.is_empty() || fork.peek(Token![,])) {
+                let _: syn::Ident = input.parse()?;
+                return Ok(ExprAst {
+                    kind: "json_null".to_string(),
+                    ..Default::default()
+                });
+            }
+        }
+        // Parse a Rust expression up to the next top-level comma or end of stream.
+        let mut tokens = proc_macro2::TokenStream::new();
+        while !input.is_empty() && !input.peek(Token![,]) {
+            let tt: proc_macro2::TokenTree = input.parse()?;
+            tokens.extend(std::iter::once(tt));
+        }
+        let ex: Expr = syn::parse2(tokens)?;
+        Ok(ExprAst {
+            kind: "json_expr".to_string(),
+            expr: Some(Box::new(self.convert_expr(&ex))),
+            ..Default::default()
+        })
+    }
+}
+
+fn flatten_use_tree(prefix: Vec<String>, tree: &syn::UseTree, out: &mut Vec<UseEntryAst>) {
+    match tree {
+        syn::UseTree::Path(p) => {
+            let mut next = prefix;
+            next.push(p.ident.to_string());
+            flatten_use_tree(next, &p.tree, out);
+        }
+        syn::UseTree::Name(n) => {
+            let mut path = prefix;
+            path.push(n.ident.to_string());
+            out.push(UseEntryAst {
+                path,
+                alias: None,
+                is_glob: false,
+            });
+        }
+        syn::UseTree::Rename(r) => {
+            let mut path = prefix;
+            path.push(r.ident.to_string());
+            out.push(UseEntryAst {
+                path,
+                alias: Some(r.rename.to_string()),
+                is_glob: false,
+            });
+        }
+        syn::UseTree::Glob(_) => {
+            out.push(UseEntryAst {
+                path: prefix,
+                alias: None,
+                is_glob: true,
+            });
+        }
+        syn::UseTree::Group(g) => {
+            for item in &g.items {
+                flatten_use_tree(prefix.clone(), item, out);
+            }
         }
     }
 }

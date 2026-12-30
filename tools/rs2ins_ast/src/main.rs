@@ -78,25 +78,214 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-fn read_crate_name(dir: &Path) -> String {
-    let cargo = dir.join("Cargo.toml");
-    if let Ok(text) = fs::read_to_string(&cargo) {
-        for line in text.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("name") {
-                if let Some(eq) = rest.trim_start().strip_prefix('=') {
-                    let val = eq.trim().trim_matches('"').trim_matches('\'');
-                    if !val.is_empty() {
-                        return val.to_string();
-                    }
-                }
+fn strip_toml_comment(line: &str) -> &str {
+    let mut quote = None;
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && q == b'"' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+        } else if b == b'"' || b == b'\'' {
+            quote = Some(b);
+        } else if b == b'#' {
+            return &line[..i];
+        }
+        i += 1;
+    }
+    line
+}
+
+fn toml_unquote(s: &str) -> String {
+    let t = s.trim();
+    if (t.starts_with('"') && t.ends_with('"') && t.len() >= 2)
+        || (t.starts_with('\'') && t.ends_with('\'') && t.len() >= 2)
+    {
+        t[1..t.len() - 1].to_string()
+    } else {
+        t.to_string()
+    }
+}
+
+fn toml_inline_field(body: &str, key: &str) -> Option<String> {
+    let inner = body.trim().strip_prefix('{')?.strip_suffix('}')?;
+    for part in inner.split(',') {
+        let p = part.trim();
+        if let Some((k, v)) = p.split_once('=') {
+            if k.trim() == key {
+                return Some(toml_unquote(v));
             }
         }
     }
-    dir.file_name()
+    None
+}
+
+fn parse_dep_entry(name: &str, val: &str) -> CargoDepAst {
+    let v = val.trim();
+    if v.starts_with('{') {
+        let path = toml_inline_field(v, "path");
+        let version = toml_inline_field(v, "version");
+        let optional = toml_inline_field(v, "optional").map(|s| s == "true").unwrap_or(false);
+        let ws = toml_inline_field(v, "workspace").map(|s| s == "true").unwrap_or(false);
+        let dep_kind = if path.is_some() {
+            "path"
+        } else if toml_inline_field(v, "git").is_some() {
+            "git"
+        } else if ws {
+            "workspace"
+        } else {
+            "registry"
+        };
+        CargoDepAst {
+            name: name.to_string(),
+            dep_kind: dep_kind.to_string(),
+            path,
+            version,
+            optional,
+        }
+    } else {
+        CargoDepAst {
+            name: name.to_string(),
+            dep_kind: "registry".to_string(),
+            path: None,
+            version: Some(toml_unquote(v)),
+            optional: false,
+        }
+    }
+}
+
+fn find_workspace_deps(start_dir: &Path) -> std::collections::BTreeMap<String, CargoDepAst> {
+    let mut map = std::collections::BTreeMap::new();
+    let mut cur = Some(start_dir);
+    while let Some(d) = cur {
+        let cargo = d.join("Cargo.toml");
+        if let Ok(text) = fs::read_to_string(&cargo) {
+            let mut section = String::new();
+            for raw in text.lines() {
+                let line = strip_toml_comment(raw).trim();
+                if line.is_empty() {
+                    continue;
+                }
+                if line.starts_with('[') && line.ends_with(']') {
+                    section = line[1..line.len() - 1].trim().to_string();
+                    continue;
+                }
+                if section == "workspace.dependencies" {
+                    if let Some((k, v)) = line.split_once('=') {
+                        let key = k.trim();
+                        if !key.is_empty() {
+                            let mut dep = parse_dep_entry(key, v);
+                            if let Some(rel) = dep.path.clone() {
+                                let abs = d.join(&rel);
+                                dep.path = Some(
+                                    fs::canonicalize(&abs)
+                                        .unwrap_or(abs)
+                                        .to_string_lossy()
+                                        .to_string(),
+                                );
+                            }
+                            map.insert(key.to_string(), dep);
+                        }
+                    }
+                }
+            }
+            if !map.is_empty() {
+                return map;
+            }
+        }
+        cur = d.parent();
+    }
+    map
+}
+
+fn read_cargo_manifest(dir: &Path, include_tests: bool) -> (String, Vec<CargoDepAst>) {
+    let mut crate_name = dir
+        .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("crate")
-        .to_string()
+        .to_string();
+    let mut deps: Vec<CargoDepAst> = Vec::new();
+    let cargo = dir.join("Cargo.toml");
+    let Ok(text) = fs::read_to_string(&cargo) else {
+        return (crate_name, deps);
+    };
+    let mut ws_deps: Option<std::collections::BTreeMap<String, CargoDepAst>> = None;
+    let mut section = String::new();
+    let mut seen_names = BTreeSet::new();
+    for raw in text.lines() {
+        let line = strip_toml_comment(raw).trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with('[') && line.ends_with(']') {
+            section = line[1..line.len() - 1].trim().to_string();
+            continue;
+        }
+        if section == "package" {
+            if let Some((k, v)) = line.split_once('=') {
+                if k.trim() == "name" {
+                    let val = toml_unquote(v);
+                    if !val.is_empty() {
+                        crate_name = val;
+                    }
+                }
+            }
+            continue;
+        }
+        let is_dep_section = section == "dependencies"
+            || (section.starts_with("target.") && section.ends_with(".dependencies"))
+            || (include_tests && section == "dev-dependencies");
+        if is_dep_section {
+            if let Some((k, v)) = line.split_once('=') {
+                let raw_key = k.trim();
+                let dep_name = if let Some(base) = raw_key.strip_suffix(".workspace") {
+                    base.trim()
+                } else {
+                    raw_key
+                };
+                if dep_name.is_empty() || !seen_names.insert(dep_name.to_string()) {
+                    continue;
+                }
+                let mut dep = if raw_key.ends_with(".workspace") && v.trim() == "true" {
+                    CargoDepAst {
+                        name: dep_name.to_string(),
+                        dep_kind: "workspace".to_string(),
+                        path: None,
+                        version: None,
+                        optional: false,
+                    }
+                } else {
+                    parse_dep_entry(dep_name, v)
+                };
+                if dep.dep_kind == "workspace" {
+                    let ws = ws_deps.get_or_insert_with(|| find_workspace_deps(dir));
+                    if let Some(resolved) = ws.get(dep_name) {
+                        dep.dep_kind = resolved.dep_kind.clone();
+                        dep.path = resolved.path.clone();
+                        if dep.version.is_none() {
+                            dep.version = resolved.version.clone();
+                        }
+                    }
+                } else if let Some(rel) = dep.path.clone() {
+                    let abs = dir.join(&rel);
+                    dep.path = Some(
+                        fs::canonicalize(&abs)
+                            .unwrap_or(abs)
+                            .to_string_lossy()
+                            .to_string(),
+                    );
+                }
+                deps.push(dep);
+            }
+        }
+    }
+    (crate_name, deps)
 }
 
 fn parse_file_module(
@@ -314,6 +503,7 @@ fn main() {
     let mut skipped_tests = 0usize;
     let mut macro_calls = 0usize;
     let crate_name;
+    let mut crate_deps: Vec<CargoDepAst> = Vec::new();
     let root_str;
 
     if args.input.is_file() {
@@ -331,7 +521,9 @@ fn main() {
         macro_calls += macros;
         modules.push(module);
     } else if args.input.is_dir() {
-        crate_name = read_crate_name(&args.input);
+        let (cname, cdeps) = read_cargo_manifest(&args.input, args.include_tests);
+        crate_name = cname;
+        crate_deps = cdeps;
         root_str = args.input.to_string_lossy().to_string();
         let lib_rs = args.input.join("src").join("lib.rs");
         let main_rs = args.input.join("src").join("main.rs");
@@ -472,9 +664,10 @@ fn main() {
             }
         }
         let manifest = serde_json::json!({
-            "schema_version": 2,
+            "schema_version": 3,
             "name": crate_name,
             "root": root_str,
+            "deps": crate_deps,
             "stats": stats,
             "modules": manifest_mods,
         });
@@ -488,10 +681,11 @@ fn main() {
     }
 
     let crate_ast = CrateAst {
-        schema_version: 2,
+        schema_version: 3,
         name: crate_name,
         root: root_str,
         is_macro_expanded: false,
+        deps: crate_deps,
         modules,
         stats,
     };

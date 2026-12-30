@@ -1,0 +1,630 @@
+// Wave 6.3 rs2ins v3 multi-file crate/workspace graph, module prefixing/namespacing,
+// use/pub-use resolution, and Cargo.toml -> instar.toml generation.
+
+import std::fs
+import std::json
+import std::list
+import std::map
+import std::path
+import std::text
+
+struct CrateLowerReport
+  crate_name: String
+  out_dir: String
+  instar_toml: String
+  modules_written: Int
+  renamed_collisions: Int
+  deps_mapped: List<String>
+  deps_skipped: List<String>
+  gpui_bound: Bool
+  stats: LowerStats
+  diagnostics: List<LowerDiagnostic>
+
+struct R3CrateCatalog
+  type_counts: Map<String, Int>
+  fn_counts: Map<String, Int>
+  const_counts: Map<String, Int>
+  type_home: Map<String, String>       // "mod::RawName" -> final Instar type name
+  fn_home: Map<String, String>         // "mod::raw_name" -> final Instar fn name
+  const_home: Map<String, String>      // "mod::RAW_NAME" -> final Instar const fn name
+  trait_info: Map<String, String>
+  type_aliases: Map<String, String>
+  known_types: Map<String, String>
+  enum_variants: Map<String, String>
+  enum_companions: Map<String, String>
+  mut_fields: Map<String, Bool>
+  field_kinds: Map<String, String>
+  serde_structs: Map<String, Bool>
+  inherent_methods: Map<String, Bool>
+  fn_ret_kinds: Map<String, String>
+  mod_uses: Map<String, List<Json>>    // base_path -> merged UseEntryAst list
+  reexports: Map<String, String>       // "mod::Name" -> "target_mod::TargetName"
+  renamed_collisions: Int
+
+fn r3_empty_catalog() -> R3CrateCatalog
+  R3CrateCatalog {
+    type_counts: Map::new(),
+    fn_counts: Map::new(),
+    const_counts: Map::new(),
+    type_home: Map::new(),
+    fn_home: Map::new(),
+    const_home: Map::new(),
+    trait_info: Map::new(),
+    type_aliases: Map::new(),
+    known_types: Map::new(),
+    enum_variants: Map::new(),
+    enum_companions: Map::new(),
+    mut_fields: Map::new(),
+    field_kinds: Map::new(),
+    serde_structs: Map::new(),
+    inherent_methods: Map::new(),
+    fn_ret_kinds: Map::new(),
+    mod_uses: Map::new(),
+    reexports: Map::new(),
+    renamed_collisions: 0
+  }
+
+fn r3_base_mod_path(mod_path: String) -> String
+  List::at(text::split(mod_path, "#"), 0)
+
+fn r3_mod_slug(mod_path: String) -> String
+  let base = r3_base_mod_path(mod_path)
+  if base == "" or base == "crate"
+    return "lib"
+  text::replace(base, "::", "_")
+
+fn r3_mod_pascal_prefix(mod_path: String) -> String
+  let base = r3_base_mod_path(mod_path)
+  if base == "" or base == "crate"
+    return ""
+  let parts = text::split(base, "::")
+  var out: List<String> = []
+  for p in parts
+    if p != "" and p != "crate"
+      out = out + [r2_pascal_case(p)]
+  text::join(out, "")
+
+fn r3_mod_snake_prefix(mod_path: String) -> String
+  let base = r3_base_mod_path(mod_path)
+  if base == "" or base == "crate"
+    return ""
+  let clean = text::replace(base, "crate::", "")
+  text::replace(clean, "::", "_")
+
+fn r3_parent_mod_path(mod_path: String) -> String
+  let base = r3_base_mod_path(mod_path)
+  if base == "" or base == "crate"
+    return "crate"
+  let parts = text::split(base, "::")
+  if parts.len() <= 1
+    return "crate"
+  text::join(list::take(parts, parts.len() - 1), "::")
+
+fn r3_resolve_decl_type(raw_name: String, st: R2State) -> String
+  match st.type_renames.get(raw_name)
+    Some(mapped) => mapped
+    None =>
+      if st.module_prefix != ""
+        st.module_prefix + r2_safe_type_name(raw_name)
+      else
+        r2_safe_type_name(raw_name)
+
+fn r3_resolve_type_name(raw_name: String, st: R2State) -> String
+  if raw_name == "" or raw_name == "Self"
+    return r2_safe_type_name(raw_name)
+  match st.type_renames.get(raw_name)
+    Some(mapped) => return mapped
+    None => ()
+  let base = r3_base_mod_path(st.mod_path)
+  if base != ""
+    match st.crate_types.get(base + "::" + raw_name)
+      Some(mapped) => return mapped
+      None => ()
+  r2_safe_type_name(raw_name)
+
+fn r3_resolve_fn_name(raw_name: String, st: R2State) -> String
+  match st.fn_renames.get(raw_name)
+    Some(mapped) => return mapped
+    None => ()
+  let base = r3_base_mod_path(st.mod_path)
+  if base != ""
+    match st.crate_fns.get(base + "::" + raw_name)
+      Some(mapped) => return mapped
+      None => ()
+  r2_safe_fn_name(raw_name)
+
+fn r3_inc_count(m: Map<String, Int>, key: String) -> Map<String, Int>
+  let cur = match m.get(key)
+    Some(n) => n
+    None => 0
+  m.insert(key, cur + 1)
+
+fn r3_resolve_use_mod_path(cur_mod: String, segs: List<String>) -> List<String>
+  if segs.len() == 0
+    return []
+  let first = List::at(segs, 0)
+  if first == "crate"
+    return list::drop(segs, 1)
+  if first == "self"
+    let base = r3_base_mod_path(cur_mod)
+    let prefix = if base == "" or base == "crate" { [] } else { text::split(base, "::") }
+    return prefix + list::drop(segs, 1)
+  if first == "super"
+    var parent = r3_parent_mod_path(cur_mod)
+    var rest = list::drop(segs, 1)
+    while rest.len() > 0 and List::at(rest, 0) == "super"
+      parent = r3_parent_mod_path(parent)
+      rest = list::drop(rest, 1)
+    let prefix = if parent == "" or parent == "crate" { [] } else { text::split(parent, "::") }
+    return prefix + rest
+  segs
+
+fn r3_mkdir_p(dir_path: String) -> Result<Unit, String>
+  if dir_path == "" or dir_path == "/"
+    return Ok(())
+  let is_abs = starts_with(dir_path, "/")
+  let parts = text::split(dir_path, "/")
+  var cur = if is_abs { "" } else { "." }
+  for p in parts
+    if p != "" and p != "."
+      cur = if cur == "" { "/" + p } else if cur == "." { p } else { cur + "/" + p }
+      let _ = fs::mkdir(cur, 493)
+  Ok(())
+
+fn r3_scan_decl_counts(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
+  let base = r3_base_mod_path(r2_j_str(mod_json, "path"))
+  let items = r2_j_arr(mod_json, "items")
+  var cur = cat
+  var uses = match cur.mod_uses.get(base)
+    Some(xs) => xs
+    None => []
+  for u in r2_j_arr(mod_json, "uses")
+    let entries = r2_j_arr(u, "entries")
+    if entries.len() > 0
+      uses = uses + entries
+    let vis = r2_j_str(u, "vis")
+    if vis == "pub"
+      for e in entries
+        let segs = r2_join_path(e, "path")
+        if segs.len() >= 2 and not r2_j_bool(e, "is_glob")
+          let resolved = r3_resolve_use_mod_path(base, segs)
+          if resolved.len() >= 1
+            let target_sym = r2_last_seg(resolved)
+            let local_sym = match r2_j_opt_str(e, "alias")
+              Some(a) => a
+              None => target_sym
+            let target_mod = if resolved.len() == 1 { "crate" } else { text::join(list::take(resolved, resolved.len() - 1), "::") }
+            cur = R3CrateCatalog { ..cur, reexports: cur.reexports.insert(base + "::" + local_sym, target_mod + "::" + target_sym) }
+  cur = R3CrateCatalog { ..cur, mod_uses: cur.mod_uses.insert(base, uses) }
+  for item in items
+    if r2_j_bool(item, "cfg_test")
+      continue
+    let kind = r2_j_str(item, "kind")
+    if kind == "struct" or kind == "enum" or kind == "type_alias" or kind == "trait"
+      let raw = r2_j_str(item, "name")
+      cur = R3CrateCatalog { ..cur, type_counts: r3_inc_count(cur.type_counts, raw) }
+    else if kind == "fn"
+      match r2_j_get(item, "sig")
+        Some(sig) =>
+          let raw = r2_j_str(sig, "name")
+          cur = R3CrateCatalog { ..cur, fn_counts: r3_inc_count(cur.fn_counts, raw) }
+        None => ()
+    else if kind == "const"
+      let raw = r2_j_str(item, "name")
+      cur = R3CrateCatalog { ..cur, const_counts: r3_inc_count(cur.const_counts, raw) }
+    else if kind == "macro_call"
+      for pi in r2_j_arr(item, "parsed_items")
+        let pk = r2_j_str(pi, "kind")
+        if pk == "struct"
+          cur = R3CrateCatalog { ..cur, type_counts: r3_inc_count(cur.type_counts, r2_j_str(pi, "name")) }
+        else if pk == "const"
+          cur = R3CrateCatalog { ..cur, const_counts: r3_inc_count(cur.const_counts, r2_j_str(pi, "name")) }
+  cur
+
+fn r3_assign_crate_names(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
+  let base = r3_base_mod_path(r2_j_str(mod_json, "path"))
+  let mp = r3_mod_pascal_prefix(base)
+  let ms = r3_mod_snake_prefix(base)
+  var cur = cat
+  for item in r2_j_arr(mod_json, "items")
+    if r2_j_bool(item, "cfg_test")
+      continue
+    let kind = r2_j_str(item, "kind")
+    if kind == "struct" or kind == "enum" or kind == "type_alias" or kind == "trait"
+      let raw = r2_j_str(item, "name")
+      let count = match cur.type_counts.get(raw)
+        Some(n) => n
+        None => 1
+      let safe = r2_safe_type_name(raw)
+      let final_name = if count > 1 and mp != ""
+        cur = R3CrateCatalog { ..cur, renamed_collisions: cur.renamed_collisions + 1 }
+        mp + "_" + safe
+      else
+        safe
+      cur = R3CrateCatalog { ..cur, type_home: cur.type_home.insert(base + "::" + raw, final_name) }
+    else if kind == "fn"
+      match r2_j_get(item, "sig")
+        Some(sig) =>
+          let raw = r2_j_str(sig, "name")
+          let count = match cur.fn_counts.get(raw)
+            Some(n) => n
+            None => 1
+          let safe = r2_safe_fn_name(raw)
+          let final_fn = if count > 1 and ms != ""
+            cur = R3CrateCatalog { ..cur, renamed_collisions: cur.renamed_collisions + 1 }
+            ms + "_" + safe
+          else
+            safe
+          cur = R3CrateCatalog { ..cur, fn_home: cur.fn_home.insert(base + "::" + raw, final_fn) }
+        None => ()
+    else if kind == "const"
+      let raw = r2_j_str(item, "name")
+      let count = match cur.const_counts.get(raw)
+        Some(n) => n
+        None => 1
+      let cfn = r2_const_fn_name(raw)
+      let final_c = if count > 1 and ms != ""
+        cur = R3CrateCatalog { ..cur, renamed_collisions: cur.renamed_collisions + 1 }
+        ms + "_" + cfn
+      else
+        cfn
+      cur = R3CrateCatalog { ..cur, const_home: cur.const_home.insert(base + "::" + raw, final_c) }
+    else if kind == "macro_call"
+      for pi in r2_j_arr(item, "parsed_items")
+        let pk = r2_j_str(pi, "kind")
+        if pk == "struct"
+          let raw = r2_j_str(pi, "name")
+          let count = match cur.type_counts.get(raw)
+            Some(n) => n
+            None => 1
+          let safe = r2_safe_type_name(raw)
+          let final_name = if count > 1 and mp != "" { mp + "_" + safe } else { safe }
+          cur = R3CrateCatalog { ..cur, type_home: cur.type_home.insert(base + "::" + raw, final_name) }
+        else if pk == "const"
+          let raw = r2_j_str(pi, "name")
+          let count = match cur.const_counts.get(raw)
+            Some(n) => n
+            None => 1
+          let cfn = r2_const_fn_name(raw)
+          let final_c = if count > 1 and ms != "" { ms + "_" + cfn } else { cfn }
+          cur = R3CrateCatalog { ..cur, const_home: cur.const_home.insert(base + "::" + raw, final_c) }
+  cur
+
+fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, String>, Map<String, String>, Map<String, String>, Map<String, Bool>)
+  var t_ren: Map<String, String> = Map::new()
+  var f_ren: Map<String, String> = Map::new()
+  var c_ren: Map<String, String> = Map::new()
+  var gpui_syms: Map<String, Bool> = Map::new()
+  let prefix = base + "::"
+  for k in map::keys(cat.type_home)
+    if starts_with(k, prefix)
+      let raw = text::slice(k, prefix.len(), k.len() - prefix.len())
+      t_ren = match cat.type_home.get(k)
+        Some(v) => t_ren.insert(raw, v)
+        None => t_ren
+  for k in map::keys(cat.fn_home)
+    if starts_with(k, prefix)
+      let raw = text::slice(k, prefix.len(), k.len() - prefix.len())
+      f_ren = match cat.fn_home.get(k)
+        Some(v) => f_ren.insert(raw, v)
+        None => f_ren
+  for k in map::keys(cat.const_home)
+    if starts_with(k, prefix)
+      let raw = text::slice(k, prefix.len(), k.len() - prefix.len())
+      c_ren = match cat.const_home.get(k)
+        Some(v) => c_ren.insert(raw, v)
+        None => c_ren
+  let uses = match cat.mod_uses.get(base)
+    Some(xs) => xs
+    None => []
+  for u in uses
+    let segs = r2_join_path(u, "path")
+    if segs.len() >= 1 and List::at(segs, 0) == "gpui"
+      if r2_j_bool(u, "is_glob")
+        for gt in r3_gpui_type_list()
+          gpui_syms = gpui_syms.insert(gt, true)
+        for gf in r3_gpui_fn_list()
+          gpui_syms = gpui_syms.insert(gf, true)
+      else
+        let sym = r2_last_seg(segs)
+        gpui_syms = gpui_syms.insert(sym, true)
+    else if segs.len() >= 2
+      let resolved = r3_resolve_use_mod_path(base, segs)
+      if resolved.len() >= 1 and not r2_j_bool(u, "is_glob")
+        let sym = r2_last_seg(resolved)
+        let local_name = match r2_j_opt_str(u, "alias")
+          Some(a) => a
+          None => sym
+        let tmod = if resolved.len() == 1 { "crate" } else { text::join(list::take(resolved, resolved.len() - 1), "::") }
+        let (rmod, rsym) = r3_follow_reexports(tmod, sym, cat.reexports)
+        t_ren = match cat.type_home.get(rmod + "::" + rsym)
+          Some(v) => t_ren.insert(local_name, v)
+          None => t_ren
+        f_ren = match cat.fn_home.get(rmod + "::" + rsym)
+          Some(v) => f_ren.insert(local_name, v)
+          None => f_ren
+        c_ren = match cat.const_home.get(rmod + "::" + rsym)
+          Some(v) => c_ren.insert(local_name, v)
+          None => c_ren
+        // Also try resolving relative to current module (e.g. `pub use alpha::State` in `crate`).
+        let rel_mod = if base == "" or base == "crate" { tmod } else { base + "::" + tmod }
+        if rel_mod != rmod
+          let (rm2, rs2) = r3_follow_reexports(rel_mod, sym, cat.reexports)
+          t_ren = match cat.type_home.get(rm2 + "::" + rs2)
+            Some(v) => t_ren.insert(local_name, v)
+            None => t_ren
+          f_ren = match cat.fn_home.get(rm2 + "::" + rs2)
+            Some(v) => f_ren.insert(local_name, v)
+            None => f_ren
+          c_ren = match cat.const_home.get(rm2 + "::" + rs2)
+            Some(v) => c_ren.insert(local_name, v)
+            None => c_ren
+      else if r2_j_bool(u, "is_glob")
+        let tmod = if resolved.len() == 0 { "crate" } else { text::join(resolved, "::") }
+        let tp = tmod + "::"
+        for k in map::keys(cat.type_home)
+          if starts_with(k, tp)
+            let raw = text::slice(k, tp.len(), k.len() - tp.len())
+            t_ren = match cat.type_home.get(k)
+              Some(v) => t_ren.insert(raw, v)
+              None => t_ren
+  (t_ren, f_ren, c_ren, gpui_syms)
+
+fn r3_follow_reexports(mod_path: String, sym: String, reexports: Map<String, String>) -> (String, String)
+  var cur_m = mod_path
+  var cur_s = sym
+  var hops = 0
+  while hops < 4
+    match reexports.get(cur_m + "::" + cur_s)
+      Some(target) =>
+        let parts = text::split(target, "::")
+        if parts.len() >= 2
+          cur_s = r2_last_seg(parts)
+          cur_m = text::join(list::take(parts, parts.len() - 1), "::")
+        else
+          break
+      None => break
+    hops = hops + 1
+  (cur_m, cur_s)
+
+fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOptions) -> R3CrateCatalog
+  let base = r3_base_mod_path(r2_j_str(mod_json, "path"))
+  let (t_ren, f_ren, c_ren, gpui_syms) = r3_build_mod_renames(base, cat)
+  var st = r2_new_state(opts)
+  st = R2State {
+    ..st,
+    crate_mode: true,
+    mod_path: base,
+    type_renames: t_ren,
+    fn_renames: f_ren,
+    const_renames: c_ren,
+    crate_types: cat.type_home,
+    crate_fns: cat.fn_home,
+    crate_consts: cat.const_home,
+    gpui_symbols: gpui_syms,
+    trait_info: cat.trait_info,
+    type_aliases: cat.type_aliases,
+    known_types: cat.known_types,
+    known_enum_variants: cat.enum_variants,
+    enum_named_companions: cat.enum_companions,
+    mut_fields: cat.mut_fields,
+    field_kinds: cat.field_kinds,
+    serde_structs: cat.serde_structs,
+    inherent_methods: cat.inherent_methods,
+    fn_ret_kinds: cat.fn_ret_kinds
+  }
+  let items = r2_j_arr(mod_json, "items")
+  st = r2_collect_catalog(items, st)
+  st = r3_collect_struct_meta(items, st)
+  R3CrateCatalog {
+    ..cat,
+    trait_info: st.trait_info,
+    type_aliases: st.type_aliases,
+    known_types: st.known_types,
+    enum_variants: st.known_enum_variants,
+    enum_companions: st.enum_named_companions,
+    mut_fields: st.mut_fields,
+    field_kinds: st.field_kinds,
+    serde_structs: st.serde_structs,
+    inherent_methods: st.inherent_methods,
+    fn_ret_kinds: st.fn_ret_kinds
+  }
+
+fn r3_map_deps_to_toml(crate_name: String, deps: List<Json>, gpui_path: String, workspace_map: Map<String, String>) -> (String, List<String>, List<String>, Bool)
+  var dep_lines: List<String> = []
+  var mapped: List<String> = []
+  var skipped: List<String> = []
+  var has_gpui = false
+  for d in deps
+    let dname = r2_j_str(d, "name")
+    if dname == ""
+      continue
+    if dname == "gpui"
+      if gpui_path != ""
+        dep_lines = dep_lines + ["gpui = \u007b path = " + r2_escape_str(gpui_path) + " \u007d"]
+        let ui_path = path::join(path::dirname(gpui_path), "ui")
+        dep_lines = dep_lines + ["ui = \u007b path = " + r2_escape_str(ui_path) + " \u007d"]
+        mapped = mapped + ["ui"]
+      mapped = mapped + ["gpui"]
+      has_gpui = true
+    else
+      match workspace_map.get(dname)
+        Some(target_path) =>
+          dep_lines = dep_lines + [dname + " = \u007b path = " + r2_escape_str(target_path) + " \u007d"]
+          mapped = mapped + [dname]
+        None =>
+          if r3_is_cargo_only_dep(dname)
+            skipped = skipped + [dname]
+          else
+            skipped = skipped + [dname]
+  let pkg_name = text::replace(crate_name, "-", "_")
+  var lines = [
+    "[package]",
+    "name = " + r2_escape_str(pkg_name),
+    "version = \"0.1.0\""
+  ]
+  if dep_lines.len() > 0
+    lines = lines + ["", "[dependencies]"] + dep_lines
+  (text::join(lines, "\n") + "\n", mapped, skipped, has_gpui)
+
+fn r3_merge_stats(a: LowerStats, b: LowerStats) -> LowerStats
+  r2_compute_coverage(LowerStats {
+    items_total: a.items_total + b.items_total,
+    items_lowered: a.items_lowered + b.items_lowered,
+    items_stubbed: a.items_stubbed + b.items_stubbed,
+    items_skipped: a.items_skipped + b.items_skipped,
+    structs: a.structs + b.structs,
+    enums: a.enums + b.enums,
+    traits: a.traits + b.traits,
+    impls: a.impls + b.impls,
+    functions: a.functions + b.functions,
+    async_functions: a.async_functions + b.async_functions,
+    consts: a.consts + b.consts,
+    extern_items: a.extern_items + b.extern_items,
+    serde_helpers: a.serde_helpers + b.serde_helpers,
+    unsafe_markers: a.unsafe_markers + b.unsafe_markers,
+    refcell_lowers: a.refcell_lowers + b.refcell_lowers,
+    mutex_lowers: a.mutex_lowers + b.mutex_lowers,
+    dyn_trait_lowers: a.dyn_trait_lowers + b.dyn_trait_lowers,
+    exprs_total: a.exprs_total + b.exprs_total,
+    exprs_lowered: a.exprs_lowered + b.exprs_lowered,
+    exprs_fallback: a.exprs_fallback + b.exprs_fallback,
+    coverage_pct: 100.0
+  })
+
+fn rs2ins::lower_crate_dir(ast_dir: String, out_dir: String, opts: LowerOptions) -> Result<CrateLowerReport, LowerError>
+  rs2ins::lower_crate_dir_with_deps(ast_dir, out_dir, opts, "", Map::new())
+
+fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: LowerOptions, gpui_path: String, workspace_map: Map<String, String>) -> Result<CrateLowerReport, LowerError>
+  let mf_raw = match fs::read_file(path::join(ast_dir, "manifest.json"))
+    Ok(s) => s
+    Err(r) => return Err(LowerError { code: "E_READ", reason: r })
+  let mf = match json::decode(mf_raw)
+    Ok(v) => v
+    Err(r) => return Err(LowerError { code: "E_JSON", reason: r })
+  let crate_name = r2_j_str(mf, "name")
+  let deps = r2_j_arr(mf, "deps")
+  let mods = r2_j_arr(mf, "modules")
+  let (toml_text, mapped_deps, skipped_deps, has_gpui) = r3_map_deps_to_toml(crate_name, deps, gpui_path, workspace_map)
+
+  let _ = r3_mkdir_p(out_dir)
+  let src_dir = path::join(out_dir, "src")
+  let _ = r3_mkdir_p(src_dir)
+  match fs::write_file(path::join(out_dir, "instar.toml"), toml_text)
+    Ok(_) => ()
+    Err(r) => return Err(LowerError { code: "E_WRITE", reason: r })
+
+  // Pass 1a: scan declaration counts & uses across all modules.
+  var cat = r3_empty_catalog()
+  for m in mods
+    let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
+    match fs::read_file(jf)
+      Ok(raw) =>
+        cat = match json::decode(raw)
+          Ok(mj) => r3_scan_decl_counts(mj, cat)
+          Err(_) => cat
+      Err(_) => ()
+
+  // Pass 1b: assign collision-free names (prefix only colliding declarations).
+  for m in mods
+    let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
+    match fs::read_file(jf)
+      Ok(raw) =>
+        cat = match json::decode(raw)
+          Ok(mj) => r3_assign_crate_names(mj, cat)
+          Err(_) => cat
+      Err(_) => ()
+
+  // Pass 1c: collect crate-wide types, enum variants, companions, aliases, traits,
+  // inherent methods, serde structs, and &mut self mutated fields.
+  for m in mods
+    let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
+    match fs::read_file(jf)
+      Ok(raw) =>
+        cat = match json::decode(raw)
+          Ok(mj) => r3_populate_catalog_meta(mj, cat, opts)
+          Err(_) => cat
+      Err(_) => ()
+
+  // Pass 2: lower each module into src/<slug>.ins and emit shared helpers once.
+  var total_stats = r2_empty_stats()
+  var all_diags: List<LowerDiagnostic> = []
+  var need_lru = false
+  var need_map = false
+  var need_gpui = has_gpui
+  var written = 0
+  for m in mods
+    let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
+    let json_file = r2_j_str(m, "json_file")
+    let out_name = text::replace(json_file, ".json", ".ins")
+    match fs::read_file(jf)
+      Ok(raw) =>
+        match json::decode(raw)
+          Ok(mj) =>
+            let base = r3_base_mod_path(r2_j_str(mj, "path"))
+            let (t_ren, f_ren, c_ren, gpui_syms) = r3_build_mod_renames(base, cat)
+            var init_st = r2_new_state(opts)
+            init_st = R2State {
+              ..init_st,
+              crate_mode: true,
+              mod_path: base,
+              type_renames: t_ren,
+              fn_renames: f_ren,
+              const_renames: c_ren,
+              crate_types: cat.type_home,
+              crate_fns: cat.fn_home,
+              crate_consts: cat.const_home,
+              gpui_symbols: gpui_syms,
+              needs_gpui_import: has_gpui,
+              trait_info: cat.trait_info,
+              type_aliases: cat.type_aliases,
+              known_types: cat.known_types,
+              known_enum_variants: cat.enum_variants,
+              enum_named_companions: cat.enum_companions,
+              mut_fields: cat.mut_fields,
+              field_kinds: cat.field_kinds,
+              serde_structs: cat.serde_structs,
+              inherent_methods: cat.inherent_methods,
+              fn_ret_kinds: cat.fn_ret_kinds
+            }
+            let (res, final_st) = r2_lower_module_with_state(mj, init_st)
+            if final_st.needs_lru_helper { need_lru = true }
+            if final_st.needs_map_helper { need_map = true }
+            if final_st.needs_gpui_import { need_gpui = true }
+            total_stats = r3_merge_stats(total_stats, res.stats)
+            all_diags = all_diags + res.diagnostics
+            match fs::write_file(path::join(src_dir, out_name), res.source)
+              Ok(_) =>
+                written = written + 1
+              Err(r) => return Err(LowerError { code: "E_WRITE", reason: r })
+          Err(_) => ()
+      Err(_) => ()
+
+  var helper_parts: List<String> = []
+  var helper_imports: List<String> = []
+  if need_lru
+    helper_imports = helper_imports + ["import std::list", "import std::map"]
+    helper_parts = helper_parts + [r3_lru_helper_source()]
+  if need_map
+    if not need_lru
+      helper_imports = helper_imports + ["import std::map"]
+    helper_parts = helper_parts + [r3_map_helper_source()]
+  if helper_parts.len() > 0
+    let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
+    match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)
+      Ok(_) =>
+        written = written + 1
+      Err(r) => return Err(LowerError { code: "E_WRITE", reason: r })
+
+  Ok(CrateLowerReport {
+    crate_name: crate_name,
+    out_dir: out_dir,
+    instar_toml: toml_text,
+    modules_written: written,
+    renamed_collisions: cat.renamed_collisions,
+    deps_mapped: mapped_deps,
+    deps_skipped: skipped_deps,
+    gpui_bound: need_gpui,
+    stats: total_stats,
+    diagnostics: all_diags
+  })

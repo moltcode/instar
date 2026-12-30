@@ -71,6 +71,7 @@ struct R2State
   consts: Map<String, String>
   local_fns: Map<String, String>
   var_types: Map<String, String>
+  var_kinds: Map<String, String>
   known_types: Map<String, String>
   known_enum_variants: Map<String, String>
   enum_named_companions: Map<String, String>
@@ -78,9 +79,32 @@ struct R2State
   trait_info: Map<String, String>
   enum_named_structs: List<String>
   dyn_stubs: Map<String, Bool>
+  mut_fields: Map<String, Bool>
+  field_kinds: Map<String, String>
+  serde_structs: Map<String, Bool>
+  inherent_methods: Map<String, Bool>
+  fn_ret_kinds: Map<String, String>
+  closure_mut_vars: Map<String, Bool>
+  hoisted_items: List<String>
+  crate_mode: Bool
+  mod_path: String
+  module_prefix: String
+  type_renames: Map<String, String>
+  fn_renames: Map<String, String>
+  const_renames: Map<String, String>
+  crate_types: Map<String, String>
+  crate_fns: Map<String, String>
+  crate_consts: Map<String, String>
+  gpui_symbols: Map<String, Bool>
+  expected_ret_ty: String
+  cur_fn_name: String
+  current_mut_self: Bool
   needs_ref_helper: Bool
   needs_mutex_helper: Bool
   needs_bytes_helper: Bool
+  needs_lru_helper: Bool
+  needs_map_helper: Bool
+  needs_gpui_import: Bool
   native_items: List<String>
   diagnostics: List<LowerDiagnostic>
   stats: LowerStats
@@ -147,6 +171,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     consts: Map::new(),
     local_fns: Map::new(),
     var_types: Map::new(),
+    var_kinds: Map::new(),
     known_types: Map::new(),
     known_enum_variants: Map::new(),
     enum_named_companions: Map::new(),
@@ -154,9 +179,32 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     trait_info: Map::new(),
     enum_named_structs: [],
     dyn_stubs: Map::new(),
+    mut_fields: Map::new(),
+    field_kinds: Map::new(),
+    serde_structs: Map::new(),
+    inherent_methods: Map::new(),
+    fn_ret_kinds: Map::new(),
+    closure_mut_vars: Map::new(),
+    hoisted_items: [],
+    crate_mode: false,
+    mod_path: "",
+    module_prefix: opts.module_prefix,
+    type_renames: Map::new(),
+    fn_renames: Map::new(),
+    const_renames: Map::new(),
+    crate_types: Map::new(),
+    crate_fns: Map::new(),
+    crate_consts: Map::new(),
+    gpui_symbols: Map::new(),
+    expected_ret_ty: "",
+    cur_fn_name: "",
+    current_mut_self: false,
     needs_ref_helper: false,
     needs_mutex_helper: false,
     needs_bytes_helper: false,
+    needs_lru_helper: false,
+    needs_map_helper: false,
+    needs_gpui_import: false,
     native_items: [],
     diagnostics: [],
     stats: r2_empty_stats(),

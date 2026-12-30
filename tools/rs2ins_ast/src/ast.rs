@@ -6,8 +6,22 @@ pub struct CrateAst {
     pub name: String,
     pub root: String,
     pub is_macro_expanded: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deps: Vec<CargoDepAst>,
     pub modules: Vec<ModuleAst>,
     pub stats: AstStats,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CargoDepAst {
+    pub name: String,
+    pub dep_kind: String, // "workspace" | "path" | "git" | "registry"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub optional: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -81,10 +95,21 @@ pub struct AttrAst {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct UseEntryAst {
+    pub path: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_glob: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct UseAst {
     pub vis: String,
     pub tree: String,
     pub is_glob: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub entries: Vec<UseEntryAst>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -307,6 +332,8 @@ pub enum ItemAst {
         vis: String,
         tree: String,
         is_glob: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        entries: Vec<UseEntryAst>,
     },
     MacroDef {
         name: String,
@@ -316,6 +343,10 @@ pub enum ItemAst {
     MacroCall {
         path: String,
         tokens: String,
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        macro_ns: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parsed_items: Vec<ItemAst>,
     },
     Unsupported {
         syn_kind: String,
@@ -556,6 +587,8 @@ pub struct ExprAst {
     pub macro_name: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub macro_tokens: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub macro_items: Vec<ItemAst>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub raw: String,
 }

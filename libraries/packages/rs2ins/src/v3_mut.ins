@@ -1,0 +1,284 @@
+// Wave 6.3 rs2ins v3 automatic &mut self -> Ref<T> field mutation analysis
+// and closure-captured local var mutation detection.
+
+fn r3_record_mut_field(owner: String, field: String, st: R2State) -> R2State
+  let base = r3_base_type_name(owner)
+  if base == "" or field == ""
+    return st
+  match st.serde_structs.get(base)
+    Some(true) => return st
+    _ => ()
+  let key = base + "::" + field
+  match st.mut_fields.get(key)
+    Some(true) => st
+    _ => R2State { ..st, mut_fields: st.mut_fields.insert(key, true) }
+
+fn r3_scan_expr_mut(ex: Json, owner: String, st: R2State) -> R2State
+  let k = r2_j_str(ex, "kind")
+  var cur = st
+  if k == "assign"
+    cur = match r2_j_get(ex, "left")
+      Some(l) =>
+        match r3_expr_is_self_field(l)
+          Some(fname) => r3_record_mut_field(owner, fname, cur)
+          None => r3_scan_expr_mut(l, owner, cur)
+      None => cur
+    cur = match r2_j_get(ex, "right")
+      Some(r) => r3_scan_expr_mut(r, owner, cur)
+      None => cur
+    return cur
+  if k == "binary"
+    let op = r2_j_str(ex, "op")
+    cur = match r2_j_get(ex, "left")
+      Some(l) =>
+        if ends_with(op, "=") and op != "==" and op != "!=" and op != "<=" and op != ">="
+          match r3_expr_is_self_field(l)
+            Some(fname) => r3_record_mut_field(owner, fname, cur)
+            None => r3_scan_expr_mut(l, owner, cur)
+        else
+          r3_scan_expr_mut(l, owner, cur)
+      None => cur
+    cur = match r2_j_get(ex, "right")
+      Some(r) => r3_scan_expr_mut(r, owner, cur)
+      None => cur
+    return cur
+  if k == "method_call"
+    let mname = r2_j_str(ex, "name")
+    cur = match r2_j_get(ex, "receiver")
+      Some(rv) =>
+        let c0 = if r3_is_mut_vec_method(mname) or mname == "to_back" or mname == "pop_front" or mname == "swap_remove" or mname == "append"
+          match r3_expr_is_self_field(rv)
+            Some(fname) => r3_record_mut_field(owner, fname, cur)
+            None => cur
+        else
+          cur
+        r3_scan_expr_mut(rv, owner, c0)
+      None => cur
+    for a in r2_j_arr(ex, "args")
+      cur = r3_scan_expr_mut(a, owner, cur)
+    return cur
+  cur = r3_scan_expr_children_mut(ex, owner, cur)
+  cur
+
+fn r3_scan_expr_children_mut(ex: Json, owner: String, st: R2State) -> R2State
+  var cur = st
+  cur = match r2_j_get(ex, "expr")
+    Some(e) => r3_scan_expr_mut(e, owner, cur)
+    None => cur
+  cur = match r2_j_get(ex, "cond")
+    Some(c) => r3_scan_expr_mut(c, owner, cur)
+    None => cur
+  cur = match r2_j_get(ex, "receiver")
+    Some(r) => r3_scan_expr_mut(r, owner, cur)
+    None => cur
+  cur = match r2_j_get(ex, "left")
+    Some(l) => r3_scan_expr_mut(l, owner, cur)
+    None => cur
+  cur = match r2_j_get(ex, "right")
+    Some(r) => r3_scan_expr_mut(r, owner, cur)
+    None => cur
+  cur = match r2_j_get(ex, "block")
+    Some(b) => r3_scan_block_mut(b, owner, cur)
+    None => cur
+  cur = match r2_j_get(ex, "then_branch")
+    Some(tb) => r3_scan_block_mut(tb, owner, cur)
+    None => cur
+  cur = match r2_j_get(ex, "else_branch")
+    Some(eb) => r3_scan_expr_mut(eb, owner, cur)
+    None => cur
+  for a in r2_j_arr(ex, "args")
+    cur = r3_scan_expr_mut(a, owner, cur)
+  for fv in r2_j_arr(ex, "fields")
+    cur = match r2_j_get(fv, "value")
+      Some(v) => r3_scan_expr_mut(v, owner, cur)
+      None => cur
+  for arm in r2_j_arr(ex, "arms")
+    cur = match r2_j_get(arm, "guard")
+      Some(g) => r3_scan_expr_mut(g, owner, cur)
+      None => cur
+    cur = match r2_j_get(arm, "body")
+      Some(b) => r3_scan_expr_mut(b, owner, cur)
+      None => cur
+  cur
+
+fn r3_scan_block_mut(blk: Json, owner: String, st: R2State) -> R2State
+  var cur = st
+  for stmt in r2_j_arr(blk, "stmts")
+    let sk = r2_j_str(stmt, "kind")
+    if sk == "let"
+      cur = match r2_j_get(stmt, "init")
+        Some(ie) => r3_scan_expr_mut(ie, owner, cur)
+        None => cur
+      cur = match r2_j_get(stmt, "diverge")
+        Some(db) => r3_scan_block_mut(db, owner, cur)
+        None => cur
+    else if sk == "expr"
+      cur = match r2_j_get(stmt, "expr")
+        Some(ex) => r3_scan_expr_mut(ex, owner, cur)
+        None => cur
+  cur
+
+fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
+  var cur = st
+  for item in items
+    let kind = r2_j_str(item, "kind")
+    if kind == "struct"
+      let raw_name = r2_j_str(item, "name")
+      let safe_name = r3_resolve_decl_type(raw_name, cur)
+      match r2_j_get(item, "serde")
+        Some(sm) =>
+          if r2_j_bool(sm, "serialize") or r2_j_bool(sm, "deserialize")
+            cur = R2State { ..cur, serde_structs: cur.serde_structs.insert(safe_name, true) }
+        None => ()
+      var idx = 0
+      for f in r2_j_arr(item, "fields")
+        let fname = match r2_j_opt_str(f, "name")
+          Some(n) => r2_safe_field(n)
+          None => "f" + text(idx)
+        match r2_j_get(f, "ty")
+          Some(t) =>
+            let tag = if r3_is_lru_type(t)
+              "lru"
+            else
+              let smart = r2_j_str(t, "smart_ptr")
+              if smart == "option"
+                "option"
+              else if smart == "result"
+                "result"
+              else if smart == "map"
+                "map"
+              else if smart == "vec"
+                "list"
+              else if smart == "set"
+                "set"
+              else
+                let tn = r2_j_str(t, "name")
+                if tn == "String" or tn == "str" or tn == "PathBuf" or tn == "Path"
+                  "string"
+                else if tn == "FxHashMap" or tn == "AHashMap" or tn == "IndexMap"
+                  "map"
+                else
+                  r3_resolve_type_name(tn, cur)
+            cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(safe_name + "::" + fname, tag) }
+          None => ()
+        idx = idx + 1
+    else if kind == "enum"
+      let raw_name = r2_j_str(item, "name")
+      let safe_name = r3_resolve_decl_type(raw_name, cur)
+      match r2_j_get(item, "serde")
+        Some(sm) =>
+          if r2_j_bool(sm, "serialize") or r2_j_bool(sm, "deserialize")
+            cur = R2State { ..cur, serde_structs: cur.serde_structs.insert(safe_name, true) }
+        None => ()
+    else if kind == "impl"
+      let owner = match r2_j_get(item, "self_ty")
+        Some(st_j) => r3_resolve_type_name(r2_j_str(st_j, "name"), cur)
+        None => ""
+      let trait_name = match r2_j_get(item, "trait_path")
+        Some(tp) => r2_j_str(tp, "name")
+        None => ""
+      for ii in r2_j_arr(item, "items")
+        if r2_j_str(ii, "kind") == "fn"
+          match r2_j_get(ii, "sig")
+            Some(sig) =>
+              if trait_name == "" and owner != ""
+                let mname = r2_safe_member_name(r2_j_str(sig, "name"))
+                cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::" + mname, true) }
+              let ps = r2_j_arr(sig, "params")
+              let is_mut = ps.len() > 0 and r2_j_str(List::at(ps, 0), "kind") == "self" and r2_j_bool(List::at(ps, 0), "is_mut")
+              if is_mut and cur.opts.target_wave >= 5
+                cur = match r2_j_get(ii, "body")
+                  Some(blk) => r3_scan_block_mut(blk, owner, cur)
+                  None => cur
+            None => ()
+    else if kind == "mod" and r2_j_bool(item, "is_inline") and not r2_j_bool(item, "cfg_test")
+      cur = r3_collect_struct_meta(r2_j_arr(item, "items"), cur)
+  cur
+
+// Detect local `var` bindings mutated inside closures inside a function body
+// (e.g. `let mut bytes = self.bytes; map.retain(|k, c| { bytes -= c; ... });`)
+// so rs2ins v3 wraps those locals in Ref<T> (Instar forbids mutating captured vars).
+fn r3_collect_closure_muts_expr(ex: Json, in_closure: Bool, out: Map<String, Bool>) -> Map<String, Bool>
+  let k = r2_j_str(ex, "kind")
+  var cur = out
+  if k == "closure"
+    cur = match r2_j_get(ex, "expr")
+      Some(b) => r3_collect_closure_muts_expr(b, true, cur)
+      None => cur
+    return cur
+  if in_closure and (k == "assign" or (k == "binary" and ends_with(r2_j_str(ex, "op"), "=") and r2_j_str(ex, "op") != "==" and r2_j_str(ex, "op") != "!=" and r2_j_str(ex, "op") != "<=" and r2_j_str(ex, "op") != ">="))
+    cur = match r2_j_get(ex, "left")
+      Some(l) =>
+        if r2_j_str(l, "kind") == "path"
+          let segs = r2_join_path(l, "path")
+          if segs.len() == 1
+            cur.insert(r2_safe_ident(List::at(segs, 0)), true)
+          else
+            cur
+        else
+          cur
+      None => cur
+  if in_closure and k == "method_call" and r3_is_mut_vec_method(r2_j_str(ex, "name"))
+    cur = match r2_j_get(ex, "receiver")
+      Some(rv) =>
+        if r2_j_str(rv, "kind") == "path"
+          let segs = r2_join_path(rv, "path")
+          if segs.len() == 1
+            cur.insert(r2_safe_ident(List::at(segs, 0)), true)
+          else
+            cur
+        else
+          cur
+      None => cur
+  cur = match r2_j_get(ex, "expr")
+    Some(e) => r3_collect_closure_muts_expr(e, in_closure, cur)
+    None => cur
+  cur = match r2_j_get(ex, "cond")
+    Some(c) => r3_collect_closure_muts_expr(c, in_closure, cur)
+    None => cur
+  cur = match r2_j_get(ex, "receiver")
+    Some(r) => r3_collect_closure_muts_expr(r, in_closure, cur)
+    None => cur
+  cur = match r2_j_get(ex, "left")
+    Some(l) => r3_collect_closure_muts_expr(l, in_closure, cur)
+    None => cur
+  cur = match r2_j_get(ex, "right")
+    Some(r) => r3_collect_closure_muts_expr(r, in_closure, cur)
+    None => cur
+  cur = match r2_j_get(ex, "block")
+    Some(b) => r3_collect_closure_muts_block(b, in_closure, cur)
+    None => cur
+  cur = match r2_j_get(ex, "then_branch")
+    Some(tb) => r3_collect_closure_muts_block(tb, in_closure, cur)
+    None => cur
+  cur = match r2_j_get(ex, "else_branch")
+    Some(eb) => r3_collect_closure_muts_expr(eb, in_closure, cur)
+    None => cur
+  for a in r2_j_arr(ex, "args")
+    cur = r3_collect_closure_muts_expr(a, in_closure, cur)
+  for fv in r2_j_arr(ex, "fields")
+    cur = match r2_j_get(fv, "value")
+      Some(v) => r3_collect_closure_muts_expr(v, in_closure, cur)
+      None => cur
+  for arm in r2_j_arr(ex, "arms")
+    cur = match r2_j_get(arm, "body")
+      Some(b) => r3_collect_closure_muts_expr(b, in_closure, cur)
+      None => cur
+  cur
+
+fn r3_collect_closure_muts_block(blk: Json, in_closure: Bool, out: Map<String, Bool>) -> Map<String, Bool>
+  var cur = out
+  for stmt in r2_j_arr(blk, "stmts")
+    let sk = r2_j_str(stmt, "kind")
+    if sk == "let"
+      cur = match r2_j_get(stmt, "init")
+        Some(ie) => r3_collect_closure_muts_expr(ie, in_closure, cur)
+        None => cur
+      cur = match r2_j_get(stmt, "diverge")
+        Some(db) => r3_collect_closure_muts_block(db, in_closure, cur)
+        None => cur
+    else if sk == "expr"
+      cur = match r2_j_get(stmt, "expr")
+        Some(ex) => r3_collect_closure_muts_expr(ex, in_closure, cur)
+        None => cur
+  cur

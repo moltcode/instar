@@ -11,11 +11,13 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
     if kind == "struct"
       let name = r2_j_str(item, "name")
       let fk = r2_j_str(item, "fields_kind")
-      let tag = if fk == "tuple" { "tuple:" + name } else { r2_safe_type_name(name) }
+      let resolved = r3_resolve_decl_type(name, cur)
+      let tag = if fk == "tuple" { "tuple:" + name } else { resolved }
       cur = R2State { ..cur, known_types: cur.known_types.insert(name, tag) }
     else if kind == "enum"
-      let owner = r2_safe_type_name(r2_j_str(item, "name"))
-      cur = R2State { ..cur, known_types: cur.known_types.insert(r2_j_str(item, "name"), owner) }
+      let raw_e = r2_j_str(item, "name")
+      let owner = r3_resolve_decl_type(raw_e, cur)
+      cur = R2State { ..cur, known_types: cur.known_types.insert(raw_e, owner) }
       for v in r2_j_arr(item, "variants")
         let vn = r2_j_str(v, "name")
         let c = match variant_counts.get(vn)
@@ -24,9 +26,24 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
         variant_counts = variant_counts.insert(vn, c + 1)
     else if kind == "const"
       let name = r2_j_str(item, "name")
-      cur = R2State { ..cur, consts: cur.consts.insert(name, r2_const_fn_name(name)) }
+      let cfn = match cur.const_renames.get(name)
+        Some(m) => m
+        None => r2_const_fn_name(name)
+      cur = R2State { ..cur, consts: cur.consts.insert(name, cfn) }
+    else if kind == "fn"
+      match r2_j_get(item, "sig")
+        Some(sig) =>
+          let fn_raw = r2_j_str(sig, "name")
+          match r2_j_get(sig, "ret")
+            Some(rt) =>
+              let rsmart = r2_j_str(rt, "smart_ptr")
+              let rtag = if rsmart == "option" or rsmart == "result" or rsmart == "map" or rsmart == "vec" { rsmart } else { r2_j_str(rt, "name") }
+              let qn = r3_resolve_fn_name(fn_raw, cur)
+              cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(qn, rtag) }
+            None => ()
+        None => ()
     else if kind == "trait"
-      let tname = r2_safe_type_name(r2_j_str(item, "name"))
+      let tname = r3_resolve_decl_type(r2_j_str(item, "name"), cur)
       var all_self = true
       var fn_count = 0
       for ti in r2_j_arr(item, "items")
@@ -45,7 +62,7 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
     else if kind == "impl"
       match r2_j_get(item, "self_ty")
         Some(st_j) =>
-          let o = r2_safe_type_name(r2_j_str(st_j, "name"))
+          let o = r3_resolve_type_name(r2_j_str(st_j, "name"), cur)
           for ii in r2_j_arr(item, "items")
             if r2_j_str(ii, "kind") == "const"
               let cn = r2_j_str(ii, "name")
@@ -61,7 +78,8 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
           cur = R2State { ..cur, consts: cur.consts.insert(mname + "::" + cn, fn_name) }
   for item in items
     if r2_j_str(item, "kind") == "enum"
-      let owner = r2_safe_type_name(r2_j_str(item, "name"))
+      let raw_e = r2_j_str(item, "name")
+      let owner = r3_resolve_decl_type(raw_e, cur)
       for v in r2_j_arr(item, "variants")
         let vn = r2_j_str(v, "name")
         let count = match variant_counts.get(vn)
@@ -69,6 +87,8 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
           None => 1
         let safe_v = if count > 1 { owner + r2_safe_variant_name(owner, vn) } else { r2_safe_variant_name(owner, vn) }
         cur = R2State { ..cur, known_enum_variants: cur.known_enum_variants.insert(owner + "::" + vn, safe_v) }
+        if raw_e != owner
+          cur = R2State { ..cur, known_enum_variants: cur.known_enum_variants.insert(r2_safe_type_name(raw_e) + "::" + vn, safe_v) }
         if count == 1
           cur = R2State { ..cur, known_enum_variants: cur.known_enum_variants.insert(vn, safe_v) }
         if r2_j_str(v, "fields_kind") == "named"
@@ -133,20 +153,31 @@ fn r2_serde_helpers(owner: String, gen_params: String, serde_opt: Option<Json>, 
       var blocks: List<String> = []
       var count = 0
       let full_ty = owner + gen_params
-      if ser
+      let has_to_json = match cur.inherent_methods.get(owner + "::to_json")
+        Some(true) => true
+        _ => false
+      let has_from_json = match cur.inherent_methods.get(owner + "::from_json")
+        Some(true) => true
+        _ => false
+      let has_from_json_str = match cur.inherent_methods.get(owner + "::from_json_str")
+        Some(true) => true
+        _ => false
+      if ser and not has_to_json
         blocks = blocks + ["pub fn " + full_ty + "::to_json(self) -> Json\n  json::from(self)"]
         count = count + 1
-      if de
+      if de and not has_from_json
         blocks = blocks + ["pub fn " + full_ty + "::from_json(raw: Json) -> Result<" + full_ty + ", String>\n  json::into<" + full_ty + ">(raw)"]
+        count = count + 1
+      if de and not has_from_json_str
         blocks = blocks + ["pub fn " + full_ty + "::from_json_str(raw: String) -> Result<" + full_ty + ", String>\n  json::parse<" + full_ty + ">(raw)"]
-        count = count + 2
+        count = count + 1
       cur = R2State { ..cur, stats: { ..cur.stats, serde_helpers: cur.stats.serde_helpers + count } }
       let res = (blocks, cur)
       res
 
 fn r2_lower_struct(item: Json, st: R2State) -> (List<String>, R2State)
   let raw_name = r2_j_str(item, "name")
-  let name = r2_safe_type_name(raw_name)
+  let name = r3_resolve_decl_type(raw_name, st)
   let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), st)
   let (serde_notes, st2) = r2_serde_note(r2_j_get(item, "serde"), name, st1)
@@ -166,7 +197,11 @@ fn r2_lower_struct(item: Json, st: R2State) -> (List<String>, R2State)
     let fname = match r2_j_opt_str(f, "name")
       Some(n) => r2_safe_field(n)
       None => "f" + text(idx)
-    field_lines = field_lines + ["  " + fname + ": " + ft.code]
+    let fcode = if cur.opts.target_wave >= 5 and r3_is_mut_field(name, fname, cur) and not starts_with(ft.code, "Ref<")
+      "Ref<" + ft.code + ">"
+    else
+      ft.code
+    field_lines = field_lines + ["  " + fname + ": " + fcode]
     idx = idx + 1
   let head = if st.opts.emit_comments { serde_notes } else { [] }
   let decl = if fkind == "unit" or field_lines.len() == 0
@@ -179,7 +214,7 @@ fn r2_lower_struct(item: Json, st: R2State) -> (List<String>, R2State)
 
 fn r2_lower_enum(item: Json, st: R2State) -> (List<String>, R2State)
   let raw_name = r2_j_str(item, "name")
-  let name = r2_safe_type_name(raw_name)
+  let name = r3_resolve_decl_type(raw_name, st)
   let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), st)
   let (serde_notes, st2) = r2_serde_note(r2_j_get(item, "serde"), name, st1)
@@ -241,10 +276,12 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   else if owner != ""
     r2_safe_member_name(raw_name)
   else
-    r2_safe_fn_name(raw_name)
+    r3_resolve_fn_name(raw_name, st)
   let is_async = r2_j_bool(sig, "is_async")
-  let (gparams, st1) = r2_lower_generic_params(r2_j_get(sig, "generics"), st)
+  let (gparams, st1) = r3_lower_fn_generics(r2_j_get(sig, "generics"), st)
   var cur = st1
+  let saved_fn_aliases = cur.type_aliases
+  cur = r3_apply_borrow_aliases(r2_j_get(sig, "generics"), cur)
   let self_full = if owner != "" and owner_generics != "" { owner + owner_generics } else { owner }
   var params: List<String> = []
   var has_mut_self = false
@@ -265,6 +302,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
           cur = lt.state
           if lt.code == "Int" or lt.code == "Float"
             cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
+          cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, r3_type_kind_tag(lt.code)) }
           lt.code
         None => "Json"
       params = params + [pname + ": " + pty]
@@ -280,6 +318,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
     cur = r2_add_import(cur, "std::task")
   let qualified = if owner != "" and not is_w5_trait_method { owner + owner_generics + "::" + base_name } else { base_name }
   let header = vis + "fn " + qualified + gparams + "(" + text::join(params, ", ") + ") -> " + full_ret
+  cur = R2State { ..cur, type_aliases: saved_fn_aliases }
   return (header, is_async, has_mut_self, ret_code, cur)
 
 fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_prefix: String, st: R2State) -> (List<String>, R2State)
@@ -289,22 +328,36 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
   let is_unsafe = r2_j_bool(sig, "is_unsafe")
   let saved_vt = st.var_types
-  var cur = R2State { ..st, var_types: Map::new() }
+  let saved_vk = st.var_kinds
+  let saved_cm = st.closure_mut_vars
+  let saved_ret = st.expected_ret_ty
+  let saved_fn = st.cur_fn_name
+  let saved_ms = st.current_mut_self
+  let saved_hoist = st.hoisted_items
+  let saved_consts = st.consts
+  let saved_lfns = st.local_fns
+  var cur = R2State { ..st, var_types: Map::new(), var_kinds: Map::new(), closure_mut_vars: Map::new(), hoisted_items: [] }
   var notes: List<String> = []
   if is_unsafe
     notes = notes + ["// [unsafe fn] verify safety or wrap in [native]"]
     cur = r2_add_diag(cur, "G_UNSAFE", "gap", r2_j_str(sig, "name"), "unsafe function lowered with marker")
     cur = R2State { ..cur, stats: { ..cur.stats, unsafe_markers: cur.stats.unsafe_markers + 1 } }
   let (header, is_async, has_mut_self, ret_code, st1) = r2_lower_fn_sig(sig, owner, owner_generics, vis, trait_prefix, cur)
-  cur = st1
+  let fn_scope = (if owner != "" { r2_snake_case(r3_base_type_name(owner)) + "_" } else { "" }) + r2_safe_member_name(r2_j_str(sig, "name"))
+  cur = R2State { ..st1, expected_ret_ty: ret_code, cur_fn_name: fn_scope, current_mut_self: has_mut_self }
   if has_mut_self
-    notes = notes + ["// [&mut self] Instar structs are immutable; return updated value if mutated"]
-    cur = r2_add_diag(cur, "G_MUT_SELF", "info", owner + "::" + r2_j_str(sig, "name"), "&mut self method lowered; callers may need returned updated struct")
+    if cur.opts.target_wave >= 5 and owner != ""
+      notes = notes + ["// [&mut self] mutated fields lowered to Ref<T>"]
+    else
+      notes = notes + ["// [&mut self] Instar structs are immutable; return updated value if mutated"]
+      cur = r2_add_diag(cur, "G_MUT_SELF", "info", owner + "::" + r2_j_str(sig, "name"), "&mut self method lowered; callers may need returned updated struct")
   let (body_lines, st2) = match r2_j_get(item, "body")
-    Some(blk) => r2_lower_block_lines(blk, owner, cur)
+    Some(blk) =>
+      let cm = if cur.opts.target_wave >= 5 { r3_collect_closure_muts_block(blk, false, Map::new()) } else { Map::new() }
+      r2_lower_block_lines(blk, owner, R2State { ..cur, closure_mut_vars: cm })
     None => (["()"], cur)
   let body_text = if body_lines.len() == 0 { "()" } else { text::join(body_lines, "\n") }
-  var fn_out: List<String> = []
+  var fn_out: List<String> = st2.hoisted_items
   if is_async
     var param_names: List<String> = []
     var param_defs: List<String> = []
@@ -334,12 +387,12 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
     fn_out = fn_out + [header + "\n  task::async(|| " + call_expr + ")"]
   else
     fn_out = fn_out + [header + "\n" + r2_indent(body_text, 2)]
-  let st3 = R2State { ..st2, var_types: saved_vt, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
+  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, hoisted_items: saved_hoist, consts: saved_consts, local_fns: saved_lfns, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
   let out = if st.opts.emit_comments { notes + fn_out } else { fn_out }
   return (out, st3)
 
 fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
-  let name = r2_safe_type_name(r2_j_str(item, "name"))
+  let name = r3_resolve_decl_type(r2_j_str(item, "name"), st)
   let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), st)
   var cur = st1
@@ -399,6 +452,10 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
   let self_out = r2_lower_type(self_ty_json, "", st)
   var cur = self_out.state
   let owner = List::at(text::split(self_out.code, "<"), 0)
+  // Skip impl blocks on non-nominal receiver types (fn pointers, tuples, dyn traits).
+  if owner == "" or owner.contains("(") or owner.contains(" ") or starts_with(owner, "fn(") or starts_with(owner, "dyn ")
+    let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_stubbed: cur.stats.items_stubbed + 1, impls: cur.stats.impls + 1 } }
+    return (["// [impl on non-nominal type] " + self_out.code], s_done)
   let (og, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), cur)
   cur = st1
   let trait_name = match r2_j_get(item, "trait_path")
@@ -487,7 +544,9 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
 
 fn r2_lower_const(item: Json, st: R2State) -> (List<String>, R2State)
   let raw_name = r2_j_str(item, "name")
-  let cname = r2_const_fn_name(raw_name)
+  let cname = match st.const_renames.get(raw_name)
+    Some(m) => m
+    None => r2_const_fn_name(raw_name)
   let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
   let ty_out = match r2_j_get(item, "ty")
     Some(t) => r2_lower_type(t, "", st)
@@ -549,14 +608,98 @@ fn r2_helpers(st: R2State) -> List<String>
     out = out + [
       "// Arc<Mutex<T>> lowered to actor-local cell in Wave 4; use an actor for cross-worker sharing.\nstruct RsMutex<T>\n  slot: Vec<T>\n\nfn rs_mutex_new<T>(v: T) -> RsMutex<T>\n  RsMutex {{ slot: vec::from_list([v]) }}\n\nfn rs_mutex_get<T>(r: RsMutex<T>) -> T\n  vec::at(r.slot, 0)\n\nfn rs_mutex_set<T>(r: RsMutex<T>, v: T) -> Unit\n  vec::set(r.slot, 0, v)"
     ]
+  if not st.crate_mode and st.needs_lru_helper and st.opts.target_wave >= 5
+    out = out + [r3_lru_helper_source()]
+  if not st.crate_mode and st.needs_map_helper
+    out = out + [r3_map_helper_source()]
   for k in map::keys(st.dyn_stubs)
     out = out + ["// Wave 4 opaque stub for dyn Trait\nstruct " + k + " {}"]
   out
 
+fn r3_lower_parsed_macro_item(item: Json, st: R2State) -> (List<String>, R2State)
+  let mpath = r2_j_str(item, "path")
+  let mns = r2_j_str(item, "macro_ns")
+  let parsed = r2_j_arr(item, "parsed_items")
+  if parsed.len() == 0
+    return (["// [macro] " + mpath], r2_add_diag(st, "G_MACRO_ITEM", "gap", mpath, "top-level macro requires manual expansion or macro-expanded AST input"))
+  var cur = st
+  var out: List<String> = []
+  if mpath == "actions" or mpath == "gpui::actions"
+    for pi in parsed
+      let aname = r3_resolve_decl_type(r2_j_str(pi, "name"), cur)
+      out = out + ["// gpui action: " + mns + "::" + aname + "\npub struct " + aname + " \u007b\u007d\npub fn " + aname + "::action_name(self) -> String\n  " + r2_escape_str(mns + "::" + r2_j_str(pi, "name"))]
+      cur = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, structs: cur.stats.structs + 1 } }
+    return (out, cur)
+  if mpath == "thread_local" or mpath == "std::thread_local" or mpath == "tokio::task_local"
+    for pi in parsed
+      let raw_n = r2_j_str(pi, "name")
+      let cfn = match cur.const_renames.get(raw_n)
+        Some(m) => m
+        None => r2_const_fn_name(raw_n)
+      let vis = if r2_j_str(pi, "vis") == "pub" { "pub " } else { "" }
+      let ty_out = match r2_j_get(pi, "ty")
+        Some(t) => r2_lower_type(t, "", cur)
+        None => R2TypeOut { code: "Json", state: cur }
+      cur = ty_out.state
+      let val_out = match r2_j_get(pi, "value")
+        Some(v) => r2_lower_expr(v, "", cur, false)
+        None => r2_expr_ok(cur, "()")
+      cur = val_out.state
+      let fty = if starts_with(ty_out.code, "Ref<") { ty_out.code } else { "Ref<" + ty_out.code + ">" }
+      let fval = if starts_with(ty_out.code, "Ref<") or starts_with(val_out.code, "Ref::new(") { val_out.code } else { "Ref::new(" + val_out.code + ")" }
+      let body = text::join(val_out.prelude + [fval], "\n")
+      out = out + ["// [" + mpath + "] " + raw_n + "\n" + vis + "fn " + cfn + "() -> " + fty + "\n" + r2_indent(body, 2)]
+      cur = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, consts: cur.stats.consts + 1 } }
+    return (out, cur)
+  return (["// [macro] " + mpath], r2_add_diag(cur, "G_MACRO_ITEM", "gap", mpath, "top-level macro requires manual expansion or macro-expanded AST input"))
+
+fn r3_lower_nested_item(item: Json, st: R2State) -> (List<String>, R2State)
+  let k = r2_j_str(item, "kind")
+  let scope = (if st.mod_path != "" and st.mod_path != "crate" { r3_mod_snake_prefix(st.mod_path) + "_" } else { "" }) + (if st.cur_fn_name != "" { st.cur_fn_name + "_" } else { "local_" })
+  if k == "const"
+    let raw_cn = r2_j_str(item, "name")
+    let uniq_cn = r2_const_fn_name(scope + raw_cn)
+    let saved_cr = st.const_renames
+    let (bs, s1) = r2_lower_const(item, R2State { ..st, const_renames: st.const_renames.insert(raw_cn, uniq_cn) })
+    return (bs, R2State { ..s1, const_renames: saved_cr, consts: s1.consts.insert(raw_cn, uniq_cn) })
+  if k == "struct"
+    let raw_sn = r2_j_str(item, "name")
+    let uniq_sn = r2_pascal_case(scope) + r2_safe_type_name(raw_sn)
+    let saved_tr = st.type_renames
+    let (bs, s1) = r2_lower_struct(item, R2State { ..st, type_renames: st.type_renames.insert(raw_sn, uniq_sn) })
+    return (bs, R2State { ..s1, type_renames: saved_tr })
+  if k == "enum"
+    let raw_en = r2_j_str(item, "name")
+    let uniq_en = r2_pascal_case(scope) + r2_safe_type_name(raw_en)
+    let saved_tr = st.type_renames
+    let (bs, s1) = r2_lower_enum(item, R2State { ..st, type_renames: st.type_renames.insert(raw_en, uniq_en) })
+    return (bs, R2State { ..s1, type_renames: saved_tr })
+  if k == "fn"
+    match r2_j_get(item, "sig")
+      Some(sig) =>
+        let raw_fn = r2_j_str(sig, "name")
+        let uniq_fn = r2_safe_fn_name(scope + raw_fn)
+        let saved_fr = st.fn_renames
+        let (bs, s1) = r2_lower_fn_item(item, "", "", "", R2State { ..st, fn_renames: st.fn_renames.insert(raw_fn, uniq_fn) })
+        return (bs, R2State { ..s1, fn_renames: saved_fr, local_fns: s1.local_fns.insert(raw_fn, uniq_fn) })
+      None => return ([], st)
+  if k == "use" or k == "macro_def"
+    return ([], st)
+  ([], st)
+
 fn r2_lower_module_json(mod_json: Json, opts: LowerOptions) -> LowerResult
+  let (res, _st) = r2_lower_module_with_state(mod_json, r2_new_state(opts))
+  res
+
+fn r2_lower_module_with_state(mod_json: Json, init_st: R2State) -> (LowerResult, R2State)
   let mod_path = r2_j_str(mod_json, "path")
+  let opts = init_st.opts
   let items = r2_j_arr(mod_json, "items")
-  var st = r2_collect_catalog(items, r2_new_state(opts))
+  var st = if init_st.crate_mode
+    init_st
+  else
+    let s0 = r2_collect_catalog(items, init_st)
+    r3_collect_struct_meta(items, s0)
   var blocks: List<String> = []
   for item in items
     let kind = r2_j_str(item, "kind")
@@ -687,17 +830,29 @@ fn r2_lower_module_json(mod_json: Json, opts: LowerOptions) -> LowerResult
         st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_skipped: st.stats.items_skipped + 1 } }
     else if kind == "use"
       st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_skipped: st.stats.items_skipped + 1 } }
-    else if kind == "macro_call" or kind == "macro_def"
-      let mname = if kind == "macro_call" { r2_j_str(item, "path") } else { r2_j_str(item, "name") }
+    else if kind == "macro_call"
+      let (bs, s1) = r3_lower_parsed_macro_item(item, st)
+      blocks = blocks + bs
+      st = s1
+      if r2_j_arr(item, "parsed_items").len() == 0
+        st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_stubbed: st.stats.items_stubbed + 1 } }
+    else if kind == "macro_def"
+      let mname = r2_j_str(item, "name")
       blocks = blocks + ["// [macro] " + mname]
       st = r2_add_diag(st, "G_MACRO_ITEM", "gap", mname, "top-level macro requires manual expansion or macro-expanded AST input")
       st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_stubbed: st.stats.items_stubbed + 1 } }
     else
       st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_stubbed: st.stats.items_stubbed + 1 } }
 
+  if st.needs_gpui_import
+    st = r2_add_import(st, "gpui")
+  if st.needs_lru_helper
+    st = r2_add_import(r2_add_import(st, "std::list"), "std::map")
+  if st.needs_map_helper
+    st = r2_add_import(st, "std::map")
   let imports = map::keys(st.imports)
   let header = if imports.len() > 0 { text::join(imports.map { "import " + it }, "\n") + "\n\n" } else { "" }
-  let banner = if opts.emit_comments { "// Auto-transpiled by rs2ins v2 from module: " + mod_path + " (target wave " + text(opts.target_wave) + ")\n\n" } else { "" }
+  let banner = if opts.emit_comments { "// Auto-transpiled by rs2ins v3 from module: " + mod_path + " (target wave " + text(opts.target_wave) + ")\n\n" } else { "" }
   let helpers = r2_helpers(st)
   let body = text::join(helpers + blocks, "\n\n")
   let source = banner + header + body + (if body == "" { "" } else { "\n" })
@@ -705,7 +860,7 @@ fn r2_lower_module_json(mod_json: Json, opts: LowerOptions) -> LowerResult
     "[native]\nsources = [\"native/ffi_stub.c\"]\n// extern fns: " + text::join(st.native_items, ", ") + "\n"
   else
     ""
-  LowerResult {
+  let res = LowerResult {
     module_path: mod_path,
     source: source,
     imports: imports,
@@ -713,6 +868,7 @@ fn r2_lower_module_json(mod_json: Json, opts: LowerOptions) -> LowerResult
     stats: r2_compute_coverage(st.stats),
     diagnostics: st.diagnostics
   }
+  (res, st)
 
 fn rs2ins::lower_json(ast_json: String) -> Result<LowerResult, LowerError>
   rs2ins::lower_json_with(ast_json, rs2ins::default_options())

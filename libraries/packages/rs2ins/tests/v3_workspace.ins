@@ -1,0 +1,116 @@
+// Wave 6.3 regression tests for rs2ins v3 multi-crate workspace transpiler.
+// Public-safe fixtures verifying multi-file crate/import graphs, Cargo.toml -> instar.toml,
+// module collision prefixing, automatic &mut self -> Ref<T>, LruMap<K, V>, gpui::* binding,
+// json!/actions!/thread_local!/include_*! macros, nested-item hoisting, duplicate to_json skip,
+// and receiver-aware Option::map vs List::map vs Map helpers.
+
+import std::fs
+import std::map
+import std::path
+
+fn v3_mkdir_p(p: String) -> Unit
+  let parts = text::split(p, "/")
+  var cur = if starts_with(p, "/") { "" } else { "." }
+  for seg in parts
+    if seg != "" and seg != "."
+      cur = if cur == "" { "/" + seg } else if cur == "." { seg } else { cur + "/" + seg }
+      let _ = fs::mkdir(cur, 493)
+
+test v3_multifile_crate_graph_and_collision_prefixing
+  let root = match fs::temp_dir("rs2ins-v3-crate-")
+    Ok(d) => d
+    Err(e) =>
+      assert(false)
+      return ()
+  let crate_dir = path::join(root, "demo_crate")
+  let ast_dir = path::join(root, "ast")
+  let out_dir = path::join(root, "out_pkg")
+  v3_mkdir_p(path::join(crate_dir, "src"))
+  let cargo = "[package]\nname = \"demo_crate\"\nversion = \"0.1.0\"\n\n[dependencies]\ngpui = \"0.1\"\nhelper_crate = \u007b path = \"../helper_crate\" \u007d\nserde = \"1\"\nhashlink = \"0.10\"\n"
+  let lib_rs = "pub mod alpha;\npub mod beta;\npub use alpha::State as AlphaState;\npub fn total(a: AlphaState, b: beta::State) -> i64 \u007b a.val + b.tag \u007d\n"
+  let alpha_rs = "pub struct State \u007b\n  pub val: i64,\n\u007d\nimpl State \u007b\n  pub fn bump(&mut self, n: i64) \u007b self.val += n; \u007d\n\u007d\n"
+  let beta_rs = "use crate::alpha::State as OtherState;\npub struct State \u007b\n  pub tag: i64,\n\u007d\npub fn combine(x: OtherState, y: State) -> i64 \u007b x.val + y.tag \u007d\n"
+  let _ = fs::write_file(path::join(crate_dir, "Cargo.toml"), cargo)
+  let _ = fs::write_file(path::join(crate_dir, "src/lib.rs"), lib_rs)
+  let _ = fs::write_file(path::join(crate_dir, "src/alpha.rs"), alpha_rs)
+  let _ = fs::write_file(path::join(crate_dir, "src/beta.rs"), beta_rs)
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let ast_res = os::capture(bin, [crate_dir, "--split-modules", ast_dir])
+  assert(match ast_res { Ok(_) => true, Err(_) => false })
+  let helper_dir = path::join(root, "helper_crate")
+  v3_mkdir_p(path::join(helper_dir, "src"))
+  let _ = fs::write_file(path::join(helper_dir, "src/lib.ins"), "pub fn ping() -> Int \u007b 1 \u007d\n")
+  let ws_map: Map<String, String> = Map::new().insert("helper_crate", helper_dir)
+  let gpui_path = v2_root() + "/libraries/packages/gpui"
+  let rep_res = rs2ins::lower_crate_dir_with_deps(ast_dir, out_dir, rs2ins::wave5_options(), gpui_path, ws_map)
+  match rep_res
+    Ok(rep) =>
+      assert(rep.instar_toml.contains("gpui ="))
+      assert(rep.instar_toml.contains("ui ="))
+      assert(rep.instar_toml.contains("helper_crate ="))
+      assert(not rep.instar_toml.contains("serde ="))
+      assert(not rep.instar_toml.contains("hashlink ="))
+      assert(rep.renamed_collisions >= 2)
+      assert(rep.modules_written >= 3)
+      assert(rep.gpui_bound)
+      let _ = os::capture(v2_root() + "/instar", ["pkg", "sync", out_dir])
+      match os::capture(v2_root() + "/instar", ["check", out_dir])
+        Ok(_) => ()
+        Err(msg) =>
+          eprint("CHECK FAIL: " + msg)
+          assert(false)
+    Err(_) => assert(false)
+  let _ = fs::remove_all(root)
+
+test v3_mut_self_ref_and_closure_var_run
+  let src = "pub struct Counter \u007b\n  pub total: i64,\n  pub items: Vec<i64>,\n\u007d\nimpl Counter \u007b\n  pub fn new() -> Self \u007b\n    Self \u007b total: 0, items: Vec::new() \u007d\n  \u007d\n  pub fn add(&mut self, n: i64) \u007b\n    self.total += n;\n    self.items.push(n);\n  \u007d\n  pub fn sum(&self) -> i64 \u007b self.total \u007d\n  pub fn count(&self) -> usize \u007b self.items.len() \u007d\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("total: Ref<Int>"))
+  assert(r.source.contains("items: Ref<List<Int>>"))
+  assert(r.source.contains("self.total.set("))
+  assert(r.source.contains("Ref::new(0)"))
+  let tail = "test run_mut\n  let c = Counter::new()\n  c.add(5)\n  c.add(7)\n  assert(c.sum() == 12)\n  assert(c.count() == 2)\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+test v3_lrumap_and_linked_hashmap_run
+  let src = "use hashlink::LinkedHashMap;\nuse std::borrow::Borrow;\nuse std::hash::Hash;\npub struct TinyLru<K, V> \u007b\n  entries: LinkedHashMap<K, (usize, V)>,\n  bytes: usize,\n  limit: usize,\n\u007d\nimpl<K: Eq + Hash, V> TinyLru<K, V> \u007b\n  pub fn new(limit: usize) -> Self \u007b\n    Self \u007b entries: LinkedHashMap::new(), bytes: 0, limit \u007d\n  \u007d\n  pub fn get<Q: Eq + Hash + ?Sized>(&mut self, key: &Q) -> Option<&V> where K: Borrow<Q> \u007b\n    self.entries.to_back(key).map(|(_, v)| &*v)\n  \u007d\n  pub fn put(&mut self, key: K, val: V, cost: usize) \u007b\n    if let Some((old, _)) = self.entries.remove(&key) \u007b self.bytes -= old; \u007d\n    while self.bytes + cost > self.limit \u007b\n      let (_, (c, _)) = self.entries.pop_front().expect(\"evict\");\n      self.bytes -= c;\n    \u007d\n    self.entries.insert(key, (cost, val));\n    self.bytes += cost;\n  \u007d\n  pub fn retain_keys(&mut self, mut keep: impl FnMut(&K) -> bool) \u007b\n    let mut b = self.bytes;\n    self.entries.retain(|k, (cost, _)| \u007b if keep(k) \u007b true \u007d else \u007b b -= *cost; false \u007d \u007d);\n    self.bytes = b;\n  \u007d\n  pub fn stats(&self) -> (usize, usize) \u007b (self.entries.len(), self.bytes) \u007d\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("struct LruMap<K, V>"))
+  assert(r.source.contains("entries: Ref<LruMap<K, (Int, V)>>"))
+  assert(r.source.contains("Ref::new(self.bytes.get())"))
+  let tail = "test run_lru\n  let m: TinyLru<String, Int> = TinyLru::new(10)\n  m.put(\"a\", 1, 5)\n  m.put(\"b\", 2, 5)\n  assert(m.get(\"a\") == Some(1))\n  m.put(\"c\", 3, 5)\n  assert(m.get(\"b\") == None)\n  assert(m.stats() == (2, 10))\n  m.retain_keys(|k| k == \"c\")\n  assert(m.stats() == (1, 5))\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+test v3_gpui_binding_and_local_shadow_safety
+  let src = "use gpui::\u007bHsla, Rgba, Pixels, px, rgb\u007d;\npub enum Scene \u007b\n  Alpha,\n  Beta,\n\u007d\npub fn make_color() -> Rgba \u007b rgb(0x112233) \u007d\npub fn make_px(v: f32) -> Pixels \u007b px(v) \u007d\npub fn scene_name(s: Scene) -> i64 \u007b match s \u007b Scene::Alpha => 1, Scene::Beta => 2 \u007d \u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("pub type Scene"))
+  assert(not r.source.contains("gpui::Scene"))
+  assert(r.source.contains("import gpui") or r.source.contains("pub fn make_color() -> Rgba"))
+
+test v3_macros_hoisting_phantom_and_dupe_to_json
+  let src = "use serde::Serialize;\nuse std::marker::PhantomData;\nuse std::cell::Cell;\nactions!(demo, [Copy, Paste]);\nthread_local! \u007b\n  static LIVE: Cell<i64> = const \u007b Cell::new(0) \u007d;\n\u007d\n#[derive(Serialize)]\npub struct Report \u007b\n  pub ok: bool,\n  pub marker: PhantomData<i64>,\n\u007d\nimpl Report \u007b\n  pub fn to_json(&self) -> String \u007b String::from(\"\u007b\u007d\") \u007d\n  pub fn make() -> Self \u007b Self \u007b ok: true, marker: PhantomData \u007d \u007d\n\u007d\npub fn make_payload(name: String) -> serde_json::Value \u007b\n  serde_json::json!(\u007b \"name\": name, \"tags\": [\"a\", \"b\"], \"ok\": true, \"empty\": null \u007d)\n\u007d\npub fn read_assets() -> (String, Vec<u8>) \u007b\n  (include_str!(\"missing.txt\").to_string(), include_bytes!(\"missing.bin\").to_vec())\n\u007d\npub fn use_hoisted() -> i64 \u007b\n  const LIMIT: i64 = 7;\n  LIMIT\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("pub struct Copy \u007b\u007d"))
+  assert(r.source.contains("pub struct Paste \u007b\u007d"))
+  assert(r.source.contains("fn const_live() -> Ref<Int>"))
+  assert(r.source.contains("json::put("))
+  assert(r.source.contains("json::array("))
+  assert(r.source.contains("Json::Null"))
+  assert(r.source.contains("fs::read_file(\"missing.txt\")"))
+  assert(r.source.contains("fs::read_bytes(\"missing.bin\")"))
+  assert(not r.source.contains("c_phantom_data"))
+  assert(r.source.contains("pub fn Report::to_json(self) -> String"))
+  assert(not r.source.contains("pub fn Report::to_json(self) -> Json"))
+  assert(r.source.contains("fn const_use_hoisted_limit() -> Int"))
+  assert(not r.source.contains("G_NESTED_ITEM"))
+  assert(v2_check_instar(r.source) == Ok(()))
+
+test v3_receiver_aware_map_and_result_collect
+  let src = "use std::collections::BTreeMap;\npub fn map_opt(o: Option<(i64, i64)>) -> Option<i64> \u007b\n  o.map(|(_, v)| v + 1)\n\u007d\npub fn filter_map_entries(m: BTreeMap<String, i64>) -> BTreeMap<String, i64> \u007b\n  m.into_iter().filter(|(_, v)| *v > 0).map(|(k, v)| (k, v * 2)).collect()\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("let _optm_"))
+  assert(r.source.contains("rs_map_keep("))
+  assert(r.source.contains("rs_map_from_pairs(rs_map_entries("))
+  let tail = "test run_maps\n  assert(map_opt(Some((1, 41))) == Some(42))\n  assert(map_opt(None) == None)\n  let m: Map<String, Int> = Map::new().insert(\"a\", -1).insert(\"b\", 3)\n  let out = filter_map_entries(m)\n  assert(out.get(\"a\") == None)\n  assert(out.get(\"b\") == Some(6))\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))

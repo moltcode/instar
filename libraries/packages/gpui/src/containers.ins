@@ -1,0 +1,134 @@
+import std::list
+import std::math
+import std::vec
+import ui
+
+pub type Anchor
+  TopLeft
+  TopRight
+  BottomLeft
+  BottomRight
+
+pub struct Anchored
+  child: AnyElement
+  layout: ui::AnchorLayout
+
+pub fn anchored<E: Element>(child: E) -> Anchored
+  Anchored { child: any_element(child), layout: ui::AnchorLayout { position: None,
+    right: false, bottom: false, margin: None } }
+
+pub fn Anchored::anchor(self, corner: Anchor) -> Anchored
+  Anchored { ..self, layout: ui::AnchorLayout { ..self.layout,
+    right: corner == TopRight or corner == BottomRight, bottom: corner == BottomLeft or corner == BottomRight } }
+
+pub fn Anchored::position(self, position: Point<Pixels>) -> Anchored
+  Anchored { ..self, layout: ui::AnchorLayout { ..self.layout,
+    position: Some((pixel_int(position.x.f0), pixel_int(position.y.f0))) } }
+
+pub fn Anchored::snap_to_window_with_margin(self, margin: Pixels) -> Anchored
+  Anchored { ..self, layout: ui::AnchorLayout { ..self.layout, margin: Some(pixel_int(margin.f0)) } }
+
+impl Element for Anchored
+  fn as_node(self) -> ui::Node
+    ui::Node { ..self.child.as_node(), anchor: Some(self.layout) }
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.child.prepare(controls)
+  fn listeners(self) -> List<Listeners>
+    self.child.listeners()
+  fn scroll_handles(self) -> List<ScrollHandle>
+    self.child.scroll_handles()
+
+pub struct Deferred
+  child: AnyElement
+
+pub fn deferred<E: Element>(child: E) -> Deferred
+  Deferred { child: any_element(child) }
+
+impl Element for Deferred
+  fn as_node(self) -> ui::Node
+    ui::Node { ..self.child.as_node(), deferred: true }
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.child.prepare(controls)
+  fn listeners(self) -> List<Listeners>
+    self.child.listeners()
+  fn scroll_handles(self) -> List<ScrollHandle>
+    self.child.scroll_handles()
+
+pub type ScrollStrategy
+  ScrollTop
+  ScrollCenter
+  ScrollBottom
+  ScrollNearest
+
+pub struct UniformListScrollHandle
+  base_handle: ScrollHandle
+  target: Ref<Option<(Int, ScrollStrategy)>>
+
+pub fn UniformListScrollHandle::new(id: ElementId) -> UniformListScrollHandle
+  UniformListScrollHandle { base_handle: scroll_handle(id.value), target: Ref::new<Option<(Int, ScrollStrategy)>>(None) }
+
+pub fn UniformListScrollHandle::scroll_to_item(self, index: Int, strategy: ScrollStrategy, cx: AppContext) -> Unit
+  self.target.set(Some((index, strategy)))
+  cx.notify()
+
+pub struct UniformList
+  handle: UniformListScrollHandle
+  item_count: Int
+  height: Int
+  row_height: Int
+  row: fn(Int) -> AnyElement
+  visible: Ref<ScrollView>
+
+pub fn uniform_list(id: ElementId, count: Int, row_height: Pixels, height: Pixels, row: fn(Int) -> AnyElement) -> UniformList
+  let handle = UniformListScrollHandle::new(id)
+  let viewport = math::max(0, pixel_int(height.f0))
+  UniformList { handle, item_count: math::max(0, count), row_height: math::max(1, pixel_int(row_height.f0)),
+    height: viewport, row, visible: Ref::new(tracked_scroll(handle.base_handle, viewport, div())) }
+
+pub fn UniformList::track_scroll(self, handle: UniformListScrollHandle) -> UniformList
+  UniformList { ..self, handle, visible: Ref::new(tracked_scroll(handle.base_handle, self.height, div())) }
+
+fn scroll_item_offset(strategy: ScrollStrategy, row_y: Int, row_height: Int, viewport: Int, offset: Int) -> Int
+  match strategy
+    ScrollTop => row_y
+    ScrollCenter => row_y - (viewport - row_height) / 2
+    ScrollBottom => row_y - viewport + row_height
+    ScrollNearest =>
+      if row_y < offset or row_height > viewport { row_y }
+      else if row_y + row_height > offset + viewport { row_y + row_height - viewport }
+      else { offset }
+
+impl Element for UniformList
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    let scroll = self.handle.base_handle
+    let old_offset = controls.offsets[scroll.id].unwrap_or(0)
+    let max_offset = math::max(0, self.item_count * self.row_height - self.height)
+    let requested = match self.handle.target.get()
+      Some((index, strategy)) =>
+        self.handle.target.set(None)
+        let item = math::clamp(index, 0, math::max(0, self.item_count - 1))
+        scroll_item_offset(strategy, item * self.row_height, self.row_height, self.height, old_offset)
+      None => old_offset
+    let offset = math::clamp(requested, 0, max_offset)
+    if offset != old_offset
+      scroll.requested.set(Some(offset))
+    let first = offset / self.row_height
+    let last = math::min(self.item_count, (offset + self.height + self.row_height - 1) / self.row_height)
+    let render_row = self.row
+    let rows: Vec<AnyElement> = vec::new()
+    if first > 0
+      rows.push(div().h((first * self.row_height).to_float()).into_any_element())
+    for index in first..last
+      rows.push(div().h(self.row_height.to_float()).role(ListItemRole).children([render_row(index)]).into_any_element())
+    if last < self.item_count
+      rows.push(div().h(((self.item_count - last) * self.row_height).to_float()).into_any_element())
+    let view = tracked_scroll(scroll, self.height, div().role(ListRole).children(rows.to_list()))
+    view.prepare(controls)
+    self.visible.set(view)
+
+  fn as_node(self) -> ui::Node
+    self.visible.get().as_node()
+  fn listeners(self) -> List<Listeners>
+    self.visible.get().listeners()
+  fn scroll_handles(self) -> List<ScrollHandle>
+    [self.handle.base_handle] + self.visible.get().child.scroll_handles()

@@ -1,6 +1,7 @@
 #include "instar_ffi.h"
 #include "ui.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -108,8 +109,8 @@ static UiDraw *commands(V geometry, V labels, size_t *count) {
                 return NULL;
             }
         }
-        if (d[0] < UI_RECT || d[0] > UI_IMAGE ||
-            (d[0] == UI_TEXT && (d[14] < 1 || d[14] > 256)) ||
+        if (d[0] < UI_RECT || d[0] > UI_PATH ||
+            (d[0] == UI_TEXT && (d[14] < 1 || d[14] > 256 || d[13] < 0)) ||
             (d[0] == UI_SHADOW && d[13] <= 0)) {
             free(draws);
             return NULL;
@@ -120,13 +121,17 @@ static UiDraw *commands(V geometry, V labels, size_t *count) {
             .radius = d[12], .blur = d[13], .size = d[14],
         };
         draws[i].label = instar_ffi_as_string(v_list_at(labels, i), &draws[i].length);
+        if (d[0] == UI_TEXT && (size_t)d[13] > draws[i].length) {
+            free(draws);
+            return NULL;
+        }
     }
     *count = (size_t)length;
     return draws;
 }
 
 V ui_native_capture(int argc, V *args) {
-    (void)argc;
+    if (argc != 6) return instar_ffi_bool(false);
     int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
     int64_t scale = instar_ffi_as_int(args[3]);
     if (!dimensions(width, height, scale)) return instar_ffi_bool(false);
@@ -140,13 +145,18 @@ V ui_native_capture(int argc, V *args) {
 }
 
 V ui_native_open(int argc, V *args) {
-    (void)argc;
+    if (argc != 4 && argc != 5) return instar_ffi_bool(false);
+    int64_t id = argc == 5 ? instar_ffi_as_int(args[4]) : 0;
     int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
     if (!dimensions(width, height, 1)) return instar_ffi_bool(false);
     char *title = copy_c_string(args[0]);
-    bool ok = title && ui_open(title, (int)width, (int)height, instar_ffi_pid(args[3]));
+    bool ok = title && ui_open(title, (int)width, (int)height, instar_ffi_pid(args[3]), id);
     free(title);
     return instar_ffi_bool(ok);
+}
+
+V ui_native_select(int argc, V *args) {
+    return instar_ffi_bool(argc == 1 && ui_select_window(instar_ffi_as_int(args[0])));
 }
 
 V ui_native_pump(int argc, V *args) {
@@ -180,11 +190,14 @@ V ui_native_clipboard(int argc, V *args) {
 }
 
 V ui_native_text_width(int argc, V *args) {
-    (void)argc;
-    size_t length;
-    const char *value = instar_ffi_as_string(args[0], &length);
+    if (argc != 5) return instar_ffi_int(0);
     int64_t size = instar_ffi_as_int(args[1]);
-    return instar_ffi_int(size >= 1 && size <= 256 ? ui_measure_text(value, length, (int)size, (int)instar_ffi_as_int(args[2])) : 0);
+    if (size < 1 || size > 256) return instar_ffi_int(0);
+    size_t length, family_len;
+    const char *value = instar_ffi_as_string(args[0], &length);
+    const char *family = instar_ffi_as_string(args[3], &family_len);
+    int weight = (int)instar_ffi_as_int(args[2]), slant = (int)instar_ffi_as_int(args[4]);
+    return instar_ffi_int(ui_measure_text(value, length, (int)size, weight, family, family_len, slant));
 }
 
 V ui_native_cursor(int argc, V *args) {
@@ -222,4 +235,82 @@ V ui_native_configure(int argc, V *args) {
     (void)argc;
     ui_configure(instar_ffi_as_bool(args[0]), (int)instar_ffi_as_int(args[1]), (int)instar_ffi_as_int(args[2]));
     return instar_ffi_unit();
+}
+
+// Image payloads travel in the existing string channel as lowercase hex.
+static int hex_digit(char digit) {
+    if (digit >= '0' && digit <= '9') return digit - '0';
+    if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
+    return -1;
+}
+
+uint8_t *ui_decode_rgba(UiDraw draw, int *width, int *height) {
+    int w = (int)draw.border, h = (int)draw.radius;
+    if (w < 1 || w > 4096 || h < 1 || h > 4096) return NULL;
+    size_t count = (size_t)w * h * 4;
+    if (draw.length != count * 2) return NULL;
+    uint8_t *pixels = malloc(count);
+    if (!pixels) return NULL;
+    for (size_t i = 0; i < count; i++) {
+        int high = hex_digit(draw.label[i * 2]), low = hex_digit(draw.label[i * 2 + 1]);
+        if (high < 0 || low < 0) {
+            free(pixels);
+            return NULL;
+        }
+        pixels[i] = (uint8_t)(high * 16 + low);
+    }
+    for (size_t i = 0; i < count; i += 4) {
+        unsigned alpha = pixels[i + 3];
+        for (int c = 0; c < 3; c++) pixels[i + c] = (pixels[i + c] * alpha + 127) / 255;
+    }
+    *width = w;
+    *height = h;
+    return pixels;
+}
+
+UiRect ui_fit_image(UiRect box, float width, float height, int fit) {
+    if (fit == 2) return box;
+    float sx = box.w / width, sy = box.h / height;
+    float ratio = fit == 1 ? fmaxf(sx, sy) : fminf(sx, sy);
+    if (fit == 3) ratio = fminf(ratio, 1);
+    width *= ratio;
+    height *= ratio;
+    return (UiRect){box.x + (box.w - width) / 2, box.y + (box.h - height) / 2, width, height};
+}
+
+bool ui_trace_path(UiDraw draw, UiPathOp add, void *ctx) {
+    char *text = ui_copy_path(draw);
+    if (!text) return false;
+    char *cursor = text;
+    bool valid = *cursor == 'M';
+    while (valid && *cursor) {
+        while (*cursor == ' ') cursor++;
+        if (!*cursor) break;
+        char op = *cursor++;
+        int count;
+        switch (op) {
+        case 'M': case 'L': count = 2; break;
+        case 'Q': count = 4; break;
+        case 'C': count = 6; break;
+        case 'Z': count = 0; break;
+        default: count = -1; break;
+        }
+        if (count < 0) {
+            valid = false;
+            break;
+        }
+        double points[6];
+        for (int i = 0; i < count; i++) {
+            char *end;
+            points[i] = strtod(cursor, &end);
+            if (end == cursor || !isfinite(points[i])) {
+                valid = false;
+                break;
+            }
+            cursor = end;
+        }
+        if (valid) add(ctx, op, points);
+    }
+    free(text);
+    return valid;
 }

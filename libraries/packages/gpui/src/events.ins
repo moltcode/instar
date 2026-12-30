@@ -79,6 +79,8 @@ pub fn Stateful<T>::into_any_element(self) -> AnyElement
 impl<T> Element for Stateful<T>
   fn as_node(self) -> ui::Node
     self.value.as_node()
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.value.prepare(controls)
   fn listeners(self) -> List<Listeners>
     self.value.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>

@@ -1,4 +1,6 @@
+import std::encoding
 import std::math
+import std::text
 import ui
 
 pub struct Canvas
@@ -33,30 +35,158 @@ impl Element for CanvasElement
 pub struct AssetElement
   source: String
   kind: Int
+  style: Style
+  fit: ObjectFit
+  image: Option<RenderImage>
+
+pub type SharedUri = SharedString
+
+pub trait AssetSource
+  fn load(self, path: SharedUri) -> Result<Option<Bytes>, String>
+  fn list(self, prefix: SharedUri) -> Result<List<SharedUri>, String>
+
+pub type ObjectFit
+  Contain
+  Cover
+  Fill
+  ScaleDown
+
+fn fit_code(fit: ObjectFit) -> Int
+  match fit
+    Contain => 0
+    Cover => 1
+    Fill => 2
+    ScaleDown => 3
+
+pub struct RenderImage
   width: Int
   height: Int
+  encoded: String
+
+// Pixels are row-major, straight-alpha RGBA.
+pub fn RenderImage::new(width: Int, height: Int, rgba: Bytes) -> Result<RenderImage, String>
+  if width <= 0 or height <= 0 or width > 4096 or height > 4096 or rgba.len() != width * height * 4
+    return Err("invalid RGBA image dimensions or byte count")
+  Ok(RenderImage { width, height, encoded: encoding::hex_encode(rgba) })
+
+pub fn RenderImage::size(self) -> Size<Pixels>
+  size(px(self.width.to_float()), px(self.height.to_float()))
+
+pub trait StyledImage
+  fn object_fit(self, fit: ObjectFit) -> Self
+
+impl StyledImage for AssetElement
+  fn object_fit(self, fit: ObjectFit) -> AssetElement
+    AssetElement { ..self, fit }
+
+fn asset_style(width: Float, height: Float) -> Style
+  Style { ..style(), width_px: width, height_px: height }
+
+pub fn image(value: RenderImage) -> AssetElement
+  AssetElement { source: value.encoded, kind: 6, style: asset_style(value.width.to_float(), value.height.to_float()),
+    fit: Contain, image: Some(value) }
+
+pub fn asset_svg<S: AssetSource>(assets: S, path: SharedUri) -> Result<Option<AssetElement>, String>
+  match assets.load(path)?
+    Some(data) =>
+      match utf8(data)
+        Some(markup) => Ok(Some(svg().svg_markup(markup)))
+        None => Err("SVG asset is not UTF-8")
+    None => Ok(None)
 
 pub fn svg() -> AssetElement
-  AssetElement { source: "", kind: 3, width: 24, height: 24 }
+  AssetElement { source: "", kind: 3, style: asset_style(24.0, 24.0), fit: Contain, image: None }
 
 pub fn img(path: SharedString) -> AssetElement
-  AssetElement { source: path, kind: 5, width: 64, height: 64 }
+  AssetElement { source: path, kind: 5, style: asset_style(64.0, 64.0), fit: Contain, image: None }
 
 pub fn AssetElement::path(self, path: SharedString) -> AssetElement
-  let kind = if self.kind == 5 { 5 } else { 4 }
-  AssetElement { ..self, kind, source: path }
+  let kind = if self.kind >= 5 { 5 } else { 4 }
+  AssetElement { ..self, kind, source: path, image: None }
 
 pub fn AssetElement::svg_markup(self, markup: SharedString) -> AssetElement
-  AssetElement { ..self, kind: 3, source: markup }
+  AssetElement { ..self, kind: 3, source: markup, image: None }
 
 pub fn AssetElement::size(self, width: Pixels, height: Pixels) -> AssetElement
-  AssetElement { ..self, width: pixel_int(width.f0), height: pixel_int(height.f0) }
+  self.w(width.f0).h(height.f0)
+
+impl Styled for AssetElement
+  fn with_style(self, style: Style) -> AssetElement
+    AssetElement { ..self, style }
+  fn get_style(self) -> Style
+    self.style
 
 impl Element for AssetElement
   fn as_node(self) -> ui::Node
+    let (width, height) = match self.image
+      Some(value) => (value.width, value.height)
+      None => (0, 0)
     let painter: fn(ui::Rect, ui::Rect) -> List<ui::Paint> = |box, clip| [
-      ui::Paint { kind: self.kind, box, clip, fill: 0, stroke: 0, stroke_width: 0,
-        radius: 0, blur: 0, label: self.source, size: 0 }
+      ui::Paint { kind: self.kind, box, clip, fill: 0, stroke: 0, stroke_width: width,
+        radius: height, blur: math::max(0, pixel_int(self.style.radius_px)), label: self.source, size: fit_code(self.fit) }
     ]
-    let node = ui::custom(painter).w(self.width).h(self.height)
-    ui::Node { ..node, decoration: ui::Decoration { ..node.decoration, role: "img" } }
+    let node = div().with_style(self.style).as_node()
+    ui::Node { ..node, kind: Custom, painter: Some(painter),
+      decoration: ui::Decoration { ..node.decoration, role: "img" } }
+
+pub struct PaintQuad
+  bounds: Bounds<Pixels>
+  background: Hsla
+  border_color: Hsla
+  border_width: Pixels
+  corner_radius: Pixels
+
+pub fn quad(area: Bounds<Pixels>, background: Hsla, radius: Pixels, border: Pixels, ink: Hsla) -> PaintQuad
+  PaintQuad { bounds: area, background, border_color: ink, border_width: border, corner_radius: radius }
+
+pub fn fill(area: Bounds<Pixels>, color: Hsla) -> PaintQuad
+  quad(area, color, px(0.0), px(0.0), transparent_black())
+
+pub fn outline(area: Bounds<Pixels>, color: Hsla, width: Pixels) -> PaintQuad
+  quad(area, transparent_black(), px(0.0), width, color)
+
+pub fn Canvas::paint_quad(self, shape: PaintQuad) -> ui::Paint
+  ui::Paint { ..self.fill(shape.bounds, shape.background.to_rgba(), shape.corner_radius),
+    stroke: shape.border_color.to_rgba().packed(), stroke_width: math::max(0, pixel_int(shape.border_width.f0)) }
+
+pub struct PathBuilder
+  commands: List<String>
+  stroke_width: Pixels
+
+pub fn PathBuilder::fill() -> PathBuilder
+  PathBuilder { commands: [], stroke_width: px(0.0) }
+
+pub fn PathBuilder::stroke(width: Pixels) -> PathBuilder
+  PathBuilder { commands: [], stroke_width: px(math::max_f(0.0, width.f0)) }
+
+fn path_point(at: Point<Pixels>) -> String
+  "{at.x.f0} {at.y.f0}"
+
+pub fn PathBuilder::move_to(self, at: Point<Pixels>) -> PathBuilder
+  PathBuilder { ..self, commands: self.commands + ["M " + path_point(at)] }
+
+pub fn PathBuilder::line_to(self, at: Point<Pixels>) -> PathBuilder
+  PathBuilder { ..self, commands: self.commands + ["L " + path_point(at)] }
+
+pub fn PathBuilder::quadratic_bezier_to(self, control: Point<Pixels>, at: Point<Pixels>) -> PathBuilder
+  PathBuilder { ..self, commands: self.commands + ["Q " + path_point(control) + " " + path_point(at)] }
+
+pub fn PathBuilder::cubic_bezier_to(self, first: Point<Pixels>, second: Point<Pixels>, at: Point<Pixels>) -> PathBuilder
+  PathBuilder { ..self, commands: self.commands + ["C " + path_point(first) + " " + path_point(second) + " " + path_point(at)] }
+
+pub fn PathBuilder::close(self) -> PathBuilder
+  PathBuilder { ..self, commands: self.commands + ["Z"] }
+
+pub struct PaintPath
+  data: String
+  stroke_width: Pixels
+
+pub fn PathBuilder::build(self) -> Result<PaintPath, String>
+  if self.commands.len() == 0 or text::slice(self.commands[0], 0, 2) != "M "
+    return Err("path must start with move_to")
+  Ok(PaintPath { data: text::join(self.commands, " "), stroke_width: self.stroke_width })
+
+pub fn Canvas::paint_path(self, path: PaintPath, color: Hsla) -> ui::Paint
+  ui::Paint { kind: 7, box: bound_rect(self.bounds), clip: self.clip, fill: color.to_rgba().packed(),
+    stroke: 0, stroke_width: pixel_int(path.stroke_width.f0 * 1000.0),
+    radius: 0, blur: 0, label: path.data, size: 0 }

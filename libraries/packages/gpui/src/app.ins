@@ -42,11 +42,15 @@ pub fn Keymap::resolve(self, focus: Option<FocusHandle>, stroke: Keystroke) -> O
 
 pub struct Context
   active: Ref<Option<FocusHandle>>
+  current_window: Ref<Option<Window>>
   revision: Ref<Int>
   observers: Ref<List<Observer>>
   notifying: Ref<Bool>
   clipboard: Ref<Option<ClipboardItem>>
   pending_clipboard: Ref<Option<ClipboardItem>>
+
+pub fn Context::window(self) -> Option<Window>
+  self.current_window.get()
 
 pub fn Context::focused(self, handle: FocusHandle) -> Bool
   self.active.get() == Some(handle)
@@ -118,12 +122,21 @@ pub struct App
   root: AnyView
   keymap: Keymap
   actions: Map<String, fn(Context) -> Unit>
+  globals: Ref<Map<Int, GlobalValue>>
+  global_revision: Ref<Int>
+  foreground: ForegroundExecutor
+  pending_windows: Ref<List<OpenWindow>>
+  windows: Ref<List<AnyWindowHandle>>
+
+fn context(window: Ref<Option<Window>>) -> Context
+  Context { active: Ref::new<Option<FocusHandle>>(None), current_window: window,
+    revision: Ref::new(0), observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false),
+    clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) }
 
 pub fn app<R: Render>(root: R) -> App
-  App { root: any_view(root), keymap: keymap(), actions: {},
-    context: Context { active: Ref::new<Option<FocusHandle>>(None), revision: Ref::new(0),
-      observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false),
-      clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) } }
+  App { root: any_view(root), keymap: keymap(), actions: {}, context: context(Ref::new<Option<Window>>(None)),
+    globals: Ref::new<Map<Int, GlobalValue>>({}), global_revision: Ref::new(0), foreground: foreground_executor(),
+    pending_windows: Ref::new<List<OpenWindow>>([]), windows: Ref::new<List<AnyWindowHandle>>([]) }
 
 pub fn App::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> App
   App { ..self, keymap: self.keymap.bind(scope, stroke, action) }

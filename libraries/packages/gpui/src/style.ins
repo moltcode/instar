@@ -5,6 +5,8 @@ import ui
 
 pub trait Element
   fn as_node(self) -> ui::Node
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    ()
   fn listeners(self) -> List<Listeners>
     []
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -18,6 +20,9 @@ pub fn any_element<E: Element>(element: E) -> AnyElement
 
 pub fn AnyElement::as_node(self) -> ui::Node
   self.element.as_node()
+
+pub fn AnyElement::prepare(self, controls: ui::Interaction) -> Unit
+  self.element.prepare(controls)
 
 pub fn AnyElement::listeners(self) -> List<Listeners>
   self.element.listeners()
@@ -64,6 +69,10 @@ pub type CursorStyle
   CursorPointingHand
   CursorText
   CursorCrosshair
+  CursorResizeLeftRight
+  CursorResizeUpDown
+  CursorResizeUpLeftDownRight
+  CursorResizeUpRightDownLeft
 
 pub type Role
   GenericRole
@@ -91,6 +100,10 @@ fn cursor_code(cursor: CursorStyle) -> Int
     CursorPointingHand => 2
     CursorText => 3
     CursorCrosshair => 4
+    CursorResizeLeftRight => 5
+    CursorResizeUpDown => 6
+    CursorResizeUpLeftDownRight => 7
+    CursorResizeUpRightDownLeft => 8
 
 pub trait Styled
   fn with_style(self, style: Style) -> Self
@@ -106,6 +119,12 @@ pub trait Styled
     self.with_style(Style { ..current, padding_px: pixels, flow: ui::Flow { ..current.flow, padding: ui::insets(0, 0, 0, 0) } })
   fn bg(self, color: Rgba) -> Self
     self.with_style(Style { ..self.get_style(), background: color })
+  fn bg_hsla(self, color: Hsla) -> Self
+    self.bg(color.to_rgba())
+  fn text_color_hsla(self, color: Hsla) -> Self
+    self.text_color(color.to_rgba())
+  fn border_color_hsla(self, color: Hsla) -> Self
+    self.border_color(color.to_rgba())
   fn rounded(self, pixels: Float) -> Self
     self.with_style(Style { ..self.get_style(), radius_px: pixels })
   fn border_1(self) -> Self
@@ -274,6 +293,10 @@ impl Element for Div
       .shadow(style.shadow_size, style.shadow_color.packed())
       .on_input(self.focus_id).on_click(self.click_id)
 
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    for child in self.children
+      child.prepare(controls)
+
   fn listeners(self) -> List<Listeners>
     let own = if self.events.id == "" { [] } else { [self.events] }
     list::fold(self.children, own, |all, child| all + child.listeners())
@@ -311,6 +334,8 @@ impl Element for ScrollView
   fn as_node(self) -> ui::Node
     ui::scroll(self.id, self.child.as_node()).h(self.height)
 
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.child.prepare(controls)
   fn listeners(self) -> List<Listeners>
     self.child.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>

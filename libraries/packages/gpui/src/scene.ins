@@ -14,15 +14,24 @@ pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> S
   let handles = root.scroll_handles()
   var offsets = controls.offsets
   var handlers: Map<String, Listeners> = {}
-  for listener in root.listeners()
-    handlers = handlers.insert(listener.id, listener)
   for handle in handles
     match handle.requested.get()
       Some(offset) =>
         offsets = offsets.insert(handle.id, offset)
         handle.requested.set(None)
       None => ()
-  let frame = ui::frame(root.as_node(), width, height, ui::Interaction { ..controls, offsets })
+  let input = ui::Interaction { ..controls, offsets }
+  root.prepare(input)
+  for listener in root.listeners()
+    handlers = handlers.insert(listener.id, listener)
+  // Virtual lists can resolve a row request while preparing visible content.
+  for handle in handles
+    match handle.requested.get()
+      Some(offset) =>
+        offsets = offsets.insert(handle.id, offset)
+        handle.requested.set(None)
+      None => ()
+  let frame = ui::frame(root.as_node(), width, height, ui::Interaction { ..input, offsets })
   for handle in handles
     handle.limit.set(0)
     handle.position.set(0)

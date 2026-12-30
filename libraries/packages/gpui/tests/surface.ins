@@ -1,3 +1,4 @@
+import std::encoding
 import std::fs
 import std::list
 import ui
@@ -117,3 +118,148 @@ test conditional_builders_and_render_once
     .child_once(Once { title: "Rendered once" }, model.context).as_node()
   assert(node.flow.padding.top == 9 and node.flow.padding.left == 2)
   assert(node.rounding == 10 and node.children[0].label == "Rendered once")
+
+struct AppReadyAction
+  name: String
+
+impl Action for AppReadyAction
+  fn action_id(self) -> String
+    self.name
+
+fn callback_missing(value: Option<fn(Int) -> Int>) -> Bool
+  match value
+    None => true
+    Some(_) => false
+
+test globals_foreground_and_window_handles
+  let key = global_key<fn(Int) -> Int>()
+  let other = global_key<fn(Int) -> Int>()
+  let root = Rows { state: list_state("main", 0, 20) }
+  let model = app(root)
+  let independent = app(root)
+  let add: fn(Int) -> Int = |value| value + 7
+  assert(callback_missing(model.try_global(key)))
+  model.set_global(key, add)
+  assert(callback_missing(model.try_global(other)) and callback_missing(independent.try_global(key)))
+  let saved = model.global(key)
+  assert(saved(1) == 8)
+
+  let trace = Ref::new(0)
+  let job = model.spawn_task(|cx| cx.update(|app| {
+    let callback = app.global(key)
+    trace.set(callback(3))
+    trace.get()
+  }))
+  assert(trace.get() == 0)
+  model.foreground_executor().run_pending()
+  assert(job.result(2s) == Ok(10) and trace.get() == 10)
+  let cancelled = model.spawn_task(|cx| trace.set(99))
+  cancelled.cancel()
+  assert(cancelled.result(2s) == Err("task cancelled") and trace.get() == 10)
+  assert(model.background_executor().spawn_task(|| 42).result(2s) == Ok(42))
+
+  let options = window_options("Inspector", 180, 100)
+  let child = model.open_window(options, |window, cx| {
+    assert(window.viewport_size() == size(px(180.0), px(100.0)))
+    assert(window.rem_size() == px(16.0) and window.scale_factor() == 1.0)
+    let focus = focus_handle("inspector")
+    window.focus(focus, cx)
+    assert(cx.focused(focus))
+    Rows { state: list_state("inspector", 2, 20) }
+  })
+  let _ = asset_ok(child.read())
+  let handle = child.into_any()
+  assert(model.window_handles()[0].id == handle.id)
+  let view = asset_ok(child.read())
+  assert(view.state.count.get() == 2)
+  let dispatch = AppReadyAction { name: "refresh" }
+  let bound = model.on_typed_action(dispatch, |cx| trace.set(11))
+  assert(options.window.dispatch_action(dispatch, bound) and trace.get() == 11)
+  let async_child = options.window.spawn_task(model, handle, |cx| cx.update(|window, app| window.height))
+  assert(asset_ok(async_child.result(2s)) == Ok(100))
+  child.close()
+  assert(model.window_handles().len() == 0 and handle.snapshot() == None)
+  match child.read()
+    Ok(_) => assert(false)
+    Err(reason) => assert(reason == "window closed")
+
+struct VirtualRows
+  handle: UniformListScrollHandle
+  rendered: Ref<Int>
+
+impl Render for VirtualRows
+  fn render(self, cx: Context) -> AnyElement
+    let calls = self.rendered
+    let row: fn(Int) -> AnyElement = |index| {
+      calls.update(|n| n + 1)
+      label("Row {index}").into_any_element()
+    }
+    any_element(uniform_list(element_id("virtual"), 100000, px(20.0), px(40.0), row).track_scroll(self.handle))
+
+test uniform_list_only_renders_visible_rows
+  let handle = UniformListScrollHandle::new(element_id("virtual"))
+  let rendered = Ref::new(0)
+  let model = app(VirtualRows { handle, rendered })
+  let first = model.scene(180, 40, ui::interaction())
+  assert(rendered.get() == 2 and handle.base_handle.max_offset() == 1999960)
+  handle.scroll_to_item(90000, ScrollCenter, model.context)
+  let next = model.scene(180, 40, first.controls)
+  assert(handle.base_handle.offset() == 1799990 and rendered.get() == 5)
+  assert(next.frame.nodes.any(|row| row.text == "Row 90000"))
+  assert(not next.frame.nodes.any(|row| row.text == "Row 0"))
+
+struct OverlayView
+  clicked: Ref<Bool>
+
+impl Render for OverlayView
+  fn render(self, cx: Context) -> AnyElement
+    let clicked = self.clicked
+    let highlight = HighlightStyle { ..highlight_style(), color: Some(hsla(0.0, 1.0, 0.5, 1.0)),
+      underline: true, font_weight: Some(font_weight(700.0)) }
+    let text = asset_ok(StyledText::new("é link").with_highlights([TextHighlight { start_byte: 0, end_byte: 2, style: highlight }]))
+    let interaction = InteractiveText::new(element_id("link"), text).on_click(|event, cx| clicked.set(true))
+    let bubble = deferred(anchored(div().w(75.0).h(25.0).child(interaction))
+      .anchor(BottomRight).position(point(px(100.0), px(50.0))).snap_to_window_with_margin(px(5.0)))
+    div().child(div().h(10.0).child(bubble)).child(div().h(40.0).child(label("Content"))).into_any_element()
+
+test deferred_overlay_and_styled_text
+  let clicked = Ref::new(false)
+  let model = app(OverlayView { clicked })
+  let picture = model.scene(100, 50, ui::interaction())
+  assert(picture.frame.nodes.any(|node| node.text == "Content" and node.y == 10))
+  let last = picture.frame.nodes[picture.frame.nodes.len() - 1]
+  assert(last.id == "link" and last.x == 20 and last.y == 20)
+  assert(picture.frame.paint.any(|p| p.label == "é" and p.fill == ui::rgb(255, 0, 0) and p.stroke_width == 700))
+  model.press(picture, last.x + 2, last.y + 2)
+  assert(clicked.get())
+  match StyledText::new("é").with_highlights([TextHighlight { start_byte: 0, end_byte: 1, style: highlight_style() }])
+    Ok(_) => assert(false)
+    Err(_) => ()
+
+test in_memory_image_and_paths
+  let color = hsla(0.0, 1.0, 0.5, 1.0)
+  assert(rgba_to_hsla(rgb(255, 0, 0)) == color)
+  let extent = bounds(point(px(0.0), px(0.0)), size(px(16.0), px(16.0)))
+  let path = asset_ok(PathBuilder::fill().move_to(point(px(0.0), px(0.0))).line_to(point(px(16.0), px(0.0)))
+    .line_to(point(px(16.0), px(16.0))).line_to(point(px(0.0), px(16.0))).close().build())
+  let drawing = canvas(|canvas| [canvas.paint_path(path, color)]).size(px(16.0), px(16.0))
+  let bitmap = asset_ok(RenderImage::new(1, 1, asset_ok(encoding::hex_decode("ff0000ff"))))
+  assert(bitmap.size() == size(px(1.0), px(1.0)))
+  let dir = asset_ok(fs::temp_dir("gpui-graphics-"))
+  let quad_path = dir + "/quad.png"
+  let path_image = dir + "/path.png"
+  let raw_image = dir + "/raw.png"
+  let backdrop = canvas(|canvas| [canvas.paint_quad(fill(extent, color))]).size(px(16.0), px(16.0))
+  let controls = ui::interaction()
+  let reference = ui::frame(backdrop.as_node(), 16, 16, controls)
+  let painted = ui::frame(drawing.as_node(), 16, 16, controls)
+  let bitmap_frame = ui::frame(image(bitmap).object_fit(Fill).as_node(), 16, 16, controls)
+  assert(ui::capture(quad_path, 16, 16, 1, reference) == Ok(()))
+  assert(ui::capture(path_image, 16, 16, 1, painted) == Ok(()))
+  assert(ui::capture(raw_image, 16, 16, 1, bitmap_frame) == Ok(()))
+  let bytes_expected = asset_ok(fs::read_bytes(quad_path))
+  let bytes_path = asset_ok(fs::read_bytes(path_image))
+  let bytes_image = asset_ok(fs::read_bytes(raw_image))
+  assert(fs::remove_all(dir) == Ok(()))
+  if bytes_expected != bytes_path { panic("vector fill differs from quad") }
+  if bytes_expected != bytes_image { panic("raw image differs from quad") }

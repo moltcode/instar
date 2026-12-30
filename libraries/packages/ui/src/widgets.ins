@@ -107,6 +107,22 @@ pub fn decoration() -> Decoration
   Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
     text_color: None, font_weight: None }
 
+pub struct TextSpan
+  value: String
+  family: String
+  slant: Int
+  weight: Int
+  ink: Int
+  background: Int
+  underline: Bool
+  strikethrough: Bool
+
+pub struct AnchorLayout
+  position: Option<(Int, Int)>
+  right: Bool
+  bottom: Bool
+  margin: Option<Int>
+
 pub struct Node
   kind: Widget
   children: List<Node>
@@ -135,6 +151,9 @@ pub struct Node
   element_id: String
   clickable: Bool
   font_weight: Int
+  anchor: Option<AnchorLayout>
+  deferred: Bool
+  spans: List<TextSpan>
   painter: Option<fn(Rect, Rect) -> List<Paint>>
 
 fn node(kind: Widget, children: List<Node>, label: String) -> Node
@@ -143,7 +162,7 @@ fn node(kind: Widget, children: List<Node>, label: String) -> Node
     spacing: 0, padding: 0, width: -1, height: -1, weight: 0, font_px: 15,
     fill: 0, ink: rgb(33, 42, 67), over: 0, hint: rgb(86, 97, 124), stroke: 0,
     stroke_width: 0, rounding: 0, blur: 0, shade: 0, flow: flow(), decoration: decoration(),
-    element_id: "", clickable: false, font_weight: 400, painter: None,
+    element_id: "", clickable: false, font_weight: 400, anchor: None, deferred: false, spans: [], painter: None,
   }
 
 pub fn col(children: List<Node>) -> Node

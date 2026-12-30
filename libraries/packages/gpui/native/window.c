@@ -2,11 +2,13 @@
 
 // Reuse the UI package's FFI bridge and its Platform message wire format.
 V ui_native_open(int argc, V *args);
+V ui_native_select(int argc, V *args);
 V ui_native_pump(int argc, V *args);
 V ui_native_close(int argc, V *args);
 V ui_native_present(int argc, V *args);
 
 V gpui_shell_open(int argc, V *args) { return ui_native_open(argc, args); }
+V gpui_shell_select(int argc, V *args) { return ui_native_select(argc, args); }
 V gpui_shell_pump(int argc, V *args) { return ui_native_pump(argc, args); }
 V gpui_shell_close(int argc, V *args) { return ui_native_close(argc, args); }
 V gpui_shell_present(int argc, V *args) { return ui_native_present(argc, args); }
@@ -22,3 +24,16 @@ V gpui_shell_pasteboard(int argc, V *args) { return ui_native_pasteboard(argc, a
 V ui_native_configure(int argc, V *args);
 
 V gpui_shell_configure(int argc, V *args) { return ui_native_configure(argc, args); }
+
+#include <stdatomic.h>
+
+V gpui_next_id(int argc, V *args) {
+    (void)argc;
+    (void)args;
+    static _Atomic int64_t next = 1;
+    return instar_ffi_int(atomic_fetch_add_explicit(&next, 1, memory_order_relaxed));
+}
+
+// V is tagged at runtime. The typed GlobalKey owns the only access to its slot.
+V gpui_erase_global(int argc, V *args) { return argc == 1 ? args[0] : VUNIT; }
+V gpui_restore_global(int argc, V *args) { return gpui_erase_global(argc, args); }

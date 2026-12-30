@@ -12,7 +12,9 @@
 
 bool ui_rasterize(uint8_t *rgba, int width, int height, int scale, const UiDraw *draws, size_t count);
 
-static struct {
+typedef struct UiX11Window {
+    struct UiX11Window *next;
+    int64_t id;
     Display *display;
     Window window;
     Window owner;
@@ -26,12 +28,23 @@ static struct {
     int width, height;
     bool closed;
     Cursor cursor;
+    int cursor_style;
     char *text;
     size_t text_size;
     Time last_press;
     unsigned last_button;
     int last_x, last_y, clicks;
-} shell;
+} UiX11Window;
+
+static UiX11Window *windows;
+static UiX11Window *selected;
+#define shell (*selected)
+
+bool ui_select_window(int64_t id) {
+    selected = windows;
+    while (selected && selected->id != id) selected = selected->next;
+    return selected != NULL;
+}
 
 static int modifiers(unsigned state) {
     return !!(state & ShiftMask) | (!!(state & ControlMask) << 1) |
@@ -201,10 +214,18 @@ static void selection_notify(const XSelectionEvent *event) {
     if (data) XFree(data);
 }
 
-bool ui_open(const char *title, int width, int height, uint64_t pid) {
-    if (shell.display) return false;
+bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id) {
+    if (ui_select_window(id)) return false;
+    selected = calloc(1, sizeof(*selected));
+    if (!selected) return false;
+    shell.id = id;
+    shell.next = windows;
+    windows = selected;
     shell.display = XOpenDisplay(NULL);
-    if (!shell.display) return false;
+    if (!selected || !shell.display) {
+        ui_close();
+        return false;
+    }
     int screen = DefaultScreen(shell.display);
     shell.window = XCreateSimpleWindow(shell.display, RootWindow(shell.display, screen),
                                        0, 0, (unsigned)width, (unsigned)height, 0, 0, WhitePixel(shell.display, screen));
@@ -240,7 +261,7 @@ bool ui_open(const char *title, int width, int height, uint64_t pid) {
 }
 
 void ui_configure(bool resizable, int min_width, int min_height) {
-    if (!shell.display || shell.closed) return;
+    if (!selected || !shell.display || shell.closed) return;
     XSizeHints hints = {.flags = PMinSize, .min_width = min_width, .min_height = min_height};
     if (!resizable) {
         hints.flags |= PMaxSize;
@@ -251,7 +272,7 @@ void ui_configure(bool resizable, int min_width, int min_height) {
 }
 
 bool ui_pump(void) {
-    if (!shell.display) return false;
+    if (!selected || !shell.display) return false;
     for (int count = 0; count < 128 && !shell.closed && XPending(shell.display); count++) {
         XEvent event;
         XNextEvent(shell.display, &event);
@@ -286,6 +307,7 @@ bool ui_pump(void) {
 }
 
 void ui_close(void) {
+    if (!selected) return;
     if (shell.output) cairo_surface_destroy(shell.output);
     if (shell.image) cairo_surface_destroy(shell.image);
     if (shell.display) {
@@ -296,11 +318,15 @@ void ui_close(void) {
         XCloseDisplay(shell.display);
     }
     clipboard_clear();
-    memset(&shell, 0, sizeof(shell));
+    UiX11Window **link = &windows;
+    while (*link != selected) link = &(*link)->next;
+    *link = selected->next;
+    free(selected);
+    selected = NULL;
 }
 
 bool ui_present(const UiDraw *draws, size_t count) {
-    if (!shell.display || shell.closed || shell.width < 1 || shell.height < 1 ||
+    if (!selected || !shell.display || shell.closed || shell.width < 1 || shell.height < 1 ||
         shell.width > 8192 || shell.height > 8192) return false;
     cairo_surface_t *img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, shell.width, shell.height);
     if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) {
@@ -327,17 +353,21 @@ bool ui_present(const UiDraw *draws, size_t count) {
 }
 
 void ui_cursor(int cursor) {
-    if (!shell.display || shell.closed) return;
+    if (!selected || !shell.display || shell.closed) return;
+    if (shell.cursor && shell.cursor_style == cursor) return;
     if (shell.cursor) XFreeCursor(shell.display, shell.cursor);
-    unsigned shape = cursor == 2 ? XC_hand2 : cursor == 3 ? XC_xterm :
-                     cursor == 4 ? XC_crosshair : XC_left_ptr;
+    static const unsigned shapes[] = {XC_left_ptr, XC_left_ptr, XC_hand2, XC_xterm, XC_crosshair,
+                                     XC_sb_h_double_arrow, XC_sb_v_double_arrow, XC_top_left_corner, XC_top_right_corner};
+    unsigned index = (unsigned)cursor;
+    unsigned shape = index < sizeof(shapes) / sizeof(shapes[0]) ? shapes[index] : XC_left_ptr;
     shell.cursor = XCreateFontCursor(shell.display, shape);
+    shell.cursor_style = cursor;
     XDefineCursor(shell.display, shell.window, shell.cursor);
     XFlush(shell.display);
 }
 
 void ui_clipboard(const char *value, size_t length) {
-    if (!shell.display || shell.closed) return;
+    if (!selected || !shell.display || shell.closed) return;
     clipboard_save(value, length);
     if (!shell.text) return;
     XSetSelectionOwner(shell.display, shell.clipboard, shell.window, CurrentTime);
@@ -346,7 +376,7 @@ void ui_clipboard(const char *value, size_t length) {
 }
 
 char *ui_pasteboard(size_t *length) {
-    if (!shell.display || shell.closed) return NULL;
+    if (!selected || !shell.display || shell.closed) return NULL;
     Window owner = XGetSelectionOwner(shell.display, shell.clipboard);
     if (owner != shell.owner) {
         clipboard_clear();

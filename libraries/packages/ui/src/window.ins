@@ -119,10 +119,10 @@ extern fn ui::native_close() -> Unit;
 extern fn ui::native_present(geometry: List<List<Int>>, labels: List<String>) -> Bool;
 extern fn ui::native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>) -> Bool;
 extern fn ui::native_clipboard(value: String) -> Unit;
-extern fn ui::native_text_width(value: String, size: Int, weight: Int) -> Int;
+extern fn ui::native_text_width(value: String, size: Int, weight: Int, family: String, slant: Int) -> Int;
 
 pub fn text_width(value: String, size: Int) -> Int
-  ui::native_text_width(value, size, 400)
+  ui::native_text_width(value, size, 400, "", 0)
 
 pub fn frame(root: Node, width: Int, height: Int, input: Interaction) -> Frame
   layout_with_font(root, width, height, input, ui::native_text_width)

@@ -66,6 +66,9 @@ pub fn Hsla::to_rgba(self) -> Rgba
   hsla_to_rgba(self)
 
 pub fn Rgba::to_hsla(self) -> Hsla
+  rgba_to_hsla(self)
+
+pub fn rgba_to_hsla(self: Rgba) -> Hsla
   let high = math::max_f(self.r, math::max_f(self.g, self.b))
   let low = math::min_f(self.r, math::min_f(self.g, self.b))
   let delta = high - low

@@ -1,0 +1,129 @@
+import std::list
+import std::option
+
+pub struct BackgroundExecutor {}
+
+pub fn App::background_executor(self) -> BackgroundExecutor
+  BackgroundExecutor {}
+
+pub fn BackgroundExecutor::spawn_task<T>(self, work: fn() -> T) -> gpui::Task<T>
+  spawn_task(work)
+
+pub struct ForegroundExecutor
+  pending: Ref<List<fn() -> Unit>>
+  running: Ref<Bool>
+
+fn task_pending<T>(outcome: Option<Result<T, String>>) -> Bool
+  match outcome
+    None => true
+    Some(_) => false
+
+fn foreground_executor() -> ForegroundExecutor
+  ForegroundExecutor { pending: Ref::new<List<fn() -> Unit>>([]), running: Ref::new(false) }
+
+pub fn App::foreground_executor(self) -> ForegroundExecutor
+  self.foreground
+
+// Execute one batch. Work queued by a callback runs on the next turn.
+pub fn ForegroundExecutor::run_pending(self) -> Unit
+  if self.running.get() { return () }
+  self.running.set(true)
+  let queue = self.pending.get()
+  self.pending.set([])
+  for work in queue
+    work()
+  self.running.set(false)
+
+pub fn ForegroundExecutor::spawn_task<T>(self, work: fn() -> T) -> gpui::Task<T>
+  let outcome = Ref::new<Option<Result<T, String>>>(None)
+  let run: fn() -> Unit = || {
+    if task_pending(outcome.get()) {
+      let value = work()
+      if task_pending(outcome.get()) { outcome.set(Some(Ok(value))) }
+    }
+  }
+  self.pending.update(|queue| queue + [run])
+  let wait: fn(Duration) -> Result<T, String> = |timeout| {
+    self.run_pending()
+    outcome.get().unwrap_or(Err("foreground task is still queued"))
+  }
+  let cancel: fn() -> Unit = || {
+    if task_pending(outcome.get()) { outcome.set(Some(Err("task cancelled"))) }
+  }
+  gpui::Task { wait_for_result: wait, cancel_work: cancel }
+
+pub struct AsyncApp
+  app: App
+
+pub fn App::to_async(self) -> AsyncApp
+  AsyncApp { app: self }
+
+pub fn AsyncApp::update<T>(self, work: fn(App) -> T) -> T
+  work(self.app)
+
+pub fn App::spawn_task<T>(self, work: fn(AsyncApp) -> T) -> gpui::Task<T>
+  let cx = self.to_async()
+  self.foreground.spawn_task(|| work(cx))
+
+pub struct AsyncWindowContext
+  app: AsyncApp
+  window: AnyWindowHandle
+
+pub fn AsyncWindowContext::update<T>(self, work: fn(Window, App) -> T) -> Result<T, String>
+  match self.window.snapshot()
+    Some(window) => Ok(work(window, self.app.app))
+    None => Err("window closed")
+
+pub fn TypedContext<T>::spawn_task<U>(self, app: App, work: fn(WeakEntity<T>, AsyncApp) -> U) -> gpui::Task<U>
+  let weak = self.weak_entity()
+  app.spawn_task(|cx| work(weak, cx))
+
+pub trait Action
+  fn action_id(self) -> String
+
+pub fn App::on_typed_action<A: Action>(self, action: A, handler: fn(Context) -> Unit) -> App
+  self.on_action(action.action_id(), handler)
+
+struct GlobalValue
+  opaque: Unit
+
+extern fn gpui::next_id() -> Int
+extern fn gpui::erase_global<T>(value: T) -> GlobalValue
+extern fn gpui::restore_global<T>(value: GlobalValue) -> T
+
+// The key keeps its runtime slot private inside typed closures. Only the key
+// allocated for a slot can read from it, with the same type used to write it.
+pub struct GlobalKey<T>
+  read_value: fn(App) -> Option<T>
+  write_value: fn(App, T) -> Unit
+
+fn read_global<T>(app: App, id: Int) -> Option<T>
+  match app.globals.get()[id]
+    Some(value) =>
+      let item: T = gpui::restore_global(value)
+      Some(item)
+    None => None
+
+pub fn global_key<T>() -> GlobalKey<T>
+  let id = gpui::next_id()
+  let get: fn(App) -> Option<T> = |app| read_global(app, id)
+  let set: fn(App, T) -> Unit = |app, value| {
+    let erased = gpui::erase_global(value)
+    app.globals.update(|values| values.insert(id, erased))
+  }
+  GlobalKey { read_value: get, write_value: set }
+
+pub fn App::set_global<T>(self, key: GlobalKey<T>, value: T) -> Unit
+  let write = key.write_value
+  write(self, value)
+  self.global_revision.update(|revision| revision + 1)
+  self.context.notify()
+
+pub fn App::try_global<T>(self, key: GlobalKey<T>) -> Option<T>
+  let read = key.read_value
+  read(self)
+
+pub fn App::global<T>(self, key: GlobalKey<T>) -> T
+  match self.try_global(key)
+    Some(value) => value
+    None => panic("global has not been set")

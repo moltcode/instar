@@ -66,11 +66,16 @@ static bool renderer_init(Renderer *r, MTLPixelFormat format) {
     return r->pipeline != nil;
 }
 
-static CTLineRef text_line(const char *value, size_t length, float size, int weight) {
+static CTLineRef text_line(const char *value, size_t length, float size, int weight,
+                           const char *family, size_t family_len, int slant) {
     CFStringRef string = CFStringCreateWithBytes(NULL, (const UInt8 *)value, (CFIndex)length,
                                                   kCFStringEncodingUTF8, false);
     if (!string) return NULL;
-    CTFontRef font = CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+    CFStringRef name = family_len ? CFStringCreateWithBytes(NULL, (const UInt8 *)family, (CFIndex)family_len,
+                                                           kCFStringEncodingUTF8, false) : NULL;
+    CTFontRef font = name ? CTFontCreateWithName(name, size, NULL)
+                         : CTFontCreateUIFontForLanguage(kCTFontUIFontSystem, size, NULL);
+    if (name) CFRelease(name);
     if (!font) {
         CFRelease(string);
         return NULL;
@@ -89,6 +94,13 @@ static CTLineRef text_line(const char *value, size_t length, float size, int wei
             font = styled;
         }
     }
+    if (slant) {
+        CTFontRef italic = CTFontCreateCopyWithSymbolicTraits(font, size, NULL, kCTFontItalicTrait, kCTFontItalicTrait);
+        if (italic) {
+            CFRelease(font);
+            font = italic;
+        }
+    }
     const void *keys[] = {kCTFontAttributeName};
     const void *values[] = {font};
     CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, values, 1, &kCFTypeDictionaryKeyCallBacks,
@@ -102,9 +114,10 @@ static CTLineRef text_line(const char *value, size_t length, float size, int wei
     return line;
 }
 
-int64_t ui_measure_text(const char *value, size_t length, int size, int weight) {
+int64_t ui_measure_text(const char *value, size_t length, int size, int weight,
+                        const char *family, size_t family_len, int slant) {
     if (!length) return 0;
-    CTLineRef line = text_line(value, length, size, weight);
+    CTLineRef line = text_line(value, length, size, weight, family, family_len, slant);
     if (!line) return 0;
     CGFloat width = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
     CFRelease(line);
@@ -191,7 +204,9 @@ static Instance shape(UiDraw d) {
 }
 
 static bool text_instances(NSMutableData *data, Atlas *atlas, UiDraw d) {
-    CTLineRef line = text_line(d.label, d.length, d.size, (int)d.border);
+    size_t family_len = (size_t)d.blur;
+    CTLineRef line = text_line(d.label + family_len, d.length - family_len, d.size, (int)d.border,
+                               d.label, family_len, (int)d.radius);
     if (!line) return false;
     NSArray *runs = (NSArray *)CTLineGetGlyphRuns(line);
     bool ok = true;
@@ -223,7 +238,26 @@ static bool text_instances(NSMutableData *data, Atlas *atlas, UiDraw d) {
     return ok;
 }
 
-static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale) {
+static NSImage *raw_image(UiDraw draw) {
+    int w, h;
+    uint8_t *pixels = ui_decode_rgba(draw, &w, &h);
+    if (!pixels) return nil;
+    NSData *data = [NSData dataWithBytesNoCopy:pixels length:(size_t)w * h * 4 freeWhenDone:YES];
+    CGDataProviderRef provider = CGDataProviderCreateWithCFData((CFDataRef)data);
+    if (!provider) return nil;
+    CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+    CGImageRef bitmap = CGImageCreate(w, h, 8, 32, w * 4, color, (CGBitmapInfo)kCGImageAlphaPremultipliedLast,
+                                      provider, NULL, true, kCGRenderingIntentDefault);
+    CGColorSpaceRelease(color);
+    CGDataProviderRelease(provider);
+    if (!bitmap) return nil;
+    NSImage *image = [[[NSImage alloc] initWithCGImage:bitmap size:NSMakeSize(w, h)] autorelease];
+    CGImageRelease(bitmap);
+    return image;
+}
+
+static NSImage *load_image(UiDraw d) {
+    if (d.kind == UI_RGBA_IMAGE) return raw_image(d);
     NSData *data = nil;
     if (d.kind == UI_SVG) {
         data = [NSData dataWithBytes:d.label length:d.length];
@@ -234,9 +268,51 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
         free(path);
         if (name) data = [NSData dataWithContentsOfFile:name];
     }
-    if (!data.length) return nil;
-    NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
-    if (!image || image.size.width <= 0 || image.size.height <= 0) return nil;
+    return data.length ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+}
+
+static void path_op(void *context, char command, const double *p) {
+    CGContextRef ctx = context;
+    switch (command) {
+    case 'M': CGContextMoveToPoint(ctx, p[0], p[1]); break;
+    case 'L': CGContextAddLineToPoint(ctx, p[0], p[1]); break;
+    case 'C': CGContextAddCurveToPoint(ctx, p[0], p[1], p[2], p[3], p[4], p[5]); break;
+    case 'Q': CGContextAddQuadCurveToPoint(ctx, p[0], p[1], p[2], p[3]); break;
+    case 'Z': CGContextClosePath(ctx); break;
+    }
+}
+
+static bool paint_path(CGContextRef ctx, UiDraw draw, size_t width, size_t height) {
+    CGContextTranslateCTM(ctx, 0, height);
+    CGContextScaleCTM(ctx, width / draw.box.w, -(CGFloat)height / draw.box.h);
+    CGContextTranslateCTM(ctx, -draw.box.x, -draw.box.y);
+    if (!ui_trace_path(draw, path_op, ctx)) return false;
+    UiColor color = ui_color(draw.fill);
+    if (draw.border > 0) {
+        CGContextSetRGBStrokeColor(ctx, color.r, color.g, color.b, color.a);
+        CGContextSetLineWidth(ctx, draw.border / 1000);
+        CGContextStrokePath(ctx);
+    } else {
+        CGContextSetRGBFillColor(ctx, color.r, color.g, color.b, color.a);
+        CGContextFillPath(ctx);
+    }
+    return true;
+}
+
+static void paint_asset_image(CGContextRef ctx, UiDraw d, float scale, size_t width, size_t height, NSImage *image) {
+    NSGraphicsContext *graphics = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    UiRect viewport = {0, 0, width, height};
+    UiRect fit = ui_fit_image(viewport, image.size.width * scale, image.size.height * scale, (int)d.size);
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:graphics];
+    [image drawInRect:NSMakeRect(fit.x, fit.y, fit.w, fit.h)
+             fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale) {
+    NSImage *image = d.kind == UI_PATH ? nil : load_image(d);
+    if (d.kind != UI_PATH && (!image || image.size.width <= 0 || image.size.height <= 0)) return nil;
     size_t w = (size_t)fmin(4096, ceil(d.box.w * scale));
     size_t h = (size_t)fmin(4096, ceil(d.box.h * scale));
     if (!w || !h) return nil;
@@ -244,14 +320,12 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
     CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, color, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(color);
     if (!ctx) return nil;
-    NSGraphicsContext *graphics = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
-    CGFloat ratio = fmin(w / image.size.width, h / image.size.height);
-    NSSize size = NSMakeSize(image.size.width * ratio, image.size.height * ratio);
-    [NSGraphicsContext saveGraphicsState];
-    [NSGraphicsContext setCurrentContext:graphics];
-    [image drawInRect:NSMakeRect((w - size.width) / 2, (h - size.height) / 2, size.width, size.height)
-             fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
-    [NSGraphicsContext restoreGraphicsState];
+    if (image) {
+        paint_asset_image(ctx, d, scale, w, h, image);
+    } else if (!paint_path(ctx, d, w, h)) {
+        CGContextRelease(ctx);
+        return nil;
+    }
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                                   width:w height:h mipmapped:NO];
     id<MTLTexture> texture = [[device newTextureWithDescriptor:desc] autorelease];
@@ -290,7 +364,11 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
                 NSString *source = [[[NSString alloc] initWithBytes:d.label length:d.length
                                                            encoding:NSUTF8StringEncoding] autorelease];
                 if (!source.length) continue;
-                NSString *key = [NSString stringWithFormat:@"%d:%g:%g:%@", d.kind, d.box.w, d.box.h, source];
+                NSString *key = d.kind == UI_PATH
+                    ? [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%@", d.kind, d.box.w, d.box.h,
+                         d.box.x, d.box.y, d.border, d.fill, source]
+                    : [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%@", d.kind, d.box.w, d.box.h,
+                         d.size, d.border, d.radius, source];
                 id<MTLTexture> texture = textures[key];
                 if (!texture) {
                     texture = asset_texture(r.device, d, scale);
@@ -300,6 +378,8 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
                 [asset_indices addObject:@(instances.length / sizeof(Instance))];
                 [assets addObject:texture];
                 item.uv = (simd_float4){0, 0, 1, 1};
+                // Raw image dimensions use radius and border in the wire shape.
+                item.flags.y = d.kind == UI_PATH ? 0 : d.blur;
             }
             [instances appendBytes:&item length:sizeof(item)];
         }
@@ -531,7 +611,9 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 @end
 
 // The root Instar actor pumps the window on the process main thread.
-static struct {
+typedef struct UiMetalWindow {
+    struct UiMetalWindow *next;
+    int64_t id;
     NSWindow *window;
     InstarView *view;
     InstarWindowDelegate *delegate;
@@ -540,31 +622,44 @@ static struct {
     float scale;
     int width, height;
     bool visible;
-} window;
+} UiMetalWindow;
+
+static UiMetalWindow *windows;
+static UiMetalWindow *selected;
+
+bool ui_select_window(int64_t id) {
+    selected = windows;
+    while (selected && selected->id != id) selected = selected->next;
+    return selected != NULL;
+}
 
 static bool update_viewport(void) {
-    NSRect bounds = window.view.bounds;
+    NSRect bounds = selected->view.bounds;
     int width = (int)floor(bounds.size.width), height = (int)floor(bounds.size.height);
-    float scale = (float)window.window.backingScaleFactor;
-    bool visible = (window.window.occlusionState & NSWindowOcclusionStateVisible) != 0;
-    if (width == window.width && height == window.height && scale == window.scale && visible == window.visible)
+    float scale = (float)selected->window.backingScaleFactor;
+    bool visible = (selected->window.occlusionState & NSWindowOcclusionStateVisible) != 0;
+    if (width == selected->width && height == selected->height && scale == selected->scale && visible == selected->visible)
         return true;
-    window.layer.contentsScale = scale;
-    window.layer.drawableSize = CGSizeMake(width * scale, height * scale);
-    if (!ui_post(window.view.actor, UI_RESIZE, width, height, 0, "", 0)) return false;
-    window.width = width;
-    window.height = height;
-    window.scale = scale;
-    window.visible = visible;
+    selected->layer.contentsScale = scale;
+    selected->layer.drawableSize = CGSizeMake(width * scale, height * scale);
+    if (!ui_post(selected->view.actor, UI_RESIZE, width, height, (int)lroundf(scale * 1000), "", 0)) return false;
+    selected->width = width;
+    selected->height = height;
+    selected->scale = scale;
+    selected->visible = visible;
     return true;
 }
 
-bool ui_open(const char *title, int width, int height, uint64_t pid) {
-    if (![NSThread isMainThread] || window.window) return false;
+bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id) {
+    if (![NSThread isMainThread] || ui_select_window(id)) return false;
+    selected = calloc(1, sizeof(*selected));
+    if (!selected) return false;
+    selected->id = id;
+    selected->next = windows;
+    windows = selected;
     @autoreleasepool {
-        if (!renderer_init(&window.renderer, MTLPixelFormatBGRA8Unorm)) {
-            renderer_release(window.renderer);
-            memset(&window, 0, sizeof(window));
+        if (!renderer_init(&selected->renderer, MTLPixelFormatBGRA8Unorm)) {
+            ui_close();
             return false;
         }
         NSApplication *app = [NSApplication sharedApplication];
@@ -572,75 +667,83 @@ bool ui_open(const char *title, int width, int height, uint64_t pid) {
         [app finishLaunching];
 
         NSRect frame = NSMakeRect(0, 0, width, height);
-        window.window = [[NSWindow alloc] initWithContentRect:frame
+        selected->window = [[NSWindow alloc] initWithContentRect:frame
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                       NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
               backing:NSBackingStoreBuffered defer:NO];
-        window.window.releasedWhenClosed = NO;
-        window.window.title = [NSString stringWithUTF8String:title];
-        window.window.contentMinSize = NSMakeSize(420, 300);
-        window.window.acceptsMouseMovedEvents = YES;
-        window.delegate = [[InstarWindowDelegate alloc] init];
-        window.window.delegate = window.delegate;
-        window.view = [[InstarView alloc] initWithFrame:frame];
-        window.view.actor = pid;
-        window.layer = [CAMetalLayer layer];
-        window.layer.device = window.renderer.device;
-        window.layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
-        window.layer.opaque = YES;
-        window.view.wantsLayer = YES;
-        window.view.layer = window.layer;
-        window.window.contentView = window.view;
-        [window.window makeFirstResponder:window.view];
-        [window.window center];
-        [window.window makeKeyAndOrderFront:nil];
+        selected->window.releasedWhenClosed = NO;
+        selected->window.title = [NSString stringWithUTF8String:title];
+        selected->window.contentMinSize = NSMakeSize(420, 300);
+        selected->window.acceptsMouseMovedEvents = YES;
+        selected->delegate = [[InstarWindowDelegate alloc] init];
+        selected->window.delegate = selected->delegate;
+        selected->view = [[InstarView alloc] initWithFrame:frame];
+        selected->view.actor = pid;
+        selected->layer = [CAMetalLayer layer];
+        selected->layer.device = selected->renderer.device;
+        selected->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        selected->layer.opaque = YES;
+        selected->view.wantsLayer = YES;
+        selected->view.layer = selected->layer;
+        selected->window.contentView = selected->view;
+        [selected->window makeFirstResponder:selected->view];
+        [selected->window center];
+        [selected->window makeKeyAndOrderFront:nil];
         [app activate];
-        return update_viewport();
+        if (update_viewport()) return true;
+        ui_close();
+        return false;
     }
 }
 
 void ui_configure(bool resizable, int min_width, int min_height) {
-    if (!window.window) return;
-    window.window.contentMinSize = NSMakeSize(min_width, min_height);
-    if (!resizable) window.window.styleMask &= ~NSWindowStyleMaskResizable;
+    if (!selected || !selected->window) return;
+    selected->window.contentMinSize = NSMakeSize(min_width, min_height);
+    if (!resizable) selected->window.styleMask &= ~NSWindowStyleMaskResizable;
 }
 
 bool ui_pump(void) {
-    if (![NSThread isMainThread] || !window.window) return false;
+    if (![NSThread isMainThread] || !selected || !selected->window) return false;
     @autoreleasepool {
-        for (int i = 0; i < 64 && !window.delegate.closed; i++) {
+        for (int i = 0; i < 64; i++) {
             NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast]
                                                inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!e) break;
-            if (e.type == NSEventTypeKeyDown && [window.view performKeyEquivalent:e]) continue;
+            NSView *view = e.window.contentView;
+            if (e.type == NSEventTypeKeyDown && [view isKindOfClass:[InstarView class]] &&
+                [(InstarView *)view performKeyEquivalent:e]) continue;
             [NSApp sendEvent:e];
         }
         [NSApp updateWindows];
-        return !window.delegate.closed && update_viewport();
+        return !selected->delegate.closed && update_viewport();
     }
 }
 
 void ui_close(void) {
-    if (![NSThread isMainThread] || !window.window) return;
+    if (![NSThread isMainThread] || !selected) return;
     @autoreleasepool {
-        window.window.delegate = nil;
-        if (!window.delegate.closed) [window.window close];
-        [window.delegate release];
-        [window.view release];
-        [window.window release];
-        renderer_release(window.renderer);
-        memset(&window, 0, sizeof(window));
+        selected->window.delegate = nil;
+        if (!selected->delegate.closed) [selected->window close];
+        [selected->delegate release];
+        [selected->view release];
+        [selected->window release];
+        renderer_release(selected->renderer);
+        UiMetalWindow **link = &windows;
+        while (*link != selected) link = &(*link)->next;
+        *link = selected->next;
+        free(selected);
+        selected = NULL;
     }
 }
 
 bool ui_present(const UiDraw *draws, size_t count) {
-    if (![NSThread isMainThread] || !window.window) return false;
-    if (!window.visible || !window.width || !window.height) return true;
+    if (![NSThread isMainThread] || !selected || !selected->window) return false;
+    if (!selected->visible || !selected->width || !selected->height) return true;
     @autoreleasepool {
-        id<CAMetalDrawable> drawable = [window.layer nextDrawable];
+        id<CAMetalDrawable> drawable = [selected->layer nextDrawable];
         if (!drawable) return true;
-        id<MTLCommandBuffer> commands = [window.renderer.queue commandBuffer];
-        if (!render(window.renderer, commands, drawable.texture, window.scale, draws, count)) return false;
+        id<MTLCommandBuffer> commands = [selected->renderer.queue commandBuffer];
+        if (!render(selected->renderer, commands, drawable.texture, selected->scale, draws, count)) return false;
         [commands presentDrawable:drawable];
         [commands commit];
         return true;
@@ -659,13 +762,35 @@ void ui_clipboard(const char *value, size_t length) {
     }
 }
 
-void ui_cursor(int cursor) {
+static NSCursor *cursor_for_style(int cursor) {
     switch (cursor) {
-        case 2: [[NSCursor pointingHandCursor] set]; break;
-        case 3: [[NSCursor IBeamCursor] set]; break;
-        case 4: [[NSCursor crosshairCursor] set]; break;
-        default: [[NSCursor arrowCursor] set]; break;
+        case 2: return [NSCursor pointingHandCursor];
+        case 3: return [NSCursor IBeamCursor];
+        case 4: return [NSCursor crosshairCursor];
+        default: break;
     }
+    if (cursor >= 5 && cursor <= 8) {
+        if (@available(macOS 15.0, *)) {
+            static const NSCursorFrameResizePosition edges[] = {
+                NSCursorFrameResizePositionLeft, NSCursorFrameResizePositionTop,
+                NSCursorFrameResizePositionTopLeft, NSCursorFrameResizePositionTopRight,
+            };
+            return [NSCursor frameResizeCursorFromPosition:edges[cursor - 5] inDirections:NSCursorFrameResizeDirectionsAll];
+        }
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+        if (cursor == 5) return [NSCursor resizeLeftRightCursor];
+        if (cursor == 6) return [NSCursor resizeUpDownCursor];
+#pragma clang diagnostic pop
+        return [NSCursor crosshairCursor];
+    }
+    return [NSCursor arrowCursor];
+}
+
+void ui_cursor(int cursor) {
+    if (!selected || !selected->window.isKeyWindow) return;
+    NSCursor *style = cursor_for_style(cursor);
+    if ([NSCursor currentCursor] != style) [style set];
 }
 
 char *ui_pasteboard(size_t *length) {

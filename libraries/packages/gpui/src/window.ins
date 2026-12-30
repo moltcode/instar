@@ -9,9 +9,26 @@ pub struct Window
   title: String
   width: Int
   height: Int
+  scale: Float
+  rem: Pixels
 
 pub fn window(title: String, width: Int, height: Int) -> Window
-  Window { title, width, height }
+  Window { title, width, height, scale: 1.0, rem: px(16.0) }
+
+pub fn Window::viewport_size(self) -> Size<Pixels>
+  size(px(self.width.to_float()), px(self.height.to_float()))
+
+pub fn Window::rem_size(self) -> Pixels
+  self.rem
+
+pub fn Window::scale_factor(self) -> Float
+  self.scale
+
+pub fn Window::focus(self, handle: FocusHandle, cx: Context) -> Unit
+  cx.focus(Some(handle))
+
+pub fn Window::dispatch_action<A: Action>(self, action: A, app: App) -> Bool
+  app.dispatch(action.action_id())
 
 pub struct WindowOptions
   window: Window
@@ -114,17 +131,21 @@ struct Desktop
   width: Int
   height: Int
   revision: Int
+  model_revision: Int
+  global_revision: Int
   pressed_targets: List<ui::Hit>
   pressed_button: Option<MouseButton>
 
 fn desktop(model: App, width: Int, height: Int) -> Desktop
   let controls = ui::interaction()
   let scene = model.scene(width, height, controls)
-  Desktop { app: model, scene, controls: scene.controls, width, height, revision: 0, pressed_targets: [], pressed_button: None }
+  Desktop { app: model, scene, controls: scene.controls, width, height, revision: 0, model_revision: model.context.revision.get(), global_revision: model.global_revision.get(),
+    pressed_targets: [], pressed_button: None }
 
 fn Desktop::redraw(self) -> Desktop
   let scene = self.app.scene(self.width, self.height, self.controls)
-  Desktop { ..self, scene, controls: scene.controls, revision: self.revision + 1 }
+  Desktop { ..self, scene, controls: scene.controls, revision: self.revision + 1,
+    model_revision: self.app.context.revision.get(), global_revision: self.app.global_revision.get() }
 
 pub fn App::dispatch_key(self, scene: Scene, event: KeyDownEvent) -> Bool
   match self.context.active.get()
@@ -149,20 +170,21 @@ fn Desktop::key(self, value: String, flags: Int) -> Desktop
     self.app.context.focus(None)
   if before == self.app.context.revision.get() { self } else { self.redraw() }
 
-// Keeps the event ABI in sync with Wave 4.5's native window shell.
+// The platform posts only events. Views and their Ref state stay on the UI actor.
+struct PlatformEvent
+  kind: Int
+  x: Int
+  y: Int
+  flags: Int
+  value: String
+
 type WindowMsg
   Platform(Int, Int, Int, Int, String)
-  Snapshot(Int, Reply<Presentation>)
+  Drain(Reply<List<PlatformEvent>>)
   Finish
 
-struct Presentation
-  revision: Int
-  geometry: List<List<Int>>
-  labels: List<String>
-  cursor: Int
-  clipboard: Option<ClipboardItem>
-
-extern fn gpui::shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>) -> Bool
+extern fn gpui::shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>, id: Int) -> Bool
+extern fn gpui::shell_select(id: Int) -> Bool
 extern fn gpui::shell_pump() -> Bool
 extern fn gpui::shell_close() -> Unit
 extern fn gpui::shell_configure(resizable: Bool, min_width: Int, min_height: Int) -> Unit
@@ -202,7 +224,13 @@ fn Desktop::button_up(self, x: Int, y: Int, flags: Int) -> Desktop
 
 fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String) -> Desktop
   match kind
-    0 => Desktop { ..self, width: x, height: y }.redraw()
+    0 =>
+      match self.app.context.window()
+        Some(window) =>
+          let scale = if delta > 0 { delta.to_float() / 1000.0 } else { window.scale }
+          self.app.context.current_window.set(Some(Window { ..window, width: x, height: y, scale }))
+        None => ()
+      Desktop { ..self, width: x, height: y }.redraw()
     1 => self.pointer(x, y, delta)
     2 => self.button_down(x, y, delta)
     3 =>
@@ -228,51 +256,88 @@ fn Desktop::cursor(self) -> Int
         if hits[i].cursor != 0 { return hits[i].cursor }
       0
 
-fn Desktop::presentation(self, seen: Int) -> Presentation
-  let clipboard = self.app.context.pending_clipboard.get()
-  self.app.context.pending_clipboard.set(None)
-  let cursor = self.cursor()
-  if seen == self.revision
-    return Presentation { revision: seen, geometry: [], labels: [], cursor, clipboard }
-  let commands = self.scene.frame.paint
-  Presentation { revision: self.revision, geometry: ui::geometry(commands), labels: ui::labels(commands), cursor, clipboard }
-
-actor window_actor(state: Desktop) receives WindowMsg
+actor window_events(queue: List<PlatformEvent>) receives WindowMsg
   receive
-    Platform(kind, x, y, delta, value) => window_actor(state.platform(kind, x, y, delta, value))
-    Snapshot(seen, reply_to) =>
-      reply(reply_to, state.presentation(seen))
-      window_actor(state)
+    Platform(kind, x, y, flags, value) =>
+      window_events([PlatformEvent { kind, x, y, flags, value }] + queue)
+    Drain(reply_to) =>
+      reply(reply_to, list::reverse(queue))
+      window_events([])
     Finish => stop
 
-fn present_window(pid: Pid<WindowMsg>) -> Result<Unit, String>
-  var seen = -1
-  var old_cursor = -1
-  var clipboard: Option<String> = None
-  while gpui::shell_pump()
-    let system = gpui::shell_pasteboard()
-    if system != clipboard
-      clipboard = system
-      match system
-        Some(value) =>
-          let _ = send(pid, Platform(8, 1, 0, 0, value))
-        None =>
-          let _ = send(pid, Platform(8, 0, 0, 0, ""))
+struct LiveWindow
+  handle: AnyWindowHandle
+  events: Pid<WindowMsg>
+  desktop: Desktop
+  seen: Int
+  clipboard: Option<String>
 
-    let next = match call(pid, |r| Snapshot(seen, r), 5s)
-      Ok(value) => value
-      Err(_) => return Err("GPUI window actor did not provide a frame")
-    match next.clipboard
-      Some(item) => gpui::shell_clipboard(item.text)
-      None => ()
-    if old_cursor != next.cursor
-      gpui::shell_cursor(next.cursor)
-      old_cursor = next.cursor
-    if next.revision != seen
-      if not gpui::shell_present(next.geometry, next.labels)
-        return Err("could not present GPUI scene")
-      seen = next.revision
-    sleep(12ms)
+fn open_native(request: OpenWindow) -> Result<LiveWindow, String>
+  let options = request.options
+  let window = options.window
+  let events = spawn window_events([])
+  if not gpui::shell_open(window.title, window.width, window.height, events, request.handle.id)
+    let _ = send(events, Finish)
+    request.handle.context.current_window.set(None)
+    return Err("could not open a GPUI desktop window")
+  gpui::shell_configure(options.resizable, options.min_width, options.min_height)
+  Ok(LiveWindow { handle: request.handle, events, desktop: desktop(request.model, window.width, window.height),
+    seen: -1, clipboard: None })
+
+fn LiveWindow::close_native(self) -> Unit
+  if gpui::shell_select(self.handle.id)
+    gpui::shell_close()
+  self.handle.context.current_window.set(None)
+  let _ = send(self.events, Finish)
+
+fn LiveWindow::present(self) -> Result<LiveWindow, String>
+  let events = match call(self.events, |reply| Drain(reply), 5s)
+    Ok(value) => value
+    Err(_) => return Err("GPUI window did not provide its events")
+  var state = self.desktop
+  let system = gpui::shell_pasteboard()
+  if system != self.clipboard
+    match system
+      Some(value) =>
+        state = state.platform(8, 1, 0, 0, value)
+      None =>
+        state = state.platform(8, 0, 0, 0, "")
+  for event in events
+    state = state.platform(event.kind, event.x, event.y, event.flags, event.value)
+  if state.model_revision != state.app.context.revision.get() or state.global_revision != state.app.global_revision.get()
+    state = state.redraw()
+  let pending = state.app.context.pending_clipboard.get()
+  state.app.context.pending_clipboard.set(None)
+  match pending
+    Some(item) => gpui::shell_clipboard(item.text)
+    None => ()
+  gpui::shell_cursor(state.cursor())
+  if self.seen != state.revision
+    let commands = state.scene.frame.paint
+    if not gpui::shell_present(ui::geometry(commands), ui::labels(commands))
+      return Err("could not present GPUI scene")
+  Ok(LiveWindow { ..self, desktop: state, seen: state.revision, clipboard: system })
+
+fn present_windows(model: App, live: Ref<List<LiveWindow>>) -> Result<Unit, String>
+  while live.get().len() > 0 or model.pending_windows.get().len() > 0
+    model.foreground.run_pending()
+    let requests = model.pending_windows.get()
+    model.pending_windows.set([])
+    for request in requests
+      if request.handle.snapshot() != None
+        let child = open_native(request)?
+        live.update(|windows| windows + [child])
+    let open_windows = live.get()
+    for window in open_windows
+      let id = window.handle.id
+      if window.handle.snapshot() == None or not gpui::shell_select(id) or not gpui::shell_pump()
+        window.close_native()
+        live.update(|windows| windows.filter(|item| item.handle.id != id))
+      else
+        let next = window.present()?
+        live.update(|windows| windows.map(|item| if item.handle.id == id { next } else { item }))
+    model.windows.update(|windows| windows.filter(|item| item.snapshot() != None))
+    if live.get().len() > 0 { sleep(12ms) }
   Ok(())
 
 struct ShotLayout
@@ -310,6 +375,9 @@ fn Desktop::shot_step(self, spec: String) -> Result<Desktop, String>
 fn run_shot(window: Window, model: App) -> Result<Unit, String>
   let width = math::clamp(env_int("INSTAR_UI_WIDTH", window.width), 1, 4096)
   let height = math::clamp(env_int("INSTAR_UI_HEIGHT", window.height), 1, 4096)
+  let scale = math::clamp(env_int("INSTAR_UI_SCALE", 1), 1, 4)
+  model.context.current_window.set(Some(Window { ..window, width, height, scale: scale.to_float() }))
+  model.foreground.run_pending()
   var state = desktop(model, width, height)
   let count = env_int("INSTAR_UI_ACTION_COUNT", 0)
   for i in 0..count
@@ -337,13 +405,18 @@ pub fn run(window: Window, model: App) -> Result<Unit, String>
 fn run_window(options: WindowOptions, model: App) -> Result<Unit, String>
   let window = options.window
   if env::get("INSTAR_UI_SHOT") == Some("1")
-    return run_shot(window, model)
-  let pid = spawn window_actor(desktop(model, window.width, window.height))
-  let result = if gpui::shell_open(window.title, window.width, window.height, pid)
-    gpui::shell_configure(options.resizable, options.min_width, options.min_height)
-    present_window(pid)
-  else
-    Err("could not open a GPUI desktop window")
-  gpui::shell_close()
-  let _ = send(pid, Finish)
+    let result = run_shot(window, model)
+    model.context.current_window.set(None)
+    return result
+  let handle = make_window_handle(window, model.context)
+  model.windows.update(|windows| [handle] + windows)
+  model.pending_windows.update(|windows| [OpenWindow { handle, options, model }] + windows)
+  let live = Ref::new<List<LiveWindow>>([])
+  let result = present_windows(model, live)
+  for opened in live.get()
+    opened.close_native()
+  for registered in model.windows.get()
+    registered.context.current_window.set(None)
+  model.pending_windows.set([])
+  model.windows.set([])
   result

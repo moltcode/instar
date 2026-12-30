@@ -1,0 +1,74 @@
+import std::list
+import std::option
+
+pub struct AnyWindowHandle
+  id: Int
+  context: Context
+  closing: Ref<Bool>
+
+pub struct WindowHandle<T>
+  handle: AnyWindowHandle
+  root: Entity<T>
+
+struct OpenWindow
+  handle: AnyWindowHandle
+  options: WindowOptions
+  model: App
+
+fn make_window_handle(window: Window, cx: Context) -> AnyWindowHandle
+  cx.current_window.set(Some(window))
+  AnyWindowHandle { id: gpui::next_id(), context: cx, closing: Ref::new(false) }
+
+pub fn AnyWindowHandle::snapshot(self) -> Option<Window>
+  if self.closing.get() { None } else { self.context.window() }
+
+pub fn AnyWindowHandle::close(self) -> Unit
+  self.closing.set(true)
+
+pub fn WindowHandle<T>::into_any(self) -> AnyWindowHandle
+  self.handle
+
+pub fn WindowHandle<T>::read(self) -> Result<T, String>
+  match self.handle.snapshot()
+    Some(_) => Ok(self.root.read())
+    None => Err("window closed")
+
+pub fn WindowHandle<T>::update(self, work: fn(T, Window) -> T) -> Result<Unit, String>
+  match self.handle.snapshot()
+    Some(window) =>
+      self.root.update(self.handle.context, |value| work(value, window))
+      Ok(())
+    None => Err("window closed")
+
+pub fn WindowHandle<T>::close(self) -> Unit
+  self.handle.close()
+
+pub fn App::window_handles(self) -> List<AnyWindowHandle>
+  self.windows.get().filter(|handle| handle.snapshot() != None)
+
+struct WindowRoot
+  draw: fn(Context) -> AnyElement
+
+impl Render for WindowRoot
+  fn render(self, cx: Context) -> AnyElement
+    let draw = self.draw
+    draw(cx)
+
+pub fn App::open_window<T: Render>(self, options: WindowOptions, build: fn(Window, Context) -> T) -> WindowHandle<T>
+  let current = Ref::new<Option<Window>>(None)
+  let cx = context(current)
+  let handle = make_window_handle(options.window, cx)
+  let root = entity(build(options.window, cx))
+  let draw: fn(Context) -> AnyElement = |cx| root.read().render(cx)
+  let model = App { ..self, root: any_view(WindowRoot { draw }), context: cx }
+  self.pending_windows.update(|items| items + [OpenWindow { handle, options, model }])
+  self.windows.update(|items| items + [handle])
+  WindowHandle { handle, root }
+
+pub fn Window::open_window<T: Render>(self, app: App, options: WindowOptions, build: fn(Window, Context) -> T) -> WindowHandle<T>
+  app.open_window(options, build)
+
+pub fn Window::spawn_task<T>(self, app: App, handle: AnyWindowHandle, work: fn(AsyncWindowContext) -> T) -> gpui::Task<T>
+  let scoped = App { ..app, context: handle.context }
+  let cx = AsyncWindowContext { app: scoped.to_async(), window: handle }
+  app.foreground.spawn_task(|| work(cx))

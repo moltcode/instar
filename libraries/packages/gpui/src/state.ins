@@ -14,6 +14,24 @@ pub struct TypedContext<T>
 pub fn Context::typed<T>(self, item: Entity<T>) -> TypedContext<T>
   TypedContext { app: self, entity: item }
 
+pub fn TypedContext<T>::read(self) -> T
+  self.entity.read()
+
+pub fn TypedContext<T>::weak_entity(self) -> WeakEntity<T>
+  self.entity.downgrade()
+
+pub fn TypedContext<T>::window(self) -> Option<Window>
+  self.app.current_window.get()
+
+fn notify_listener<T, E>(target: WeakEntity<T>, event: E, cx: Context, handler: fn(Entity<T>, E, Context) -> Unit) -> Unit
+  match target.upgrade()
+    Some(item) => handler(item, event, cx)
+    None => ()
+
+pub fn TypedContext<T>::listener<E>(self, handler: fn(Entity<T>, E, Context) -> Unit) -> fn(E, Context) -> Unit
+  let target = self.weak_entity()
+  |event, cx| notify_listener(target, event, cx, handler)
+
 pub fn TypedContext<T>::notify(self) -> Unit
   self.app.notify()
 

@@ -94,17 +94,23 @@ static char *cairo_string(const char *value, size_t length) {
     return text;
 }
 
-static void font(cairo_t *ctx, float size, int weight) {
-    cairo_select_font_face(ctx, "sans-serif", CAIRO_FONT_SLANT_NORMAL, weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+static void font(cairo_t *ctx, float size, int weight, const char *family, size_t family_len, int slant) {
+    char *name = family_len ? cairo_string(family, family_len) : NULL;
+    cairo_font_slant_t tilt = slant == 1 ? CAIRO_FONT_SLANT_ITALIC :
+                              slant == 2 ? CAIRO_FONT_SLANT_OBLIQUE : CAIRO_FONT_SLANT_NORMAL;
+    cairo_select_font_face(ctx, name ? name : "Sans", tilt,
+                          weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
+    free(name);
     cairo_set_font_size(ctx, size);
 }
 
-int64_t ui_measure_text(const char *value, size_t length, int size, int weight) {
+int64_t ui_measure_text(const char *value, size_t length, int size, int weight,
+                        const char *family, size_t family_len, int slant) {
     char *text = cairo_string(value, length);
     if (!text) return 0;
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, 0, 0);
     cairo_t *ctx = cairo_create(surface);
-    font(ctx, size, weight);
+    font(ctx, size, weight, family, family_len, slant);
     cairo_text_extents_t ink;
     cairo_text_extents(ctx, text, &ink);
     int64_t width = (int64_t)ceil(fmax(ink.x_advance, ink.x_bearing + ink.width));
@@ -173,13 +179,14 @@ static bool label(Surface s, UiDraw d) {
     int x1 = (int)fminf((d.clip.x + d.clip.w) * s.scale, s.width);
     int y1 = (int)fminf((d.clip.y + d.clip.h) * s.scale, s.height);
     if (x1 <= x0 || y1 <= y0) return true;
-    char *text = cairo_string(d.label, d.length);
+    size_t family_len = (size_t)d.blur;
+    char *text = cairo_string(d.label + family_len, d.length - family_len);
     if (!text) return false;
     cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_A8, x1 - x0, y1 - y0);
     cairo_t *ctx = cairo_create(mask);
     cairo_translate(ctx, -x0, -y0);
     cairo_scale(ctx, s.scale, s.scale);
-    font(ctx, d.size, (int)d.border);
+    font(ctx, d.size, (int)d.border, d.label, family_len, (int)d.radius);
     cairo_move_to(ctx, d.box.x, d.box.y);
     cairo_show_text(ctx, text);
     bool ok = cairo_status(ctx) == CAIRO_STATUS_SUCCESS;
@@ -236,15 +243,70 @@ static cairo_surface_t *decode_image(const char *path, int max_width, int max_he
     return surface;
 }
 
+static cairo_surface_t *raw_image(UiDraw draw) {
+    int width, height;
+    uint8_t *pixels = ui_decode_rgba(draw, &width, &height);
+    if (!pixels) return NULL;
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+        unsigned char *output = cairo_image_surface_get_data(surface);
+        int stride = cairo_image_surface_get_stride(surface);
+        for (int y = 0; y < height; y++) {
+            uint32_t *target = (uint32_t *)(output + y * stride);
+            for (int x = 0; x < width; x++) {
+                const uint8_t *pixel = pixels + ((size_t)y * width + x) * 4;
+                target[x] = (uint32_t)pixel[3] << 24 | (uint32_t)pixel[0] << 16 |
+                            (uint32_t)pixel[1] << 8 | pixel[2];
+            }
+        }
+        cairo_surface_mark_dirty(surface);
+    }
+    free(pixels);
+    return surface;
+}
+
+static void path_op(void *context, char command, const double *p) {
+    cairo_t *ctx = context;
+    switch (command) {
+    case 'M': cairo_move_to(ctx, p[0], p[1]); break;
+    case 'L': cairo_line_to(ctx, p[0], p[1]); break;
+    case 'C': cairo_curve_to(ctx, p[0], p[1], p[2], p[3], p[4], p[5]); break;
+    case 'Q': {
+        double x, y;
+        cairo_get_current_point(ctx, &x, &y);
+        cairo_curve_to(ctx, (x + 2 * p[0]) / 3, (y + 2 * p[1]) / 3,
+                       (p[2] + 2 * p[0]) / 3, (p[3] + 2 * p[1]) / 3, p[2], p[3]);
+        break;
+    }
+    case 'Z': cairo_close_path(ctx); break;
+    }
+}
+
+static bool paint_path(cairo_t *ctx, UiDraw draw) {
+    if (!ui_trace_path(draw, path_op, ctx)) return false;
+    UiColor color = ui_color(draw.fill);
+    cairo_set_source_rgba(ctx, color.r, color.g, color.b, color.a);
+    if (draw.border > 0) {
+        cairo_set_line_width(ctx, draw.border / 1000);
+        cairo_stroke(ctx);
+    } else {
+        cairo_fill(ctx);
+    }
+    return true;
+}
+
 static void asset(Surface s, UiDraw d) {
     if (d.box.w <= 0 || d.box.h <= 0 || d.clip.w <= 0 || d.clip.h <= 0) return;
     UiRsvgApi rsvg = ui_rsvg_api();
-    char *path = d.kind == UI_SVG ? NULL : ui_copy_path(d);
+    char *path = (d.kind == UI_SVG || d.kind == UI_RGBA_IMAGE || d.kind == UI_PATH) ? NULL : ui_copy_path(d);
     cairo_surface_t *image = NULL;
     void *svg = NULL;
-    if (d.kind == UI_IMAGE && path) {
+    if (d.kind == UI_RGBA_IMAGE) {
+        image = raw_image(d);
+    } else if (d.kind == UI_IMAGE && path) {
         int w = (int)fminf(4096, ceilf(d.box.w * s.scale));
         int h = (int)fminf(4096, ceilf(d.box.h * s.scale));
+        if (d.size == 3) w = h = -1;
         image = decode_image(path, w, h);
     } else if (d.kind == UI_SVG && rsvg.new_from_data) {
         svg = rsvg.new_from_data((const uint8_t *)d.label, d.length, NULL);
@@ -252,7 +314,7 @@ static void asset(Surface s, UiDraw d) {
         svg = rsvg.new_from_file(path, NULL);
     }
     free(path);
-    if (!svg && (!image || cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)) {
+    if (d.kind != UI_PATH && !svg && (!image || cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)) {
         if (image) cairo_surface_destroy(image);
         return;
     }
@@ -266,20 +328,35 @@ static void asset(Surface s, UiDraw d) {
         cairo_t *ctx = cairo_create(layer);
         cairo_translate(ctx, -x0, -y0);
         cairo_scale(ctx, s.scale, s.scale);
-        cairo_rectangle(ctx, d.box.x, d.box.y, d.box.w, d.box.h);
+        double radius = d.kind == UI_PATH ? 0 : fmin(d.blur, fmin(d.box.w, d.box.h) / 2);
+        if (radius > 0) {
+            const double quarter = 1.5707963267948966;
+            double left = d.box.x + radius, right = d.box.x + d.box.w - radius;
+            double top = d.box.y + radius, bottom = d.box.y + d.box.h - radius;
+            cairo_arc(ctx, right, top, radius, -quarter, 0);
+            cairo_arc(ctx, right, bottom, radius, 0, quarter);
+            cairo_arc(ctx, left, bottom, radius, quarter, 2 * quarter);
+            cairo_arc(ctx, left, top, radius, 2 * quarter, 3 * quarter);
+            cairo_close_path(ctx);
+        } else {
+            cairo_rectangle(ctx, d.box.x, d.box.y, d.box.w, d.box.h);
+        }
         cairo_clip(ctx);
         bool drawn = true;
-        if (svg) {
+        if (d.kind == UI_PATH) {
+            drawn = paint_path(ctx, d);
+        } else if (svg) {
             const UiRsvgRect viewport = {d.box.x, d.box.y, d.box.w, d.box.h};
             drawn = rsvg.render_document(svg, ctx, &viewport, NULL) != 0;
         } else {
             double w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
-            double scale = fmin(d.box.w / w, d.box.h / h);
-            cairo_translate(ctx, d.box.x + (d.box.w - w * scale) / 2,
-                            d.box.y + (d.box.h - h * scale) / 2);
-            cairo_scale(ctx, scale, scale);
+            UiRect fit = ui_fit_image(d.box, w, h, (int)d.size);
+            cairo_translate(ctx, fit.x, fit.y);
+            cairo_scale(ctx, fit.w / w, fit.h / h);
             cairo_set_source_surface(ctx, image, 0, 0);
-            cairo_paint(ctx);
+            cairo_pattern_set_extend(cairo_get_source(ctx), CAIRO_EXTEND_PAD);
+            cairo_rectangle(ctx, 0, 0, w, h);
+            cairo_fill(ctx);
         }
         drawn = drawn && cairo_status(ctx) == CAIRO_STATUS_SUCCESS;
         cairo_destroy(ctx);

@@ -1,0 +1,112 @@
+import std::math
+import std::text
+import std::vec
+import ui
+
+pub type FontStyle
+  FontNormal
+  FontItalic
+  FontOblique
+
+pub struct Font
+  family: SharedString
+  weight: FontWeight
+  style: FontStyle
+
+pub fn font(family: SharedString) -> Font
+  Font { family, weight: font_weight(400.0), style: FontNormal }
+
+pub struct TextStyle
+  color: Hsla
+  font: Font
+  font_size: Pixels
+
+pub fn text_style() -> TextStyle
+  TextStyle { color: rgb(33, 42, 67).to_hsla(), font: font(""), font_size: px(15.0) }
+
+pub struct HighlightStyle
+  color: Option<Hsla>
+  background_color: Option<Hsla>
+  font_weight: Option<FontWeight>
+  font_style: Option<FontStyle>
+  underline: Bool
+  strikethrough: Bool
+
+pub fn highlight_style() -> HighlightStyle
+  HighlightStyle { color: None, background_color: None, font_weight: None, font_style: None,
+    underline: false, strikethrough: false }
+
+pub struct StyledText
+  value: SharedString
+  style: TextStyle
+  highlights: List<TextHighlight>
+
+pub struct TextHighlight
+  start_byte: Int
+  end_byte: Int
+  style: HighlightStyle
+
+pub fn StyledText::new(value: SharedString) -> StyledText
+  StyledText { value, style: text_style(), highlights: [] }
+
+pub fn StyledText::with_style(self, style: TextStyle) -> StyledText
+  StyledText { ..self, style }
+
+pub fn StyledText::with_highlights(self, highlights: List<TextHighlight>) -> Result<StyledText, String>
+  var end = 0
+  for span in highlights
+    if span.start_byte < end or span.end_byte <= span.start_byte
+      return Err("text highlights must be ordered and non-overlapping")
+    if text::slice_utf8(self.value, span.start_byte, span.end_byte) == None
+      return Err("text highlight splits a UTF-8 character or exceeds the text")
+    end = span.end_byte
+  Ok(StyledText { ..self, highlights })
+
+fn text_span(value: String, style: TextStyle, mark: HighlightStyle) -> ui::TextSpan
+  let slant = match mark.font_style.unwrap_or(style.font.style)
+    FontNormal => 0
+    FontItalic => 1
+    FontOblique => 2
+  let background = mark.background_color.unwrap_or(transparent_black()).to_rgba().packed()
+  ui::TextSpan { value, family: style.font.family, slant,
+    weight: pixel_int(mark.font_weight.unwrap_or(style.font.weight).f0),
+    ink: mark.color.unwrap_or(style.color).to_rgba().packed(), background,
+    underline: mark.underline, strikethrough: mark.strikethrough }
+
+fn text_piece(value: String, start: Int, end: Int) -> String
+  text::slice_utf8(value, start, end).unwrap_or("")
+
+impl Element for StyledText
+  fn as_node(self) -> ui::Node
+    let spans: Vec<ui::TextSpan> = vec::new()
+    let plain = highlight_style()
+    var cursor = 0
+    for span in self.highlights
+      if span.start_byte > cursor
+        spans.push(text_span(text_piece(self.value, cursor, span.start_byte), self.style, plain))
+      spans.push(text_span(text_piece(self.value, span.start_byte, span.end_byte), self.style, span.style))
+      cursor = span.end_byte
+    let length = bytes(self.value).len()
+    if cursor < length
+      spans.push(text_span(text_piece(self.value, cursor, length), self.style, plain))
+    let node = ui::text(self.value).size(pixel_int(self.style.font_size.f0))
+    ui::Node { ..node, spans: spans.to_list() }
+
+pub struct InteractiveText
+  text: StyledText
+  events: Listeners
+
+pub fn InteractiveText::new(id: ElementId, text: StyledText) -> InteractiveText
+  InteractiveText { text, events: listeners(id.value) }
+
+pub fn InteractiveText::on_click(self, handler: fn(ClickEvent, Context) -> Unit) -> InteractiveText
+  InteractiveText { ..self, events: Listeners { ..self.events, click: Some(handler) } }
+
+impl Element for InteractiveText
+  fn as_node(self) -> ui::Node
+    let node = self.text.as_node()
+    let clickable = listener_clickable(self.events)
+    ui::Node { ..node, element_id: self.events.id, clickable,
+      decoration: ui::Decoration { ..node.decoration, cursor: if clickable { cursor_code(CursorPointingHand) } else { 0 } } }
+  fn listeners(self) -> List<Listeners>
+    [self.events]

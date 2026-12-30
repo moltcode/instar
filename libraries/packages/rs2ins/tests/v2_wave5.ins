@@ -1,0 +1,72 @@
+// Wave 5.4 regression tests for rs2ins v2 (--target-wave 5).
+// Public-safe fixtures verifying Wave 5.1 trait/impl/dyn/Ref<T>, stdlib,
+// pattern, closure, type-alias, and macro lowerings compile and run.
+
+import std::fs
+
+fn w5_run_instar_test(code: String, test_tail: String) -> Result<Unit, String>
+  let dir = fs::temp_dir("rs2ins-w5-run-")?
+  let ins_path = dir + "/out.ins"
+  let _ = fs::write_file(ins_path, code + "\n\n" + test_tail)?
+  let res = os::capture(v2_root() + "/instar", ["test", ins_path])
+  let _ = fs::remove_all(dir)
+  match res
+    Ok(_) => Ok(())
+    Err(msg) => Err(msg)
+
+test w5_generic_trait_default_and_dyn_runs
+  let src = "pub trait ReadVal<T> \u007b\n  fn read(&self) -> T;\n  fn has_val(&self) -> bool \u007b true \u007d\n\u007d\npub struct Holder<T> \u007b\n  pub value: T,\n\u007d\nimpl<T> ReadVal<T> for Holder<T> \u007b\n  fn read(&self) -> T \u007b self.value \u007d\n\u007d\npub fn read_dyn(r: &dyn ReadVal<i64>) -> i64 \u007b r.read() \u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("pub trait ReadVal<T>"))
+  assert(r.source.contains("impl<T> ReadVal<T> for Holder<T>"))
+  assert(r.source.contains("true"))
+  assert(r.source.contains("dyn ReadVal<Int>"))
+  let tail = "test run_dyn\n  let h = Holder \u007b value: 42 \u007d\n  assert(read_dyn(h) == 42)\n  assert(h.has_val())\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+test w5_assoc_and_external_traits_compile
+  let src = "pub trait Factory \u007b\n  fn make() -> Self;\n\u007d\npub struct Item \u007b\n  pub label: String,\n\u007d\nimpl Factory for Item \u007b\n  fn make() -> Self \u007b Item \u007b label: String::from(\"ok\") \u007d \u007d\n\u007d\nimpl Default for Item \u007b\n  fn default() -> Self \u007b Item \u007b label: String::from(\"def\") \u007d \u007d\n\u007d\nimpl From<String> for Item \u007b\n  fn from(s: String) -> Self \u007b Item \u007b label: s \u007d \u007d\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("// [Wave 5 assoc-fn trait]"))
+  assert(r.source.contains("fn Item::factory_make() -> Item"))
+  assert(r.source.contains("fn Item::default_default() -> Item"))
+  assert(r.source.contains("fn Item::from_string(s: String) -> Item"))
+  let tail = "test run_traits\n  assert(Item::factory_make().label == \"ok\")\n  assert(Item::default_default().label == \"def\")\n  assert(Item::from_string(\"hi\").label == \"hi\")\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+test w5_ref_and_atomic_mutation_runs
+  let src = "use std::sync::atomic::AtomicU64;\nuse std::sync::atomic::Ordering;\nuse std::cell::RefCell;\npub fn bump_cell(c: &RefCell<i64>, v: i64) -> i64 \u007b\n  *c.borrow_mut() = v;\n  *c.borrow()\n\u007d\npub fn bump_atomic(a: &AtomicU64) -> u64 \u007b\n  let prev = a.fetch_add(3, Ordering::AcqRel);\n  a.load(Ordering::Acquire) + prev\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("c: Ref<Int>"))
+  assert(r.source.contains("c.set(v)"))
+  assert(r.source.contains("a: Ref<Int>"))
+  let tail = "test run_refs\n  let c = Ref::new(1)\n  assert(bump_cell(c, 9) == 9)\n  let a = Ref::new(10)\n  assert(bump_atomic(a) == 23)\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+test w5_fn_bounds_option_result_and_path_run
+  let src = "use std::path::PathBuf;\npub fn lookup(get: impl Fn(&str) -> Option<String>) -> String \u007b\n  get(\"HOME\")\n    .filter(|h| !h.is_empty())\n    .map_or_else(|| PathBuf::from(\"/tmp\"), PathBuf::from)\n\u007d\npub fn pick_first(text: &str, key: &str) -> Option<String> \u007b\n  text.lines().find_map(|line| \u007b\n    let rest = line.trim().strip_prefix(key)?;\n    Some(rest.trim().to_string())\n  \u007d)\n\u007d\npub fn opt_chain(flag: bool, val: Option<Result<i64, String>>) -> Result<Option<i64>, String> \u007b\n  let _x = flag.then(|| String::from(\"yes\"));\n  val.transpose()\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("get: fn(String) -> Option<String>"))
+  assert(not r.source.contains("fn(Json) -> Json"))
+  let tail = "test run_stdlib\n  assert(lookup(|k| if k == \"HOME\" \u007b Some(\"/home/u\") \u007d else \u007b None \u007d) == \"/home/u\")\n  assert(lookup(|_k| None) == \"/tmp\")\n  assert(pick_first(\"foo = 1\\nkey=hello\", \"key=\") == Some(\"hello\"))\n  assert(opt_chain(true, Some(Ok(7))) == Ok(Some(7)))\n  assert(opt_chain(false, None) == Ok(None))\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+test w5_named_enum_let_else_closure_tuple_and_let_chain
+  let src = "pub enum WireErr \u007b\n  Missing \u007b field: String, model: String \u007d,\n  Empty,\n\u007d\npub fn make_missing(f: String) -> WireErr \u007b\n  WireErr::Missing \u007b field: f, model: String::from(\"M\") \u007d\n\u007d\npub fn is_missing(e: WireErr) -> bool \u007b\n  match e \u007b\n    WireErr::Missing \u007b .. \u007d => true,\n    WireErr::Empty => false,\n  \u007d\n\u007d\npub fn require_val(x: Option<i64>) -> i64 \u007b\n  let Some(v) = x else \u007b return -1; \u007d;\n  v\n\u007d\npub fn sum_pairs(xs: Vec<(i64, i64)>) -> Vec<i64> \u007b\n  xs.iter().map(|&(a, b)| a + b).collect()\n\u007d\npub fn both(a: Option<i64>, b: Option<i64>) -> i64 \u007b\n  if let Some(x) = a && let Some(y) = b \u007b x + y \u007d else \u007b 0 \u007d\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("Missing(WireErrMissing \u007b"))
+  assert(r.source.contains("Missing(_) => true"))
+  let tail = "test run_pats\n  assert(is_missing(make_missing(\"id\")))\n  assert(require_val(Some(5)) == 5)\n  assert(require_val(None) == -1)\n  assert(sum_pairs([(2, 3), (4, 5)]) == [5, 9])\n  assert(both(Some(3), Some(4)) == 7)\n  assert(both(Some(3), None) == 0)\n"
+  assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+test w5_alias_macros_and_literals_compile
+  let src = "pub type Count = i64;\npub fn add_count(a: Count, b: Count) -> Count \u007b\n  debug_assert_eq!(a, a);\n  a + b\n\u007d\npub fn helpers() -> String \u007b\n  let _b = b\"hi\";\n  let _big: u64 = 18446744073709551615;\n  let _j = serde_json::json!(\u007b\u007d);\n  let _raw = include_bytes!(\"x.bin\");\n  let _esc = \"\\x07\";\n  concat!(\"a\", \"b\").to_string()\n\u007d\npub fn bad() -> i64 \u007b unreachable!() \u007d\n"
+  let r = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r.source.contains("pub fn add_count(a: Int, b: Int) -> Int"))
+  assert(r.source.contains("json::object()"))
+  assert(r.source.contains("bytes::empty()"))
+  assert(r.source.contains("9223372036854775807"))
+  assert(r.source.contains("\\u0007"))
+  assert(r.source.contains("[104, 105]"))
+  assert(r.source.contains("panic(\"unreachable\")"))
+  assert(v2_check_instar(r.source) == Ok(()))

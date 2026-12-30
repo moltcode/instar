@@ -655,8 +655,17 @@ impl Converter {
             },
             Type::ImplTrait(it) => {
                 self.markers.has_traits = true;
+                let (elems, ret) = self.extract_fn_trait_sig(&it.bounds);
+                let args = if elems.is_empty() && ret.is_none() {
+                    self.extract_first_trait_args(&it.bounds)
+                } else {
+                    Vec::new()
+                };
                 TypeAst {
                     kind: "impl_trait".to_string(),
+                    args,
+                    elems,
+                    ret,
                     trait_bounds: it.bounds.iter().map(bound_to_string).collect(),
                     raw: compact_tokens(it, 160),
                     ..Default::default()
@@ -665,8 +674,17 @@ impl Converter {
             Type::TraitObject(to) => {
                 self.markers.has_traits = true;
                 self.markers.has_dyn_trait = true;
+                let (elems, ret) = self.extract_fn_trait_sig(&to.bounds);
+                let args = if elems.is_empty() && ret.is_none() {
+                    self.extract_first_trait_args(&to.bounds)
+                } else {
+                    Vec::new()
+                };
                 TypeAst {
                     kind: "dyn_trait".to_string(),
+                    args,
+                    elems,
+                    ret,
                     trait_bounds: to.bounds.iter().map(bound_to_string).collect(),
                     raw: compact_tokens(to, 160),
                     ..Default::default()
@@ -1184,12 +1202,93 @@ impl Converter {
                 block: Some(self.convert_block(&ec.block)),
                 ..Default::default()
             },
+            Expr::Infer(_) => ExprAst {
+                kind: "infer".to_string(),
+                raw: "_".to_string(),
+                ..Default::default()
+            },
+            Expr::RawAddr(ra) => {
+                self.markers.has_unsafe = true;
+                ExprAst {
+                    kind: "raw_addr".to_string(),
+                    is_mut: matches!(ra.mutability, syn::PointerMutability::Mut(_)),
+                    expr: Some(Box::new(self.convert_expr(&ra.expr))),
+                    raw: compact_tokens(ra, 120),
+                    ..Default::default()
+                }
+            }
+            Expr::TryBlock(tb) => ExprAst {
+                kind: "block".to_string(),
+                block: Some(self.convert_block(&tb.block)),
+                ..Default::default()
+            },
+            Expr::Yield(ey) => ExprAst {
+                kind: "yield".to_string(),
+                expr: ey.expr.as_ref().map(|e| Box::new(self.convert_expr(e))),
+                ..Default::default()
+            },
             other => ExprAst {
                 kind: "other".to_string(),
                 raw: compact_tokens(other, 160),
                 ..Default::default()
             },
         }
+    }
+
+    fn extract_first_trait_args(
+        &mut self,
+        bounds: &Punctuated<TypeParamBound, Token![+]>,
+    ) -> Vec<TypeAst> {
+        for b in bounds {
+            if let TypeParamBound::Trait(tb) = b {
+                if let Some(seg) = tb.path.segments.last() {
+                    let name = seg.ident.to_string();
+                    if matches!(name.as_str(), "Send" | "Sync" | "Sized" | "Unpin") {
+                        continue;
+                    }
+                    if let PathArguments::AngleBracketed(ab) = &seg.arguments {
+                        return ab
+                            .args
+                            .iter()
+                            .filter_map(|a| match a {
+                                GenericArgument::Type(t) => Some(self.convert_type(t)),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    return Vec::new();
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    fn extract_fn_trait_sig(
+        &mut self,
+        bounds: &Punctuated<TypeParamBound, Token![+]>,
+    ) -> (Vec<TypeAst>, Option<Box<TypeAst>>) {
+        for b in bounds {
+            if let TypeParamBound::Trait(tb) = b {
+                if let Some(seg) = tb.path.segments.last() {
+                    let name = seg.ident.to_string();
+                    if matches!(name.as_str(), "Fn" | "FnMut" | "FnOnce") {
+                        if let PathArguments::Parenthesized(p) = &seg.arguments {
+                            let elems = p.inputs.iter().map(|t| self.convert_type(t)).collect();
+                            let ret = match &p.output {
+                                ReturnType::Default => Some(Box::new(TypeAst {
+                                    kind: "unit".to_string(),
+                                    name: "()".to_string(),
+                                    ..Default::default()
+                                })),
+                                ReturnType::Type(_, rt) => Some(Box::new(self.convert_type(rt))),
+                            };
+                            return (elems, ret);
+                        }
+                    }
+                }
+            }
+        }
+        (Vec::new(), None)
     }
 
     fn convert_macro(&mut self, mac: &syn::Macro) -> ExprAst {
@@ -1203,25 +1302,62 @@ impl Converter {
         let mut args = Vec::new();
         if matches!(
             macro_name.as_str(),
-            "vec" | "format" | "println" | "eprintln" | "print" | "eprint" | "panic" | "assert" | "assert_eq" | "assert_ne" | "write" | "writeln" | "dbg" | "cfg" | "env"
+            "vec"
+                | "format"
+                | "println"
+                | "eprintln"
+                | "print"
+                | "eprint"
+                | "panic"
+                | "assert"
+                | "assert_eq"
+                | "assert_ne"
+                | "debug_assert"
+                | "debug_assert_eq"
+                | "debug_assert_ne"
+                | "unreachable"
+                | "concat"
+                | "include_str"
+                | "include_bytes"
+                | "write"
+                | "writeln"
+                | "dbg"
+                | "cfg"
+                | "env"
+                | "log::warn"
+                | "log::info"
+                | "log::debug"
+                | "log::error"
+                | "tracing::warn"
+                | "tracing::info"
+                | "tracing::debug"
+                | "tracing::error"
         ) {
             if let Ok(parsed) = mac.parse_body_with(Punctuated::<Expr, Token![,]>::parse_terminated) {
                 args = parsed.iter().map(|e| self.convert_expr(e)).collect();
             }
         } else if macro_name == "matches" {
-            // Try parsing `matches!(expr, pat)`
+            // Try parsing `matches!(expr, pat [if guard] [,])`
             let parsed = mac.parse_body_with(|input: syn::parse::ParseStream| {
                 let ex: Expr = input.parse()?;
                 let _: Token![,] = input.parse()?;
-                let pat = Pat::parse_multi(input)?;
-                Ok((ex, pat))
+                let pat = Pat::parse_multi_with_leading_vert(input)?;
+                let guard = if input.peek(Token![if]) {
+                    let _: Token![if] = input.parse()?;
+                    Some(input.parse::<Expr>()?)
+                } else {
+                    None
+                };
+                let _ = input.parse::<Option<Token![,]>>();
+                Ok((ex, pat, guard))
             });
-            if let Ok((ex, pat)) = parsed {
+            if let Ok((ex, pat, guard)) = parsed {
                 return ExprAst {
                     kind: "macro".to_string(),
                     macro_name,
                     expr: Some(Box::new(self.convert_expr(&ex))),
                     pat: Some(Box::new(self.convert_pat(&pat))),
+                    cond: guard.as_ref().map(|g| Box::new(self.convert_expr(g))),
                     ..Default::default()
                 };
             }

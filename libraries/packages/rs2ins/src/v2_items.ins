@@ -25,6 +25,23 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
     else if kind == "const"
       let name = r2_j_str(item, "name")
       cur = R2State { ..cur, consts: cur.consts.insert(name, r2_const_fn_name(name)) }
+    else if kind == "trait"
+      let tname = r2_safe_type_name(r2_j_str(item, "name"))
+      var all_self = true
+      var fn_count = 0
+      for ti in r2_j_arr(item, "items")
+        if r2_j_str(ti, "kind") == "fn"
+          fn_count = fn_count + 1
+          match r2_j_get(ti, "sig")
+            Some(sig) =>
+              let ps = r2_j_arr(sig, "params")
+              if ps.len() == 0 or r2_j_str(List::at(ps, 0), "kind") != "self"
+                all_self = false
+            None =>
+              all_self = false
+              ()
+      let tag = if all_self and fn_count > 0 { "wave5" } else { "assoc" }
+      cur = R2State { ..cur, trait_info: cur.trait_info.insert(tname, tag) }
     else if kind == "impl"
       match r2_j_get(item, "self_ty")
         Some(st_j) =>
@@ -54,6 +71,24 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
         cur = R2State { ..cur, known_enum_variants: cur.known_enum_variants.insert(owner + "::" + vn, safe_v) }
         if count == 1
           cur = R2State { ..cur, known_enum_variants: cur.known_enum_variants.insert(vn, safe_v) }
+        if r2_j_str(v, "fields_kind") == "named"
+          let comp = owner + vn
+          cur = R2State { ..cur, enum_named_companions: cur.enum_named_companions.insert(owner + "::" + vn, comp) }
+          if count == 1
+            cur = R2State { ..cur, enum_named_companions: cur.enum_named_companions.insert(vn, comp) }
+  for item in items
+    if r2_j_str(item, "kind") == "type_alias"
+      let raw_name = r2_j_str(item, "name")
+      let has_gen = match r2_j_get(item, "generics")
+        Some(g) => r2_j_arr(g, "params").len() > 0
+        None => false
+      if not has_gen
+        match r2_j_get(item, "ty")
+          Some(t) =>
+            if r2_j_str(t, "name") != raw_name
+              let lt = r2_lower_type(t, "", cur)
+              cur = R2State { ..lt.state, type_aliases: lt.state.type_aliases.insert(raw_name, lt.code) }
+          None => ()
   cur
 
 fn r2_serde_note(serde_opt: Option<Json>, owner: String, st: R2State) -> (List<String>, R2State)
@@ -210,6 +245,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   let is_async = r2_j_bool(sig, "is_async")
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(sig, "generics"), st)
   var cur = st1
+  let self_full = if owner != "" and owner_generics != "" { owner + owner_generics } else { owner }
   var params: List<String> = []
   var has_mut_self = false
   var idx = 0
@@ -225,7 +261,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
         n => r2_safe_ident(n)
       let pty = match r2_j_get(p, "ty")
         Some(t) =>
-          let lt = r2_lower_type(t, owner, cur)
+          let lt = r2_lower_type(t, self_full, cur)
           cur = lt.state
           if lt.code == "Int" or lt.code == "Float"
             cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
@@ -235,7 +271,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
     idx = idx + 1
   let ret_code = match r2_j_get(sig, "ret")
     Some(rt) =>
-      let lt = r2_lower_type(rt, owner, cur)
+      let lt = r2_lower_type(rt, self_full, cur)
       cur = lt.state
       lt.code
     None => "Unit"
@@ -289,9 +325,13 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
         param_names = param_names + [pn]
         param_defs = param_defs + [pn + ": " + pty]
       pi = pi + 1
-    let helper_name = (if owner != "" { text::lower_ascii(owner) + "_" } else { "" }) + r2_safe_fn_name(r2_j_str(sig, "name")) + "_task_body"
+    let helper_name = (if owner != "" { owner + "::" } else { "" }) + r2_safe_member_name(r2_j_str(sig, "name")) + "_task_body"
     fn_out = fn_out + ["fn " + helper_name + "(" + text::join(param_defs, ", ") + ") -> " + ret_code + "\n" + r2_indent(body_text, 2)]
-    fn_out = fn_out + [header + "\n  task::async(|| " + helper_name + "(" + text::join(param_names, ", ") + "))"]
+    let call_expr = if owner != "" and param_names.len() > 0 and List::at(param_names, 0) == "self"
+      "self." + r2_safe_member_name(r2_j_str(sig, "name")) + "_task_body(" + text::join(list::drop(param_names, 1), ", ") + ")"
+    else
+      helper_name + "(" + text::join(param_names, ", ") + ")"
+    fn_out = fn_out + [header + "\n  task::async(|| " + call_expr + ")"]
   else
     fn_out = fn_out + [header + "\n" + r2_indent(body_text, 2)]
   let st3 = R2State { ..st2, var_types: saved_vt, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
@@ -303,7 +343,10 @@ fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
   let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
   let (gparams, st1) = r2_lower_generic_params(r2_j_get(item, "generics"), st)
   var cur = st1
-  if cur.opts.target_wave >= 5
+  let trait_mode = match cur.trait_info.get(name)
+    Some(m) => m
+    None => "assoc"
+  if cur.opts.target_wave >= 5 and trait_mode == "wave5"
     var lines: List<String> = [vis + "trait " + name + gparams]
     for ti in r2_j_arr(item, "items")
       if r2_j_str(ti, "kind") == "fn"
@@ -312,9 +355,29 @@ fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
             let (hdr, _a, _m, _r, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
             cur = s_next
             lines = lines + ["  " + hdr]
+            match r2_j_get(ti, "default_body")
+              Some(def_blk) =>
+                let (dlines, s_def) = r2_lower_block_lines(def_blk, "Self", cur)
+                cur = s_def
+                let dtext = if dlines.len() == 0 { "()" } else { text::join(dlines, "\n") }
+                lines = lines + [r2_indent(dtext, 4)]
+              None => ()
           None => ()
     let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, traits: cur.stats.traits + 1 } }
     return ([text::join(lines, "\n")], s_done)
+  if cur.opts.target_wave >= 5
+    var stub: List<String> = ["// [Wave 5 assoc-fn trait] " + vis + "trait " + name + gparams]
+    for ti in r2_j_arr(item, "items")
+      if r2_j_str(ti, "kind") == "fn"
+        match r2_j_get(ti, "sig")
+          Some(sig) =>
+            let (hdr, _a, _m, _r, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
+            cur = s_next
+            stub = stub + ["//   " + hdr]
+          None => ()
+    cur = r2_add_diag(cur, "G_TRAIT_ASSOC", "gap", name, "trait has associated fns without self (not directly supported by Wave 5.1 trait syntax); impls lowered as inherent methods")
+    let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_stubbed: cur.stats.items_stubbed + 1, traits: cur.stats.traits + 1 } }
+    return ([text::join(stub, "\n")], s_done)
   // Wave 4 mode: emit documented trait contract comment + record language gap.
   var stub: List<String> = ["// [Wave 5 trait] " + vis + "trait " + name + gparams]
   for ti in r2_j_arr(item, "items")
@@ -341,24 +404,43 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
   let trait_name = match r2_j_get(item, "trait_path")
     Some(tp) => r2_j_str(tp, "name")
     None => ""
-  // Skip empty marker traits like std::error::Error and impl ToTerm for () in Wave 4.
-  if (trait_name == "Error" and r2_j_arr(item, "items").len() == 0 and cur.opts.target_wave < 5) or (owner == "Unit" and cur.opts.target_wave < 5)
+  let safe_trait = if trait_name == "" { "" } else { r2_safe_type_name(trait_name) }
+  let trait_mode = match cur.trait_info.get(safe_trait)
+    Some(m) => m
+    None => ""
+  // Skip empty marker traits like std::error::Error and impl ToTerm for ().
+  if (trait_name == "Error" and r2_j_arr(item, "items").len() == 0) or owner == "Unit"
     let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, impls: cur.stats.impls + 1 } }
     return (["// impl " + trait_name + " for " + owner], s_done)
   var blocks: List<String> = []
-  if trait_name != "" and cur.opts.target_wave >= 5
-    var lines: List<String> = ["impl " + r2_safe_type_name(trait_name) + " for " + owner + og]
+  if trait_name != "" and cur.opts.target_wave >= 5 and trait_mode == "wave5" and r2_impl_params_ok(r2_j_get(item, "generics"), self_out.code)
+    let trait_args_res = match r2_j_get(item, "trait_path")
+      Some(tp) =>
+        let raw_args = r2_j_arr(tp, "args")
+        if raw_args.len() > 0
+          let (la, s_a) = r2_lower_type_list(raw_args, self_out.code, cur)
+          cur = s_a
+          "<" + text::join(la, ", ") + ">"
+        else
+          ""
+      None => ""
+    var lines: List<String> = ["impl" + og + " " + safe_trait + trait_args_res + " for " + self_out.code]
     for ii in r2_j_arr(item, "items")
       if r2_j_str(ii, "kind") == "fn"
-        let (fn_blocks, s_next) = r2_lower_fn_item(ii, owner, "", "__wave5_trait__", cur)
+        let (fn_blocks, s_next) = r2_lower_fn_item(ii, self_out.code, "", "__wave5_trait__", cur)
         cur = s_next
         for fb in fn_blocks
           lines = lines + [r2_indent(fb, 2)]
     let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, impls: cur.stats.impls + 1 } }
     return ([text::join(lines, "\n")], s_done)
   if trait_name != "" and cur.opts.emit_comments
-    blocks = blocks + ["// impl " + trait_name + " for " + owner]
-  var prefix = if ["Display", "Debug", "Default"].contains(trait_name) { text::lower_ascii(trait_name) } else { "" }
+    blocks = blocks + ["// impl " + trait_name + " for " + self_out.code]
+  var prefix = if ["Display", "Debug", "Default", "Drop"].contains(trait_name)
+    text::lower_ascii(trait_name)
+  else if trait_name != "" and trait_name != "From" and cur.opts.target_wave >= 5
+    r2_snake_case(trait_name)
+  else
+    ""
   if trait_name == "From"
     let t_args = match r2_j_get(item, "trait_path")
       Some(tp) => r2_j_arr(tp, "args")
@@ -374,7 +456,7 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
         let src_out = r2_lower_type(src_j, "", cur)
         cur = src_out.state
         src_out.code
-      let suffix = text::lower_ascii(text::replace(text::replace(raw_src, "<", "_"), ">", ""))
+      let suffix = text::lower_ascii(text::replace(text::replace(text::replace(text::replace(raw_src, "<", "_"), ">", ""), ",", "_"), " ", ""))
       prefix = "from_" + suffix
     else
       prefix = "from"
@@ -388,7 +470,7 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
       let cname = r2_const_fn_name(owner + "_" + r2_j_str(ii, "name"))
       let ct = match r2_j_get(ii, "ty")
         Some(t) =>
-          let lt = r2_lower_type(t, owner, cur)
+          let lt = r2_lower_type(t, self_out.code, cur)
           cur = lt.state
           lt.code
         None => "Json"
@@ -509,7 +591,8 @@ fn r2_lower_module_json(mod_json: Json, opts: LowerOptions) -> LowerResult
       blocks = blocks + bs
       st = s1
     else if kind == "type_alias"
-      let name = r2_safe_type_name(r2_j_str(item, "name"))
+      let raw_name = r2_j_str(item, "name")
+      let name = r2_safe_type_name(raw_name)
       let rhs = match r2_j_get(item, "ty")
         Some(t) =>
           let lt = r2_lower_type(t, "", st)
@@ -517,8 +600,12 @@ fn r2_lower_module_json(mod_json: Json, opts: LowerOptions) -> LowerResult
           lt.code
         None => "Json"
       blocks = blocks + ["// type " + name + " = " + rhs]
-      st = r2_add_diag(st, "G_TYPE_ALIAS", "gap", name, "Instar Wave 4 has no type alias syntax")
-      st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_stubbed: st.stats.items_stubbed + 1 } }
+      match st.type_aliases.get(raw_name)
+        Some(_) =>
+          st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_lowered: st.stats.items_lowered + 1 } }
+        None =>
+          st = r2_add_diag(st, "G_TYPE_ALIAS", "gap", name, "generic type alias requires manual substitution")
+          st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_stubbed: st.stats.items_stubbed + 1 } }
     else if kind == "mod"
       if r2_j_bool(item, "is_inline") and not (r2_j_bool(item, "cfg_test") and not opts.include_tests)
         let mname = r2_j_str(item, "name")

@@ -68,6 +68,11 @@ fn r2_escape_str(s: String) -> String
       text::push(b, "\\u007d")
     else if c == 0
       text::push(b, "\\0")
+    else if c < 32
+      let hex = "0123456789abcdef"
+      let hi = text::slice(hex, c / 16, 1)
+      let lo = text::slice(hex, c % 16, 1)
+      text::push(b, "\\u00" + hi + lo)
     else if c >= 32 and c < 127
       let chunk = match slice(raw, i, 1)
         Some(sl) => match utf8(sl)

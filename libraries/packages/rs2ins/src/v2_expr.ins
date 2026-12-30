@@ -15,16 +15,18 @@ fn r2_lower_lit(lit: Json) -> String
     if fval.contains("e0")
       fval = text::replace(fval, "e0", "")
     else if fval.contains("e") or fval.contains("E")
-      fval = "0.0 /* " + val + " */"
+      fval = "0.0"
     return fval
   if kind == "int"
     if suffix == "f32" or suffix == "f64"
       return val + ".0"
+    if r2_is_big_int(val)
+      return "9223372036854775807"
     return val
   if kind == "byte"
     return val
   if kind == "byte_str"
-    return "bytes(" + r2_escape_str(val) + ")"
+    return r2_byte_list_lit(val)
   if val == "" { "()" } else { val }
 
 fn r2_map_variant(segs: List<String>, st: R2State) -> String
@@ -54,7 +56,10 @@ fn r2_lower_pat(pat: Json, self_ty: String, st: R2State) -> String
   if kind == "wild" or kind == "rest"
     return "_"
   if kind == "ident"
-    let name = r2_safe_ident(r2_j_str(pat, "name"))
+    let raw_n = r2_j_str(pat, "name")
+    if ["None", "Some", "Ok", "Err"].contains(raw_n) and not r2_j_is_some(pat, "subpat")
+      return raw_n
+    let name = r2_safe_ident(raw_n)
     match r2_j_get(pat, "subpat")
       Some(sub) => return r2_lower_pat(sub, self_ty, st)
       None => return name
@@ -97,6 +102,9 @@ fn r2_lower_pat(pat: Json, self_ty: String, st: R2State) -> String
         Some(p) => r2_safe_field(fp) + ": " + r2_lower_pat(p, self_ty, st)
         None => r2_safe_field(fp)
       fnames = fnames + [entry]
+    match st.known_enum_variants.get(key)
+      Some(ev) => return ev + "(_)"
+      None => ()
     return vname + " { " + text::join(fnames, ", ") + " }"
   if kind == "or"
     let expanded = r2_expand_pat(pat)
@@ -233,6 +241,9 @@ fn r2_lower_macro(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
   if name == "dbg" and args.len() >= 1
     let a = r2_lower_expr(List::at(args, 0), self_ty, st, false)
     return r2_expr_ok_pre(a.state, a.code, a.prelude + ["eprint(" + a.code + ")"])
+  match r2_lower_macro_ext(name, args, ex, self_ty, st)
+    Some(res) => return res
+    None => ()
   r2_expr_fb(st, "()", "G_MACRO", "unexpanded macro call: " + name + "!(" + r2_j_str(ex, "macro_tokens") + ")")
 
 fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty: String, st: R2State) -> R2ExprOut
@@ -245,11 +256,11 @@ fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty:
   if method == "to_be_bytes" and acodes.len() == 0
     return r2_expr_ok_pre(r2_add_import(st1, "std::bytes"), "bytes::u32_be(" + recv_code + ")", apre)
   if method == "is_empty" and acodes.len() == 0
-    return r2_expr_ok_pre(st1, recv_code + ".len() == 0", apre)
+    return r2_expr_ok_pre(st1, "(" + recv_code + ".len() == 0)", apre)
   if method == "is_some" and acodes.len() == 0
-    return r2_expr_ok_pre(st1, recv_code + " != None", apre)
+    return r2_expr_ok_pre(st1, "(" + recv_code + " != None)", apre)
   if method == "is_none" and acodes.len() == 0
-    return r2_expr_ok_pre(st1, recv_code + " == None", apre)
+    return r2_expr_ok_pre(st1, "(" + recv_code + " == None)", apre)
   if method == "is_ok" and acodes.len() == 0
     let (tmp, st2) = r2_fresh_temp(st1, "_ok")
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Ok(_) => true\n  Err(_) => false"
@@ -269,6 +280,10 @@ fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty:
           return r2_expr_ok_pre(r2_add_import(bo.state, "std::option"), recv_code + ".unwrap_or(" + bo.code + ")", bo.prelude)
         None => ()
     return r2_expr_ok_pre(r2_add_import(st1, "std::option"), recv_code + ".unwrap_or((" + arg_str + ")())", apre)
+  if method == "map" and acodes.len() == 1 and List::at(acodes, 0) == "__rs_identity__"
+    return r2_expr_ok_pre(st1, recv_code, apre)
+  if method == "map" and acodes.len() == 1
+    return r2_expr_ok_pre(r2_add_import(st1, "std::list"), recv_code + ".map(" + arg_str + ")", apre)
   if method == "map_or" and args.len() == 2
     let def_o = r2_lower_expr(List::at(args, 0), self_ty, st, false)
     let fn_ex = List::at(args, 1)
@@ -312,7 +327,8 @@ fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty:
         None => ()
     let fo = r2_lower_expr(fn_ex, self_ty, def_code_out.state, false)
     let (tmp, st2) = r2_fresh_temp(fo.state, "_moe")
-    let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_v) => (" + fo.code + ")(_v)\n  None => " + def_code_out.code
+    let arm_body = if fo.code == "__rs_identity__" { "_v" } else { "(" + fo.code + ")(_v)" }
+    let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_v) => " + arm_body + "\n  None => " + def_code_out.code
     return r2_expr_ok_pre(st2, tmp, def_code_out.prelude + fo.prelude + [stmt])
   if method == "unwrap_or_default" and acodes.len() == 0
     return r2_expr_ok_pre(r2_add_import(st1, "std::option"), recv_code + ".unwrap_or(0)", apre)
@@ -334,7 +350,7 @@ fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty:
     return r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_ref_helper: true }, "std::vec"), "rs_ref_get(" + recv_code + ")", apre)
   if method == "borrow_mut" and acodes.len() == 0
     if st1.opts.target_wave >= 5
-      return r2_expr_ok_pre(st1, recv_code, apre)
+      return r2_expr_ok_pre(st1, recv_code + ".get()", apre)
     return r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_ref_helper: true }, "std::vec"), "rs_ref_get(" + recv_code + ")", apre)
   if method == "lock" and acodes.len() == 0
     if st1.opts.target_wave >= 5
@@ -404,6 +420,16 @@ fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty:
     return r2_expr_ok_pre(st1, recv_code, apre)
   if method == "collect" and acodes.len() == 0
     return r2_expr_ok_pre(st1, recv_code, apre)
+  if method == "ok" and acodes.len() == 0
+    if starts_with(recv_code, "env::get(")
+      return r2_expr_ok_pre(st1, recv_code, apre)
+    let (tmp, st2) = r2_fresh_temp(st1, "_okopt")
+    let stmt = "let " + tmp + " = match " + recv_code + "\n  Ok(_ov) => Some(_ov)\n  Err(_) => None"
+    return r2_expr_ok_pre(st2, tmp, apre + [stmt])
+  if method == "err" and acodes.len() == 0
+    let (tmp, st2) = r2_fresh_temp(st1, "_erropt")
+    let stmt = "let " + tmp + " = match " + recv_code + "\n  Ok(_) => None\n  Err(_ev) => Some(_ev)"
+    return r2_expr_ok_pre(st2, tmp, apre + [stmt])
   if method == "filter" and acodes.len() == 1
     return r2_expr_ok_pre(st1, recv_code + ".keep(" + arg_str + ")", apre)
   if method == "is_some_and" and acodes.len() == 1
@@ -416,12 +442,18 @@ fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty:
     return r2_expr_ok_pre(r2_add_import(st1, "std::list"), "list::zip(" + recv_code + ", " + arg_str + ")", apre)
   if method == "strip_prefix" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_sp")
-    let stmt = "let " + tmp + " = if starts_with(" + recv_code + ", " + arg_str + ") {{ Some(text::slice(" + recv_code + ", " + arg_str + ".len(), " + recv_code + ".len() - " + arg_str + ".len())) }} else {{ None }}"
+    let stmt = "let " + tmp + " = if starts_with(" + recv_code + ", " + arg_str + ") \u007b Some(text::slice(" + recv_code + ", " + arg_str + ".len(), " + recv_code + ".len() - " + arg_str + ".len())) \u007d else \u007b None \u007d"
     return r2_expr_ok_pre(r2_add_import(st2, "std::text"), tmp, apre + [stmt])
   if method == "strip_suffix" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_ss")
-    let stmt = "let " + tmp + " = if ends_with(" + recv_code + ", " + arg_str + ") {{ Some(text::slice(" + recv_code + ", 0, " + recv_code + ".len() - " + arg_str + ".len())) }} else {{ None }}"
+    let stmt = "let " + tmp + " = if ends_with(" + recv_code + ", " + arg_str + ") \u007b Some(text::slice(" + recv_code + ", 0, " + recv_code + ".len() - " + arg_str + ".len())) \u007d else \u007b None \u007d"
     return r2_expr_ok_pre(r2_add_import(st2, "std::text"), tmp, apre + [stmt])
+  match r2_lower_method_str_ext(recv_code, method, acodes, apre, st1)
+    Some(res) => return res
+    None => ()
+  match r2_lower_method_opt_ext(recv_code, method, acodes, apre, st1)
+    Some(res) => return res
+    None => ()
   let mname = r2_safe_member_name(method)
   r2_expr_ok_pre(st1, recv_code + "." + mname + "(" + arg_str + ")", apre)
 
@@ -474,11 +506,14 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
   if joined == "u32::from_be_bytes" and acodes.len() == 1
     return r2_expr_ok_pre(st1, "(((" + arg_str + ")[0] << 24) | ((" + arg_str + ")[1] << 16) | ((" + arg_str + ")[2] << 8) | (" + arg_str + ")[3])", apre)
   if joined == "u64::from_be_bytes" and acodes.len() == 1
-    return r2_expr_ok_pre(st1, "0 /* u64::from_be_bytes */", apre)
+    return r2_expr_ok_pre(st1, "0", apre)
   if joined == "f64::from_bits" and acodes.len() == 1
     return r2_expr_ok_pre(st1, "(" + arg_str + ").to_float()", apre)
   if joined == "std::mem::drop" or joined == "drop"
     return r2_expr_ok_pre(st1, "()", apre)
+  match r2_lower_call_ext(joined, segs, last, acodes, apre, st1)
+    Some(res) => return res
+    None => ()
   if segs.len() == 1
     if ["Some", "Ok", "Err"].contains(last)
       return r2_expr_ok_pre(st1, last + "(" + arg_str + ")", apre)
@@ -526,6 +561,8 @@ fn r2_lower_expr_path(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
       None => ()
     return r2_expr_ok(st, r2_safe_ident(raw))
   let joined = text::join(fixed, "::")
+  if ["PathBuf::from", "Path::new", "String::from", "std::path::PathBuf::from", "std::path::Path::new"].contains(joined)
+    return r2_expr_ok(st, "__rs_identity__")
   if joined == "std::f64::consts::PI" or joined == "PI"
     return r2_expr_ok(r2_add_import(st, "std::math"), "math::pi()")
   if joined == "std::f64::consts::TAU" or joined == "TAU"
@@ -544,8 +581,18 @@ fn r2_lower_expr_path(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
     return r2_expr_ok(st, "65535")
   if joined == "u32::MAX"
     return r2_expr_ok(st, "4294967295")
-  if joined == "usize::MAX"
+  if joined == "usize::MAX" or joined == "u64::MAX" or joined == "i128::MAX" or joined == "u128::MAX"
     return r2_expr_ok(st, "9223372036854775807")
+  if joined == "Option::None"
+    return r2_expr_ok(st, "None")
+  if joined == "f64::INFINITY" or joined == "f32::INFINITY"
+    return r2_expr_ok(st, "(1.0 / 0.0)")
+  if joined == "f64::NEG_INFINITY" or joined == "f32::NEG_INFINITY"
+    return r2_expr_ok(st, "(-1.0 / 0.0)")
+  if joined == "f64::NAN" or joined == "f32::NAN"
+    return r2_expr_ok(st, "(0.0 / 0.0)")
+  if joined == "Ordering::Acquire" or joined == "Ordering::Release" or joined == "Ordering::AcqRel" or joined == "Ordering::SeqCst" or joined == "Ordering::Relaxed"
+    return r2_expr_ok(st, "0")
   let last = r2_last_seg(fixed)
   if fixed.len() >= 2
     let owner_raw = List::at(fixed, fixed.len() - 2)
@@ -674,6 +721,13 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
       Some(l) =>
         match r2_j_get(ex, "right")
           Some(r) =>
+            if st.opts.target_wave >= 5
+              match r2_is_borrow_mut_call(l)
+                Some(cell_ex) =>
+                  let co = r2_lower_expr(cell_ex, self_ty, st, false)
+                  let ro = r2_lower_expr(r, self_ty, co.state, false)
+                  return r2_expr_ok_pre(ro.state, co.code + ".set(" + ro.code + ")", co.prelude + ro.prelude)
+                None => ()
             let lo = r2_lower_expr(l, self_ty, st, false)
             let ro = r2_lower_expr(r, self_ty, lo.state, false)
             return r2_expr_ok_pre(ro.state, lo.code + " = " + ro.code, lo.prelude + ro.prelude)
@@ -693,7 +747,12 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
     match r2_j_get(ex, "receiver")
       Some(recv) =>
         let r = r2_lower_expr(recv, self_ty, st, false)
-        let m = r2_lower_method(r.code, r2_j_str(ex, "name"), r2_j_arr(ex, "args"), self_ty, r.state)
+        let mname = r2_j_str(ex, "name")
+        let margs = r2_j_arr(ex, "args")
+        match r2_lower_method_inline(recv, r.code, r.prelude, mname, margs, self_ty, r.state)
+          Some(out) => return out
+          None => ()
+        let m = r2_lower_method(r.code, mname, margs, self_ty, r.state)
         return r2_expr_ok_pre(m.state, m.code, r.prelude + m.prelude)
       None => return r2_expr_ok(st, "()")
   if kind == "tuple"
@@ -726,7 +785,8 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
       None => return r2_expr_ok_pre(left_code.state, left_code.code, left_code.prelude)
   if kind == "struct"
     let segs = r2_join_path(ex, "path").map { if it == "Self" and self_ty != "" { self_ty } else { it } }
-    let tname = r2_safe_type_name(r2_last_seg(segs))
+    let raw_last = r2_last_seg(segs)
+    let tname = r2_safe_type_name(raw_last)
     var fcodes: List<String> = []
     var pre: List<String> = []
     var cur = st
@@ -746,22 +806,40 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
           pre = pre + vo.prelude
           cur = vo.state
         None => ()
+    let vkey = if segs.len() >= 2
+      r2_safe_type_name(List::at(segs, segs.len() - 2)) + "::" + raw_last
+    else
+      raw_last
+    match cur.enum_named_companions.get(vkey)
+      Some(comp) =>
+        let vname = match cur.known_enum_variants.get(vkey)
+          Some(vn) => vn
+          None => tname
+        return r2_expr_ok_pre(cur, vname + "(" + comp + " { " + text::join(fcodes, ", ") + " })", pre)
+      None => ()
     return r2_expr_ok_pre(cur, tname + " { " + text::join(fcodes, ", ") + " }", pre)
   if kind == "closure"
     var pnames: List<String> = []
+    var cpre: List<String> = []
+    var pi = 0
     for p in r2_j_arr(ex, "params")
-      let pn = r2_j_str(p, "name")
-      if pn != ""
-        pnames = pnames + [r2_safe_ident(pn)]
-      else
-        pnames = pnames + ["_arg"]
+      let (pn, extra) = r2_closure_param(p, pi)
+      pnames = pnames + [pn]
+      cpre = cpre + extra
+      pi = pi + 1
     let head = if pnames.len() == 0 { "|| " } else { "|" + text::join(pnames, ", ") + "| " }
     match r2_j_get(ex, "expr")
       Some(body) =>
         let bo = r2_lower_expr(body, self_ty, st, false)
-        if bo.prelude.len() == 0
+        let lines = cpre + bo.prelude + [bo.code]
+        if cpre.len() == 0 and bo.prelude.len() == 0
           return r2_expr_ok(bo.state, head + bo.code)
-        let lines = bo.prelude + [bo.code]
+        let joined_lines = text::join(lines, "\n")
+        if joined_lines.contains("\n")
+          let flat_ok = not (joined_lines.contains("match ") or joined_lines.contains("if let "))
+          if flat_ok
+            return r2_expr_ok(bo.state, head + "{ " + text::join(lines, "; ") + " }")
+          return r2_expr_ok(bo.state, head + "{\n" + r2_indent(joined_lines, 2) + "\n}")
         return r2_expr_ok(bo.state, head + "{ " + text::join(lines, "; ") + " }")
       None => return r2_expr_ok(st, head + "()")
   if kind == "block"
@@ -791,12 +869,11 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
   if kind == "if"
     match r2_j_get(ex, "cond")
       Some(cond) =>
-        let co = r2_lower_expr(cond, self_ty, st, false)
         let (tlines, s1) = match r2_j_get(ex, "then_branch")
-          Some(tb) => r2_lower_block_lines(tb, self_ty, co.state)
-          None => (["()"], co.state)
+          Some(tb) => r2_lower_block_lines(tb, self_ty, st)
+          None => (["()"], st)
         let tbody = if tlines.len() == 0 { "()" } else { text::join(tlines, "\n") }
-        let (code, s2) = match r2_j_get(ex, "else_branch")
+        let (ebody_opt, s2) = match r2_j_get(ex, "else_branch")
           Some(eb) =>
             let (elines, s_e) = match r2_j_str(eb, "kind")
               "block" => match r2_j_get(eb, "block")
@@ -806,12 +883,22 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
                 let eo = r2_lower_expr(eb, self_ty, s1, true)
                 (eo.prelude + [eo.code], eo.state)
             let ebody = if elines.len() == 0 { "()" } else { text::join(elines, "\n") }
-            let pair = ("if " + co.code + "\n" + r2_indent(tbody, 2) + "\nelse\n" + r2_indent(ebody, 2), s_e)
+            let pair = (Some(ebody), s_e)
             pair
-          None => ("if " + co.code + "\n" + r2_indent(tbody, 2), s1)
+          None => (None, s1)
+        if r2_has_let_expr(cond)
+          let (code, pre, s3) = r2_lower_let_chain(r2_collect_let_chain(cond), tbody, ebody_opt, self_ty, s2)
+          if stmt_pos
+            return r2_expr_ok_pre(s3, code, pre)
+          let (tmp, s4) = r2_fresh_temp(s3, "_if")
+          return r2_expr_ok_pre(s4, tmp, pre + ["let " + tmp + " = " + code])
+        let co = r2_lower_expr(cond, self_ty, s2, false)
+        let code = match ebody_opt
+          Some(ebody) => "if " + co.code + "\n" + r2_indent(tbody, 2) + "\nelse\n" + r2_indent(ebody, 2)
+          None => "if " + co.code + "\n" + r2_indent(tbody, 2)
         if stmt_pos
-          return r2_expr_ok_pre(s2, code, co.prelude)
-        let (tmp, s3) = r2_fresh_temp(s2, "_if")
+          return r2_expr_ok_pre(co.state, code, co.prelude)
+        let (tmp, s3) = r2_fresh_temp(co.state, "_if")
         return r2_expr_ok_pre(s3, tmp, co.prelude + ["let " + tmp + " = " + code])
       None => return r2_expr_ok(st, "()")
   if kind == "if_let"
@@ -950,6 +1037,18 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
         let to = r2_lower_expr(target, self_ty, st, false)
         return r2_expr_ok_pre(to.state, to.code, to.prelude)
       None => return r2_expr_ok(st, "true")
+  if kind == "infer"
+    return r2_expr_ok(st, "_")
+  if kind == "raw_addr"
+    let s0 = r2_add_diag(st, "G_UNSAFE", "gap", self_ty, "raw address expression lowered to value")
+    let s1 = R2State { ..s0, stats: { ..s0.stats, unsafe_markers: s0.stats.unsafe_markers + 1 } }
+    match r2_j_get(ex, "expr")
+      Some(inner) => return r2_lower_expr(inner, self_ty, s1, false)
+      None => return r2_expr_ok(s1, "0")
+  if kind == "yield"
+    match r2_j_get(ex, "expr")
+      Some(inner) => return r2_lower_expr(inner, self_ty, st, false)
+      None => return r2_expr_ok(st, "()")
   r2_expr_fb(st, "()", "G_EXPR", "unsupported expression kind '" + kind + "': " + r2_j_str(ex, "raw"))
 
 fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String>, R2State)
@@ -985,7 +1084,13 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
               let (dlines, s2) = r2_lower_block_lines(div_blk, self_ty, s1)
               cur = s2
               let dtext = if dlines.len() == 0 { "return ()" } else { text::join(dlines, "\n") }
-              lines = lines + ["let " + tmp + " = " + io.code, "let " + pcode + " = match " + tmp + "\n  " + pcode + " => " + pcode + "\n  _ =>\n" + r2_indent(dtext, 4)]
+              let (bvar, arm_pat, arm_val) = match pat_opt
+                Some(p) => r2_pat_extract_let_else(p)
+                None => ("", "", "")
+              if bvar != ""
+                lines = lines + ["let " + tmp + " = " + io.code, "let " + bvar + " = match " + tmp + "\n  " + arm_pat + " => " + arm_val + "\n  _ =>\n" + r2_indent(dtext, 4)]
+              else
+                lines = lines + ["let " + tmp + " = " + io.code, "let " + pcode + " = match " + tmp + "\n  " + pcode + " => " + pcode + "\n  _ =>\n" + r2_indent(dtext, 4)]
             None =>
               lines = lines + [kw + pcode + ty_ann + " = " + io.code]
         None =>

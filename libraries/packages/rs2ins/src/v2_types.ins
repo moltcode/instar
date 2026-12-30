@@ -73,6 +73,9 @@ struct R2State
   var_types: Map<String, String>
   known_types: Map<String, String>
   known_enum_variants: Map<String, String>
+  enum_named_companions: Map<String, String>
+  type_aliases: Map<String, String>
+  trait_info: Map<String, String>
   enum_named_structs: List<String>
   dyn_stubs: Map<String, Bool>
   needs_ref_helper: Bool
@@ -146,6 +149,9 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     var_types: Map::new(),
     known_types: Map::new(),
     known_enum_variants: Map::new(),
+    enum_named_companions: Map::new(),
+    type_aliases: Map::new(),
+    trait_info: Map::new(),
     enum_named_structs: [],
     dyn_stubs: Map::new(),
     needs_ref_helper: false,

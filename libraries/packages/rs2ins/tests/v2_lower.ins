@@ -63,9 +63,10 @@ test v2_traits_dyn_wave4_vs_wave5
   assert(v2_check_instar(r4.source) == Ok(()))
   let r5 = v2_lower_sample(src, rs2ins::wave5_options())
   assert(r5.source.contains("pub trait Drawable"))
-  assert(r5.source.contains("impl Drawable for Boxed<T>"))
+  assert(r5.source.contains("impl<T> Drawable for Boxed<T>"))
   assert(r5.source.contains("dyn Drawable"))
   assert(r5.stats.dyn_trait_lowers == 1)
+  assert(v2_check_instar(r5.source) == Ok(()))
 
 test v2_refcell_and_arc_mutex_wave4_vs_wave5
   let src = "use std::rc::Rc;\nuse std::cell::RefCell;\nuse std::sync::\u007bArc, Mutex\u007d;\npub struct State \u007b\n  pub count: Rc<RefCell<i64>>,\n  pub shared: Arc<Mutex<i64>>,\n\u007d\npub fn read_count(s: &State) -> i64 \u007b\n  *s.count.borrow()\n\u007d\n"

@@ -8,6 +8,18 @@ pub struct Rgba
   b: Float
   a: Float
 
+pub fn Rgba::blend(self, other: Rgba) -> Rgba
+  if (other.a >= 1.0)
+    other
+  else
+    if (other.a <= 0.0)
+      self
+    else
+      Rgba { r: ((self.r * (1.0 - other.a)) + (other.r * other.a)), g: ((self.g * (1.0 - other.a)) + (other.g * other.a)), b: ((self.b * (1.0 - other.a)) + (other.b * other.a)), a: self.a }
+
+pub fn Rgba::opacity(self, factor: Float) -> Rgba
+  Rgba { r: self.r, g: self.g, b: self.b, a: (self.a * math::clamp_f(factor, 0.0, 1.0)) }
+
 pub fn hsla_to_rgba(color: Hsla) -> Rgba
   let h = color.h
   let s = color.s
@@ -33,3 +45,18 @@ pub struct Hsla
   s: Float
   l: Float
   a: Float
+
+pub fn hsla(h: Float, s: Float, l: Float, a: Float) -> Hsla
+  Hsla { h: math::clamp_f(h, 0.0, 1.0), s: math::clamp_f(s, 0.0, 1.0), l: math::clamp_f(l, 0.0, 1.0), a: math::clamp_f(a, 0.0, 1.0) }
+
+pub fn black() -> Hsla
+  Hsla { h: 0.0, s: 0.0, l: 0.0, a: 1.0 }
+
+pub fn transparent_black() -> Hsla
+  Hsla { h: 0.0, s: 0.0, l: 0.0, a: 0.0 }
+
+pub fn white() -> Hsla
+  Hsla { h: 0.0, s: 0.0, l: 1.0, a: 1.0 }
+
+pub fn Hsla::opacity(self, factor: Float) -> Hsla
+  Hsla { h: self.h, s: self.s, l: self.l, a: (self.a * math::clamp_f(factor, 0.0, 1.0)) }

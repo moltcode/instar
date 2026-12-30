@@ -78,6 +78,10 @@ assert light(240, 69) == (190, 203, 224, 255)
 assert count(240, 69) == (35, 99, 211, 255)
 assert dark(240, 69) == (69, 84, 113, 255)
 assert dark(520, 69) == (125, 179, 255, 255)
+# The SVG and the canvas both reach the native target, with distinct pixels.
+assert light(204, 313) == (50, 107, 199, 255)
+assert light(246, 320) == (35, 99, 211, 255)
+assert dark(246, 320) == (125, 179, 255, 255)
 # The colored rectangle inside the scroll view continues up to its clip edge.
 assert light(520, 200) == (35, 99, 211, 255)
 assert light(520, 201) == (255, 255, 255, 255)

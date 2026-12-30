@@ -1,0 +1,110 @@
+import ui
+
+pub type MouseButton
+  LeftButton
+  RightButton
+  MiddleButton
+  OtherButton(Int)
+
+pub struct Modifiers
+  shift: Bool
+  control: Bool
+  alt: Bool
+  platform: Bool
+
+pub fn modifiers(bits: Int) -> Modifiers
+  Modifiers { shift: bits % 2 != 0, control: bits / 2 % 2 != 0,
+    alt: bits / 4 % 2 != 0, platform: bits / 8 % 2 != 0 }
+
+fn button_from_code(code: Int) -> MouseButton
+  match code
+    0 => LeftButton
+    1 => RightButton
+    2 => MiddleButton
+    _ => OtherButton(code)
+
+pub struct ClickEvent
+  position: Point<Pixels>
+  button: MouseButton
+  modifiers: Modifiers
+  count: Int
+
+pub struct MouseDownEvent
+  position: Point<Pixels>
+  button: MouseButton
+  modifiers: Modifiers
+  count: Int
+
+pub struct MouseMoveEvent
+  position: Point<Pixels>
+  modifiers: Modifiers
+  dragging: Bool
+
+pub struct KeyDownEvent
+  keystroke: Keystroke
+  modifiers: Modifiers
+  held: Bool
+
+pub struct Listeners
+  id: String
+  click: Option<fn(ClickEvent, Context) -> Unit>
+  down: Option<fn(MouseDownEvent, Context) -> Unit>
+  move: Option<fn(MouseMoveEvent, Context) -> Unit>
+  key: Option<fn(KeyDownEvent, Context) -> Unit>
+
+fn listeners(id: String) -> Listeners
+  Listeners { id, click: None, down: None, move: None, key: None }
+
+fn listener_clickable(events: Listeners) -> Bool
+  match events.click
+    Some(_) => true
+    None => false
+
+// The registered stateful element family currently wraps Div.
+pub struct Stateful<E>
+  value: Div
+
+pub fn Stateful<T>::child<E: Element>(self, child: E) -> Stateful<T>
+  Stateful { value: self.value.child(child) }
+
+pub fn Stateful<T>::children(self, children: List<AnyElement>) -> Stateful<T>
+  Stateful { value: self.value.children(children) }
+
+pub fn Stateful<T>::track_focus(self, focus: FocusHandle) -> Stateful<T>
+  Stateful { value: self.value.track_focus(focus) }
+
+pub fn Stateful<T>::into_any_element(self) -> AnyElement
+  any_element(self.value)
+
+impl<T> Element for Stateful<T>
+  fn as_node(self) -> ui::Node
+    self.value.as_node()
+  fn listeners(self) -> List<Listeners>
+    self.value.listeners()
+  fn scroll_handles(self) -> List<ScrollHandle>
+    self.value.scroll_handles()
+
+pub trait Interactive
+  fn on_click(self, handler: fn(ClickEvent, Context) -> Unit) -> Stateful<Div>
+  fn on_mouse_down(self, handler: fn(MouseDownEvent, Context) -> Unit) -> Stateful<Div>
+  fn on_mouse_move(self, handler: fn(MouseMoveEvent, Context) -> Unit) -> Stateful<Div>
+  fn on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Stateful<Div>
+
+impl<T> Interactive for Stateful<T>
+  fn on_click(self, handler: fn(ClickEvent, Context) -> Unit) -> Stateful<Div>
+    Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, click: Some(handler) } } }
+
+  fn on_mouse_down(self, handler: fn(MouseDownEvent, Context) -> Unit) -> Stateful<Div>
+    Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, down: Some(handler) } } }
+
+  fn on_mouse_move(self, handler: fn(MouseMoveEvent, Context) -> Unit) -> Stateful<Div>
+    Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, move: Some(handler) } } }
+
+  fn on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Stateful<Div>
+    Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, key: Some(handler) } } }
+
+impl<T> Styled for Stateful<T>
+  fn with_style(self, style: Style) -> Stateful<T>
+    Stateful { value: self.value.with_style(style) }
+  fn get_style(self) -> Style
+    self.value.get_style()

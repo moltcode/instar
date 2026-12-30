@@ -1,0 +1,28 @@
+import std::list
+
+test padding_margin_fraction_alignment_and_text
+  let first = ui::text("Label")
+  let flow = Flow { ..flow(), margin: insets(0, 0, 0, 5), width_fraction: Some(0.5) }
+  let child = Node { ..first, flow, element_id: "child" }
+  let container = row([child])
+  let container_flow = Flow { ..flow, padding: insets(6, 10, 0, 10), margin: insets(0, 0, 0, 0),
+    align: AlignStart, justify: JustifyEnd }
+  let decoration = Decoration { ..decoration(), text_size: Some(20), text_color: Some(rgb(9, 10, 11)) }
+  let root = Node { ..container, flow: container_flow, decoration }
+  let picture = frame(root, 100, 44, interaction())
+  let box = picture.nodes[1]
+  assert(box.id == "child" and box.x == 50 and box.y == 6 and box.w == 40 and box.h == 30)
+  assert(picture.paint[0].size == 20 and picture.paint[0].fill == rgb(9, 10, 11))
+
+test active_and_hover_colors_respect_pointer_state
+  let idle = rgb(10, 11, 12)
+  let hover = rgb(20, 21, 22)
+  let active = rgb(30, 31, 32)
+  let node = col([]).bg(idle)
+  let colors = Decoration { ..decoration(), hover: Some(hover), active: Some(active) }
+  let root = Node { ..node, decoration: colors }
+  let controls = interaction()
+  assert(frame(root, 10, 10, controls).paint[0].fill == idle)
+  let over = Interaction { ..controls, mouse: Some((3, 3)) }
+  assert(frame(root, 10, 10, over).paint[0].fill == hover)
+  assert(frame(root, 10, 10, Interaction { ..over, pressed: true }).paint[0].fill == active)

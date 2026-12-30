@@ -56,6 +56,56 @@ pub type Widget
   Button
   Input
   Scroll
+  Custom
+
+pub struct Insets
+  top: Int
+  right: Int
+  bottom: Int
+  left: Int
+
+pub fn insets(top: Int, right: Int, bottom: Int, left: Int) -> Insets
+  Insets { top, right, bottom, left }
+
+pub type Alignment
+  DefaultAlign
+  AlignStart
+  AlignCenter
+  AlignEnd
+  AlignStretch
+
+pub type Justify
+  JustifyStart
+  JustifyCenter
+  JustifyEnd
+  JustifyBetween
+
+pub struct Flow
+  padding: Insets
+  margin: Insets
+  width_fraction: Option<Float>
+  height_fraction: Option<Float>
+  align: Alignment
+  justify: Justify
+  clip_children: Bool
+
+pub fn flow() -> Flow
+  let zero = insets(0, 0, 0, 0)
+  Flow { padding: zero, margin: zero, width_fraction: None, height_fraction: None,
+    align: DefaultAlign, justify: JustifyStart, clip_children: true }
+
+pub struct Decoration
+  active: Option<Int>
+  hover: Option<Int>
+  cursor: Int
+  role: String
+  text_size: Option<Int>
+  text_color: Option<Int>
+  font_weight: Option<Int>
+
+pub fn decoration() -> Decoration
+  Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
+    text_color: None, font_weight: None }
 
 pub struct Node
   kind: Widget
@@ -80,13 +130,20 @@ pub struct Node
   rounding: Int
   blur: Int
   shade: Int
+  flow: Flow
+  decoration: Decoration
+  element_id: String
+  clickable: Bool
+  font_weight: Int
+  painter: Option<fn(Rect, Rect) -> List<Paint>>
 
 fn node(kind: Widget, children: List<Node>, label: String) -> Node
   Node {
     kind, children, label, placeholder: "", click_id: "", input_id: "", scroll_id: "",
     spacing: 0, padding: 0, width: -1, height: -1, weight: 0, font_px: 15,
     fill: 0, ink: rgb(33, 42, 67), over: 0, hint: rgb(86, 97, 124), stroke: 0,
-    stroke_width: 0, rounding: 0, blur: 0, shade: 0,
+    stroke_width: 0, rounding: 0, blur: 0, shade: 0, flow: flow(), decoration: decoration(),
+    element_id: "", clickable: false, font_weight: 400, painter: None,
   }
 
 pub fn col(children: List<Node>) -> Node
@@ -106,6 +163,9 @@ pub fn input(value: String, placeholder: String) -> Node
 
 pub fn scroll(id: String, child: Node) -> Node
   Node { ..node(Scroll, [child], ""), scroll_id: id }
+
+pub fn custom(paint: fn(Rect, Rect) -> List<Paint>) -> Node
+  Node { ..node(Custom, [], ""), painter: Some(paint) }
 
 pub fn Node::gap(self, pixels: Int) -> Node
   Node { ..self, spacing: math::max(0, pixels) }

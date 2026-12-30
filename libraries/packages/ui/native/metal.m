@@ -66,7 +66,7 @@ static bool renderer_init(Renderer *r, MTLPixelFormat format) {
     return r->pipeline != nil;
 }
 
-static CTLineRef text_line(const char *value, size_t length, float size) {
+static CTLineRef text_line(const char *value, size_t length, float size, int weight) {
     CFStringRef string = CFStringCreateWithBytes(NULL, (const UInt8 *)value, (CFIndex)length,
                                                   kCFStringEncodingUTF8, false);
     if (!string) return NULL;
@@ -74,6 +74,20 @@ static CTLineRef text_line(const char *value, size_t length, float size) {
     if (!font) {
         CFRelease(string);
         return NULL;
+    }
+    if (weight && weight != 400) {
+        CGFloat mapped = (weight - 400) / (weight > 400 ? 600.0 : 400.0);
+        NSDictionary *traits = @{(id)kCTFontWeightTrait: @(mapped)};
+        NSDictionary *attributes = @{(id)kCTFontTraitsAttribute: traits};
+        CTFontDescriptorRef base = CTFontCopyFontDescriptor(font);
+        CTFontDescriptorRef desc = CTFontDescriptorCreateCopyWithAttributes(base, (CFDictionaryRef)attributes);
+        CFRelease(base);
+        CTFontRef styled = CTFontCreateWithFontDescriptor(desc, size, NULL);
+        CFRelease(desc);
+        if (styled) {
+            CFRelease(font);
+            font = styled;
+        }
     }
     const void *keys[] = {kCTFontAttributeName};
     const void *values[] = {font};
@@ -88,9 +102,9 @@ static CTLineRef text_line(const char *value, size_t length, float size) {
     return line;
 }
 
-int64_t ui_measure_text(const char *value, size_t length, int size) {
+int64_t ui_measure_text(const char *value, size_t length, int size, int weight) {
     if (!length) return 0;
-    CTLineRef line = text_line(value, length, size);
+    CTLineRef line = text_line(value, length, size, weight);
     if (!line) return 0;
     CGFloat width = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
     CFRelease(line);
@@ -177,7 +191,7 @@ static Instance shape(UiDraw d) {
 }
 
 static bool text_instances(NSMutableData *data, Atlas *atlas, UiDraw d) {
-    CTLineRef line = text_line(d.label, d.length, d.size);
+    CTLineRef line = text_line(d.label, d.length, d.size, (int)d.border);
     if (!line) return false;
     NSArray *runs = (NSArray *)CTLineGetGlyphRuns(line);
     bool ok = true;
@@ -209,10 +223,58 @@ static bool text_instances(NSMutableData *data, Atlas *atlas, UiDraw d) {
     return ok;
 }
 
+static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale) {
+    NSData *data = nil;
+    if (d.kind == UI_SVG) {
+        data = [NSData dataWithBytes:d.label length:d.length];
+    } else {
+        char *path = ui_copy_path(d);
+        if (!path) return nil;
+        NSString *name = [NSString stringWithUTF8String:path];
+        free(path);
+        if (name) data = [NSData dataWithContentsOfFile:name];
+    }
+    if (!data.length) return nil;
+    NSImage *image = [[[NSImage alloc] initWithData:data] autorelease];
+    if (!image || image.size.width <= 0 || image.size.height <= 0) return nil;
+    size_t w = (size_t)fmin(4096, ceil(d.box.w * scale));
+    size_t h = (size_t)fmin(4096, ceil(d.box.h * scale));
+    if (!w || !h) return nil;
+    CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+    CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, color, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(color);
+    if (!ctx) return nil;
+    NSGraphicsContext *graphics = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+    CGFloat ratio = fmin(w / image.size.width, h / image.size.height);
+    NSSize size = NSMakeSize(image.size.width * ratio, image.size.height * ratio);
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:graphics];
+    [image drawInRect:NSMakeRect((w - size.width) / 2, (h - size.height) / 2, size.width, size.height)
+             fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                  width:w height:h mipmapped:NO];
+    id<MTLTexture> texture = [[device newTextureWithDescriptor:desc] autorelease];
+    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0
+                  withBytes:CGBitmapContextGetData(ctx) bytesPerRow:w * 4];
+    CGContextRelease(ctx);
+    return texture;
+}
+
+static void draw_instances(id<MTLRenderCommandEncoder> encoder, NSUInteger first, NSUInteger count) {
+    if (count) {
+        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4
+                  instanceCount:count baseInstance:first];
+    }
+}
+
 static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> target,
                    float scale, const UiDraw *draws, size_t count) {
     if (!commands || !target) return false;
     NSMutableData *instances = [NSMutableData data];
+    NSMutableArray<NSNumber *> *asset_indices = [NSMutableArray array];
+    NSMutableArray<id<MTLTexture>> *assets = [NSMutableArray array];
+    NSMutableDictionary<NSString *, id<MTLTexture>> *textures = [NSMutableDictionary dictionary];
     Atlas atlas = {.glyphs = [NSMutableDictionary dictionary], .scale = scale};
     for (size_t i = 0; i < count; i++) {
         UiDraw d = draws[i];
@@ -224,6 +286,21 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
             }
         } else if (d.box.w > 0 && d.box.h > 0) {
             Instance item = shape(d);
+            if (d.kind >= UI_SVG) {
+                NSString *source = [[[NSString alloc] initWithBytes:d.label length:d.length
+                                                           encoding:NSUTF8StringEncoding] autorelease];
+                if (!source.length) continue;
+                NSString *key = [NSString stringWithFormat:@"%d:%g:%g:%@", d.kind, d.box.w, d.box.h, source];
+                id<MTLTexture> texture = textures[key];
+                if (!texture) {
+                    texture = asset_texture(r.device, d, scale);
+                    if (!texture) continue;
+                    textures[key] = texture;
+                }
+                [asset_indices addObject:@(instances.length / sizeof(Instance))];
+                [assets addObject:texture];
+                item.uv = (simd_float4){0, 0, 1, 1};
+            }
             [instances appendBytes:&item length:sizeof(item)];
         }
     }
@@ -260,8 +337,16 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
         [encoder setFragmentBuffer:items offset:0 atIndex:0];
         [encoder setFragmentBytes:&screen length:sizeof(screen) atIndex:1];
         [encoder setFragmentTexture:texture atIndex:0];
-        [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4
-                  instanceCount:bytes / sizeof(Instance)];
+        [encoder setFragmentTexture:texture atIndex:1];
+        NSUInteger first = 0;
+        for (NSUInteger i = 0; i < assets.count; i++) {
+            NSUInteger index = asset_indices[i].unsignedIntegerValue;
+            draw_instances(encoder, first, index - first);
+            [encoder setFragmentTexture:assets[i] atIndex:1];
+            draw_instances(encoder, index, 1);
+            first = index + 1;
+        }
+        draw_instances(encoder, first, bytes / sizeof(Instance) - first);
     }
     [encoder endEncoding];
     [items release];
@@ -321,9 +406,21 @@ bool ui_capture(const char *path, int width, int height, int scale, const UiDraw
 @property(nonatomic, retain) NSTrackingArea *tracking;
 @end
 
-static void post_text(uint64_t pid, int kind, NSString *value) {
+static int modifiers(NSEvent *event) {
+    NSEventModifierFlags flags = event.modifierFlags;
+    return !!(flags & NSEventModifierFlagShift) |
+        (!!(flags & NSEventModifierFlagControl) << 1) |
+        (!!(flags & NSEventModifierFlagOption) << 2) |
+        (!!(flags & NSEventModifierFlagCommand) << 3);
+}
+
+static void post_modified_text(uint64_t pid, int kind, NSString *value, int flags) {
     NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
-    if (data) ui_post(pid, kind, 0, 0, 0, data.length ? data.bytes : "", data.length);
+    if (data) ui_post(pid, kind, 0, 0, flags, data.length ? data.bytes : "", data.length);
+}
+
+static void post_text(uint64_t pid, int kind, NSString *value) {
+    post_modified_text(pid, kind, value, 0);
 }
 
 @implementation InstarView
@@ -351,13 +448,25 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
     ui_post(self.actor, kind, (int)floor(point.x), (int)floor(point.y), delta, "", 0);
 }
 
-- (void)mouseMoved:(NSEvent *)event { [self postMouse:event kind:UI_POINTER delta:0]; }
+- (void)mouseMoved:(NSEvent *)event { [self postMouse:event kind:UI_POINTER delta:modifiers(event)]; }
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)mouseExited:(NSEvent *)event {
     (void)event;
     ui_post(self.actor, UI_LEAVE, 0, 0, 0, "", 0);
 }
-- (void)mouseDown:(NSEvent *)event { [self postMouse:event kind:UI_PRESS delta:0]; }
+- (void)postButton:(NSEvent *)event kind:(int)kind {
+    int flags = MIN(event.buttonNumber, 15) | (modifiers(event) << 4) | ((int)MIN(event.clickCount, 255) << 8);
+    [self postMouse:event kind:kind delta:flags];
+}
+- (void)mouseDown:(NSEvent *)event { [self postButton:event kind:UI_PRESS]; }
+- (void)rightMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)otherMouseDown:(NSEvent *)event { [self mouseDown:event]; }
+- (void)mouseUp:(NSEvent *)event { [self postButton:event kind:UI_RELEASE]; }
+- (void)rightMouseUp:(NSEvent *)event { [self mouseUp:event]; }
+- (void)otherMouseUp:(NSEvent *)event { [self mouseUp:event]; }
+- (void)mouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)rightMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
+- (void)otherMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)scrollWheel:(NSEvent *)event {
     double delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 24);
     int movement = (int)lround(-delta);
@@ -382,18 +491,31 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 }
 
 - (void)keyDown:(NSEvent *)event {
-    NSString *value = event.characters;
-    if (!value.length || (event.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl))) return;
+    int flags = modifiers(event) | (event.isARepeat ? 16 : 0);
+    NSString *value = (flags & 10) ? event.charactersIgnoringModifiers : event.characters;
+    if (!value.length) return;
     unichar c = [value characterAtIndex:0];
+    NSString *key = nil;
     switch (c) {
-    case 8: case 127: case NSDeleteFunctionKey:
-        post_text(self.actor, UI_KEY, @"backspace");
-        break;
-    case '\n': case '\r': case NSEnterCharacter: post_text(self.actor, UI_KEY, @"return"); break;
-    case 27: post_text(self.actor, UI_KEY, @"escape"); break;
-    default:
-        if (c >= 32 && (c < 0xf700 || c > 0xf8ff)) post_text(self.actor, UI_INSERT, value);
-        break;
+    case 8: case 127: key = @"backspace"; break;
+    case '\n': case '\r': case NSEnterCharacter: key = @"return"; break;
+    case 27: key = @"escape"; break;
+    case '\t': case NSBackTabCharacter: key = @"tab"; break;
+    case NSDeleteFunctionKey: key = @"delete"; break;
+    case NSLeftArrowFunctionKey: key = @"left"; break;
+    case NSRightArrowFunctionKey: key = @"right"; break;
+    case NSUpArrowFunctionKey: key = @"up"; break;
+    case NSDownArrowFunctionKey: key = @"down"; break;
+    case NSHomeFunctionKey: key = @"home"; break;
+    case NSEndFunctionKey: key = @"end"; break;
+    case NSPageUpFunctionKey: key = @"pageup"; break;
+    case NSPageDownFunctionKey: key = @"pagedown"; break;
+    default: break;
+    }
+    if (key || (flags & 10)) {
+        post_modified_text(self.actor, UI_KEY, key ?: value, flags);
+    } else if (c >= 32 && (c < 0xf700 || c > 0xf8ff)) {
+        post_modified_text(self.actor, UI_INSERT, value, flags);
     }
 }
 @end
@@ -477,6 +599,12 @@ bool ui_open(const char *title, int width, int height, uint64_t pid) {
     }
 }
 
+void ui_configure(bool resizable, int min_width, int min_height) {
+    if (!window.window) return;
+    window.window.contentMinSize = NSMakeSize(min_width, min_height);
+    if (!resizable) window.window.styleMask &= ~NSWindowStyleMaskResizable;
+}
+
 bool ui_pump(void) {
     if (![NSThread isMainThread] || !window.window) return false;
     @autoreleasepool {
@@ -528,5 +656,26 @@ void ui_clipboard(const char *value, size_t length) {
             [clipboard clearContents];
             [clipboard setString:text forType:NSPasteboardTypeString];
         }
+    }
+}
+
+void ui_cursor(int cursor) {
+    switch (cursor) {
+        case 2: [[NSCursor pointingHandCursor] set]; break;
+        case 3: [[NSCursor IBeamCursor] set]; break;
+        case 4: [[NSCursor crosshairCursor] set]; break;
+        default: [[NSCursor arrowCursor] set]; break;
+    }
+}
+
+char *ui_pasteboard(size_t *length) {
+    @autoreleasepool {
+        NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+        if (!data) return NULL;
+        *length = data.length;
+        char *copy = malloc(*length ? *length : 1);
+        if (copy && *length) memcpy(copy, data.bytes, *length);
+        return copy;
     }
 }

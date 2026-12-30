@@ -1,6 +1,16 @@
 #include "ui.h"
 
 #include <cairo.h>
+// GLib's gobject.h has an unused expression with some Clang versions.
+#if defined(__clang__)
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunused-value"
+#endif
+#include <librsvg/rsvg.h>
+#include <gdk-pixbuf/gdk-pixbuf.h>
+#if defined(__clang__)
+#pragma clang diagnostic pop
+#endif
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -19,17 +29,17 @@ static char *cairo_string(const char *value, size_t length) {
     return text;
 }
 
-static void font(cairo_t *ctx, float size) {
-    cairo_select_font_face(ctx, "sans-serif", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_NORMAL);
+static void font(cairo_t *ctx, float size, int weight) {
+    cairo_select_font_face(ctx, "sans-serif", CAIRO_FONT_SLANT_NORMAL, weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     cairo_set_font_size(ctx, size);
 }
 
-int64_t ui_measure_text(const char *value, size_t length, int size) {
+int64_t ui_measure_text(const char *value, size_t length, int size, int weight) {
     char *text = cairo_string(value, length);
     if (!text) return 0;
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, 0, 0);
     cairo_t *ctx = cairo_create(surface);
-    font(ctx, size);
+    font(ctx, size, weight);
     cairo_text_extents_t ink;
     cairo_text_extents(ctx, text, &ink);
     int64_t width = (int64_t)ceil(fmax(ink.x_advance, ink.x_bearing + ink.width));
@@ -104,7 +114,7 @@ static bool label(Surface s, UiDraw d) {
     cairo_t *ctx = cairo_create(mask);
     cairo_translate(ctx, -x0, -y0);
     cairo_scale(ctx, s.scale, s.scale);
-    font(ctx, d.size);
+    font(ctx, d.size, (int)d.border);
     cairo_move_to(ctx, d.box.x, d.box.y);
     cairo_show_text(ctx, text);
     bool ok = cairo_status(ctx) == CAIRO_STATUS_SUCCESS;
@@ -126,16 +136,124 @@ static bool label(Surface s, UiDraw d) {
     return ok;
 }
 
+static cairo_surface_t *decode_image(const char *path, int max_width, int max_height) {
+    GdkPixbuf *image = gdk_pixbuf_new_from_file_at_scale(path, max_width, max_height, TRUE, NULL);
+    if (!image) return NULL;
+    int width = gdk_pixbuf_get_width(image), height = gdk_pixbuf_get_height(image);
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, width, height);
+    if (cairo_surface_status(surface) == CAIRO_STATUS_SUCCESS) {
+        const guchar *input = gdk_pixbuf_read_pixels(image);
+        unsigned char *output = cairo_image_surface_get_data(surface);
+        int channels = gdk_pixbuf_get_n_channels(image);
+        int row_bytes = gdk_pixbuf_get_rowstride(image);
+        int stride = cairo_image_surface_get_stride(surface);
+        for (int y = 0; y < height; y++) {
+            const guchar *source = input + y * row_bytes;
+            uint32_t *target = (uint32_t *)(output + y * stride);
+            for (int x = 0; x < width; x++, source += channels) {
+                unsigned a = channels == 4 ? source[3] : 255;
+                unsigned r = (source[0] * a + 127) / 255;
+                unsigned g = (source[1] * a + 127) / 255;
+                unsigned b = (source[2] * a + 127) / 255;
+                target[x] = a << 24 | r << 16 | g << 8 | b;
+            }
+        }
+        cairo_surface_mark_dirty(surface);
+    }
+    g_object_unref(image);
+    return surface;
+}
+
+static void asset(Surface s, UiDraw d) {
+    if (d.box.w <= 0 || d.box.h <= 0 || d.clip.w <= 0 || d.clip.h <= 0) return;
+    char *path = d.kind == UI_SVG ? NULL : ui_copy_path(d);
+    cairo_surface_t *image = NULL;
+    RsvgHandle *svg = NULL;
+    if (d.kind == UI_IMAGE && path) {
+        int w = (int)fminf(4096, ceilf(d.box.w * s.scale));
+        int h = (int)fminf(4096, ceilf(d.box.h * s.scale));
+        image = decode_image(path, w, h);
+    } else if (d.kind == UI_SVG) {
+        svg = rsvg_handle_new_from_data((const guint8 *)d.label, d.length, NULL);
+    } else if (path) {
+        svg = rsvg_handle_new_from_file(path, NULL);
+    }
+    free(path);
+    if (!svg && (!image || cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)) {
+        if (image) cairo_surface_destroy(image);
+        return;
+    }
+
+    int x0 = (int)fmaxf(0, floorf(fmaxf(d.clip.x, d.box.x) * s.scale));
+    int y0 = (int)fmaxf(0, floorf(fmaxf(d.clip.y, d.box.y) * s.scale));
+    int x1 = (int)fminf(s.width, ceilf(fminf(d.clip.x + d.clip.w, d.box.x + d.box.w) * s.scale));
+    int y1 = (int)fminf(s.height, ceilf(fminf(d.clip.y + d.clip.h, d.box.y + d.box.h) * s.scale));
+    if (x1 > x0 && y1 > y0) {
+        cairo_surface_t *layer = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, x1 - x0, y1 - y0);
+        cairo_t *ctx = cairo_create(layer);
+        cairo_translate(ctx, -x0, -y0);
+        cairo_scale(ctx, s.scale, s.scale);
+        cairo_rectangle(ctx, d.box.x, d.box.y, d.box.w, d.box.h);
+        cairo_clip(ctx);
+        bool drawn = true;
+        if (svg) {
+            const RsvgRectangle viewport = {d.box.x, d.box.y, d.box.w, d.box.h};
+            drawn = rsvg_handle_render_document(svg, ctx, &viewport, NULL);
+        } else {
+            double w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
+            double scale = fmin(d.box.w / w, d.box.h / h);
+            cairo_translate(ctx, d.box.x + (d.box.w - w * scale) / 2,
+                            d.box.y + (d.box.h - h * scale) / 2);
+            cairo_scale(ctx, scale, scale);
+            cairo_set_source_surface(ctx, image, 0, 0);
+            cairo_paint(ctx);
+        }
+        drawn = drawn && cairo_status(ctx) == CAIRO_STATUS_SUCCESS;
+        cairo_destroy(ctx);
+        if (drawn) {
+            cairo_surface_flush(layer);
+            unsigned char *pixels = cairo_image_surface_get_data(layer);
+            int stride = cairo_image_surface_get_stride(layer);
+            for (int y = y0; y < y1; y++) {
+                const uint32_t *row = (const uint32_t *)(pixels + (y - y0) * stride);
+                for (int x = x0; x < x1; x++) {
+                    uint32_t p = row[x - x0];
+                    unsigned alpha = p >> 24;
+                    if (alpha) {
+                        UiColor c = {(float)((p >> 16) & 255) / alpha, (float)((p >> 8) & 255) / alpha,
+                                     (float)(p & 255) / alpha, alpha / 255.f};
+                        over(s.rgba + ((size_t)y * s.width + x) * 4, c, 1);
+                    }
+                }
+            }
+        }
+        cairo_surface_destroy(layer);
+    }
+    if (svg) g_object_unref(svg);
+    if (image) cairo_surface_destroy(image);
+}
+
+bool ui_rasterize(uint8_t *rgba, int width, int height, int scale, const UiDraw *draws, size_t count) {
+    Surface s = {.width = width, .height = height, .scale = scale, .rgba = rgba};
+    for (size_t i = 0; i < count; i++) {
+        UiDraw draw = draws[i];
+        if (draw.kind == UI_TEXT) {
+            if (!label(s, draw)) return false;
+        } else if (draw.kind >= UI_SVG) {
+            asset(s, draw);
+        } else {
+            shape(s, draw);
+        }
+    }
+    return true;
+}
+
 bool ui_capture(const char *path, int width, int height, int scale, const UiDraw *draws, size_t count) {
     Surface s = {.width = width * scale, .height = height * scale, .scale = scale};
     const size_t pixels = (size_t)s.width * s.height;
     s.rgba = calloc(pixels, 4);
     if (!s.rgba) return false;
-    bool ok = true;
-    for (size_t i = 0; ok && i < count; i++) {
-        if (draws[i].kind == UI_TEXT) ok = label(s, draws[i]);
-        else shape(s, draws[i]);
-    }
+    bool ok = ui_rasterize(s.rgba, s.width, s.height, scale, draws, count);
     for (size_t i = 0; ok && i < pixels; i++) {
         uint8_t *p = s.rgba + 4 * i;
         if (p[3] && p[3] < 255) {
@@ -145,21 +263,4 @@ bool ui_capture(const char *path, int width, int height, int scale, const UiDraw
     if (ok) ok = ui_png(path, s.width, s.height, s.rgba, (size_t)s.width * 4);
     free(s.rgba);
     return ok;
-}
-
-bool ui_open(const char *title, int width, int height, uint64_t pid) {
-    (void)title; (void)width; (void)height; (void)pid;
-    return false;
-}
-
-bool ui_pump(void) { return false; }
-void ui_close(void) {}
-
-bool ui_present(const UiDraw *draws, size_t count) {
-    (void)draws; (void)count;
-    return false;
-}
-
-void ui_clipboard(const char *value, size_t length) {
-    (void)value; (void)length;
 }

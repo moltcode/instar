@@ -1,0 +1,128 @@
+import std::task
+import std::list
+import std::math
+import std::option
+
+pub type AppContext = Context
+
+// Instar requires all generic arguments. The original untyped Context stays
+// available to existing Render implementations.
+pub struct TypedContext<T>
+  app: AppContext
+  entity: Entity<T>
+
+pub fn Context::typed<T>(self, item: Entity<T>) -> TypedContext<T>
+  TypedContext { app: self, entity: item }
+
+pub fn TypedContext<T>::notify(self) -> Unit
+  self.app.notify()
+
+pub fn TypedContext<T>::update(self, apply: fn(T) -> T) -> Unit
+  self.entity.update(self.app, apply)
+
+pub trait RenderOnce
+  fn render_once(self, cx: AppContext) -> AnyElement
+
+pub fn render_once<R: RenderOnce>(value: R, cx: AppContext) -> AnyElement
+  value.render_once(cx)
+
+pub trait Focusable
+  fn focus_handle(self) -> FocusHandle
+
+pub fn Context::focus_view<V: Focusable>(self, view: V) -> Unit
+  self.focus(Some(view.focus_handle()))
+
+pub struct Subscription
+  active: Ref<Bool>
+
+pub fn Subscription::cancel(self) -> Unit
+  self.active.set(false)
+
+struct Observer
+  subscription: Subscription
+  on_notify: fn() -> Unit
+
+pub struct ClipboardItem
+  text: String
+
+pub fn clipboard_item(text: String) -> ClipboardItem
+  ClipboardItem { text }
+
+pub struct WeakEntity<T>
+  cell: Ref<Option<T>>
+
+pub fn Entity<T>::downgrade(self) -> WeakEntity<T>
+  WeakEntity { cell: self.cell }
+
+pub fn WeakEntity<T>::upgrade(self) -> Option<Entity<T>>
+  match self.cell.get()
+    Some(_) => Some(Entity { cell: self.cell })
+    None => None
+
+// Ref is actor-local and has no GC weak reference primitive. Releasing the
+// entity clears the value and invalidates all handles, including upgrades.
+pub fn Entity<T>::release(self, cx: AppContext) -> Unit
+  match self.cell.get()
+    Some(_) =>
+      self.cell.set(None)
+      cx.notify()
+    None => ()
+
+pub struct ScrollHandle
+  id: String
+  position: Ref<Int>
+  limit: Ref<Int>
+  requested: Ref<Option<Int>>
+
+pub fn scroll_handle(id: String) -> ScrollHandle
+  assert(id != "")
+  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), requested: Ref::new<Option<Int>>(None) }
+
+pub fn ScrollHandle::offset(self) -> Int
+  self.position.get()
+
+pub fn ScrollHandle::max_offset(self) -> Int
+  self.limit.get()
+
+pub fn ScrollHandle::scroll_to(self, offset: Int, cx: AppContext) -> Unit
+  self.requested.set(Some(math::max(0, offset)))
+  cx.notify()
+
+pub struct ListState
+  scroll: ScrollHandle
+  count: Ref<Int>
+  row_height: Int
+
+pub fn list_state(id: String, count: Int, row_height: Int) -> ListState
+  ListState { scroll: scroll_handle(id), count: Ref::new(math::max(0, count)),
+    row_height: math::max(1, row_height) }
+
+pub fn ListState::reset(self, count: Int, cx: AppContext) -> Unit
+  self.count.set(math::max(0, count))
+  self.scroll.scroll_to(0, cx)
+
+pub fn ListState::scroll_to(self, index: Int, cx: AppContext) -> Unit
+  let row = math::clamp(index, 0, math::max(0, self.count.get() - 1))
+  self.scroll.scroll_to(row * self.row_height, cx)
+
+pub fn ListState::visible_range(self, viewport: Int) -> (Int, Int)
+  let offset = self.scroll.offset()
+  let first = offset / self.row_height
+  let last = (offset + math::max(0, viewport) + self.row_height - 1) / self.row_height
+  (math::min(first, self.count.get()), math::min(last, self.count.get()))
+
+pub struct gpui::Task<T>
+  wait_for_result: fn(Duration) -> Result<T, String>
+  cancel_work: fn() -> Unit
+
+pub fn spawn_task<T>(apply: fn() -> T) -> gpui::Task<T>
+  let job = task::async(apply)
+  gpui::Task { wait_for_result: |timeout| task::await(job, timeout), cancel_work: || task::cancel(job) }
+
+pub fn gpui::Task<T>::result(self, timeout: Duration) -> Result<T, String>
+  let wait = self.wait_for_result
+  wait(timeout)
+
+pub fn gpui::Task<T>::cancel(self) -> Unit
+  let cancel = self.cancel_work
+  cancel()

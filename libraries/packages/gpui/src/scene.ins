@@ -1,14 +1,41 @@
 import std::list
 import std::math
+import std::option
 import ui
 
 pub struct Scene
   frame: ui::Frame
   viewport: ui::Rect
+  listeners: Map<String, Listeners>
+  controls: ui::Interaction
 
 pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> Scene
   let root = self.root.render(self.context)
-  Scene { frame: ui::frame(root.as_node(), width, height, controls), viewport: ui::rect(0, 0, width, height) }
+  let handles = root.scroll_handles()
+  var offsets = controls.offsets
+  var handlers: Map<String, Listeners> = {}
+  for listener in root.listeners()
+    handlers = handlers.insert(listener.id, listener)
+  for handle in handles
+    match handle.requested.get()
+      Some(offset) =>
+        offsets = offsets.insert(handle.id, offset)
+        handle.requested.set(None)
+      None => ()
+  let frame = ui::frame(root.as_node(), width, height, ui::Interaction { ..controls, offsets })
+  for handle in handles
+    handle.limit.set(0)
+    handle.position.set(0)
+  for hit in frame.hits
+    if hit.scroll != ""
+      let offset = math::clamp(offsets[hit.scroll].unwrap_or(0), 0, hit.scroll_limit)
+      offsets = offsets.insert(hit.scroll, offset)
+      for handle in handles
+        if handle.id == hit.scroll
+          handle.limit.set(hit.scroll_limit)
+          handle.position.set(offset)
+  Scene { frame, viewport: ui::rect(0, 0, width, height), listeners: handlers,
+    controls: ui::Interaction { ..controls, offsets } }
 
 pub fn Scene::quad(self, area: Bounds<Pixels>, clip: Bounds<Pixels>, color: Rgba, radius: Float) -> Scene
   let paint = ui::Paint { kind: 0, box: bound_rect(area), clip: self.viewport.clip(bound_rect(clip)),

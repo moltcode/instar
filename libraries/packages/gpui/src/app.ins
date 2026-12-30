@@ -1,4 +1,6 @@
 import std::text
+import std::list
+import std::option
 
 pub struct FocusHandle
   id: String
@@ -41,6 +43,10 @@ pub fn Keymap::resolve(self, focus: Option<FocusHandle>, stroke: Keystroke) -> O
 pub struct Context
   active: Ref<Option<FocusHandle>>
   revision: Ref<Int>
+  observers: Ref<List<Observer>>
+  notifying: Ref<Bool>
+  clipboard: Ref<Option<ClipboardItem>>
+  pending_clipboard: Ref<Option<ClipboardItem>>
 
 pub fn Context::focused(self, handle: FocusHandle) -> Bool
   self.active.get() == Some(handle)
@@ -52,19 +58,45 @@ pub fn Context::focus(self, handle: Option<FocusHandle>) -> Unit
 
 pub fn Context::notify(self) -> Unit
   self.revision.update(|current| current + 1)
+  if self.notifying.get() { return () }
+  self.notifying.set(true)
+  for observer in self.observers.get()
+    if observer.subscription.active.get()
+      let notify = observer.on_notify
+      notify()
+  self.notifying.set(false)
+  self.observers.update(|items| items.filter(|observer| observer.subscription.active.get()))
+
+pub fn Context::observe(self, on_notify: fn() -> Unit) -> Subscription
+  let subscription = Subscription { active: Ref::new(true) }
+  self.observers.update(|items| items + [Observer { subscription, on_notify }])
+  subscription
+
+pub fn Context::write_to_clipboard(self, item: ClipboardItem) -> Unit
+  self.clipboard.set(Some(item))
+  self.pending_clipboard.set(Some(item))
+
+pub fn Context::read_from_clipboard(self) -> Option<ClipboardItem>
+  self.clipboard.get()
 
 pub struct Entity<T>
-  state: Ref<T>
+  cell: Ref<Option<T>>
 
 pub fn entity<T>(value: T) -> Entity<T>
-  Entity { state: Ref::new(value) }
+  Entity { cell: Ref::new(Some(value)) }
 
 pub fn Entity<T>::read(self) -> T
-  self.state.get()
+  match self.cell.get()
+    Some(value) => value
+    None => panic("entity was released")
 
 pub fn Entity<T>::update(self, cx: Context, apply: fn(T) -> T) -> Unit
-  self.state.update(apply)
-  self.notify(cx)
+  let value = apply(self.read())
+  match self.cell.get()
+    Some(_) =>
+      self.cell.set(Some(value))
+      self.notify(cx)
+    None => ()
 
 pub fn Entity<T>::notify(self, cx: Context) -> Unit
   cx.notify()
@@ -89,7 +121,9 @@ pub struct App
 
 pub fn app<R: Render>(root: R) -> App
   App { root: any_view(root), keymap: keymap(), actions: {},
-    context: Context { active: Ref::new<Option<FocusHandle>>(None), revision: Ref::new(0) } }
+    context: Context { active: Ref::new<Option<FocusHandle>>(None), revision: Ref::new(0),
+      observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false),
+      clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) } }
 
 pub fn App::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> App
   App { ..self, keymap: self.keymap.bind(scope, stroke, action) }

@@ -113,31 +113,31 @@ struct Update
   clipboard: Option<String>
 
 // The native window and event pump belong to the calling main thread.
-extern fn native_open(title: String, width: Int, height: Int, pid: Pid<DesktopMsg>) -> Bool;
-extern fn native_pump() -> Bool;
-extern fn native_close() -> Unit;
-extern fn native_present(geometry: List<List<Int>>, labels: List<String>) -> Bool;
-extern fn native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>) -> Bool;
-extern fn native_clipboard(value: String) -> Unit;
-extern fn native_text_width(value: String, size: Int) -> Int;
+extern fn ui::native_open(title: String, width: Int, height: Int, pid: Pid<DesktopMsg>) -> Bool;
+extern fn ui::native_pump() -> Bool;
+extern fn ui::native_close() -> Unit;
+extern fn ui::native_present(geometry: List<List<Int>>, labels: List<String>) -> Bool;
+extern fn ui::native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>) -> Bool;
+extern fn ui::native_clipboard(value: String) -> Unit;
+extern fn ui::native_text_width(value: String, size: Int, weight: Int) -> Int;
 
 pub fn text_width(value: String, size: Int) -> Int
-  native_text_width(value, size)
+  ui::native_text_width(value, size, 400)
 
 pub fn frame(root: Node, width: Int, height: Int, input: Interaction) -> Frame
-  layout(root, width, height, input, text_width)
+  layout_with_font(root, width, height, input, ui::native_text_width)
 
-fn geometry(commands: List<Paint>) -> List<List<Int>>
+pub fn geometry(commands: List<Paint>) -> List<List<Int>>
   commands.map(|p| [
     p.kind, p.box.x, p.box.y, p.box.w, p.box.h, p.clip.x, p.clip.y, p.clip.w, p.clip.h,
     p.fill, p.stroke, p.stroke_width, p.radius, p.blur, p.size,
   ])
 
-fn labels(commands: List<Paint>) -> List<String>
+pub fn labels(commands: List<Paint>) -> List<String>
   commands.map(|p| p.label)
 
 pub fn capture(path: String, width: Int, height: Int, scale: Int, picture: Frame) -> Result<Unit, String>
-  if native_capture(path, width, height, scale, geometry(picture.paint), labels(picture.paint))
+  if ui::native_capture(path, width, height, scale, geometry(picture.paint), labels(picture.paint))
     Ok(())
   else
     Err("could not render desktop PNG")
@@ -193,15 +193,15 @@ actor desktop(state: Desktop) receives DesktopMsg
 
 fn render_window(pid: Pid<DesktopMsg>) -> Result<Unit, String>
   var revision = -1
-  while native_pump()
+  while ui::native_pump()
     let snapshot = match call(pid, |r| Snapshot(revision, r), 5s)
       Ok(value) => value
       Err(_) => return Err("desktop actor did not provide a frame")
     match snapshot.clipboard
-      Some(value) => native_clipboard(value)
+      Some(value) => ui::native_clipboard(value)
       None => ()
     if snapshot.revision != revision
-      if not native_present(geometry(snapshot.paint), labels(snapshot.paint))
+      if not ui::native_present(geometry(snapshot.paint), labels(snapshot.paint))
         return Err("could not present desktop frame")
       revision = snapshot.revision
     sleep(12ms)
@@ -291,10 +291,10 @@ pub fn run<S>(window: Window, initial: S, view: fn(S) -> Node, update: fn(S, Act
   let first = frame(model.root, window.width, window.height, input)
   let pid = spawn desktop(Desktop { app: model, frame: first, interaction: input,
     width: window.width, height: window.height, revision: 0, clipboard: None })
-  let result = if native_open(window.title, window.width, window.height, pid)
+  let result = if ui::native_open(window.title, window.width, window.height, pid)
     render_window(pid)
   else
     Err("could not open a desktop window")
-  native_close()
+  ui::native_close()
   let _ = send(pid, Finish)
   result

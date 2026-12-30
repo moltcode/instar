@@ -1,0 +1,62 @@
+import std::math
+import ui
+
+pub struct Canvas
+  bounds: Bounds<Pixels>
+  clip: ui::Rect
+
+pub fn Canvas::fill(self, area: Bounds<Pixels>, color: Rgba, radius: Pixels) -> ui::Paint
+  ui::Paint { kind: 0, box: bound_rect(area), clip: self.clip, fill: color.packed(),
+    stroke: 0, stroke_width: 0, radius: math::max(0, pixel_int(radius.f0)), blur: 0, label: "", size: 0 }
+
+pub fn canvas(draw: fn(Canvas) -> List<ui::Paint>) -> CanvasElement
+  CanvasElement { draw, width: 32, height: 32 }
+
+pub struct CanvasElement
+  draw: fn(Canvas) -> List<ui::Paint>
+  width: Int
+  height: Int
+
+pub fn CanvasElement::size(self, width: Pixels, height: Pixels) -> CanvasElement
+  CanvasElement { ..self, width: pixel_int(width.f0), height: pixel_int(height.f0) }
+
+impl Element for CanvasElement
+  fn as_node(self) -> ui::Node
+    let draw = self.draw
+    let painter: fn(ui::Rect, ui::Rect) -> List<ui::Paint> = |area, clip| {
+      let origin = point(px(area.x.to_float()), px(area.y.to_float()))
+      let extent = size(px(area.w.to_float()), px(area.h.to_float()))
+      draw(Canvas { bounds: bounds(origin, extent), clip })
+    }
+    ui::custom(painter).w(self.width).h(self.height)
+
+pub struct AssetElement
+  source: String
+  kind: Int
+  width: Int
+  height: Int
+
+pub fn svg() -> AssetElement
+  AssetElement { source: "", kind: 3, width: 24, height: 24 }
+
+pub fn img(path: SharedString) -> AssetElement
+  AssetElement { source: path, kind: 5, width: 64, height: 64 }
+
+pub fn AssetElement::path(self, path: SharedString) -> AssetElement
+  let kind = if self.kind == 5 { 5 } else { 4 }
+  AssetElement { ..self, kind, source: path }
+
+pub fn AssetElement::svg_markup(self, markup: SharedString) -> AssetElement
+  AssetElement { ..self, kind: 3, source: markup }
+
+pub fn AssetElement::size(self, width: Pixels, height: Pixels) -> AssetElement
+  AssetElement { ..self, width: pixel_int(width.f0), height: pixel_int(height.f0) }
+
+impl Element for AssetElement
+  fn as_node(self) -> ui::Node
+    let painter: fn(ui::Rect, ui::Rect) -> List<ui::Paint> = |box, clip| [
+      ui::Paint { kind: self.kind, box, clip, fill: 0, stroke: 0, stroke_width: 0,
+        radius: 0, blur: 0, label: self.source, size: 0 }
+    ]
+    let node = ui::custom(painter).w(self.width).h(self.height)
+    ui::Node { ..node, decoration: ui::Decoration { ..node.decoration, role: "img" } }

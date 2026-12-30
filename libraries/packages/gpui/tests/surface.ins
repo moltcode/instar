@@ -1,0 +1,119 @@
+import std::fs
+import std::list
+import ui
+
+test colors_and_lengths
+  let blue = hsla(2.0 / 3.0, 1.0, 0.5, 1.0)
+  assert(blue.opacity(0.5).to_rgba().packed() == ui::rgba(0, 0, 255, 128))
+  assert(Rgba::white().packed() == ui::rgb(255, 255, 255))
+  assert(Rgba::black().packed() == ui::rgb(0, 0, 0) and Rgba::transparent_black().packed() == 0)
+  let fill = blue.blend(hsla(0.0, 1.0, 0.5, 0.5))
+  assert(fill.to_rgba().packed() == ui::rgb(128, 0, 128))
+  let ratio: Relative = relative(0.5)
+  let width: Length = Definite(ratio)
+  assert(width.resolve(px(320.0), px(16.0)) == Some(px(160.0)))
+  let padding = RemsLength(rems(1.25))
+  assert(padding.to_pixels(px(16.0)) == px(20.0))
+
+struct InteractiveView
+  count: Entity<Int>
+  focus: FocusHandle
+
+impl Render for InteractiveView
+  fn render(self, cx: Context) -> AnyElement
+    let focused = self.focus
+    let count = self.count
+    div().id(element_id("counter")).p(5.0).track_focus(focused).cursor(CursorPointingHand)
+      .on_mouse_down(|event, cx| count.update(cx, |n| n + event.count))
+      .on_click(|event, cx| count.update(cx, |n| n + 2))
+      .on_key_down(|event, cx| count.update(cx, |n| n + (if event.modifiers.shift { 10 } else { 1 })))
+      .child(label("{count.read()}")).into_any_element()
+
+test stateful_dispatch_and_subscriptions
+  let count = entity(0)
+  let focus = focus_handle("counter-focus")
+  let model: Application = application(InteractiveView { count, focus })
+  let observed = Ref::new(0)
+  let subscription = model.context.observe(|| observed.update(|n| n + 1))
+  let picture = model.scene(100, 60, ui::interaction())
+  assert(picture.frame.hits[0].cursor == 2)
+  model.press(picture, 10, 10)
+  assert(model.context.focused(focus) and count.read() == 3)
+  let stroke = KeyDownEvent { keystroke: keystroke("A"), modifiers: modifiers(1), held: false }
+  let _ = model.dispatch_key(picture, stroke)
+  assert(count.read() == 13 and observed.get() == 4)
+  subscription.cancel()
+  let cx = model.context.typed(count)
+  cx.update(|n| n + 1)
+  assert(count.read() == 14 and observed.get() == 4)
+  let weak = count.downgrade()
+  match weak.upgrade()
+    Some(item) => assert(item.read() == 14)
+    None => assert(false)
+  count.release(model.context)
+  match weak.upgrade()
+    Some(_) => assert(false)
+    None => ()
+  model.context.write_to_clipboard(clipboard_item("copied"))
+  assert(model.context.read_from_clipboard() == Some(clipboard_item("copied")))
+
+struct Rows
+  state: ListState
+
+impl Render for Rows
+  fn render(self, cx: Context) -> AnyElement
+    any_element(gpui::list(self.state, px(40.0), |index| label("Row {index}").into_any_element()))
+
+test scroll_handle_and_list_state
+  let state = list_state("rows", 10, 20)
+  let model = app(Rows { state })
+  let first = model.scene(100, 40, ui::interaction())
+  assert(state.scroll.max_offset() == 160)
+  state.scroll_to(8, model.context)
+  let next = model.scene(100, 40, first.controls)
+  assert(state.visible_range(40) == (8, 10))
+  assert(next.frame.nodes.any(|item| item.text == "Row 8"))
+  assert(not next.frame.nodes.any(|item| item.text == "Row 0"))
+  state.reset(1, model.context)
+  let _ = model.scene(100, 40, next.controls)
+  assert(state.scroll.offset() == 0 and state.scroll.max_offset() == 0)
+
+test task_result
+  let job = spawn_task(|| 42)
+  assert(job.result(2s) == Ok(42))
+
+fn asset_ok<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(reason) => panic(reason)
+
+test native_image_round_trip
+  let dir = asset_ok(fs::temp_dir("gpui-image-"))
+  let source = dir + "/source.png"
+  let output = dir + "/output.png"
+  let root = div().bg(rgb(20, 80, 180)).as_node()
+  let first = ui::frame(root, 16, 16, ui::interaction())
+  let exported = ui::capture(source, 16, 16, 1, first)
+  let image = ui::frame(img(source).as_node(), 16, 16, ui::interaction())
+  let rendered = ui::capture(output, 16, 16, 1, image)
+  let before = fs::read_bytes(source)
+  let rendered_bytes = fs::read_bytes(output)
+  let removed = fs::remove_all(dir)
+  assert(exported == Ok(()) and rendered == Ok(()) and removed == Ok(()))
+  assert(asset_ok(before) == asset_ok(rendered_bytes))
+
+struct Once
+  title: String
+
+impl RenderOnce for Once
+  fn render_once(self, cx: AppContext) -> AnyElement
+    label(self.title).into_any_element()
+
+test conditional_builders_and_render_once
+  let model = app(Rows { state: list_state("unused", 0, 20) })
+  let node = div().p(9.0).px(2.0)
+    .when(false, |div| div.p(20.0))
+    .when_some(Some(10.0), |div, radius| div.rounded(radius))
+    .child_once(Once { title: "Rendered once" }, model.context).as_node()
+  assert(node.flow.padding.top == 9 and node.flow.padding.left == 2)
+  assert(node.rounding == 10 and node.children[0].label == "Rendered once")

@@ -13,14 +13,99 @@ pub struct Window
 pub fn window(title: String, width: Int, height: Int) -> Window
   Window { title, width, height }
 
+pub struct WindowOptions
+  window: Window
+  resizable: Bool
+  min_width: Int
+  min_height: Int
+pub type Application = App
+
+pub fn window_options(title: String, width: Int, height: Int) -> WindowOptions
+  WindowOptions { window: window(title, width, height), resizable: true, min_width: 1, min_height: 1 }
+
+pub fn WindowOptions::resizable(self, enabled: Bool) -> WindowOptions
+  WindowOptions { ..self, resizable: enabled }
+
+pub fn WindowOptions::min_size(self, width: Int, height: Int) -> WindowOptions
+  WindowOptions { ..self, min_width: math::clamp(width, 1, self.window.width),
+    min_height: math::clamp(height, 1, self.window.height) }
+
+pub fn application<R: Render>(root: R) -> Application
+  app(root)
+
+pub fn App::run(self, options: WindowOptions) -> Result<Unit, String>
+  run_window(options, self)
+
+fn position(x: Int, y: Int) -> Point<Pixels>
+  point(px(x.to_float()), px(y.to_float()))
+
+fn at_pointer(scene: Scene, x: Int, y: Int) -> List<ui::Hit>
+  scene.frame.hits.filter(|hit| hit.box.contains(x, y))
+
+fn focus_at(model: App, hits: List<ui::Hit>) -> Unit
+  var i = hits.len()
+  var interactive = false
+  while i > 0
+    i = i - 1
+    let target = hits[i]
+    interactive = interactive or target.click != "" or target.element != ""
+    if target.input != ""
+      model.context.focus(Some(focus_handle(target.input)))
+      return ()
+  if not interactive
+    model.context.focus(None)
+
+fn mouse_down(model: App, scene: Scene, hits: List<ui::Hit>, event: MouseDownEvent) -> Unit
+  var i = hits.len()
+  while i > 0
+    i = i - 1
+    match scene.listeners[hits[i].element]
+      Some(listener) =>
+        match listener.down
+          Some(handler) =>
+            handler(event, model.context)
+            return ()
+          None => ()
+      None => ()
+
+fn click_at(model: App, scene: Scene, hits: List<ui::Hit>, event: ClickEvent) -> Unit
+  var i = hits.len()
+  while i > 0
+    i = i - 1
+    let hit = hits[i]
+    match scene.listeners[hit.element]
+      Some(listener) =>
+        match listener.click
+          Some(handler) =>
+            handler(event, model.context)
+            return ()
+          None => ()
+      None => ()
+    if hit.click != "" and event.button == LeftButton
+      let _ = model.dispatch(hit.click)
+      return ()
+
+fn move_at(model: App, scene: Scene, x: Int, y: Int, event: MouseMoveEvent) -> Unit
+  let hits = at_pointer(scene, x, y)
+  var i = hits.len()
+  while i > 0
+    i = i - 1
+    match scene.listeners[hits[i].element]
+      Some(listener) =>
+        match listener.move
+          Some(handler) =>
+            handler(event, model.context)
+            return ()
+          None => ()
+      None => ()
+
 pub fn App::press(self, scene: Scene, x: Int, y: Int) -> Unit
-  match ui::hit(scene.frame, x, y)
-    Some(target) =>
-      if target.input != ""
-        self.context.focus(Some(focus_handle(target.input)))
-      if target.click != ""
-        let _ = self.dispatch(target.click)
-    None => self.context.focus(None)
+  let hits = at_pointer(scene, x, y)
+  focus_at(self, hits)
+  let pos = position(x, y)
+  let mods = modifiers(0)
+  mouse_down(self, scene, hits, MouseDownEvent { position: pos, button: LeftButton, modifiers: mods, count: 1 })
+  click_at(self, scene, hits, ClickEvent { position: pos, button: LeftButton, modifiers: mods, count: 1 })
 
 struct Desktop
   app: App
@@ -29,19 +114,37 @@ struct Desktop
   width: Int
   height: Int
   revision: Int
+  pressed_targets: List<ui::Hit>
+  pressed_button: Option<MouseButton>
 
 fn desktop(model: App, width: Int, height: Int) -> Desktop
   let controls = ui::interaction()
-  Desktop { app: model, scene: model.scene(width, height, controls), controls,
-    width, height, revision: 0 }
+  let scene = model.scene(width, height, controls)
+  Desktop { app: model, scene, controls: scene.controls, width, height, revision: 0, pressed_targets: [], pressed_button: None }
 
 fn Desktop::redraw(self) -> Desktop
-  Desktop { ..self, scene: self.app.scene(self.width, self.height, self.controls),
-    revision: self.revision + 1 }
+  let scene = self.app.scene(self.width, self.height, self.controls)
+  Desktop { ..self, scene, controls: scene.controls, revision: self.revision + 1 }
 
-fn Desktop::key(self, value: String) -> Desktop
+pub fn App::dispatch_key(self, scene: Scene, event: KeyDownEvent) -> Bool
+  match self.context.active.get()
+    Some(focus) =>
+      for target in scene.frame.hits
+        if target.input == focus.id
+          match scene.listeners[target.element]
+            Some(listener) =>
+              match listener.key
+                Some(handler) => handler(event, self.context)
+                None => ()
+            None => ()
+    None => ()
+  self.key_down(event.keystroke)
+
+fn Desktop::key(self, value: String, flags: Int) -> Desktop
   let before = self.app.context.revision.get()
-  let consumed = self.app.key_down(keystroke(value))
+  let stroke = keystroke(value)
+  let event = KeyDownEvent { keystroke: stroke, modifiers: modifiers(flags), held: flags / 16 % 2 != 0 }
+  let consumed = self.app.dispatch_key(self.scene, event)
   if not consumed and value == "escape"
     self.app.context.focus(None)
   if before == self.app.context.revision.get() { self } else { self.redraw() }
@@ -56,36 +159,83 @@ struct Presentation
   revision: Int
   geometry: List<List<Int>>
   labels: List<String>
+  cursor: Int
+  clipboard: Option<ClipboardItem>
 
-extern fn shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>) -> Bool
-extern fn shell_pump() -> Bool
-extern fn shell_close() -> Unit
-extern fn shell_present(geometry: List<List<Int>>, labels: List<String>) -> Bool
+extern fn gpui::shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>) -> Bool
+extern fn gpui::shell_pump() -> Bool
+extern fn gpui::shell_close() -> Unit
+extern fn gpui::shell_configure(resizable: Bool, min_width: Int, min_height: Int) -> Unit
+extern fn gpui::shell_cursor(cursor: Int) -> Unit
+extern fn gpui::shell_clipboard(value: String) -> Unit
+extern fn gpui::shell_pasteboard() -> Option<String>
+extern fn gpui::shell_present(geometry: List<List<Int>>, labels: List<String>) -> Bool
+
+fn Desktop::pointer(self, x: Int, y: Int, flags: Int) -> Desktop
+  let mouse = Some((x, y))
+  let event = MouseMoveEvent { position: position(x, y), modifiers: modifiers(flags), dragging: self.controls.pressed }
+  move_at(self.app, self.scene, x, y, event)
+  Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse } }.redraw()
+
+fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
+  let hits = at_pointer(self.scene, x, y)
+  let button = flags % 16
+  focus_at(self.app, hits)
+  mouse_down(self.app, self.scene, hits, MouseDownEvent { position: position(x, y),
+    button: button_from_code(button), modifiers: modifiers(flags / 16), count: math::max(1, flags / 256) })
+  Desktop { ..self, pressed_targets: hits, pressed_button: Some(button_from_code(button)),
+    controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: true } }.redraw()
+
+fn same_target(first: ui::Hit, second: ui::Hit) -> Bool
+  if first.element != "" { return first.element == second.element }
+  if first.click != "" { return first.click == second.click }
+  false
+
+fn Desktop::button_up(self, x: Int, y: Int, flags: Int) -> Desktop
+  let button = button_from_code(flags % 16)
+  if self.pressed_button == Some(button)
+    let hits = at_pointer(self.scene, x, y).filter(|hit| self.pressed_targets.any(|old| same_target(old, hit)))
+    click_at(self.app, self.scene, hits, ClickEvent { position: position(x, y),
+      button, modifiers: modifiers(flags / 16), count: math::max(1, flags / 256) })
+  Desktop { ..self, pressed_targets: [], pressed_button: None,
+    controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: false } }.redraw()
 
 fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String) -> Desktop
   match kind
     0 => Desktop { ..self, width: x, height: y }.redraw()
-    1 => Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: Some((x, y)) } }.redraw()
-    2 =>
-      self.app.press(self.scene, x, y)
-      Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: Some((x, y)) } }.redraw()
+    1 => self.pointer(x, y, delta)
+    2 => self.button_down(x, y, delta)
     3 =>
       let next = ui::interact(self.scene.frame, self.controls, Wheel(x, y, delta))
       Desktop { ..self, controls: next.interaction }.redraw()
-    4 => self.key(value)
-    5 => self.key(value)
+    4 => self.key(value, delta)
+    5 => self.key(value, delta)
     6 => Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: None } }.redraw()
+    7 => self.button_up(x, y, delta)
+    8 =>
+      self.app.context.clipboard.set(if x == 0 { None } else { Some(clipboard_item(value)) })
+      self
     _ => self
 
+fn Desktop::cursor(self) -> Int
+  match self.controls.mouse
+    None => 0
+    Some((x, y)) =>
+      let hits = at_pointer(self.scene, x, y)
+      var i = hits.len()
+      while i > 0
+        i = i - 1
+        if hits[i].cursor != 0 { return hits[i].cursor }
+      0
+
 fn Desktop::presentation(self, seen: Int) -> Presentation
+  let clipboard = self.app.context.pending_clipboard.get()
+  self.app.context.pending_clipboard.set(None)
+  let cursor = self.cursor()
   if seen == self.revision
-    return Presentation { revision: seen, geometry: [], labels: [] }
+    return Presentation { revision: seen, geometry: [], labels: [], cursor, clipboard }
   let commands = self.scene.frame.paint
-  let geometry = commands.map(|p| [
-    p.kind, p.box.x, p.box.y, p.box.w, p.box.h, p.clip.x, p.clip.y, p.clip.w, p.clip.h,
-    p.fill, p.stroke, p.stroke_width, p.radius, p.blur, p.size,
-  ])
-  Presentation { revision: self.revision, geometry, labels: commands.map(|p| p.label) }
+  Presentation { revision: self.revision, geometry: ui::geometry(commands), labels: ui::labels(commands), cursor, clipboard }
 
 actor window_actor(state: Desktop) receives WindowMsg
   receive
@@ -97,12 +247,29 @@ actor window_actor(state: Desktop) receives WindowMsg
 
 fn present_window(pid: Pid<WindowMsg>) -> Result<Unit, String>
   var seen = -1
-  while shell_pump()
+  var old_cursor = -1
+  var clipboard: Option<String> = None
+  while gpui::shell_pump()
+    let system = gpui::shell_pasteboard()
+    if system != clipboard
+      clipboard = system
+      match system
+        Some(value) =>
+          let _ = send(pid, Platform(8, 1, 0, 0, value))
+        None =>
+          let _ = send(pid, Platform(8, 0, 0, 0, ""))
+
     let next = match call(pid, |r| Snapshot(seen, r), 5s)
       Ok(value) => value
       Err(_) => return Err("GPUI window actor did not provide a frame")
+    match next.clipboard
+      Some(item) => gpui::shell_clipboard(item.text)
+      None => ()
+    if old_cursor != next.cursor
+      gpui::shell_cursor(next.cursor)
+      old_cursor = next.cursor
     if next.revision != seen
-      if not shell_present(next.geometry, next.labels)
+      if not gpui::shell_present(next.geometry, next.labels)
         return Err("could not present GPUI scene")
       seen = next.revision
     sleep(12ms)
@@ -124,10 +291,10 @@ fn Desktop::shot_step(self, spec: String) -> Result<Desktop, String>
   match spec
     "click:" + id =>
       for hit in self.scene.frame.hits
-        if id != "" and (hit.click == id or hit.input == id)
+        if id != "" and (hit.click == id or hit.input == id or hit.element == id)
           let x = hit.box.x + hit.box.w / 2
           let y = hit.box.y + hit.box.h / 2
-          return Ok(self.platform(2, x, y, 0, ""))
+          return Ok(self.platform(2, x, y, 256, "").platform(7, x, y, 256, ""))
       Err("ui shot: missing click target {id}")
     "input:" + chord =>
       let parts = text::split(chord, "=")
@@ -136,7 +303,7 @@ fn Desktop::shot_step(self, spec: String) -> Result<Desktop, String>
       for hit in self.scene.frame.hits
         if hit.input == parts[0]
           self.app.context.focus(Some(focus_handle(hit.input)))
-          return Ok(self.redraw().key(parts[1]))
+          return Ok(self.redraw().key(parts[1], 0))
       Err("ui shot: missing focus target {parts[0]}")
     _ => Err("ui shot: invalid GPUI action {spec}")
 
@@ -151,7 +318,7 @@ fn run_shot(window: Window, model: App) -> Result<Unit, String>
         state = state.shot_step(spec)?
       None => ()
   match env::get("INSTAR_UI_OUT")
-    Some(path) => state.scene.capture(path, 1)?
+    Some(path) => state.scene.capture(path, math::clamp(env_int("INSTAR_UI_SCALE", 1), 1, 4))?
     None => ()
   match env::get("INSTAR_UI_LAYOUT")
     Some(path) =>
@@ -165,13 +332,18 @@ fn run_shot(window: Window, model: App) -> Result<Unit, String>
   Ok(())
 
 pub fn run(window: Window, model: App) -> Result<Unit, String>
+  run_window(WindowOptions { window, resizable: true, min_width: 1, min_height: 1 }, model)
+
+fn run_window(options: WindowOptions, model: App) -> Result<Unit, String>
+  let window = options.window
   if env::get("INSTAR_UI_SHOT") == Some("1")
     return run_shot(window, model)
   let pid = spawn window_actor(desktop(model, window.width, window.height))
-  let result = if shell_open(window.title, window.width, window.height, pid)
+  let result = if gpui::shell_open(window.title, window.width, window.height, pid)
+    gpui::shell_configure(options.resizable, options.min_width, options.min_height)
     present_window(pid)
   else
     Err("could not open a GPUI desktop window")
-  shell_close()
+  gpui::shell_close()
   let _ = send(pid, Finish)
   result

@@ -108,7 +108,7 @@ static UiDraw *commands(V geometry, V labels, size_t *count) {
                 return NULL;
             }
         }
-        if (d[0] < UI_RECT || d[0] > UI_TEXT ||
+        if (d[0] < UI_RECT || d[0] > UI_IMAGE ||
             (d[0] == UI_TEXT && (d[14] < 1 || d[14] > 256)) ||
             (d[0] == UI_SHADOW && d[13] <= 0)) {
             free(draws);
@@ -184,5 +184,42 @@ V ui_native_text_width(int argc, V *args) {
     size_t length;
     const char *value = instar_ffi_as_string(args[0], &length);
     int64_t size = instar_ffi_as_int(args[1]);
-    return instar_ffi_int(size >= 1 && size <= 256 ? ui_measure_text(value, length, (int)size) : 0);
+    return instar_ffi_int(size >= 1 && size <= 256 ? ui_measure_text(value, length, (int)size, (int)instar_ffi_as_int(args[2])) : 0);
+}
+
+V ui_native_cursor(int argc, V *args) {
+    (void)argc;
+    ui_cursor((int)instar_ffi_as_int(args[0]));
+    return instar_ffi_unit();
+}
+
+V ui_native_pasteboard(int argc, V *args) {
+    (void)argc;
+    (void)args;
+    size_t length = 0;
+    char *text = ui_pasteboard(&length);
+    if (!text) return tag("None", 0, NULL);
+    V value = instar_ffi_string(text, length);
+    free(text);
+    LmFrame frame = {lm_top, &value, 1};
+    lm_top = &frame;
+    V result = tag("Some", 1, &value);
+    lm_top = frame.prev;
+    return result;
+}
+
+char *ui_copy_path(UiDraw draw) {
+    if (!draw.length || memchr(draw.label, '\0', draw.length)) return NULL;
+    char *copy = malloc(draw.length + 1);
+    if (copy) {
+        memcpy(copy, draw.label, draw.length);
+        copy[draw.length] = '\0';
+    }
+    return copy;
+}
+
+V ui_native_configure(int argc, V *args) {
+    (void)argc;
+    ui_configure(instar_ffi_as_bool(args[0]), (int)instar_ffi_as_int(args[1]), (int)instar_ffi_as_int(args[2]));
+    return instar_ffi_unit();
 }

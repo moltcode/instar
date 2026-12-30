@@ -1,8 +1,14 @@
 import std::list
+import std::math
+import std::vec
 import ui
 
 pub trait Element
   fn as_node(self) -> ui::Node
+  fn listeners(self) -> List<Listeners>
+    []
+  fn scroll_handles(self) -> List<ScrollHandle>
+    []
 
 pub struct AnyElement
   element: dyn Element
@@ -12,6 +18,12 @@ pub fn any_element<E: Element>(element: E) -> AnyElement
 
 pub fn AnyElement::as_node(self) -> ui::Node
   self.element.as_node()
+
+pub fn AnyElement::listeners(self) -> List<Listeners>
+  self.element.listeners()
+
+pub fn AnyElement::scroll_handles(self) -> List<ScrollHandle>
+  self.element.scroll_handles()
 
 pub struct Style
   display: Display
@@ -25,46 +37,192 @@ pub struct Style
   width_px: Float
   height_px: Float
   grow_weight: Int
+  flow: ui::Flow
+  decoration: ui::Decoration
+  shadow_size: Int
+  shadow_color: Rgba
 
 pub fn style() -> Style
   Style { display: Block, direction: Column, gap_px: 0.0, padding_px: 0.0, radius_px: 0.0,
     background: rgba(0, 0, 0, 0), border_width: 0, border_color: rgb(165, 179, 200),
-    width_px: -1.0, height_px: -1.0, grow_weight: 0 }
+    width_px: -1.0, height_px: -1.0, grow_weight: 0, flow: ui::flow(), decoration: ui::decoration(),
+    shadow_size: 0, shadow_color: Rgba::transparent_black() }
 
 pub struct Div
   style: Style
   children: List<AnyElement>
   focus_id: String
   click_id: String
+  events: Listeners
 
 pub fn div() -> Div
-  Div { style: style(), children: [], focus_id: "", click_id: "" }
+  Div { style: style(), children: [], focus_id: "", click_id: "", events: listeners("") }
+
+pub type CursorStyle
+  CursorDefault
+  CursorArrow
+  CursorPointingHand
+  CursorText
+  CursorCrosshair
+
+pub type Role
+  GenericRole
+  ButtonRole
+  ImageRole
+  ListRole
+  ListItemRole
+  TextFieldRole
+  HeadingRole
+
+fn role_name(role: Role) -> String
+  match role
+    GenericRole => ""
+    ButtonRole => "button"
+    ImageRole => "img"
+    ListRole => "list"
+    ListItemRole => "listitem"
+    TextFieldRole => "textbox"
+    HeadingRole => "heading"
+
+fn cursor_code(cursor: CursorStyle) -> Int
+  match cursor
+    CursorDefault => 0
+    CursorArrow => 1
+    CursorPointingHand => 2
+    CursorText => 3
+    CursorCrosshair => 4
 
 pub trait Styled
-  fn with_style(self, style: Style) -> Div
+  fn with_style(self, style: Style) -> Self
   fn get_style(self) -> Style
-  fn flex(self) -> Div
+  fn flex(self) -> Self
     self.with_style(Style { ..self.get_style(), display: Flex, direction: Row })
-  fn flex_col(self) -> Div
+  fn flex_col(self) -> Self
     self.with_style(Style { ..self.get_style(), display: Flex, direction: Column })
-  fn gap(self, pixels: Float) -> Div
+  fn gap(self, pixels: Float) -> Self
     self.with_style(Style { ..self.get_style(), gap_px: pixels })
-  fn p(self, pixels: Float) -> Div
-    self.with_style(Style { ..self.get_style(), padding_px: pixels })
-  fn bg(self, color: Rgba) -> Div
+  fn p(self, pixels: Float) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, padding_px: pixels, flow: ui::Flow { ..current.flow, padding: ui::insets(0, 0, 0, 0) } })
+  fn bg(self, color: Rgba) -> Self
     self.with_style(Style { ..self.get_style(), background: color })
-  fn rounded(self, pixels: Float) -> Div
+  fn rounded(self, pixels: Float) -> Self
     self.with_style(Style { ..self.get_style(), radius_px: pixels })
-  fn border_1(self) -> Div
+  fn border_1(self) -> Self
     self.with_style(Style { ..self.get_style(), border_width: 1 })
-  fn border_color(self, color: Rgba) -> Div
+  fn border_color(self, color: Rgba) -> Self
     self.with_style(Style { ..self.get_style(), border_color: color })
-  fn w(self, pixels: Float) -> Div
-    self.with_style(Style { ..self.get_style(), width_px: pixels })
-  fn h(self, pixels: Float) -> Div
-    self.with_style(Style { ..self.get_style(), height_px: pixels })
-  fn grow(self) -> Div
+  fn w(self, pixels: Float) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, width_px: pixels, flow: ui::Flow { ..current.flow, width_fraction: None } })
+  fn h(self, pixels: Float) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, height_px: pixels, flow: ui::Flow { ..current.flow, height_fraction: None } })
+  fn grow(self) -> Self
     self.with_style(Style { ..self.get_style(), grow_weight: 1 })
+
+  fn flex_row(self) -> Self
+    self.flex()
+  fn flex_grow(self, weight: Int) -> Self
+    self.with_style(Style { ..self.get_style(), grow_weight: weight })
+  fn padding(self, edges: Edges<Pixels>) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, padding_px: 0.0, flow: ui::Flow { ..current.flow, padding: to_insets(edges) } })
+  fn margin(self, edges: Edges<Pixels>) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, margin: to_insets(edges) } })
+  fn m(self, pixels: Float) -> Self
+    self.margin(Edges::all(px(pixels)))
+  fn px(self, pixels: Float) -> Self
+    let current = self.get_style()
+    let pads = current.flow.padding
+    let all = math::max(0, pixel_int(current.padding_px))
+    let x = math::max(0, pixel_int(pixels))
+    let padding = ui::Insets { top: pads.top + all, bottom: pads.bottom + all, left: x, right: x }
+    self.with_style(Style { ..current, padding_px: 0.0, flow: ui::Flow { ..current.flow, padding } })
+  fn py(self, pixels: Float) -> Self
+    let current = self.get_style()
+    let pads = current.flow.padding
+    let all = math::max(0, pixel_int(current.padding_px))
+    let y = math::max(0, pixel_int(pixels))
+    let padding = ui::Insets { top: y, bottom: y, left: pads.left + all, right: pads.right + all }
+    self.with_style(Style { ..current, padding_px: 0.0, flow: ui::Flow { ..current.flow, padding } })
+  fn size(self, pixels: Float) -> Self
+    self.w(pixels).h(pixels)
+  fn width(self, length: Length, rem_size: Pixels) -> Self
+    let current = self.get_style()
+    let (pixels, fraction) = dimensions(length, rem_size)
+    self.with_style(Style { ..current, width_px: pixels, flow: ui::Flow { ..current.flow, width_fraction: fraction } })
+  fn height(self, length: Length, rem_size: Pixels) -> Self
+    let current = self.get_style()
+    let (pixels, fraction) = dimensions(length, rem_size)
+    self.with_style(Style { ..current, height_px: pixels, flow: ui::Flow { ..current.flow, height_fraction: fraction } })
+  fn w_full(self) -> Self
+    self.width(Definite(relative(1.0)), px(16.0))
+  fn h_full(self) -> Self
+    self.height(Definite(relative(1.0)), px(16.0))
+  fn items(self, align: ui::Alignment) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, align } })
+  fn items_start(self) -> Self
+    self.items(AlignStart)
+  fn items_center(self) -> Self
+    self.items(AlignCenter)
+  fn items_end(self) -> Self
+    self.items(AlignEnd)
+  fn items_stretch(self) -> Self
+    self.items(AlignStretch)
+  fn justify(self, justify: ui::Justify) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, justify } })
+  fn justify_start(self) -> Self
+    self.justify(JustifyStart)
+  fn justify_center(self) -> Self
+    self.justify(JustifyCenter)
+  fn justify_end(self) -> Self
+    self.justify(JustifyEnd)
+  fn justify_between(self) -> Self
+    self.justify(JustifyBetween)
+  fn border(self, pixels: Int) -> Self
+    self.with_style(Style { ..self.get_style(), border_width: pixels })
+  fn shadow(self, blur: Float, color: Rgba) -> Self
+    self.with_style(Style { ..self.get_style(), shadow_size: pixel_int(blur), shadow_color: color })
+  fn overflow_hidden(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: true } })
+  fn overflow_visible(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: false } })
+  fn text_size(self, pixels: Float) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_size: Some(pixel_int(pixels)) } })
+  fn text_color(self, color: Rgba) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_color: Some(color.packed()) } })
+  fn font_weight(self, weight: FontWeight) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, font_weight: Some(pixel_int(weight.f0)) } })
+  fn hover(self, color: Rgba) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, hover: Some(color.packed()) } })
+  fn active(self, color: Rgba) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, active: Some(color.packed()) } })
+  fn cursor(self, cursor: CursorStyle) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, cursor: cursor_code(cursor) } })
+  fn role(self, role: Role) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, role: role_name(role) } })
+
+fn dimensions(length: Length, rem_size: Pixels) -> (Float, Option<Float>)
+  match length
+    Definite(Fraction(value)) => (0.0, Some(math::max_f(0.0, value)))
+    Definite(Absolute(value)) => (math::max_f(0.0, value.to_pixels(rem_size).f0), None)
+    Auto => (-1.0, None)
+
+fn to_insets(edges: Edges<Pixels>) -> ui::Insets
+  ui::insets(pixel_int(edges.top.f0), pixel_int(edges.right.f0), pixel_int(edges.bottom.f0), pixel_int(edges.left.f0))
 
 impl Styled for Div
   fn with_style(self, style: Style) -> Div
@@ -75,8 +233,25 @@ impl Styled for Div
 pub fn Div::child<E: Element>(self, child: E) -> Div
   self.children([any_element(child)])
 
+pub fn Div::child_once<R: RenderOnce>(self, child: R, cx: AppContext) -> Div
+  self.children([child.render_once(cx)])
+
 pub fn Div::children(self, children: List<AnyElement>) -> Div
   Div { ..self, children: self.children + children }
+
+pub fn Div::when(self, condition: Bool, apply: fn(Div) -> Div) -> Div
+  if condition { apply(self) } else { self }
+
+pub fn Div::when_some<T>(self, value: Option<T>, apply: fn(Div, T) -> Div) -> Div
+  match value
+    Some(item) => apply(self, item)
+    None => self
+
+pub fn Div::into_any_element(self) -> AnyElement
+  any_element(self)
+
+pub fn Div::id(self, id: ElementId) -> Stateful<Div>
+  Stateful { value: Div { ..self, events: Listeners { ..self.events, id: id.value } } }
 
 pub fn Div::track_focus(self, focus: FocusHandle) -> Div
   Div { ..self, focus_id: focus.id }
@@ -91,11 +266,19 @@ impl Element for Div
     let layout = if style.display == Flex and style.direction == Row { ui::row(children) } else { ui::col(children) }
     let sized = ui::Node { ..layout,
       width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
-      height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) } }
+      height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) },
+      flow: style.flow, decoration: style.decoration, element_id: self.events.id, clickable: listener_clickable(self.events) }
     sized.gap(pixel_int(style.gap_px)).p(pixel_int(style.padding_px))
       .bg(style.background.packed()).radius(pixel_int(style.radius_px))
       .border(style.border_width, style.border_color.packed()).grow(style.grow_weight)
+      .shadow(style.shadow_size, style.shadow_color.packed())
       .on_input(self.focus_id).on_click(self.click_id)
+
+  fn listeners(self) -> List<Listeners>
+    let own = if self.events.id == "" { [] } else { [self.events] }
+    list::fold(self.children, own, |all, child| all + child.listeners())
+  fn scroll_handles(self) -> List<ScrollHandle>
+    list::fold(self.children, [], |all, child| all + child.scroll_handles())
 
 pub struct TextElement
   value: String
@@ -119,10 +302,32 @@ pub struct ScrollView
   id: String
   height: Int
   child: AnyElement
+  handle: Option<ScrollHandle>
 
 pub fn scroll<E: Element>(id: String, height: Int, child: E) -> ScrollView
-  ScrollView { id, height, child: any_element(child) }
+  ScrollView { id, height, child: any_element(child), handle: None }
 
 impl Element for ScrollView
   fn as_node(self) -> ui::Node
     ui::scroll(self.id, self.child.as_node()).h(self.height)
+
+  fn listeners(self) -> List<Listeners>
+    self.child.listeners()
+  fn scroll_handles(self) -> List<ScrollHandle>
+    let handles = self.child.scroll_handles()
+    match self.handle
+      Some(handle) => [handle] + handles
+      None => handles
+
+pub fn tracked_scroll<E: Element>(handle: ScrollHandle, height: Int, child: E) -> ScrollView
+  ScrollView { ..scroll(handle.id, height, child), handle: Some(handle) }
+
+pub fn gpui::list(state: ListState, height: Pixels, row: fn(Int) -> AnyElement) -> ScrollView
+  let rows: Vec<AnyElement> = vec::new()
+  for index in 0..state.count.get()
+    let item = row(index)
+    rows.push(div().h(state.row_height.to_float()).role(ListItemRole).children([item]).into_any_element())
+  tracked_scroll(state.scroll, pixel_int(height.f0), div().role(ListRole).children(rows.to_list()))
+
+pub fn TextElement::into_any_element(self) -> AnyElement
+  any_element(self)

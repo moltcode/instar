@@ -31,6 +31,8 @@ fn title(text: String, colors: Palette) -> gpui::TextElement
 
 fn button(text: String, id: String, colors: Palette) -> gpui::Div
   gpui::div().p(8.0).bg(colors.well).rounded(6.0).on_click(id)
+    .role(ButtonRole).hover(colors.accent.opacity(0.22)).active(colors.accent.opacity(0.35))
+    .cursor(CursorPointingHand)
     .child(gpui::label(text).font_size(14).ink(colors.ink))
 
 fn pane(handle: gpui::FocusHandle, cx: gpui::Context, colors: Palette) -> gpui::Div
@@ -72,6 +74,13 @@ impl gpui::Render for ActivityView
       .child(caption(hint, colors))
     gpui::any_element(body)
 
+fn graphics_sample(colors: Palette) -> gpui::Div
+  let icon = gpui::svg().svg_markup("<svg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'><path fill='#326bc7' d='M3 3h18v18H3z'/><path fill='#ffffff' d='M6 16l4-5 3 3 5-7v10H6z'/></svg>")
+  let indicator = gpui::canvas(|canvas| [canvas.fill(canvas.bounds, colors.accent, gpui::px(4.0))])
+    .size(gpui::px(36.0), gpui::px(8.0))
+  gpui::div().flex_row().items_center().gap(8.0).child(icon).child(indicator)
+    .text_size(13.0).text_color(colors.muted).child(gpui::label("Activity visualization"))
+
 struct Dashboard
   model: gpui::Entity<Model>
   counter: gpui::AnyView
@@ -94,6 +103,7 @@ impl gpui::Render for Dashboard
     let main = gpui::div().flex_col().gap(12.0).grow()
       .child(gpui::label("Activity tracker").font_size(26).ink(colors.ink))
       .child(panels)
+      .child(graphics_sample(colors))
     gpui::any_element(gpui::div().flex().p(18.0).gap(18.0).bg(colors.canvas).child(sidebar).child(main))
 
 fn demo(dark: Bool) -> gpui::App
@@ -112,6 +122,6 @@ fn demo(dark: Bool) -> gpui::App
 
 fn main() -> Unit
   let model = demo(env::get("INSTAR_UI_DARK") == Some("1"))
-  match gpui::run(gpui::window("Activity tracker", 720, 356), model)
+  match model.run(gpui::window_options("Activity tracker", 720, 356))
     Ok(_) => ()
     Err(reason) => panic(reason)

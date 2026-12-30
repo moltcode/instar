@@ -32,3 +32,66 @@ fn color_byte(value: Float) -> Int
 
 pub fn Rgba::packed(self) -> Int
   ui::rgba(color_byte(self.r), color_byte(self.g), color_byte(self.b), color_byte(self.a))
+
+pub type Relative = DefiniteLength
+
+pub fn Rems::to_pixels(self, rem_size: Pixels) -> Pixels
+  px(self.f0 * rem_size.f0)
+
+pub fn AbsoluteLength::to_pixels(self, rem_size: Pixels) -> Pixels
+  match self
+    PixelsLength(value) => value
+    RemsLength(value) => value.to_pixels(rem_size)
+
+pub fn DefiniteLength::to_pixels(self, base: Pixels, rem_size: Pixels) -> Pixels
+  match self
+    Absolute(value) => value.to_pixels(rem_size)
+    Fraction(value) => px(value * base.f0)
+
+pub fn Length::resolve(self, base: Pixels, rem_size: Pixels) -> Option<Pixels>
+  match self
+    Definite(value) => Some(value.to_pixels(base, rem_size))
+    Auto => None
+
+pub fn Rgba::white() -> Rgba
+  white().to_rgba()
+
+pub fn Rgba::black() -> Rgba
+  black().to_rgba()
+
+pub fn Rgba::transparent_black() -> Rgba
+  transparent_black().to_rgba()
+
+pub fn Hsla::to_rgba(self) -> Rgba
+  hsla_to_rgba(self)
+
+pub fn Rgba::to_hsla(self) -> Hsla
+  let high = math::max_f(self.r, math::max_f(self.g, self.b))
+  let low = math::min_f(self.r, math::min_f(self.g, self.b))
+  let delta = high - low
+  let light = (high + low) / 2.0
+  if delta == 0.0
+    return hsla(0.0, 0.0, light, self.a)
+  let sector = if high == self.r
+    (self.g - self.b) / delta
+  else
+    if high == self.g { (self.b - self.r) / delta + 2.0 } else { (self.r - self.g) / delta + 4.0 }
+  let hue = if sector < 0.0 { sector + 6.0 } else { sector }
+  hsla(hue / 6.0, delta / (1.0 - math::abs_f(2.0 * light - 1.0)), light, self.a)
+
+pub fn Hsla::blend(self, overlay: Hsla) -> Hsla
+  if overlay.a <= 0.0 { return self }
+  if overlay.a >= 1.0 { return overlay }
+  self.to_rgba().blend(overlay.to_rgba()).to_hsla()
+
+pub fn font_weight(value: Float) -> FontWeight
+  FontWeight { f0: math::clamp_f(value, 100.0, 900.0) }
+
+pub type SharedString = String
+
+pub struct ElementId
+  value: String
+
+pub fn element_id(value: SharedString) -> ElementId
+  assert(value != "")
+  ElementId { value }

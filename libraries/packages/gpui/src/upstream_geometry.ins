@@ -36,5 +36,26 @@ pub struct Corners<T>
 pub struct Pixels
   f0: Float
 
+pub struct Rems
+  f0: Float
+
+pub type AbsoluteLength
+  PixelsLength(Pixels)
+  RemsLength(Rems)
+
+pub type DefiniteLength
+  Absolute(AbsoluteLength)
+  Fraction(Float)
+
+pub type Length
+  Definite(DefiniteLength)
+  Auto
+
+pub fn relative(fraction: Float) -> DefiniteLength
+  Fraction(fraction)
+
+pub fn rems(rems: Float) -> Rems
+  Rems { f0: rems }
+
 pub fn px(pixels: Float) -> Pixels
   Pixels { f0: pixels }

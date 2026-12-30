@@ -207,7 +207,8 @@ test v3_w64c_closure_ann_strip_math_abs_and_io_helpers
   assert(not src.contains("|x: Int|"))
   assert(src.contains("while (m > 0)") or src.contains("while m > 0"))
   assert(not src.contains("(0).to_float()"))
-  assert(src.contains("|_e| _e"))
+  assert(not src.contains(".map_err("))
+  assert(src.contains("fn io_map(r: Result<Int, String>) -> Result<Int, String>\n  r"))
   assert(src.contains("args()"))
   assert(not src.contains("env::args()"))
   assert(src.contains(".unwrap_or(\"fallback\")"))
@@ -233,4 +234,59 @@ test v3_w64c_match_for_mut_rebind_and_duration_cmp
     Err(_) => ""
   assert(src.contains("var dst = dst"))
   assert(src.contains("match ttl"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64d_hex_format_inline_capture_and_display_str
+  let lib_rs = "use std::fmt;\npub struct Tag(pub String);\nimpl fmt::Display for Tag \u007b fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result \u007b write!(f, \"\u007b\u007d\", self.0) \u007d \u007d\npub fn rgba_hex(r: u8, g: u8, b: u8, a: u8) -> String \u007b let rgb = format!(\"#\u007b:02x\u007d\u007b:02x\u007d\u007b:02x\u007d\", r, g, b); format!(\"\u007brgb\u007d\u007b:02x\u007d\", a) \u007d\npub fn hex6(v: u32) -> String \u007b format!(\"#\u007bv:06x\u007d\") \u007d\npub fn size_label(bytes: usize) -> String \u007b format!(\"\u007bbytes\u007d B\") \u007d\npub fn tag_opt(t: Option<Tag>) -> Option<String> \u007b t.map(ToString::to_string) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64d-hex-", "w64d_hex", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let helpers = match fs::read_file(path::join(out_dir, "src/rs2ins_helpers.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(helpers.contains("fn rs_hex("))
+  assert(src.contains("rs_hex(r, 2, false)"))
+  assert(src.contains(", 6, false)"))
+  assert(src.contains("\u007brgb\u007d\u007b_hx_"))
+  assert(src.contains("fn Tag::display_str(self) -> String"))
+  assert(src.contains(".display_str()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64d_lock_isolation_let_else_opt_take_and_duration
+  let lib_rs = "use std::collections::HashMap;\nuse std::sync::Mutex;\nuse std::time::Duration;\npub struct InnerA \u007b pub flag: bool \u007d\npub struct OuterA \u007b mu: Mutex<InnerA> \u007d\nimpl OuterA \u007b pub fn lock(&self) -> InnerA \u007b InnerA \u007b flag: false \u007d \u007d pub fn flip(&self) \u007b let a = self.lock(); let _ = a.flag; \u007d \u007d\npub struct Policy \u007b pub max_items: usize, pub stale_after: Option<Duration> \u007d\npub struct Item \u007b pub policy: Policy, pub delayed: Option<String> \u007d\npub struct Boxed \u007b items: HashMap<String, Item> \u007d\nimpl Boxed \u007b pub fn set_max(&mut self, k: &str, v: usize) \u007b if let Some(it) = self.items.get_mut(k) \u007b it.policy.max_items = v; it.delayed = None; let _ = it.delayed.take(); \u007d \u007d pub fn check_cap(&self, k: &str) -> usize \u007b let Some(policy) = self.items.get(k).map(|e| e.policy) else \u007b return 0; \u007d; policy.max_items \u007d pub fn expired(it: &Item, now_ms: i64) -> bool \u007b it.policy.stale_after.is_some_and(|ttl| now_ms >= ttl) \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64d-lock-", "w64d_lock", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("policy.max_items.get()"))
+  assert(src.contains(".set(None)"))
+  assert(src.contains("Duration::ms("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64d_abs_len_pixels_params_and_lru_contains
+  let lib_rs = "use gpui::\u007bAbsoluteLength, Pixels, px, rems\u007d;\nuse hashlink::LinkedHashMap;\npub fn pad_box(w: Pixels) -> Pixels \u007b w \u007d\npub fn call_pad() -> Pixels \u007b pad_box(12.0) \u007d\npub fn len_px(v: f32) -> AbsoluteLength \u007b AbsoluteLength::Pixels(px(v)) \u007d\npub fn len_rems(v: f32) -> AbsoluteLength \u007b AbsoluteLength::Rems(rems(v)) \u007d\npub fn has_key(m: &LinkedHashMap<String, i64>, k: &str) -> bool \u007b m.contains_key(k) \u007d\npub fn identity_err(r: Result<i64, String>) -> Result<i64, String> \u007b r.map_err(|e| e) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64d-px-", "w64d_px", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let helpers = match fs::read_file(path::join(out_dir, "src/rs2ins_helpers.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("pad_box(gpui::px(12.0))"))
+  assert(src.contains("gpui::AbsoluteLength::pixels("))
+  assert(src.contains("gpui::AbsoluteLength::rems("))
+  assert(not src.contains(".map_err("))
+  assert(helpers.contains("fn LruMap<K, V>::contains_key") and helpers.contains("Some(_) => true"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64d_let_chain_match_tail_and_watch_rx
+  let lib_rs = "pub enum Act \u007b Hit(i64), Miss(i64), Other \u007d\npub fn pick(flag: bool, opt: Option<i64>, alt: Option<i64>) -> Act \u007b let a = if flag && let Some(v) = opt \u007b Act::Hit(v) \u007d else \u007b match alt \u007b Some(w) => Act::Miss(w), None => Act::Other \u007d \u007d; a \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64d-lc-", "w64d_lc", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("let a = match _lcv_"))
+  assert(src.contains("_lcv_") and src.contains("_br = match alt"))
+  assert(not src.contains("let a = ()"))
   let _ = os::capture("rm", ["-rf", root])

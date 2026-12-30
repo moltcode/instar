@@ -65,6 +65,8 @@ struct R3CrateCatalog
   dep_generic_type_aliases: Map<String, String>
   elem_id_params: Map<String, String>
   dep_elem_id_params: Map<String, String>
+  pixels_params: Map<String, String>
+  dep_pixels_params: Map<String, String>
   dep_fn_ret_kinds: Map<String, String>
   renamed_collisions: Int
 
@@ -114,6 +116,8 @@ fn r3_empty_catalog() -> R3CrateCatalog
     dep_generic_type_aliases: Map::new(),
     elem_id_params: Map::new(),
     dep_elem_id_params: Map::new(),
+    pixels_params: Map::new(),
+    dep_pixels_params: Map::new(),
     dep_fn_ret_kinds: Map::new(),
     renamed_collisions: 0
   }
@@ -645,6 +649,8 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     dep_generic_type_aliases: cat.dep_generic_type_aliases,
     elem_id_params: cat.elem_id_params,
     dep_elem_id_params: cat.dep_elem_id_params,
+    pixels_params: cat.pixels_params,
+    dep_pixels_params: cat.dep_pixels_params,
     dep_fn_ret_kinds: cat.dep_fn_ret_kinds,
     gpui_symbols: gpui_syms,
     needs_gpui_import: has_gpui,
@@ -682,6 +688,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
   st = r3_collect_struct_meta(items, st)
   st = r3b_collect_ref_params(items, st)
   st = r64b_collect_elem_id_params(items, st)
+  st = r64d_collect_pixels_params(items, st)
   var eta = cat.export_type_aliases
   for item in items
     if r2_j_str(item, "kind") == "type_alias"
@@ -711,6 +718,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     list_elem_types: st.list_elem_types,
     ref_fn_params: st.ref_fn_params,
     elem_id_params: st.elem_id_params,
+    pixels_params: st.pixels_params,
     consts: st.consts
   }
 
@@ -913,6 +921,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
   var need_bytes = false
   var need_list_set = false
   var need_sort = false
+  var need_hex = false
   var need_gpui = has_gpui
   var written = 0
   for m in mods
@@ -955,6 +964,8 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               dep_generic_type_aliases: cat.dep_generic_type_aliases,
               elem_id_params: cat.elem_id_params,
               dep_elem_id_params: cat.dep_elem_id_params,
+              pixels_params: cat.pixels_params,
+              dep_pixels_params: cat.dep_pixels_params,
               dep_fn_ret_kinds: cat.dep_fn_ret_kinds,
               gpui_symbols: gpui_syms,
               needs_gpui_import: has_gpui,
@@ -981,6 +992,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
             if final_st.needs_sort_helper
               need_sort = true
               need_list_set = true
+            if final_st.needs_hex_helper { need_hex = true }
             if final_st.needs_gpui_import { need_gpui = true }
             total_stats = r3_merge_stats(total_stats, res.stats)
             all_diags = all_diags + res.diagnostics
@@ -1009,6 +1021,9 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
     helper_parts = helper_parts + [r64_list_set_helper_source()]
   if need_sort
     helper_parts = helper_parts + [r64b_sort_helper_source()]
+  if need_hex
+    helper_imports = helper_imports + ["import std::text"]
+    helper_parts = helper_parts + [r64d_hex_helper_source()]
   if helper_parts.len() > 0
     let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
     match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)

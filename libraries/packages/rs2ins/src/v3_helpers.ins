@@ -47,7 +47,9 @@ fn r3_lru_helper_source() -> String
     "  self.entries.get().get(key)",
     "",
     "fn LruMap<K, V>::contains_key(self, key: K) -> Bool",
-    "  self.entries.get().get(key) != None",
+    "  match self.entries.get().get(key)",
+    "    Some(_) => true",
+    "    None => false",
     "",
     "fn LruMap<K, V>::to_back(self, key: K) -> Option<V>",
     "  let cur = self.entries.get()",
@@ -291,7 +293,13 @@ fn r3_expr_is_self_field(ex: Json) -> Option<String>
     None => ()
   None
 
-fn r3_expr_is_var_field(ex: Json) -> Option<(String, String)>
+fn r3_expr_is_var_field(ex_raw: Json) -> Option<(String, String)>
+  let ex = if r2_j_str(ex_raw, "kind") == "ref" or r2_j_str(ex_raw, "kind") == "deref"
+    match r2_j_get(ex_raw, "expr")
+      Some(in_) => in_
+      None => ex_raw
+  else
+    ex_raw
   if r2_j_str(ex, "kind") != "field"
     return None
   match r2_j_get(ex, "receiver")
@@ -429,9 +437,10 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
   if k == "path"
     let segs = r2_join_path(ex, "path")
     if segs.len() == 1
-      let v = r2_safe_ident(List::at(segs, 0))
-      if v == "self" and self_ty != "" { return r3_base_type_name(self_ty) }
-      if v == "None" { return "option" }
+      let raw_v = List::at(segs, 0)
+      if raw_v == "self" and self_ty != "" { return r3_base_type_name(self_ty) }
+      let v = r2_safe_ident(raw_v)
+      if raw_v == "None" { return "option" }
       match st.var_kinds.get(v)
         Some(tag) => return tag
         None => ()
@@ -522,12 +531,19 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           if rvk == "lru" or rvk == "set" { return "list" }
           return rvk
         None => ()
-    if (m == "get" or m == "borrow" or m == "borrow_mut" or m == "unwrap" or m == "unwrap_or_else" or m == "expect") and r2_j_arr(ex, "args").len() <= 1
-      if not (m == "get" and r2_j_arr(ex, "args").len() != 0) and not (m == "borrow" and r2_j_arr(ex, "args").len() != 0) and not (m == "borrow_mut" and r2_j_arr(ex, "args").len() != 0)
+    if (m == "get" or m == "borrow" or m == "borrow_mut" or m == "lock" or m == "unwrap" or m == "unwrap_or_else" or m == "expect") and r2_j_arr(ex, "args").len() <= 1
+      if not (m == "get" and r2_j_arr(ex, "args").len() != 0) and not (m == "borrow" and r2_j_arr(ex, "args").len() != 0) and not (m == "borrow_mut" and r2_j_arr(ex, "args").len() != 0) and not (m == "lock" and r2_j_arr(ex, "args").len() != 0)
         match r2_j_get(ex, "receiver")
-          Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
+          Some(rv) =>
+            if m == "lock"
+              let rvk_l = r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st))
+              if rvk_l != ""
+                match st.fn_ret_kinds.get(rvk_l + "::lock")
+                  Some(lk_rt) => return lk_rt
+                  None => ()
+            return r3_infer_expr_kind(rv, self_ty, st)
           None => ()
-    if ["clone", "as_ref", "as_mut", "copied", "cloned", "to_owned", "keep"].contains(m)
+    if ["clone", "as_ref", "as_mut", "copied", "cloned", "to_owned", "to_vec", "keep"].contains(m)
       match r2_j_get(ex, "receiver")
         Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
         None => ()
@@ -635,6 +651,12 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
                 Some(vt) => return vt
                 None => ()
         None => ()
+    if m == "and_then"
+      match r2_j_get(ex, "receiver")
+        Some(rv_at) =>
+          let rk_at = r3_infer_expr_kind(rv_at, self_ty, st)
+          if rk_at == "result" { return "result" }
+        None => ()
     if m == "get" or m == "to_back" or m == "pop_front" or m == "first" or m == "last" or m == "find" or m == "find_map" or m == "position" or m == "rposition" or m == "strip_prefix" or m == "strip_suffix" or m == "ok" or m == "err" or m == "and_then" or m == "or_else" or m == "flatten"
       match r2_j_get(ex, "receiver")
         Some(rv) =>
@@ -661,12 +683,6 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           match st.dep_fn_ret_kinds.get(mk)
             Some(rt) => return rt
             None => ()
-      None => ()
-    match st.dep_fn_ret_kinds.get(r2_safe_member_name(m))
-      Some(rt) => return rt
-      None => ()
-    match st.fn_ret_kinds.get(r2_safe_member_name(m))
-      Some(rt) => return rt
       None => ()
     if ["ok_or", "ok_or_else", "map_err", "transpose"].contains(m)
       return "result"

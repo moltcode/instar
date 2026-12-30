@@ -135,7 +135,7 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
   let s_t = R2State { ..cur, var_kinds: lvt }
   if r2_j_str(t_ex, "kind") == "method_call"
     let mn = r2_j_str(t_ex, "name")
-    if ["filter", "cloned", "copied", "as_ref", "as_mut", "ok", "unwrap_or", "borrow", "borrow_mut"].contains(mn)
+    if ["filter", "cloned", "copied", "as_ref", "as_mut", "ok", "unwrap_or", "borrow", "borrow_mut", "get", "lock"].contains(mn) and (mn != "get" or r2_j_arr(t_ex, "args").len() == 0)
       match r2_j_get(t_ex, "receiver")
         Some(rv) =>
           let rk = r3_infer_opt_inner_kind(rv, owner, lvt, cur)
@@ -158,7 +158,7 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
                 if bk != "" { return bk }
               None => ()
           None => ()
-    if ["last_mut", "first_mut", "last", "first", "get_mut", "get", "to_back", "pop_front"].contains(mn)
+    if ["last_mut", "first_mut", "last", "first", "get_mut", "get", "to_back", "pop_front", "remove"].contains(mn)
       match r2_j_get(t_ex, "receiver")
         Some(rv) =>
           let fkey = r64b_field_key(rv, owner, s_t)
@@ -172,6 +172,11 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
                 Some(vt) => return vt
                 None => ()
         None => ()
+  if r2_j_str(t_ex, "kind") == "path" and r2_join_path(t_ex, "path").len() == 1
+    let pn_o = r2_safe_ident(List::at(r2_join_path(t_ex, "path"), 0))
+    match cur.map_val_types.get("__param_opt__::" + pn_o)
+      Some(pt) => return pt
+      None => ()
   if r2_j_str(t_ex, "kind") == "field"
     let fv_key = r64b_field_key(t_ex, owner, s_t)
     if fv_key != ""
@@ -437,6 +442,16 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                   let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
                   cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(comp + "::" + fname, ftag) }
                 None => ()
+        else if (r2_j_str(v, "fields_kind") == "unnamed" or r2_j_str(v, "fields_kind") == "tuple") and r2_j_arr(v, "fields").len() == 1
+          let vn_raw = r2_j_str(v, "name")
+          match r2_j_get(List::at(r2_j_arr(v, "fields"), 0), "ty")
+            Some(ft0) =>
+              let ft = r64b_unwrap_ref_elem(ft0)
+              let tn = r2_j_str(ft, "name")
+              let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
+              if ftag != ""
+                cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(safe_name + "::" + vn_raw + "::0", ftag).insert("__variant__::" + vn_raw + "::0", ftag) }
+            None => ()
       var idx = 0
       for f in r2_j_arr(item, "fields")
         let fname = match r2_j_opt_str(f, "name")
@@ -477,8 +492,11 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                 if i_sp == "map" or ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap"].contains(i_tn)
                   let ma = r2_j_arr(iw, "args")
                   if ma.len() == 2
-                    let vr = r2_j_str(List::at(ma, 1), "name")
-                    if vr != ""
+                    let vt_j = List::at(ma, 1)
+                    let vr = r2_j_str(vt_j, "name")
+                    if r2_j_str(vt_j, "smart_ptr") == "set" or ["HashSet", "BTreeSet", "FxHashSet", "AHashSet"].contains(vr)
+                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, "set") }
+                    else if vr != ""
                       cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vr, cur)) }
                   "map"
                 else if i_sp == "vec"
@@ -553,7 +571,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                       cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                   "map"
                 else
-                  r3_resolve_type_name(tn, cur)
+                  r64d_unwrap_smart_ptr_name(t, cur)
             cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(safe_name + "::" + fname, tag) }
           None => ()
         idx = idx + 1
@@ -582,6 +600,16 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                   let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
                   cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(comp + "::" + fname, ftag) }
                 None => ()
+        else if (r2_j_str(v, "fields_kind") == "unnamed" or r2_j_str(v, "fields_kind") == "tuple") and r2_j_arr(v, "fields").len() == 1
+          let vn_raw = r2_j_str(v, "name")
+          match r2_j_get(List::at(r2_j_arr(v, "fields"), 0), "ty")
+            Some(ft0) =>
+              let ft = r64b_unwrap_ref_elem(ft0)
+              let tn = r2_j_str(ft, "name")
+              let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
+              if ftag != ""
+                cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(safe_name + "::" + vn_raw + "::0", ftag).insert("__variant__::" + vn_raw + "::0", ftag) }
+            None => ()
     else if kind == "impl"
       let owner = match r2_j_get(item, "self_ty")
         Some(st_j) => r3_resolve_type_name(r2_j_str(st_j, "name"), cur)
@@ -589,6 +617,12 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
       let trait_name = match r2_j_get(item, "trait_path")
         Some(tp) => r2_j_str(tp, "name")
         None => ""
+      if owner != ""
+        let impl_fns = r64d_extract_fn_params(item, r64d_extract_fut_params_ext(item))
+        for fpk in map::keys(impl_fns)
+          cur = match impl_fns.get(fpk)
+            Some(ft_s) => R2State { ..cur, field_kinds: cur.field_kinds.insert(owner + "::" + fpk, ft_s) }
+            None => cur
       for ii in r2_j_arr(item, "items")
         if r2_j_str(ii, "kind") == "fn"
           match r2_j_get(ii, "sig")
@@ -612,7 +646,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                         rt0
                       let rtag = r64c_norm_ret_kind(rt, cur)
                       if rtag != ""
-                        cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(owner + "::" + mname, rtag).insert(mname, rtag) }
+                        cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(owner + "::" + mname, rtag) }
                     None => ()
                   let ps_len = r2_j_arr(sig, "params").len()
                   if ps_len == 0
@@ -622,6 +656,8 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                         if (rn == "Self" or rn == owner) and cur.type_default_exprs.get(owner) == None
                           cur = R2State { ..cur, type_default_exprs: cur.type_default_exprs.insert(owner, owner + "::" + mname + "()") }
                       None => ()
+                else if trait_name == "Display"
+                  cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::display_fmt", true).insert(owner + "::display_str", true) }
                 else if trait_name == "Default"
                   if cur.type_default_exprs.get(owner) == None
                     cur = R2State { ..cur, type_default_exprs: cur.type_default_exprs.insert(owner, owner + "::default_default()") }

@@ -228,10 +228,13 @@ fn r2_lower_struct(item: Json, st: R2State) -> (List<String>, R2State)
     let fname = match r2_j_opt_str(f, "name")
       Some(n) => r2_safe_field(n)
       None => "f" + text(idx)
-    let fcode = if cur.opts.target_wave >= 5 and r3_is_mut_field(name, fname, cur) and not starts_with(ft.code, "Ref<")
-      "Ref<" + ft.code + ">"
+    let ft_eff = match cur.field_kinds.get(name + "::" + ft.code)
+      Some(fn_t) => if starts_with(fn_t, "fn(") { fn_t } else { ft.code }
+      None => ft.code
+    let fcode = if cur.opts.target_wave >= 5 and r3_is_mut_field(name, fname, cur) and not starts_with(ft_eff, "Ref<")
+      "Ref<" + ft_eff + ">"
     else
-      ft.code
+      ft_eff
     field_lines = field_lines + ["  " + fname + ": " + fcode]
     idx = idx + 1
   let head = if st.opts.emit_comments { serde_notes } else { [] }
@@ -337,7 +340,8 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   let self_full = if owner != "" and owner_generics != "" { owner + owner_generics } else { owner }
   var params: List<String> = []
   var has_mut_self = false
-  let fut_params = r3b_extract_fut_params(sig)
+  let fut_params = r64d_extract_fut_params_ext(sig)
+  let fn_params = r64d_extract_fn_params(sig, fut_params)
   var idx = 0
   for p in r2_j_arr(sig, "params")
     let pk = r2_j_str(p, "kind")
@@ -352,23 +356,36 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
       let pty = match r2_j_get(p, "ty")
         Some(t) =>
           let raw_pt = r2_j_str(t, "name")
-          match fut_params.get(raw_pt)
-            Some(out_t) =>
+          match fn_params.get(raw_pt)
+            Some(fn_t) =>
               cur = r2_add_import(cur, "std::task")
-              "Task<" + out_t + ">"
+              fn_t
             None =>
-              let lt = r2_lower_type(t, self_full, cur)
-              cur = lt.state
-              if lt.code == "Int" or lt.code == "Float" or lt.code == "Bool"
-                cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
-              let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
-              let p_kind = if r2_j_str(t, "name") == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
-              cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, p_kind) }
-              if is_bytes_ref
-                cur = R2State { ..cur, ref_bytes_vars: cur.ref_bytes_vars.insert(pname, true) }
-                "Ref<" + lt.code + ">"
-              else
-                lt.code
+              match fut_params.get(raw_pt)
+                Some(out_t) =>
+                  cur = r2_add_import(cur, "std::task")
+                  "Task<" + out_t + ">"
+                None =>
+                  let lt = r2_lower_type(t, self_full, cur)
+                  cur = lt.state
+                  if lt.code == "Int" or lt.code == "Float" or lt.code == "Bool"
+                    cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
+                  let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
+                  let p_kind = if r2_j_str(t, "name") == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
+                  cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, p_kind) }
+                  if starts_with(lt.code, "Option<") and ends_with(lt.code, ">")
+                    let po_in = r3_base_type_name(text::slice(lt.code, 7, lt.code.len() - 8))
+                    if po_in != ""
+                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert("__param_opt__::" + pname, po_in) }
+                  if starts_with(lt.code, "List<") and ends_with(lt.code, ">")
+                    let pl_in = r3_base_type_name(text::slice(lt.code, 5, lt.code.len() - 6))
+                    if pl_in != ""
+                      cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, pl_in) }
+                  if is_bytes_ref
+                    cur = R2State { ..cur, ref_bytes_vars: cur.ref_bytes_vars.insert(pname, true) }
+                    "Ref<" + lt.code + ">"
+                  else
+                    lt.code
         None => "Json"
       params = params + [pname + ": " + pty]
     idx = idx + 1
@@ -442,7 +459,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       var merged_rbv = cur.ref_bytes_vars
       for rk in map::keys(rbv)
         merged_rbv = merged_rbv.insert(rk, true)
-      let use_enum_self = cur.opts.target_wave >= 5 and has_mut_self and (r3b_block_has_enum_mut_self(blk, owner, cur) or (ret_code == owner and owner != "" and cur.serde_structs.get(r3_base_type_name(owner)) == Some(true)))
+      let use_enum_self = cur.opts.target_wave >= 5 and has_mut_self and (r3b_block_has_enum_mut_self(blk, owner, cur) or (owner != "" and cur.serde_structs.get(r3_base_type_name(owner)) == Some(true)))
       let esv = if use_enum_self { "_rs_self" } else { "" }
       var mut_param_inits: List<String> = []
       for mp in r2_j_arr(sig, "params")
@@ -470,7 +487,11 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       else
         (tup_pi + mut_param_inits + bl, s_b)
     None => (["()"], cur)
-  let body_text = if body_lines.len() == 0 { "()" } else { text::join(body_lines, "\n") }
+  let body_lines_eff = if ret_code != "Unit" and r64d_block_ends_with_infinite_loop(body_lines)
+    body_lines + ["panic(\"loop exited\")"]
+  else
+    body_lines
+  let body_text = if body_lines_eff.len() == 0 { "()" } else { text::join(body_lines_eff, "\n") }
   var fn_out: List<String> = st2.hoisted_items
   if is_async
     var param_names: List<String> = []
@@ -484,14 +505,18 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
         let pn = match r2_j_str(p, "name")
           "" => "arg" + text(pi)
           n => r2_safe_ident(n)
-        let fut_params_a = r3b_extract_fut_params(sig)
+        let fut_params_a = r64d_extract_fut_params_ext(sig)
+        let fn_params_a = r64d_extract_fn_params(sig, fut_params_a)
         let pty = match r2_j_get(p, "ty")
           Some(t) =>
-            match fut_params_a.get(r2_j_str(t, "name"))
-              Some(out_t) => "Task<" + out_t + ">"
+            match fn_params_a.get(r2_j_str(t, "name"))
+              Some(fn_t) => fn_t
               None =>
-                let lt = r2_lower_type(t, owner, st2)
-                lt.code
+                match fut_params_a.get(r2_j_str(t, "name"))
+                  Some(out_t) => "Task<" + out_t + ">"
+                  None =>
+                    let lt = r2_lower_type(t, owner, st2)
+                    lt.code
           None => "Json"
         param_names = param_names + [pn]
         param_defs = param_defs + [pn + ": " + pty]
@@ -506,6 +531,10 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
     fn_out = fn_out + [header + "\n  task::async(|| " + call_expr + ")"]
   else
     fn_out = fn_out + [header + "\n" + r2_indent(body_text, 2)]
+    if trait_prefix == "display" and owner != "" and r2_j_str(sig, "name") == "fmt"
+      let d_hdr = "fn " + owner + owner_generics + "::display_str(self) -> String"
+      let d_body = text::replace(text::replace(text::replace(body_text, "var f = f", "var f = \"\""), "Ok(())", "f"), "let _ = (f)?", "()")
+      fn_out = fn_out + [d_hdr + "\n" + r2_indent(d_body, 2)]
   let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_bytes_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
   let out = if st.opts.emit_comments { notes + fn_out } else { fn_out }
   return (out, st3)
@@ -739,6 +768,8 @@ fn r2_helpers(st: R2State) -> List<String>
     out = out + [r64_list_set_helper_source()]
   if not st.crate_mode and st.needs_sort_helper
     out = out + [r64b_sort_helper_source()]
+  if not st.crate_mode and st.needs_hex_helper
+    out = out + [r64d_hex_helper_source()]
   for k in map::keys(st.dyn_stubs)
     out = out + ["// Wave 4 opaque stub for dyn Trait\nstruct " + k + " {}"]
   out

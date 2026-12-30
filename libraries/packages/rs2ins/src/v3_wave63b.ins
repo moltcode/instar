@@ -323,6 +323,12 @@ fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<Strin
   cur = match r2_j_get(ex, "block")
     Some(b) => r3b_block_assigned_vars(b, cur)
     None => cur
+  cur = match r2_j_get(ex, "expr")
+    Some(ie) => r3b_collect_assigned_vars_expr(ie, cur)
+    None => cur
+  cur = match r2_j_get(ex, "cond")
+    Some(ce) => r3b_collect_assigned_vars_expr(ce, cur)
+    None => cur
   cur = match r2_j_get(ex, "then_branch")
     Some(tb) => r3b_block_assigned_vars(tb, cur)
     None => cur
@@ -338,9 +344,17 @@ fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<Strin
 fn r3b_block_assigned_vars(blk: Json, out: Map<String, Bool>) -> Map<String, Bool>
   var cur = out
   for stmt in r2_j_arr(blk, "stmts")
-    if r2_j_str(stmt, "kind") == "expr"
+    let sk = r2_j_str(stmt, "kind")
+    if sk == "expr"
       cur = match r2_j_get(stmt, "expr")
         Some(ex) => r3b_collect_assigned_vars_expr(ex, cur)
+        None => cur
+    else if sk == "let"
+      cur = match r2_j_get(stmt, "init")
+        Some(ie) => r3b_collect_assigned_vars_expr(ie, cur)
+        None => cur
+      cur = match r2_j_get(stmt, "diverge")
+        Some(db) => r3b_block_assigned_vars(db, cur)
         None => cur
   cur
 

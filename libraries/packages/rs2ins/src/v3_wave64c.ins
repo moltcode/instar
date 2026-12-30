@@ -25,7 +25,7 @@ fn r64c_norm_ret_kind(rt: Json, cur: R2State) -> String
   let rsmart = r2_j_str(eff, "smart_ptr")
   if rsmart == "option" or rsmart == "result" or rsmart == "map"
     return rsmart
-  if rsmart == "vec"
+  if rsmart == "vec" or r2_j_str(eff, "kind") == "slice"
     let va = r2_j_arr(eff, "args")
     if va.len() == 1 and r2_is_byte_elem(List::at(va, 0))
       return "bytes"
@@ -202,6 +202,8 @@ fn r64c_lower_assoc_const_ext(owner: String, owner_raw: String, last: String, st
     return Some(r2_expr_ok(st, "__rs_identity__"))
   if (owner_raw == "Error" or owner == "std::io::Error") and last == "other"
     return Some(r2_expr_ok(st, "|_e| _e"))
+  if owner_raw.len() == 1 and last == "byte_size"
+    return Some(r2_expr_ok(st, "|_v| 0"))
   None
 
 fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
@@ -214,6 +216,11 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
     return Some(r2_expr_ok_pre(st1, arg_str, apre))
   if (joined == "KeyBindingContextPredicate::parse" or joined == "gpui::KeyBindingContextPredicate::parse") and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, "Some(" + arg_str + ")", apre))
+  if segs.len() >= 2
+    let al_owner = List::at(segs, segs.len() - 2)
+    match r64d_lower_absolute_length_ctor(al_owner, al_owner, last, acodes, apre, st1)
+      Some(res) => return Some(res)
+      None => ()
   if (joined == "KeyBinding::load" or joined == "gpui::KeyBinding::load") and acodes.len() >= 3
     let sg = r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui")
     let ch = List::at(acodes, 0)
@@ -234,6 +241,18 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
     return Some(r2_expr_ok_pre(st1, "args()", apre))
   if (joined == "Command::new" or joined == "std::process::Command::new") and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, arg_str, apre))
+  if segs.len() == 2 and List::at(segs, 0).len() == 1 and last == "byte_size"
+    return Some(r2_expr_ok_pre(st1, "0", apre))
+  if segs.len() == 2 and List::at(segs, 0).len() == 1 and last == "policy"
+    let p_ret = match st1.trait_assoc_rets.get("policy")
+      Some(t) => t
+      None => ""
+    match st1.type_default_exprs.get(p_ret)
+      Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
+      None =>
+        for ik_p in map::keys(st1.inherent_methods)
+          if ends_with(ik_p, "Policy::badge")
+            return Some(r2_expr_ok_pre(st1, ik_p + "()", apre))
   if segs.len() == 2
     let owner_raw = List::at(segs, 0)
     if r3_is_gpui_type(owner_raw) and (r3_has_gpui_sym(owner_raw, st1) or st1.needs_gpui_import) and st1.known_types.get(owner_raw) == None and st1.type_renames.get(owner_raw) == None
@@ -286,13 +305,17 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     return Some(r2_expr_ok_pre(st, "split_words(" + r_code + ")", r_pre))
   if mname == "to_int" and margs.len() == 0 and (r_eff_kind == "int" or st.var_types.get(r_code) == Some("Int"))
     return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "to_string" and margs.len() == 0 and r_eff_kind != ""
+    let disp_ts = r64d_format_display_code(r_code, r_eff_kind, st)
+    if disp_ts != r_code
+      return Some(r2_expr_ok_pre(st, disp_ts, r_pre))
   if mname == "to_float" and margs.len() == 0
     let rc_s = r64c_strip_parens(r_code)
     if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels" or r64c_is_pixels_code(rc_s)
       return Some(r2_expr_ok_pre(st, "(" + rc_s + ").as_float()", r_pre))
     if r_eff_kind == "float" or r_eff_kind == "Float" or st.var_types.get(rc_s) == Some("Float") or r64c_is_float_literal_or_expr(rc_s, st)
       return Some(r2_expr_ok_pre(st, rc_s, r_pre))
-    if r_eff_kind == "Duration" or rc_s.contains("dur.get()")
+    if r_eff_kind == "Duration" or r_eff_kind == "RsDuration" or rc_s.contains("dur.get()")
       return Some(r2_expr_ok_pre(st, "0.0", r_pre))
   if mname == "starts_with" and margs.len() == 1
     let a0_sw = List::at(margs, 0)
@@ -315,7 +338,11 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
       return Some(r2_expr_ok_pre(s1, base + ".set(" + r_code + " + (" + rhs + "))", r_pre + ap))
     return Some(r2_expr_ok_pre(s1, r_code + " = " + r_code + " + (" + rhs + ")", r_pre + ap))
   if mname == "clear" and margs.len() == 0
-    let fk = if r_eff_kind == "map" or r_eff_kind == "list" or r_eff_kind == "string" or r_eff_kind == "set" { r_eff_kind } else { r64c_is_ref_list_or_map(recv_ast, self_ty, st) }
+    let vt_opt = st.var_types.get(r_code)
+    let vt_fk = match vt_opt
+      Some(vt) => if starts_with(vt, "Map<") { "map" } else if starts_with(vt, "List<") { "list" } else if starts_with(vt, "Set<") { "set" } else if vt == "String" { "string" } else { "" }
+      None => ""
+    let fk = if r_eff_kind == "map" or r_eff_kind == "list" or r_eff_kind == "string" or r_eff_kind == "set" { r_eff_kind } else if vt_fk != "" { vt_fk } else { r64c_is_ref_list_or_map(recv_ast, self_ty, st) }
     if fk != ""
       let empty_v = if fk == "map" { "Map::new()" } else if fk == "set" { "set::empty()" } else if fk == "string" { "\"\"" } else { "[]" }
       let s1 = if fk == "set" { r2_add_import(st, "std::set") } else { st }
@@ -328,7 +355,9 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
   if mname == "cmp" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let rhs = List::at(ac, 0)
-    return Some(r2_expr_ok_pre(s1, "(if (" + r_code + ") < (" + rhs + ") \u007b -1 \u007d else if (" + r_code + ") > (" + rhs + ") \u007b 1 \u007d else \u007b 0 \u007d)", r_pre + ap))
+    let lc_cmp = r64d_format_display_code(r_code, r_eff_kind, s1)
+    let rc_cmp = r64d_format_display_code(rhs, r_eff_kind, s1)
+    return Some(r2_expr_ok_pre(s1, "(if (" + lc_cmp + ") < (" + rc_cmp + ") \u007b -1 \u007d else if (" + lc_cmp + ") > (" + rc_cmp + ") \u007b 1 \u007d else \u007b 0 \u007d)", r_pre + ap))
   if mname == "then_with" and margs.len() == 1
     let a0 = List::at(margs, 0)
     if r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() == 0
@@ -342,6 +371,8 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
   if mname == "upgrade" and margs.len() == 0 and (r_eff_kind == "Ref" or r_code == "weak")
     return Some(r2_expr_ok_pre(st, "Some(" + r_code + ")", r_pre))
   if mname == "try_with" and margs.len() == 1
+    if starts_with(r_code, "const_") or r_eff_kind == "Ref"
+      return Some(r2_expr_ok_pre(st, "match " + r_code + ".get() \u007b Some(_tv) => Ok(_tv), None => Err(\"empty\") \u007d", r_pre))
     return Some(r2_expr_ok_pre(st, "Ok(" + r_code + ".get())", r_pre))
   if mname == "send_modify" and margs.len() == 1
     return Some(r2_expr_ok_pre(st, r_code + ".set(" + r_code + ".get() + 1)", r_pre))
@@ -350,9 +381,15 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
       return Some(r2_expr_ok_pre(r2_add_import(st, "std::option"), r_code + ".unwrap_or(\"\")", r_pre))
     if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels"
       return Some(r2_expr_ok_pre(r2_add_import(r2_add_import(st, "std::option"), "gpui"), r_code + ".unwrap_or(gpui::px(0.0))", r_pre))
+    if r_eff_kind == "list" or r_eff_kind == "List" or starts_with(r_code, "_optm_") and r3_infer_opt_inner_kind(recv_ast, self_ty, st.var_kinds, st) == "list"
+      return Some(r2_expr_ok_pre(r2_add_import(st, "std::option"), r_code + ".unwrap_or([])", r_pre))
   if mname == "contains" and margs.len() == 1 and r_eff_kind == "set"
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::set"))
     return Some(r2_expr_ok_pre(s1, "set::has(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+  if mname == "take" and margs.len() == 0 and r_eff_kind == "option" and ends_with(r_code, ".get()")
+    let (tk_tmp, s_tk) = r2_fresh_temp(st, "_tk")
+    let tk_base = text::slice(r_code, 0, r_code.len() - 6)
+    return Some(r2_expr_ok_pre(s_tk, tk_tmp, r_pre + ["let " + tk_tmp + " = " + r_code, tk_base + ".set(None)"]))
   if mname == "take" and margs.len() == 1 and starts_with(r_code, "text::chars(")
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::list"))
     return Some(r2_expr_ok_pre(s1, "list::take(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
@@ -373,6 +410,8 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "wait_for" and margs.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::task"), "task::async(|| " + r_code + ".get())", r_pre))
+  if mname == "flush" and margs.len() == 0 and (st.var_kinds.get(r_code) == Some("File") or r_code == "writer")
+    return Some(r2_expr_ok_pre(st, "match true \u007b _ => \u007b let _fl: Result<Unit, String> = Ok(()); _fl \u007d \u007d", r_pre))
   if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels"
     if mname == "max" or mname == "min"
       let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(st, "std::math"), "gpui"))
@@ -432,7 +471,7 @@ fn r64c_coerce_float_from(arg_str: String, st: R2State) -> String
   let ac = r64c_strip_parens(arg_str)
   if r64c_is_pixels_code(ac)
     return "(" + ac + ").as_float()"
-  if ac.contains("dur.get()") or st.var_kinds.get(ac) == Some("Duration")
+  if ac.contains("dur.get()") or st.var_kinds.get(ac) == Some("Duration") or st.var_kinds.get(ac) == Some("RsDuration")
     return "0.0"
   if r64c_is_float_literal_or_expr(ac, st) or ends_with(ac, ".as_float()")
     return ac
@@ -467,6 +506,8 @@ fn r64c_coerce_binop_num(op: String, l: Json, r: Json, lcode: String, rcode: Str
     let rc = r64c_strip_parens(rcode)
     let lk = r3_infer_expr_kind(l, self_ty, st)
     let rk = r3_infer_expr_kind(r, self_ty, st)
+    let l_is_dur = lk == "Duration" or lk == "RsDuration"
+    let r_is_dur = rk == "Duration" or rk == "RsDuration"
     let l_is_flt = lk == "float" or r64c_is_float_math_expr(lc, st) or r64c_is_float_literal_or_expr(lc, st)
     let r_is_flt = rk == "float" or r64c_is_float_math_expr(rc, st) or r64c_is_float_literal_or_expr(rc, st)
     let l_is_int = lk == "int" or r64c_is_int_math_expr(lc, st) or lc.contains(" >> ") or lc.contains(" << ") or lc.contains(" & ") or ends_with(lc, ".len()")
@@ -476,9 +517,9 @@ fn r64c_coerce_binop_num(op: String, l: Json, r: Json, lcode: String, rcode: Str
     if r_is_flt and l_is_int and not lc.contains("ms") and not l_is_flt
       return ("(" + lcode + ").to_float()", rcode)
     if (op == "<" or op == ">" or op == "<=" or op == ">=")
-      if lk == "Duration" and rk != "Duration" and (r_is_int or starts_with(rc, "math::max(") or starts_with(rc, "math::min("))
+      if l_is_dur and not r_is_dur and (r_is_int or starts_with(rc, "math::max(") or starts_with(rc, "math::min("))
         return (lcode, "Duration::ms(" + rcode + ")")
-      if rk == "Duration" and lk != "Duration" and (l_is_int or starts_with(lc, "math::max(") or starts_with(lc, "math::min("))
+      if r_is_dur and not l_is_dur and (l_is_int or starts_with(lc, "math::max(") or starts_with(lc, "math::min("))
         return ("Duration::ms(" + lcode + ")", rcode)
   (lcode, rcode)
 
@@ -600,6 +641,8 @@ fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, arg
     let (tmp, st2) = r2_fresh_temp(fo.state, "_mo")
     let f_call = if fo.code.contains("::") and r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
       fo.code + "(_v)"
+    else if starts_with(fo.code, "|_v| ")
+      text::slice(fo.code, 5, fo.code.len() - 5)
     else
       r64c_inline_lambda1(fo.code, "_v")
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_v) => " + f_call + "\n  None => " + def_o.code
@@ -637,8 +680,13 @@ fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, arg
         None => ()
     let fo = r2_lower_expr(fn_ex, self_ty, def_code_out.state, false)
     let (tmp, st2) = r2_fresh_temp(fo.state, "_moe")
-    let arm_body = if fo.code == "__rs_identity__"
-      "_v"
+    let arm_body = if fo.code == "__rs_identity__" or fo.code == "__rs_to_string__"
+      if elem_k != "" and elem_k != "option" and elem_k != "result"
+        r64d_format_display_code("_v", elem_k, fo.state)
+      else
+        "_v"
+    else if starts_with(fo.code, "|_v| ")
+      text::slice(fo.code, 5, fo.code.len() - 5)
     else if r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
       fo.code + "(_v)"
     else

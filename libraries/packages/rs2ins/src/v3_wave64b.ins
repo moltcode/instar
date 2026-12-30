@@ -442,8 +442,19 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
       r_code + " = list::drop(" + r_code + ", 1)"
     return Some(r2_expr_ok_pre(s1, tmp, r_pre + ["let " + tmp + " = list::first(" + r_code + ")", upd]))
   if mname == "sort_by" and margs.len() == 1
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    let s2 = R2State { ..s1, needs_list_set_helper: true, needs_sort_helper: true }
+    let a0_sb = List::at(margs, 0)
+    let saved_sb_vk = st.var_kinds
+    var st_sb = st
+    if r2_j_str(a0_sb, "kind") == "closure" and r2_j_arr(a0_sb, "params").len() == 2
+      let sb_elem = match st.list_elem_types.get("__local_list__::" + r_code)
+        Some(et) => et
+        None => ""
+      if sb_elem != ""
+        let (p0n, _) = r2_closure_param(List::at(r2_j_arr(a0_sb, "params"), 0), 0)
+        let (p1n, _) = r2_closure_param(List::at(r2_j_arr(a0_sb, "params"), 1), 1)
+        st_sb = R2State { ..st_sb, var_kinds: st_sb.var_kinds.insert(p0n, sb_elem).insert(p1n, sb_elem) }
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st_sb)
+    let s2 = R2State { ..s1, var_kinds: saved_sb_vk, needs_list_set_helper: true, needs_sort_helper: true }
     let sorted = "rs_sort_by(" + r_code + ", " + List::at(ac, 0) + ")"
     if ends_with(r_code, ".get()")
       let base = text::slice(r_code, 0, r_code.len() - 6)
@@ -488,6 +499,7 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
   doc = json::put(doc, "pub_fns", json::from(cat.pub_fns))
   doc = json::put(doc, "pub_consts", json::from(cat.pub_consts))
   doc = json::put(doc, "elem_id_params", json::from(cat.elem_id_params))
+  doc = json::put(doc, "pixels_params", json::from(cat.pixels_params))
   var exp_rk: Map<String, String> = Map::new()
   for k in map::keys(cat.fn_ret_kinds)
     match cat.fn_ret_kinds.get(k)
@@ -564,6 +576,12 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     deip = match eip.get(k)
       Some(v) => deip.insert(pkg_key + "::" + k, v)
       None => deip
+  let pxp = r64b_json_str_map(doc, "pixels_params")
+  var dpxp = cat.dep_pixels_params
+  for k in map::keys(pxp)
+    dpxp = match pxp.get(k)
+      Some(v) => dpxp.insert(pkg_key + "::" + k, v)
+      None => dpxp
   let frk = r64b_json_str_map(doc, "fn_ret_kinds")
   var dfrk = cat.dep_fn_ret_kinds
   for k in map::keys(frk)
@@ -660,6 +678,7 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     dep_type_aliases: dta,
     dep_generic_type_aliases: dgta,
     dep_elem_id_params: deip,
+    dep_pixels_params: dpxp,
     dep_fn_ret_kinds: dfrk
   })
 
@@ -786,14 +805,20 @@ fn r64b_try_bind_for_var_kind(iter: Json, pat: Json, self_ty: String, st: R2Stat
       return cur
   st
 
-fn r64b_field_key(ex: Json, self_ty: String, st: R2State) -> String
-  let u = if r2_j_str(ex, "kind") == "method_call" and ["get", "borrow", "borrow_mut", "iter", "iter_mut", "into_iter", "last_mut", "first_mut", "values_mut"].contains(r2_j_str(ex, "name")) and r2_j_arr(ex, "args").len() == 0
+fn r64b_field_key(ex_raw: Json, self_ty: String, st: R2State) -> String
+  let ex = if r2_j_str(ex_raw, "kind") == "ref" or r2_j_str(ex_raw, "kind") == "deref"
+    match r2_j_get(ex_raw, "expr")
+      Some(inner) => inner
+      None => ex_raw
+  else
+    ex_raw
+  let u = if r2_j_str(ex, "kind") == "method_call" and ["get", "borrow", "borrow_mut", "lock", "unwrap", "unwrap_or_else", "expect", "iter", "iter_mut", "into_iter", "last_mut", "first_mut", "values_mut"].contains(r2_j_str(ex, "name")) and r2_j_arr(ex, "args").len() <= 1
     match r2_j_get(ex, "receiver")
       Some(in_) => in_
       None => ex
   else
     ex
-  let u2 = if r2_j_str(u, "kind") == "method_call" and ["get", "borrow", "borrow_mut"].contains(r2_j_str(u, "name")) and r2_j_arr(u, "args").len() == 0
+  let u2 = if r2_j_str(u, "kind") == "method_call" and ["get", "borrow", "borrow_mut", "lock", "unwrap", "unwrap_or_else", "expect"].contains(r2_j_str(u, "name")) and r2_j_arr(u, "args").len() <= 1
     match r2_j_get(u, "receiver")
       Some(in_) => in_
       None => u
@@ -808,7 +833,13 @@ fn r64b_field_key(ex: Json, self_ty: String, st: R2State) -> String
       None =>
         match r3_expr_is_self_field(u2)
           Some(fn_) => return r3_base_type_name(self_ty) + "::" + fn_
-          None => ()
+          None =>
+            match r2_j_get(u2, "receiver")
+              Some(frv) =>
+                let frty = r3_base_type_name(r3_infer_expr_kind(frv, self_ty, st))
+                if frty != ""
+                  return frty + "::" + r2_safe_field(r2_j_str(u2, "name"))
+              None => ()
   ""
 
 fn r64b_collect_elem_id_params(items: List<Json>, cur: R2State) -> R2State

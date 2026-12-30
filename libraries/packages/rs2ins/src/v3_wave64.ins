@@ -936,11 +936,13 @@ fn r64_lower_write_macro(name: String, args: List<Json>, self_ty: String, st: R2
     return None
   let target = List::at(args, 0)
   let target_out = r2_lower_expr(target, self_ty, st, false)
-  let is_str_target = st.var_kinds.get(target_out.code) == Some("string") or (r2_j_str(target, "kind") == "path" and r2_j_arr(target, "path").len() == 1 and r2_j_str(target, "raw") == "" and target_out.code != "f" and target_out.code != "fmt")
-  if is_str_target and not starts_with(target_out.state.expected_ret_ty, "Result<Unit, String>")
+  let is_str_target = (st.var_kinds.get(target_out.code) == Some("string") or (r2_j_str(target, "kind") == "path" and r2_j_arr(target, "path").len() == 1 and r2_j_str(target, "raw") == "" and target_out.code != "fmt")) and target_out.code != "writer" and target_out.code != "w" and st.var_kinds.get(target_out.code) != Some("File")
+  if is_str_target and (target_out.code != "f" or starts_with(target_out.state.expected_ret_ty, "Result<Unit, String>"))
     let rest = if args.len() > 1 { list::drop(args, 1) } else { [] }
     let (expr_code, pre, st1) = r2_lower_format_call(rest, self_ty, target_out.state)
     let suffix = if name == "writeln" { " + \"\\n\"" } else { "" }
+    if target_out.code == "f" and starts_with(target_out.state.expected_ret_ty, "Result<Unit, String>")
+      return Some(r2_expr_ok_pre(st1, "Ok(())", target_out.prelude + pre + ["f = f + " + expr_code + suffix]))
     return Some(r2_expr_ok_pre(st1, target_out.code + " = " + target_out.code + " + " + expr_code + suffix, target_out.prelude + pre))
   None
 
@@ -1004,6 +1006,24 @@ fn r64_braced_match_text(m_text: String) -> String
           continue
         if r64_leading_spaces(next_raw) <= arm_indent
           break
+        if starts_with(next_t, "let ") and next_t.contains(" = match ") and j + 1 < rlines.len()
+          let nm_ind = r64_leading_spaces(next_raw)
+          var nm_arms: List<String> = []
+          var k = j + 1
+          while k < rlines.len()
+            let kr = List::at(rlines, k)
+            let kt = text::trim(kr)
+            if kt == "" or r64_is_comment_line(kt)
+              k = k + 1
+              continue
+            if r64_leading_spaces(kr) <= nm_ind
+              break
+            nm_arms = nm_arms + [kt]
+            k = k + 1
+          if nm_arms.len() > 0 and nm_arms.all { it.contains(" => ") }
+            body_lines = body_lines + [next_t + " \u007b " + text::join(nm_arms, ", ") + " \u007d"]
+            j = k
+            continue
         body_lines = body_lines + [next_t]
         j = j + 1
       let b_str = if body_lines.len() == 0 { "()" } else { text::join(body_lines, "; ") }
@@ -1034,7 +1054,16 @@ fn r64_braced_closure_lines(lines: List<String>) -> List<String>
       let eq_parts = text::split(ln, " = match ")
       let lhs = List::at(eq_parts, 0)
       let rest = "match " + text::join(list::drop(eq_parts, 1), " = match ")
-      out = out + [lhs + " = " + r64_braced_match_text(rest)]
+      let m_lines = text::split(rest, "\n")
+      let m_head = List::at(m_lines, 0)
+      var m_arms: List<String> = []
+      for ml in list::drop(m_lines, 1)
+        let mt = text::trim(ml)
+        if mt != "" { m_arms = m_arms + [mt] }
+      if m_arms.len() > 0 and m_arms.all { it.contains(" => ") }
+        out = out + [lhs + " = " + m_head + " \u007b " + text::join(m_arms, ", ") + " \u007d"]
+      else
+        out = out + [lhs + " = " + r64_braced_match_text(rest)]
     else if ln.contains("\n")
       let clean_sub = r64_braced_closure_lines(text::split(ln, "\n"))
       out = out + [text::join(clean_sub, "; ")]
@@ -1070,6 +1099,29 @@ fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, s
               None => st
           else
             st
+        else if pnames.len() == 1 and starts_with(List::at(pnames, 0), "_p")
+          let p0_raw = List::at(params, 0)
+          let p0_j = match r2_j_get(p0_raw, "pat")
+            Some(pp) => pp
+            None => p0_raw
+          if r2_j_str(p0_j, "kind") == "tuple" and r2_j_arr(p0_j, "elems").len() == 2
+            let e1_n = r64c_pat_ident_name(List::at(r2_j_arr(p0_j, "elems"), 1))
+            let rclean = r64c_strip_ref_call_target(text::replace(recv_code, ".iter()", ""))
+            let fp_parts = text::split(rclean, ".")
+            let f_base = if fp_parts.len() == 2
+              let r0 = List::at(fp_parts, 0)
+              let r0_ty = if r0 == "self" { r3_base_type_name(self_ty) } else { match st.var_kinds.get(r0) { Some(vk) => r3_base_type_name(vk), None => "" } }
+              if r0_ty != "" { r0_ty + "::" + List::at(fp_parts, 1) } else { "" }
+            else
+              ""
+            if e1_n != "" and f_base != ""
+              match st.map_val_types.get(f_base)
+                Some(vt) => R2State { ..st, var_kinds: st.var_kinds.insert(e1_n, vt) }
+                None => st
+            else
+              st
+          else
+            st
         else
           st
         let bo = r2_lower_expr(bex, self_ty, s_k, false)
@@ -1085,9 +1137,9 @@ fn r64_default_expr_for_type(ty_code: String, st: R2State) -> String
   if ty_code == "Float" { return "0.0" }
   if ty_code == "Bool" { return "false" }
   if ty_code == "String" { return "\"\"" }
-  if starts_with(ty_code, "List<") { return "[]" }
-  if starts_with(ty_code, "Map<") { return "Map::new()" }
-  if starts_with(ty_code, "Set<") { return "set::empty()" }
+  if starts_with(ty_code, "List<") or ty_code == "list" { return "[]" }
+  if starts_with(ty_code, "Map<") or ty_code == "map" { return "Map::new()" }
+  if starts_with(ty_code, "Set<") or ty_code == "set" { return "set::empty()" }
   if starts_with(ty_code, "Option<") { return "None" }
   match st.type_default_exprs.get(r3_base_type_name(ty_code))
     Some(de) => return de

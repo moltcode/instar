@@ -15,6 +15,10 @@ Needs Make, C11, pthreads, SQLite, libsodium, OpenSSL, zlib, and ICU (for Postgr
 | `./instar build app.ins -o app --release` | Build native executable (`--target js -o app.mjs` emits standalone ES2022 JS). |
 | `./instar lsp`, `./instar pkg sync` | Run JSON-RPC stdio LSP server, or sync optional `instar.toml` into `instar.lock`. |
 | `./instar api [PACKAGE \| std::MODULE]` | List standard modules or print public signatures. |
+| `./instar index [TARGET] [--json]` | Build or incrementally refresh the mtime/size-cached symbol/import/route/call index under `bin/`. |
+| `./instar map [TARGET] [--json] [--symbol NAME]` | 1-screen package/import/route/symbol map (`<60` lines), file outline, or `--symbol` `file:line` source zoom. |
+| `./instar search [QUERY] [TARGET] [--kind K] [--callers NAME] [--imports PKG] [--limit N] [--json]` | Ranked search over the cached index (exact > prefix > substr > sig > doc > route), callers, and importers. |
+| `./instar ui shot <APP> [--out frame.png] [--layout out.json] [--width W] [--height H] [--dark] [--click id] [--input id=text]` | Render a `ui::run` app headlessly to PNG and/or compact JSON layout/hit-box tree (`id,kind,x,y,w,h,text,clickable`). |
 | `./instar deps app`, `./instar emit [--target js] app.ins` | Show import graph or generated C / ES2022 JS. |
 
 A file compiles itself plus imports. A directory loads `src/*.ins` (or top-level `*.ins`), and `check`/`test` also load `tests/*.ins`. Workspaces need no manifest: put apps in `apps/app/src/main.ins` and libraries in `packages/lib/[src/]*.ins` (optional `instar.toml` + `instar.lock` pins path/git dependencies). Run/build an app directory; check/test the workspace root.

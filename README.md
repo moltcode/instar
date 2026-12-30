@@ -124,6 +124,7 @@ submit, and paste, copy and cut of the whole field.
 bin/fieldnotes
 bin/fieldnotes --capture bin/fieldnotes.png
 bin/fieldnotes --capture-2x bin/fieldnotes-2x.png
+./instar ui shot examples/desktop_app --out bin/fieldnotes.png --layout bin/fieldnotes.json --dark --input "draft=Ship Wave 4.9" --click add
 ```
 
 On macOS, AppKit hosts a Metal window and CoreText supplies the glyph atlas.
@@ -196,6 +197,10 @@ The [language tests](tests/language.ins) cover nested data, optional fields and 
 | `./instar api` | List the importable standard modules. |
 | `./instar api std::sql` | Show public signatures. A package name, directory or file also works. |
 | `./instar deps examples/workspace_gateway` | Follow imports and show each dependency edge once. |
+| `./instar index [TARGET] [--json]` | Build or incrementally refresh the mtime/size-cached code index under `bin/`. |
+| `./instar map [TARGET] [--json] [--symbol NAME]` | Print a compact `<60`-line architecture map, file outline with line numbers, or zoomed source for `--symbol`. |
+| `./instar search [QUERY] [TARGET] [--kind K] [--callers NAME] [--imports PKG] [--limit N] [--json]` | Ranked index search (`exact > prefix > substr > sig > doc > route`), call-site lookup, and importer lookup. |
+| `./instar ui shot <APP> [--out frame.png] [--layout out.json] [--width W] [--height H] [--dark] [--click id] [--input id=text]` | Render a `ui::run` app headlessly to PNG and compact JSON layout/hit-box tree. |
 | `./instar find --kind fn sql::query_as stdlib` | Locate a qualified declaration. |
 | `./instar find Put examples` | Find the variant, receive pattern and call sites, skipping comments and strings. |
 | `./instar find --json --kind receive Put examples` | Limit the lexical search to receive arms and return one JSON object per hit. |

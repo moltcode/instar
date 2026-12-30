@@ -31,9 +31,20 @@ pub struct Hit
   scroll: String
   scroll_limit: Int
 
+pub struct LayoutBox
+  id: String
+  kind: String
+  x: Int
+  y: Int
+  w: Int
+  h: Int
+  text: String
+  clickable: Bool
+
 pub struct Frame
   paint: List<Paint>
   hits: List<Hit>
+  nodes: List<LayoutBox>
 
 struct Measured
   node: Node
@@ -46,6 +57,7 @@ struct Layout
   input: Interaction
   paint: Vec<Paint>
   hits: Vec<Hit>
+  nodes: Vec<LayoutBox>
 
 fn text_widget(kind: Widget) -> Bool
   kind == Label or kind == Button or kind == Input
@@ -155,6 +167,18 @@ fn children_flow(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Uni
     place(child, box, clip, layout)
     cursor = cursor + main + spacing
 
+fn widget_kind(kind: Widget) -> String
+  match kind
+    Column => "column"
+    Row => "row"
+    Label => "text"
+    Button => "button"
+    Input => "input"
+    Scroll => "scroll"
+
+fn widget_id(node: Node) -> String
+  if node.click_id != "" { node.click_id } else if node.input_id != "" { node.input_id } else { node.scroll_id }
+
 fn place(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
   let visible = box.clip(clip)
   if visible.w == 0 or visible.h == 0 { return () }
@@ -162,12 +186,18 @@ fn place(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
   let inner = rect(box.x + node.padding, box.y + node.padding, box.w - 2 * node.padding, box.h - 2 * node.padding)
   decorate(node, box, visible, clip, layout)
   let hit = Hit { box: visible, click: node.click_id, input: node.input_id, value: node.label, scroll: "", scroll_limit: 0 }
+  let entry = LayoutBox {
+    id: widget_id(node), kind: widget_kind(node.kind),
+    x: visible.x, y: visible.y, w: visible.w, h: visible.h,
+    text: node.label, clickable: node.click_id != "" or node.input_id != "",
+  }
   if node.kind == Scroll
     let child = item.children[0]
     let viewport = inner.clip(visible)
     let limit = math::max(0, child.h - inner.h)
     let offset = math::clamp(layout.input.offsets[node.scroll_id].unwrap_or(0), 0, limit)
     layout.hits.push(Hit { ..hit, box: viewport, scroll: node.scroll_id, scroll_limit: limit })
+    layout.nodes.push(LayoutBox { ..entry, x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
     place(child, rect(inner.x, inner.y - offset, inner.w, math::max(inner.h, child.h)), viewport, layout)
     if limit > 0 and inner.h > 0 and inner.w > 8
       let thumb = math::min(inner.h, math::max(18, inner.h * inner.h / child.h))
@@ -176,6 +206,7 @@ fn place(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
       layout.paint.push(Paint { ..paint(0, bar, viewport, node.ink / 256 * 256 + 94), radius: 2 })
   else
     if node.click_id != "" or node.input_id != "" { layout.hits.push(hit) }
+    layout.nodes.push(entry)
     if text_widget(node.kind)
       draw_label(item, inner, visible, layout)
     else
@@ -183,9 +214,9 @@ fn place(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
 
 pub fn layout(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int) -> Int) -> Frame
   let box = rect(0, 0, width, height)
-  let target = Layout { input, paint: vec::new(), hits: vec::new() }
+  let target = Layout { input, paint: vec::new(), hits: vec::new(), nodes: vec::new() }
   place(measure(root, font), box, box, target)
-  Frame { paint: target.paint.to_list(), hits: target.hits.to_list() }
+  Frame { paint: target.paint.to_list(), hits: target.hits.to_list(), nodes: target.nodes.to_list() }
 
 pub fn hit(frame: Frame, x: Int, y: Int) -> Option<Hit>
   var i = frame.hits.len()

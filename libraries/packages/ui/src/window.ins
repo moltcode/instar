@@ -2,6 +2,7 @@ import std::option
 import std::list
 import std::math
 import std::text
+import std::json
 
 pub type Event
   Pointer(Int, Int)
@@ -206,8 +207,86 @@ fn render_window(pid: Pid<DesktopMsg>) -> Result<Unit, String>
     sleep(12ms)
   Ok(())
 
+struct ShotLayout
+  width: Int
+  height: Int
+  nodes: List<LayoutBox>
+
+fn env_int(name: String, fallback: Int) -> Int
+  match env::get(name)
+    Some(raw) => text::parse_int(raw).unwrap_or(fallback)
+    None => fallback
+
+fn find_target(picture: Frame, id: String, input_only: Bool) -> Option<Hit>
+  for target in picture.hits
+    if input_only
+      if target.input == id { return Some(target) }
+    else if target.click == id or target.input == id
+      return Some(target)
+  None
+
+fn step_shot(model: App, controls: Interaction, pic: Frame, event: Event) -> (App, Interaction)
+  let next = interact(pic, controls, event)
+  let update = model.update
+  let changed = match next.action
+    Some(action) => update(action)
+    None => model
+  return (changed, next.interaction)
+
+fn run_shot(window: Window, initial_app: App) -> Result<Unit, String>
+  let width = math::clamp(env_int("INSTAR_UI_WIDTH", window.width), 1, 4096)
+  let height = math::clamp(env_int("INSTAR_UI_HEIGHT", window.height), 1, 4096)
+  let scale = math::clamp(env_int("INSTAR_UI_SCALE", 1), 1, 4)
+  var model = initial_app
+  var controls = interaction()
+  var pic = frame(model.root, width, height, controls)
+  let count = math::max(0, env_int("INSTAR_UI_ACTION_COUNT", 0))
+  for i in 0..count
+    let spec = match env::get("INSTAR_UI_ACTION_{i}")
+      Some(s) => s
+      None => continue
+    match spec
+      "click:" + id =>
+        let target = match find_target(pic, id, false)
+          Some(item) => item
+          None => return Err("ui shot: missing target {id}")
+        let cx = target.box.x + target.box.w / 2
+        let cy = target.box.y + target.box.h / 2
+        let (m2, c2) = step_shot(model, controls, pic, Press(cx, cy))
+        model = m2
+        controls = c2
+        pic = frame(model.root, width, height, controls)
+      "input:" + rest =>
+        let parts = text::split(rest, "=")
+        let id = parts[0]
+        let value = text::join(parts.drop(1), "=")
+        let target = match find_target(pic, id, true)
+          Some(item) => item
+          None => return Err("ui shot: missing input target {id}")
+        let cx = target.box.x + target.box.w / 2
+        let cy = target.box.y + target.box.h / 2
+        let (m1, c1) = step_shot(model, controls, pic, Press(cx, cy))
+        let p1 = frame(m1.root, width, height, c1)
+        let (m2, c2) = step_shot(m1, c1, p1, ClearInput)
+        let p2 = frame(m2.root, width, height, c2)
+        let (m3, c3) = step_shot(m2, c2, p2, InsertText(value))
+        model = m3
+        controls = c3
+        pic = frame(model.root, width, height, controls)
+      _ => return Err("ui shot: invalid action {spec}")
+  match env::get("INSTAR_UI_OUT")
+    Some(out_path) if out_path != "" => capture(out_path, width, height, scale, pic)?
+    _ => ()
+  match env::get("INSTAR_UI_LAYOUT")
+    Some(layout_path) if layout_path != "" =>
+      fs::write_file(layout_path, json::encode(json::from(ShotLayout { width, height, nodes: pic.nodes })))?
+    _ => ()
+  Ok(())
+
 pub fn run<S>(window: Window, initial: S, view: fn(S) -> Node, update: fn(S, Action) -> S) -> Result<Unit, String>
   let model = app(initial, view, update)
+  if env::get("INSTAR_UI_SHOT") == Some("1")
+    return run_shot(window, model)
   let input = interaction()
   let first = frame(model.root, window.width, window.height, input)
   let pid = spawn desktop(Desktop { app: model, frame: first, interaction: input,

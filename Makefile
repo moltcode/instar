@@ -10,7 +10,7 @@ BENCH_RUNNER := $(if $(filter Linux,$(shell uname -s)),bin/versus-run)
 BUILD = $(CC) $(SYSROOT) -std=c11 -I. $(WARN)
 TOOL = $(BUILD) -DINSTAR_TOOL
 SRC := $(sort $(wildcard compiler/*.ins)) stdlib/prelude.ins
-DRIVER_OBJS := bin/driver.o bin/driver_native.o bin/driver_fmt.o bin/driver_pkg.o bin/driver_lsp.o
+DRIVER_OBJS := bin/driver.o bin/driver_native.o bin/driver_fmt.o bin/driver_pkg.o bin/driver_lsp.o bin/driver_map.o bin/driver_ui.o
 VALUE_INCLUDES := $(wildcard value/*.inc stdlib/*.inc)
 .DELETE_ON_ERROR:
 .PHONY: all selfhost runtime test clean bench bench-gateway bench-libs versus eval-agents
@@ -28,7 +28,11 @@ bin/seed.c: bin/seed bin/compiler.ins
 	bin/seed bin/compiler.ins > $@
 bin/tool.o: value.c value.h utf8.h $(VALUE_INCLUDES) | bin
 	$(TOOL) $(CFLAGS) -c value.c -o $@
-bin/driver.o: compiler/driver.c compiler/driver_fmt.h compiler/diagnostic.h compiler/driver_internal.h compiler/driver_source.inc compiler/driver_program.inc compiler/driver_js.inc compiler/workspace.h compiler/driver_pkg.h compiler/driver_lsp.h value.h Makefile | bin
+bin/driver.o: compiler/driver.c compiler/driver_fmt.h compiler/diagnostic.h compiler/driver_internal.h compiler/driver_source.inc compiler/driver_program.inc compiler/driver_js.inc compiler/workspace.h compiler/driver_pkg.h compiler/driver_lsp.h compiler/driver_map.h value.h Makefile | bin
+	$(TOOL) $(CFLAGS) -c $< -o $@
+bin/driver_map.o: compiler/driver_map.c compiler/driver_map.h compiler/driver_internal.h compiler/diagnostic.h Makefile | bin
+	$(TOOL) $(CFLAGS) -c $< -o $@
+bin/driver_ui.o: compiler/driver_ui.c compiler/driver_map.h compiler/driver_internal.h Makefile | bin
 	$(TOOL) $(CFLAGS) -c $< -o $@
 bin/driver_fmt.o: compiler/driver_fmt.c compiler/driver_fmt.h compiler/driver_internal.h Makefile | bin
 	$(TOOL) $(CFLAGS) -c $< -o $@

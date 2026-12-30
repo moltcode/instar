@@ -35,7 +35,7 @@ fn initial() -> Desk
       task(7, "Collect feedback from pilot", "Research · Next week", false),
       task(8, "Clean up draft notes", "Design · Next week", false),
     ],
-    draft: "", filter: All, dark: false, next_id: 9,
+    draft: "", filter: All, dark: env::get("INSTAR_UI_DARK") == Some("1"), next_id: 9,
   }
 
 fn add_task(state: Desk, raw: String) -> Desk

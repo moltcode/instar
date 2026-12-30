@@ -7,6 +7,7 @@
 #include "driver_fmt.h"
 #include "driver_pkg.h"
 #include "driver_lsp.h"
+#include "driver_map.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -251,6 +252,10 @@ static void usage(void) {
          "instar lsp\n"
          "instar pkg sync [DIRECTORY]\n"
          "instar check [--json] [INPUT...]\n"
+         "instar index [TARGET] [--json]\n"
+         "instar map [TARGET] [--json] [--symbol NAME]\n"
+         "instar search [QUERY] [TARGET] [--kind K] [--callers NAME] [--imports PKG] [--limit N] [--json]\n"
+         "instar ui shot <APP> [--out frame.png] [--layout out.json] [--width W] [--height H] [--dark] [--click id] [--input id=text]\n"
          "instar find [--json] [--kind KIND] QUERY [FILE|DIRECTORY...]\n"
          "instar deps [INPUT]\ninstar api [PACKAGE|std::MODULE]\n"
          "instar emit INPUT [--target js]\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE]\n"
@@ -275,7 +280,12 @@ int main(int argc, char **argv) {
     bool api = !strcmp(lm_mode, "api");
     bool test = !strcmp(lm_mode, "test");
     bool lsp = !strcmp(lm_mode, "lsp");
-    if (!lsp && !api && !deps && !emit && !check && !find && !test && !build && strcmp(lm_mode, "run"))
+    bool idx_cmd = !strcmp(lm_mode, "index");
+    bool map_cmd = !strcmp(lm_mode, "map");
+    bool search_cmd = !strcmp(lm_mode, "search");
+    bool ui_cmd = !strcmp(lm_mode, "ui");
+    if (!lsp && !api && !deps && !emit && !check && !find && !test && !build &&
+        !idx_cmd && !map_cmd && !search_cmd && !ui_cmd && strcmp(lm_mode, "run"))
         die("unknown command");
     if (!realpath(argv[0], executable))
         ioerr(argv[0]);
@@ -293,6 +303,10 @@ int main(int argc, char **argv) {
         }
     }
     umask(077);
+    if (idx_cmd) return instar_driver_index(root, argc - 2, argv + 2);
+    if (map_cmd) return instar_driver_map(root, argc - 2, argv + 2);
+    if (search_cmd) return instar_driver_search(root, argc - 2, argv + 2);
+    if (ui_cmd) return instar_driver_ui(root, executable, argc - 2, argv + 2);
     atexit(cleanup);
     if (lsp) {
         if (argc != 2) die("usage: instar lsp");

@@ -146,7 +146,10 @@ static void js_runtime(FILE *code, FILE *out) {
 static void javascript(const char *file, bool build) {
     FILE *code = tmpfile();
     if (!code) ioerr("generated JS");
-    translate(file, snapshot(file, NULL), code);
+    if (!translate(file, snapshot(file, NULL), code)) {
+        fclose(code);
+        return;
+    }
     FILE *out = stdout;
     if (build) {
         const char *dest = output ? output : "a.mjs";

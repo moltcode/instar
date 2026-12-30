@@ -278,18 +278,21 @@ fn define_type(s: Buffer, n: String, vars: String, category: String) -> Unit {
   put(s,"kind:"+n,category);
   put(s,"vars:"+n,vars);
 }
+fn register_variant_owner(s: Buffer, key: String, owner: String) -> Unit {
+  if lookup(s,key)=="" {put(s,key,owner);} else {put(s,key,"!");};
+}
 fn variant(s: Buffer, owner: String, n: String, ps: String) -> Unit {
   let key=owner+"::"+n;
   if lookup(s,"ret:"+key)!="" {bad(s,"duplicate variant "+key);};
   let vars=lookup(s,"vars:"+owner);
   let private=lookup(s,"private:type:"+owner);
-  var group="owner:";
-  if private!="" {
-    group=group+private+":";
+  let home=lookup(s,"module");
+  register_variant_owner(s,"owner:@"+home+":"+n,owner);
+  if private=="" {
+    register_variant_owner(s,"owner:"+n,owner);
+  } else {
     put(s,"hidden:variant:"+n,owner);
   };
-  let old=lookup(s,group+n);
-  if old=="" {put(s,group+n,owner);} else {put(s,group+n,"!");};
   var labels=lookup(s,"variants:"+owner);
   if labels!="" {labels=labels+",";};
   put(s,"variants:"+owner,labels+n);
@@ -408,7 +411,8 @@ fn join_names(first: String, last: String) -> String {
 fn register_type(s: Buffer, name: String, public: Bool) -> String {
   let n=declare_name(s,"type",name,public);
   put(s,"declared:"+n,"yes");
-  if lookup(s,"explicit:"+lookup(s,"module"))=="" && index_of(n,"::")>=0 {
+  let home=lookup(s,"module");
+  if lookup(s,"explicit:"+home)=="" && !nested_module(home) && index_of(n,"::")>=0 {
     let alias="struct_alias:"+bare(n);
     if lookup(s,alias)=="" {put(s,alias,n);} else {put(s,alias,"!");};
   };
@@ -461,7 +465,7 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
     let name_at=pos(s);
     if has("type struct",k) {
       n=nominal_name(s);
-      if lookup(s,"explicit:"+home)!="" {n=struct_name(s,n,name_at);};
+      if lookup(s,"explicit:"+home)!="" || nested_module(home) {n=struct_name(s,n,name_at);};
     } else {
       if has("fn extern",k) {n=function_head(s,k,public);} else {
         if k=="actor" {n=declare_name(s,"value",declaration_path(s),public);} else {n=ident(s,false);};

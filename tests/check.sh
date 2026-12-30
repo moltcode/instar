@@ -212,8 +212,8 @@ if sed -n '/^static int choose_/,/^return -1/p' "$work/rest.c" | grep 'lm_list_f
 fi
 echo 'PASS a receive copies the rest of a message only once it takes it'
 
-# A frame that does not fit in the stack its caller left would run past the guard page and end the
-# whole program. A list literal takes no room on the stack, and any other large frame is refused.
+# Large list literals are filled in place. Many small list literals can
+# share one argument array even in a debug build.
 literals() { # COUNT ITEMS: a program with COUNT list literals of ITEMS items each
     awk -v count="$1" -v items="$2" 'BEGIN {
         list = "x"; for (i = 1; i < items; i++) list = list ", x"
@@ -232,9 +232,29 @@ literals 1 2049 > "$work/literal.ins"
 if ./instar check "$work/literal.ins" 2>"$work/error"; then echo 'accepted a list of 2049 items' >&2; exit 1; fi
 grep -q 'L003 split this list' "$work/error"
 literals 1000 16 > "$work/literal.ins"
+[ "$(./instar run "$work/literal.ins")" = 'Ok(16)' ]
+[ "$(./instar run "$work/literal.ins" --release)" = 'Ok(16)' ]
+# An adapter built with generated C still has to meet the same stack budget.
+cat > "$work/oversized.ins" <<'INSTAR'
+extern fn oversized() -> Unit;
+fn main() -> Unit { oversized(); }
+INSTAR
+cat > "$work/oversized.c" <<'C'
+#include "entry.h"
+V oversized(int count, V *args) {
+    (void)count;
+    (void)args;
+    volatile char frame[64 * 1024];
+    for (size_t i = 0; i < sizeof frame; i++) frame[i] = 0;
+    return vi(frame[0]);
+}
+C
 for mode in '' --release; do
-    if ./instar run "$work/literal.ins" $mode 2>"$work/error"; then echo 'accepted a 300 KB frame' >&2; exit 1; fi
-    grep -Eq 'stack frame size .*L_big|the frame size of .* is larger than 49152 bytes' "$work/error"
+    if ./instar run "$work/oversized.ins" --link "$work/oversized.c" $mode 2>"$work/error"; then
+        echo 'accepted an oversized native frame' >&2
+        exit 1
+    fi
+    grep -Eq 'stack frame size .*oversized|the frame size of .* is larger than 49152 bytes' "$work/error"
 done
 # A release build puts a function into its only caller. Their frames together must not go over the
 # limit when each of them is small.
@@ -247,7 +267,7 @@ awk 'BEGIN {
     print "fn main() -> Unit { print(f0(1)); }"
 }' > "$work/chain.ins"
 [ "$(./instar run "$work/chain.ins" --release)" = 1200 ]
-echo 'PASS functions whose frame would not fit on a stack are refused'
+echo 'PASS argument-array reuse and native stack-frame limits'
 
 reject() {
     printf '%s\n' "$2" > "$work/bad.ins"

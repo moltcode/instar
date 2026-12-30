@@ -277,7 +277,6 @@ fn match_alternatives(s: Buffer, o: Buffer, checks: Buffer, tests: Buffer, bindi
     open_scope(s);
     let label=pattern(s,o,tests,loads,loads,x,t,false,coverage);
     let scope=lookup(s,"scope");
-    close_scope(s);
     push(labels,label);push(labels,at);
     let actual=split(lookup(s,"bindings:"+scope));
     if len(actual)!=len(names) {bad(s,"OR-pattern alternatives must bind the same names");};
@@ -291,6 +290,7 @@ fn match_alternatives(s: Buffer, o: Buffer, checks: Buffer, tests: Buffer, bindi
       line(loads,assign(s,target,v));
       i=i+1;
     };
+    close_scope(s);
     line(checks,"else if("+pattern_condition(tests)+"){"+join(loads,"")+matched+"=true;}");
   };
   line(checks,"}");

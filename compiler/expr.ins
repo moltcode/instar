@@ -211,7 +211,7 @@ fn tuple_expr(s: Buffer, o: Buffer, want: String) -> String {
     if peek(s)!=")" {need(s,",");};
   };
   tuple_arity(s,len(a));
-  return temp(s,o,combine("Tuple",join(ts,",")),"lm_tuple("+text(len(a))+","+values(a)+")");
+  return temp(s,o,combine("Tuple",join(ts,",")),"lm_tuple("+text(len(a))+","+values(s,a)+")");
 }
 fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
   let t=peek(s);
@@ -288,7 +288,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     // An array of the items would live in the function's stack frame, so a long list is written
     // in place instead.
     if len(a)>2048 {bad(s,"split this list, more than 2048 items");};
-    if js_target() || len(a)<=16{return temp(s,o,"List<"+elem+">","sequence("+text(len(a))+","+values(a)+")");};
+    if js_target() || len(a)<=16{return temp(s,o,"List<"+elem+">","sequence("+text(len(a))+","+values(s,a)+")");};
     let list=temp(s,o,"List<"+elem+">","lm_list_sized("+text(len(a))+")");
     line(o,"{V *to=lm_list_items("+list+");");
     var i=0;
@@ -335,7 +335,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   let v=local(s,name);
   if v!="" {return read_local(s,o,v);};
   if upper(bare(name)) {
-    if peek(s)=="{" {
+    if peek(s)=="{" && record_constructor(s,name,want) {
       let r=struct_name(s,name,at);
       if lookup(s,"kind:"+r)=="struct" {take(s);return record_expr(s,o,r);};
     };
@@ -369,6 +369,18 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   if spelling==at {local_spellings(s,names,false);};
   missing_name(s,spelling,msg,home,closest(item(s,spelling),names));
   return "";
+}
+// A block after a bare unit variant, as in `if mode == Ready { ... }`,
+// can share the variant's spelling with a record in another module.
+fn record_constructor(s: Buffer, name: String, want: String) -> Bool {
+  if index_of(name,"::")>=0 || variant_owner(s,name)=="" {return true;};
+  if lookup(s,"ret:"+outer(resolve(s,want))+"::"+name)!="" {return false;};
+  let first=item(s,pos(s)+1);
+  let second=item(s,pos(s)+2);
+  if first=="}" || first==".." || second==":" {return true;};
+  let record=struct_name(s,name,0-1);
+  if outer(resolve(s,want))==record {return true;};
+  return has("} ,",second) && lookup(s,"field:"+record+"."+first)!="";
 }
 fn postfix(s: Buffer, o: Buffer, x: String, statement: Bool) -> String {
   let t=ty(s,x);
@@ -774,7 +786,7 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
     if n=="find" {
       let found=buffer();
       push(found,item);
-      line(code,"if("+cond+"){"+assign(s,out,"tag(\"Some\",1,"+values(found)+")")+"break;}");
+      line(code,"if("+cond+"){"+assign(s,out,"tag(\"Some\",1,"+values(s,found)+")")+"break;}");
     };
     if n=="any" {line(code,"if("+cond+"){"+rout+"=true;break;}");};
     if n=="all" {line(code,"if(!"+cond+"){"+rout+"=false;break;}");};

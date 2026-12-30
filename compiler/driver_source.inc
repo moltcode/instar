@@ -1,11 +1,11 @@
 // Source collection and snapshots share the origin table used by diagnostics.
 // Keep original file positions and module ownership without modifying source bytes.
-enum { NAME_CAP = 65, MODULE_CAP = NAME_CAP * 2 + 2, MAX_SOURCE_BYTES = 256 << 20 };
+enum { NAME_CAP = 65, MODULE_CAP = PATH_MAX, MAX_SOURCE_BYTES = 256 << 20 };
 static char tool_module[MODULE_CAP];
 static struct Origin {
     char *file;
     const char *module;
-    int line, offset, length;
+    int line, offset, length, owner;
     dev_t device;
     ino_t inode;
 } *files;
@@ -73,7 +73,8 @@ static void report_diagnostic(const char *code, const char *msg, int line, int c
         }
     }
     lm_diagnostic_with_fix(file, lm_json, code, msg, line, col, start - offset, end - offset, hint, fix);
-    if (++diagnostic_count == 32) stop_diagnostics();
+    diagnostic_count++;
+    if (max_errors && diagnostic_count >= max_errors) stop_diagnostics();
 }
 
 _Noreturn void lm_error(const char *code, const char *msg, int line, int col, int start, int end) {

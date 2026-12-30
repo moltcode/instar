@@ -82,3 +82,18 @@ fn text::clear(b: TextBuilder) -> Unit
 // Return a snapshot. The builder stays available for further appends.
 fn text::finish(b: TextBuilder) -> String
   instar_text_builder_finish(b.buf)
+
+// Slice a half-open UTF-8 byte range, rejecting offsets inside a code point.
+fn text::slice_utf8(s: String, start: Int, end: Int) -> Option<String>
+  let data = bytes(s)
+  if start < 0 or start > end or end > data.len()
+    return None
+  if !text::utf8_boundary(data, start) or !text::utf8_boundary(data, end)
+    return None
+  let chunk = slice(data, start, end - start)?
+  utf8(chunk)
+
+fn text::utf8_boundary(data: Bytes, offset: Int) -> Bool
+  if offset == data.len() { return true; }
+  let byte = data[offset]
+  byte < 128 or byte >= 192

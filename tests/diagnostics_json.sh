@@ -143,3 +143,35 @@ fn check3() -> Unit { let b = Bad { item: 1 }; print(b); }
 
 print("PASS multi-error JSON diagnostics and fix-its")
 PY
+
+python3 - <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    source = root / "invalid.ins"
+    source.write_text("fn main() -> Unit {\n" + "  invalid();\n" * 40 + "}\n")
+    for command, options in (
+        ("check", ["--json"]),
+        ("build", ["--json", "-o", str(root / "native")]),
+        ("build", ["--json", "--target", "js", "-o", str(root / "out.mjs")]),
+    ):
+        for limit, count in ((1, 1), (3, 3), (0, 40)):
+            run = subprocess.run(
+                ["./instar", command, *options, str(source), "--max-errors", str(limit)],
+                capture_output=True,
+            )
+            assert run.returncode == 1 and not run.stdout, run
+            rows = [json.loads(line) for line in run.stderr.splitlines()]
+            assert [row["line"] for row in rows] == list(range(2, count + 2)), rows
+    assert list(root.iterdir()) == [source]
+    plain = subprocess.run(["./instar", "check", "--max-errors", "2", source], capture_output=True)
+    assert plain.returncode == 1 and len(plain.stderr.splitlines()) == 2, plain
+    for value in ("-1", "none", "9999999999999999999999999999999999"):
+        bad = subprocess.run(["./instar", "check", "--max-errors", value, source], capture_output=True)
+        assert bad.returncode == 2 and b"--max-errors" in bad.stderr, bad
+PY
+echo 'PASS configurable check and build diagnostic limits'

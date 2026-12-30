@@ -334,3 +334,135 @@ assert data["column"] == len(source.read_bytes()[:offset].splitlines()[-1]) + 1,
 assert data["start"] == offset and data["end"] == offset + len(b"alpha"), data
 PYTEST
 echo 'PASS module visibility, private collisions, diagnostic spans, API, find and fmt'
+
+root="$work/nested"
+app="$root/apps/demo"
+widgets="$root/packages/widgets"
+extra="$root/packages/extra"
+mkdir -p "$app/src" "$widgets/src/left" "$widgets/src/right" "$widgets/src/right/model" "$extra/src/left"
+printf 'pub struct Data { label: String }\n' > "$extra/src/left/model.ins"
+cat > "$widgets/src/base.ins" <<'INSTAR'
+pub fn base() -> Int { 10 }
+INSTAR
+cat > "$widgets/src/left.ins" <<'INSTAR'
+import widgets
+pub struct State { label: String }
+pub fn root() -> State { State { label: "left" } }
+pub fn left::base_value() -> Int { widgets::base() }
+INSTAR
+cat > "$widgets/src/left/model.ins" <<'INSTAR'
+import widgets::left
+struct State { n: Int }
+type Action { Ready, Stop }
+struct Data { state: State, action: Action }
+type Error { Missing }
+fn read() -> Data { Data { state: State { n: left::base_value() }, action: Ready } }
+fn missing() -> Error { Missing }
+INSTAR
+cat > "$widgets/src/right/model/api.ins" <<'INSTAR'
+import extra::left::model
+struct Ready { count: Int }
+pub struct State { n: String }
+pub type Action { Ready, Stop }
+pub struct Data { state: State, action: Action }
+pub type Error { Missing }
+pub fn read() -> Data { Data { state: State { n: "right" }, action: Ready } }
+pub fn right::model::missing() -> Error { Missing }
+pub fn ready_count() -> Int { Ready { count: 22 }.count }
+INSTAR
+cat > "$app/src/main.ins" <<'INSTAR'
+import widgets
+import widgets::left::model
+import widgets::right::model
+fn main() -> Unit {
+  let a: left::model::Data = left::model::read();
+  let b: right::model::Data = widgets::right::model::read();
+  let error_a: left::model::Error = left::model::missing();
+  let error_b: right::model::Error = right::model::missing();
+  assert(a.state.n == 10 and b.state.n == "right");
+  assert(a.action == left::model::Action::Ready and b.action == right::model::Action::Ready);
+  assert(error_a == left::model::Error::Missing and error_b == right::model::Error::Missing);
+  assert(right::model::ready_count() == 22);
+}
+INSTAR
+printf 'import widgets::left\nfn label(x: left::State) -> String { x.label }\n' > "$app/src/z_label.ins"
+"$tool" check "$app"
+"$tool" run "$app"
+"$tool" deps "$app" > "$work/graph"
+grep -Fxq 'widgets::left::model -> widgets::left' "$work/graph"
+grep -Fxq 'widgets::left -> widgets' "$work/graph"
+(cd "$root" && "$tool" api widgets::right::model) | grep -Fxq 'fn widgets::right::model::missing() -> Error'
+"$tool" find --kind struct widgets::right::model::State "$widgets" | grep -Fq 'struct widgets::right::model::State'
+printf 'import widgets::left::model\n' >> "$widgets/src/left.ins"
+reject 'import cycle' check "$app"
+
+root="$work/variant"
+mkdir -p "$root/packages/models/src" "$root/apps/demo"
+printf 'struct Scroll { amount: Int }\n' > "$root/packages/models/src/state.ins"
+cat > "$root/apps/demo/main.ins" <<'INSTAR'
+import models
+type Kind { Scroll, Stop }
+fn visible(v: Kind) -> Bool {
+  if v == Scroll { let yes = true; yes } else { false }
+}
+fn inspect() -> Bool {
+  match Scroll { Scroll => true, Stop => false }
+}
+fn main() -> Unit {
+  assert(visible(Scroll) and inspect());
+  let value = Scroll { amount: 3 };
+  assert(value.amount == 3);
+}
+INSTAR
+"$tool" check "$root"
+"$tool" run "$root/apps/demo"
+echo 'PASS deep module namespaces, final import ownership and record/variant disambiguation'
+
+cat > "$work/transpiled.ins" <<'INSTAR'
+import std::list
+import std::text
+fn main() -> Unit {
+  let present: Option<Int> = Some(7);
+  let absent: Option<Int> = None;
+  assert(Option::map(present, |x| x + 1) == Some(8));
+  assert(Option::and_then(present, |x| Some(x + 1)) == Some(8));
+  assert(Option::map_or(present, 0, |x| x + 1) == 8);
+  assert(absent.map_or(42, |_| 0) == 42);
+  assert(Option::unwrap_or_else(absent, || 42) == 42);
+  assert(present.unwrap_or_else(|| 0) == 7);
+  let success: Result<Int, String> = Ok(1);
+  let failure: Result<Int, String> = Err("bad");
+  assert(Result::map(success, |x| x + 1) == Ok(2));
+  assert(Result::map_err(failure, |x| x.len()) == Err(3));
+  assert(List::map([1, 2], |x| x + 1) == [2, 3]);
+  var total = 0;
+  for byte in bytes("é") { total = total + byte; }
+  for byte in bytes("") { total = total + byte; }
+  assert(total == 364);
+  assert(text::slice_utf8("x🌟y", 1, 5) == Some("🌟"));
+  assert(text::slice_utf8("x🌟y", 2, 2) == None);
+  assert(text::slice_utf8("x🌟y", 6, 6) == Some(""));
+  assert(text::slice_utf8("x🌟y", 5, 4) == None);
+  assert(text::slice_utf8("x🌟y", -1, 5) == None);
+  assert(text::slice_utf8("x🌟y", 0, 7) == None);
+}
+INSTAR
+"$tool" run "$work/transpiled.ins"
+"$tool" build --target js "$work/transpiled.ins" -o "$work/transpiled.mjs"
+. tests/node.sh
+node_bin=$(find_node)
+"$node_bin" "$work/transpiled.mjs"
+echo 'PASS byte iteration, contextual closures and UTF-8 byte slices on native and JS'
+
+{
+    printf '%s\n' 'extern fn write4(a: String, b: String, c: String, d: String) -> Unit;' 'fn main() -> Unit {'
+    i=0
+    while [ "$i" -lt 400 ]; do
+        printf '%s\n' '  write4("a", "b", "c", "d");'
+        i=$((i + 1))
+    done
+    printf '}\n'
+} > "$work/frame.ins"
+"$tool" emit "$work/frame.ins" > "$work/frame.c"
+"${CC:-cc}" -std=c11 -I. -O0 -Werror -Wframe-larger-than=49151 -c "$work/frame.c" -o "$work/frame.o"
+echo 'PASS call-heavy emitted C frame below 48 KiB at -O0'

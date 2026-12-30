@@ -212,7 +212,7 @@ fn codec_env(s: Buffer, o: Buffer, key: String, vars: Buffer) -> String {
     if js_target() {push(refs,ref);} else {push(refs,"{.kind=V_UNIT,.ptr=(void*)"+ref+"}");};
     i=i+1;
   };
-  if js_target() {return values(refs);};
+  if js_target() {return values(s,refs);};
   return "(V[]){"+join(refs,",")+"}";
 }
 fn decode_as(s: Buffer, o: Buffer, n: String, piped: String) -> String {

@@ -504,10 +504,10 @@ fn trait_call(s: Buffer, o: Buffer, key: String, vars: Buffer, args: Buffer, res
   let trait=lookup(s,"dispatch_trait:"+key);
   let index=lookup(s,"dispatch_index:"+key);
   let receiver=ty(s,x);
-  if outer(receiver)=="dyn" {return temp(s,o,result,"lm_dyn_call("+x+","+index+","+values(args)+")");};
+  if outer(receiver)=="dyn" {return temp(s,o,result,"lm_dyn_call("+x+","+index+","+values(s,args)+")");};
   let dict=trait_evidence(s,o,trait,receiver);
   let env=codec_env(s,o,key,vars);
-  return temp(s,o,result,"lm_trait_method("+dict+","+index+")("+env+","+values(args)+")");
+  return temp(s,o,result,"lm_trait_method("+dict+","+index+")("+env+","+values(s,args)+")");
 }
 
 fn box_trait(s: Buffer, o: Buffer, want: String, value: String) -> String {

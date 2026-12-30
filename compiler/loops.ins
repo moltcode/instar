@@ -127,7 +127,11 @@ fn for_source(s: Buffer, o: Buffer, x: String) -> Buffer {
     size="lm_map_len("+x+")";
     value="lm_map_pair_at("+xs+","+raw+")";
   };
-  if !has("List Vec Map",kind) {bad(s,"for expects a List, Vec, Map or Int range, got "+t);};
+  if kind=="Bytes" {
+    elem="Int";
+    value="lm_bytes_at("+x+","+raw+")";
+  };
+  if !has("List Vec Map Bytes",kind) {bad(s,"for expects a List, Vec, Map, Bytes or Int range, got "+t);};
   put(plan,"index",index);
   put(plan,"limit",scalar_expr(s,scalar_temp(s,o,"Int",size),"Int"));
   put(plan,"element",elem);

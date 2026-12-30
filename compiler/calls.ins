@@ -38,7 +38,7 @@ fn request(s: Buffer, o: Buffer) -> String {
     if len(ps)!=1 {bad(s,"use |r| "+bare(n)+"(..., r)");};
   };
   push(a,"VUNIT");
-  let m=temp(s,o,msg,"tag("+quote(bare(n))+","+text(len(a))+","+values(a)+")");
+  let m=temp(s,o,msg,"tag("+quote(bare(n))+","+text(len(a))+","+values(s,a)+")");
   need(s,",");
   let d=expression(s,o,"Duration",false);
   eat(s,",");need(s,")");
@@ -68,7 +68,7 @@ fn indirect_call(s: Buffer, o: Buffer, x: String) -> String {
   truncate(params,len(params)-1);
   let a=buffer();
   parse_args(s,o,params,a,buffer());
-  return temp(s,o,ret,"invoke("+x+","+text(len(a))+","+values(a)+")");
+  return temp(s,o,ret,"invoke("+x+","+text(len(a))+","+values(s,a)+")");
 }
 fn method(s: Buffer, n: String, t: String, at: Int) -> String {
   let caller=lookup(s,"fn");
@@ -274,12 +274,12 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if n=="contains" && char_at(key,0)=="@" && outer(item(ps,0))=="List" {comparable(s,item(ps,1),"eq",buffer());};
   if key=="List::extreme" {comparable(s,arg(ty(s,item(a,0)),0),"order",buffer());};
   if key=="List::unique" {comparable(s,arg(ty(s,item(a,0)),0),"hash",buffer());};
-  let args=text(len(a))+","+values(a);
   if key=="List::at" {return load(s,o,t,"lm_list_at("+item(a,0)+","+scalar_expr(s,item(a,1),"Int")+")");};
   if has("kill link unlink is_alive exit monitor sys::info",n) && !has("Pid AnyPid",outer(ty(s,item(a,0)))) {bad(s,"expected a process ID");};
   if spawning!="" {
     if k!="actor" {bad(s,"spawn needs an actor");};
     let id=fn_ref(s,key);
+    let args=text(len(a))+","+values(s,a);
     var link="false";
     if char_at(spawning,0)=="v" {
       if lookup(s,"requests:"+outer(t))!="" {
@@ -297,6 +297,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
     if !tail || !has("} ,",peek(s)) || is_actor=="" || t!=is_actor {problem(s,pos(s)-1,"L103","actor transition must end a handler with the same protocol");};
     spend(s);
     fn_ref(s,key);
+    let args=text(len(a))+","+values(s,a);
     line(o,"transition(st,S_"+symbol(key)+","+args+");(void)"+leave("VUNIT")+"return;");
     return slot(s,"Never");
   };
@@ -307,7 +308,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
     return temp(s,o,"Json","lm_json_write_as("+item(a,0)+","+ref+","+omit+")");
   };
   if k=="extern" && lookup(s,"bounded:"+key)!="" {bad(s,"native functions cannot declare trait bounds");};
-  if k=="extern" {return temp(s,o,t,fn_ref(s,key)+"(NULL,"+values(a)+")");};
+  if k=="extern" {return temp(s,o,t,fn_ref(s,key)+"(NULL,"+values(s,a)+")");};
   if k=="fn" {
     if key==lookup(s,"fn") {
       let generic=lookup(s,"vars:"+key);
@@ -319,7 +320,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
       if len(a)>0 {
         var declaration="V *";
         if js_target() {declaration="const ";};
-        line(o,"{"+declaration+"next_args="+values(a)+";");
+        line(o,"{"+declaration+"next_args="+values(s,a)+";");
         var i=0;
         while i<len(a) {
           let index=text(i);
@@ -335,7 +336,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
       return slot(s,"Never");
     };
     let env=codec_env(s,o,key,vars);
-    let code=fn_ref(s,key)+"("+env+","+values(a)+")";
+    let code=fn_ref(s,key)+"("+env+","+values(s,a)+")";
     if !quiet(s,key) {return temp(s,o,t,code);};
     if lookup(s,"polls:"+key)!="" {put(s,"polls","yes");};
     put(s,"cost",text(num(lookup(s,"cost"))+num(lookup(s,"quiet:"+key))));
@@ -376,7 +377,7 @@ fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String, at
   let t=subst(s,lookup(s,"ret:"+key),vars);
   var output="";
   if len(a)==0 {output=load(s,o,t,bare_variant(s,bare(n)));} else {
-    output=temp(s,o,t,"tag("+quote(bare(n))+","+text(len(a))+","+values(a)+")");
+    output=temp(s,o,t,"tag("+quote(bare(n))+","+text(len(a))+","+values(s,a)+")");
   };
   if t=="Overflow" {put(s,"overflow:"+output,bare(n));};
   return output;
@@ -460,7 +461,7 @@ fn build_record(s: Buffer, o: Buffer, t: String, n: String, names: Buffer, a: Bu
       push(ordered,item(a,num(lookup(names,item(fields,i)))));
       i=i+1;
     };
-    code="lm_record_new(&"+record_order(s,n,layout,names)+","+values(ordered)+")";
+    code="lm_record_new(&"+record_order(s,n,layout,names)+","+values(s,ordered)+")";
   } else {
     let offsets=buffer();
     while i<len(names) {
@@ -469,7 +470,7 @@ fn build_record(s: Buffer, o: Buffer, t: String, n: String, names: Buffer, a: Bu
     };
     var indices="NULL";
     if len(offsets)>0 {indices="(const int[]){"+join(offsets,",")+"}";};
-    code="lm_record_update("+base+",&"+layout+","+text(len(a))+","+indices+","+values(a)+")";
+    code="lm_record_update("+base+",&"+layout+","+text(len(a))+","+indices+","+values(s,a)+")";
   };
   let out=temp(s,o,t,code);
   if t=="SpawnOpts" {

@@ -135,10 +135,11 @@ fn literal_code(s: Buffer, x: String) -> String {
   if id=="" {
     id="literal_"+fresh(s);
     emit_as(s,id,"static const LmStaticString "+id+"={"+quote(x)+","+text(len(x))+"};\n");
+    emit_as(s,id,"static const V "+id+"_value={V_STRING,.ptr=(char*)&"+id+"+1};\n");
     put(s,key,id);
   };
   emit_ref(s,lookup(s,"c_function"),id);
-  return "lm_static_string(&"+id+")";
+  return id+"_value";
 }
 // Making a variant without fields allocates nothing, so it goes through load.
 fn bare_variant(s: Buffer, n: String) -> String {
@@ -148,10 +149,11 @@ fn bare_variant(s: Buffer, n: String) -> String {
   if id=="" {
     id="variant_"+fresh(s);
     emit_as(s,id,"static const LmStaticTag "+id+"={"+quote(n)+"};\n");
+    emit_as(s,id,"static const V "+id+"_value={V_TAG,.ptr=(char*)&"+id+"+1};\n");
     put(s,key,id);
   };
   emit_ref(s,lookup(s,"c_function"),id);
-  return "lm_static_tag(&"+id+")";
+  return id+"_value";
 }
 // The place of the } that closes a { before i, or -1. Quoted text inside may hold braces.
 fn closing(x: String, i: Int) -> Int {
@@ -297,6 +299,6 @@ fn string_expr(s: Buffer, o: Buffer, token: String) -> String {
   if len(pieces)==0 {return load(s,o,"String",literal_code(s,join(plain,"")));};
   if len(plain)>0 {push(pieces,literal_code(s,join(plain,"")));};
   if len(pieces)>2048 {bad(s,"split this interpolation, more than 2048 pieces");};
-  if js_target() {return temp(s,o,"String",values(pieces)+".join(\"\")");};
-  return temp(s,o,"String","lm_interpolate("+text(len(pieces))+","+values(pieces)+")");
+  if js_target() {return temp(s,o,"String",values(s,pieces)+".join(\"\")");};
+  return temp(s,o,"String","lm_interpolate("+text(len(pieces))+","+values(s,pieces)+")");
 }

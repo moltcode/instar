@@ -2,7 +2,7 @@
 fn imports(s: Buffer) -> Unit {
   while eat(s,"import") {
     ident(s,false);
-    if eat(s,"::") {ident(s,false);};
+    while eat(s,"::") {ident(s,false);};
     need(s,";");
   };
 }
@@ -13,6 +13,24 @@ fn public_head(s: Buffer, i: Int) -> Bool {
 fn module_at(s: Buffer, i: Int) -> String {
   return source_module(token_at(s,i,0));
 }
+fn put_alias(s: Buffer, key: String, full: String) -> Unit {
+  let old=lookup(s,key);
+  if old!="" && old!=full {put(s,key,"!");} else {put(s,key,full);};
+}
+fn import_aliases(s: Buffer, home: String, start: Int) -> Unit {
+  var i=start;
+  var full=item(s,i);
+  if full=="std" {return ();};
+  while item(s,i+1)=="::" {
+    i=i+2;
+    full=full+"::"+item(s,i);
+  };
+  var suffix=full;
+  while index_of(suffix,"::")>=0 {
+    suffix=part(suffix,index_of(suffix,"::")+2,len(suffix));
+    put_alias(s,"import_alias:"+home+":"+suffix,full);
+  };
+}
 fn module_heads(s: Buffer) -> Buffer {
   let heads=buffer();
   var depth=0;
@@ -22,8 +40,11 @@ fn module_heads(s: Buffer) -> Buffer {
     let t=item(s,i);
     if depth==0 && head {
       push(heads,text(i));
+      let home=module_at(s,i);
+      if t=="import" {import_aliases(s,home,i+1);};
+      if nested_module(home) {put(s,"namespaces","yes");};
       if public_head(s,i) {
-        put(s,"explicit:"+module_at(s,i),"yes");
+        put(s,"explicit:"+home,"yes");
         put(s,"namespaces","yes");
         i=i+1;
       };
@@ -40,10 +61,19 @@ fn unprefix(n: String, prefix: String) -> String {
   if prefix!="" && index_of(n,prefix+"::")==0 {return part(n,len(prefix)+2,len(n));};
   return n;
 }
+fn nested_module(home: String) -> Bool {
+  return index_of(home,"::")>=0 && index_of(home,"std::")!=0;
+}
 fn relative_name(home: String, n: String) -> String {
-  let short=unprefix(n,home);
-  if short!=n {return short;};
-  return unprefix(n,bare(home));
+  var scope=home;
+  while scope!="" {
+    let short=unprefix(n,scope);
+    if short!=n {return short;};
+    let next=index_of(scope,"::");
+    if next<0 {return n;};
+    scope=part(scope,next+2,len(scope));
+  };
+  return n;
 }
 fn qualify(home: String, n: String) -> String {
   if home=="" {return n;};
@@ -62,28 +92,38 @@ fn check_owner(s: Buffer, space: String, key: String, at: Int, name: String) -> 
   let owner=lookup(s,"private:"+space+":"+key);
   if owner!="" && owner!="@"+lookup(s,"module") {private_access(s,at,name);};
 }
+fn export_aliases(s: Buffer, space: String, home: String, full: String, key: String, hidden: Bool) -> Unit {
+  var module=home;
+  while index_of(module,"::")>=0 {
+    let pos=index_of(module,"::")+2;
+    let short=part(full,len(home)-len(module)+pos,len(full));
+    module=part(module,pos,len(module));
+    if hidden {put(s,"hidden:"+space+":"+short,key);} else {
+      put_alias(s,"alias:"+space+":"+short,full);
+    };
+  };
+}
 fn declare_name(s: Buffer, space: String, n: String, public: Bool) -> String {
   let home=lookup(s,"module");
-  if lookup(s,"explicit:"+home)=="" {return n;};
-  var full=exported_name(home,n);
-  if space=="member" {full=n;};
+  let explicit=lookup(s,"explicit:"+home)!="";
+  if !explicit && !nested_module(home) {return n;};
+  let relative=relative_name(home,n);
+  var full=qualify(home,relative);
+  // Legacy declarations can already specify a complete independent name.
+  if space=="member" || !explicit && relative==n && index_of(n,"::")>=0 {full=n;};
   var key=full;
-  let short=qualify(bare(home),relative_name(home,n));
-  if !public {
+  if explicit && !public {
     if space=="member" {key="0::"+qualify(home,n);} else {key="0::"+full;};
     if home=="" && space=="value" && n=="main" {key=n;};
     put(s,"private:"+space+":"+key,"@"+home);
     put(s,"hidden:"+space+":"+full,key);
     put(s,"hidden:"+space+":"+n,key);
     if space!="member" {
-      put(s,"hidden:"+space+":"+short,key);
-      put(s,"hidden:"+space+":"+relative_name(home,n),key);
+      put(s,"hidden:"+space+":"+relative,key);
+      export_aliases(s,space,home,full,key,true);
     };
   } else {
-    if space!="member" && short!=full {
-      let alias="alias:"+space+":"+short;
-      if lookup(s,alias)!="" && lookup(s,alias)!=full {put(s,alias,"!");} else {put(s,alias,full);};
-    };
+    if space!="member" && index_of(full,home+"::")==0 {export_aliases(s,space,home,full,key,false);};
   };
   let local=local_key(space,home,n);
   if lookup(s,local)!="" {bad(s,"duplicate declaration "+n);};
@@ -93,10 +133,34 @@ fn declare_name(s: Buffer, space: String, n: String, public: Bool) -> String {
 fn type_exists(s: Buffer, n: String) -> Bool {
   return lookup(s,"declared:"+n)!="" || lookup(s,"arity:"+n)!="";
 }
+fn namespace_exists(s: Buffer, space: String, n: String) -> Bool {
+  if space=="type" {return type_exists(s,n);};
+  return lookup(s,"ret:"+n)!="";
+}
 fn legacy_alias(s: Buffer, n: String) -> String {
   let alias=lookup(s,"struct_alias:"+n);
   if alias=="" || alias=="!" {return n;};
   return alias;
+}
+// An import in this module can disambiguate a short path also exported
+// by a transitive dependency. Prefer the longest matching module prefix.
+fn imported_symbol(s: Buffer, space: String, name: String, at: Int) -> String {
+  let aliases="import_alias:"+lookup(s,"module")+":";
+  var start=0;
+  var i=index_of(name,"::");
+  var result="";
+  while i>=0 {
+    let end=start+i;
+    let home=lookup(s,aliases+part(name,0,end));
+    if home!="" && home!="!" {result=home+part(name,end,len(name));};
+    start=end+2;
+    i=index_of(part(name,start,len(name)),"::");
+  };
+  if result!="" {
+    if namespace_exists(s,space,result) {return result;};
+    if lookup(s,"hidden:"+space+":"+result)!="" {private_access(s,at,name);};
+  };
+  return "";
 }
 // Prefer a declaration in this module, then an exact exported name, then a
 // short module alias. Hidden names only supply a diagnostic on lookup failure.
@@ -107,10 +171,24 @@ fn namespace_name(s: Buffer, space: String, n: String, at: Int) -> String {
   };
   let local=lookup(s,local_key(space,lookup(s,"module"),n));
   if local!="" {return local;};
-  let known=space=="type" && type_exists(s,n);
-  if known || space!="type" && lookup(s,"ret:"+n)!="" {
+  if namespace_exists(s,space,n) {
     check_owner(s,space,n,at,n);
     return n;
+  };
+  if space!="member" && index_of(n,"::")>=0 {
+    var parent=lookup(s,"module");
+    while parent!="" {
+      let child=qualify(parent,n);
+      if namespace_exists(s,space,child) {return child;};
+      let hidden=lookup(s,"hidden:"+space+":"+child);
+      if hidden!="" {private_access(s,at,n);return hidden;};
+      let end=len(parent)-len(bare(parent))-2;
+      if end<0 {parent="";} else {parent=part(parent,0,end);};
+    };
+  };
+  if space!="member" {
+    let imported=imported_symbol(s,space,n,at);
+    if imported!="" {return imported;};
   };
   let alias=lookup(s,"alias:"+space+":"+n);
   if alias!="" && alias!="!" {return alias;};
@@ -174,18 +252,27 @@ fn external(s: Buffer, n: String) -> Unit {
 fn signature_prefix(s: Buffer, home: String) -> String {
   if home=="" {return "";};
   let parts=split_module(home);
-  var i=0;
-  while i<len(parts) && item(s,pos(s)+i*2)==item(parts,i) && item(s,pos(s)+i*2+1)=="::" {i=i+1;};
-  if i==len(parts) {seek(s,pos(s)+i*2);} else {
-    if peek(s)==bare(home) && item(s,pos(s)+1)=="::" {seek(s,pos(s)+2);};
+  var start=0;
+  while start<len(parts) {
+    var i=start;
+    while i<len(parts) && item(s,pos(s)+(i-start)*2)==item(parts,i) && item(s,pos(s)+(i-start)*2+1)=="::" {i=i+1;};
+    if i==len(parts) {
+      seek(s,pos(s)+(i-start)*2);
+      return home+"::";
+    };
+    start=start+1;
   };
   return home+"::";
 }
 fn split_module(home: String) -> Buffer {
   let a=buffer();
-  let i=index_of(home,"::");
-  if i>=0 {push(a,part(home,0,i));};
-  push(a,bare(home));
+  var tail=home;
+  while index_of(tail,"::")>=0 {
+    let i=index_of(tail,"::");
+    push(a,part(tail,0,i));
+    tail=part(tail,i+2,len(tail));
+  };
+  push(a,tail);
   return a;
 }
 // Emit one compact declaration per line, with bodies omitted.
@@ -279,6 +366,6 @@ fn local_spellings(s: Buffer, names: Buffer, callable: Bool) -> Unit {
       if v!="__error" && (!callable || outer(ty(s,v))=="fn") {push(names,name);};
       i=i+1;
     };
-    scope=lookup(s,"parent:"+scope);
+    scope=enclosing_scope(scope);
   };
 }

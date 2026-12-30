@@ -53,7 +53,7 @@ static void add_link_input(const char *file) {
     if (!realpath(file, link_inputs[link_count++])) ioerr(file);
 }
 
-static int diagnostic_count;
+static unsigned long diagnostic_count, max_errors = 32;
 bool lm_collect_diagnostics;
 static jmp_buf input_abort;
 
@@ -71,7 +71,7 @@ static bool translate(const char *file, FILE *in, FILE *out) {
     if (!lm_input)
         ioerr(file);
     lm_output = out;
-    int before = diagnostic_count;
+    unsigned long before = diagnostic_count;
     compile_input();
     lm_cleanup();
     if (fclose(lm_input) || fflush(out))
@@ -251,14 +251,14 @@ static void usage(void) {
     puts("instar fmt [--check | -w | --write] [--stdin | FILE|DIRECTORY...]\n"
          "instar lsp\n"
          "instar pkg sync [DIRECTORY]\n"
-         "instar check [--json] [INPUT...]\n"
+         "instar check [--json] [--max-errors N] [INPUT...]\n"
          "instar index [TARGET] [--json]\n"
          "instar map [TARGET] [--json] [--symbol NAME]\n"
          "instar search [QUERY] [TARGET] [--kind K] [--callers NAME] [--imports PKG] [--limit N] [--json]\n"
          "instar ui shot <APP> [--out frame.png] [--layout out.json] [--width W] [--height H] [--dark] [--click id] [--input id=text]\n"
          "instar find [--json] [--kind KIND] QUERY [FILE|DIRECTORY...]\n"
          "instar deps [INPUT]\ninstar api [PACKAGE|std::MODULE]\n"
-         "instar emit INPUT [--target js]\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE]\n"
+         "instar emit INPUT [--target js]\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE] [--max-errors N]\n"
          "instar run INPUT [--release] [--link FILE] [-- ARG...]\n"
          "instar test [INPUT] [--filter TEXT] [--release] [--link FILE]\ninstar selfhost\n"
          "INPUT can be a file, a directory of .ins files or a project with src/ and tests/.");
@@ -312,6 +312,24 @@ int main(int argc, char **argv) {
         if (argc != 2) die("usage: instar lsp");
         return instar_driver_lsp();
     }
+    if (check || build) {
+        int next = 2;
+        for (int arg = 2; arg < argc; arg++) {
+            if (strcmp(argv[arg], "--max-errors")) {
+                argv[next++] = argv[arg];
+                continue;
+            }
+            if (++arg == argc || !*argv[arg] ||
+                strspn(argv[arg], "0123456789") != strlen(argv[arg]))
+                die("--max-errors expects a nonnegative integer");
+            errno = 0;
+            max_errors = strtoul(argv[arg], NULL, 10);
+            if (errno) die("--max-errors is out of range");
+            lm_collect_diagnostics = true;
+        }
+        argc = next;
+        argv[argc] = NULL;
+    }
     int i = 2;
     while (i < argc) {
         if (!strcmp(argv[i], "--json")) {
@@ -347,7 +365,8 @@ int main(int argc, char **argv) {
             char *sub = strstr(arg, "::");
             if (sub) { *sub = 0; sub += 2; }
             source_path(target, arg, sub ? sub : "", ".", 1, NULL);
-            snprintf(tool_module, sizeof tool_module, "%s%s%s", arg, sub ? "::" : "", sub ? sub : "");
+            if (snprintf(tool_module, sizeof tool_module, "%s%s%s", arg, sub ? "::" : "", sub ? sub : "") >=
+                (int)sizeof tool_module) die("module path too long");
         }
         discover(target);
         for (int k = 0; k < file_count; k++) files[k].module = tool_module;
@@ -363,7 +382,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (check) {
-        lm_collect_diagnostics = lm_json;
+        lm_collect_diagnostics = lm_collect_diagnostics || lm_json;
         FILE *out = fopen("/dev/null", "w");
         if (!out)
             ioerr("/dev/null");
@@ -422,7 +441,7 @@ int main(int argc, char **argv) {
         lm_mode = "js";
         javascript(file, build);
         free_targets(targets_n);
-        return 0;
+        return diagnostic_count != 0;
     }
     if (emit) {
         discover(file);
@@ -451,5 +470,5 @@ int main(int argc, char **argv) {
         program(file);
     }
     free_targets(targets_n);
-    return 0;
+    return diagnostic_count != 0;
 }

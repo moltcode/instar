@@ -4,3 +4,5 @@ fn result::map<T, U, E>(value: Result<T, E>, f: fn(T) -> U) -> Result<U, E>
   match value { Ok(x) => Ok(f(x)), Err(e) => Err(e) }
 fn result::and_then<T, U, E>(value: Result<T, E>, f: fn(T) -> Result<U, E>) -> Result<U, E>
   match value { Ok(x) => f(x), Err(e) => Err(e) }
+fn result::map_err<T, E, F>(value: Result<T, E>, f: fn(E) -> F) -> Result<T, F>
+  match value { Ok(x) => Ok(x), Err(e) => Err(f(e)) }

@@ -4,8 +4,9 @@
 #include <ctype.h>
 
 typedef struct {
-    char *name;
-    bool active;
+    char *name, *package;
+    int first_import;
+    bool active, visited;
 } Module;
 static Module *modules;
 static int modules_n, modules_capacity;
@@ -14,12 +15,15 @@ static int add_module(const char *name) {
     modules = discovery_grow(modules, modules_n, &modules_capacity, sizeof *modules);
     char *copy = strdup(name);
     if (!copy) ioerr("module name");
-    modules[modules_n] = (Module){.name = copy};
+    modules[modules_n] = (Module){.name = copy, .first_import = -1};
     return modules_n++;
 }
 
 static void reset_modules(void) {
-    for (int i = 0; i < modules_n; i++) free(modules[i].name);
+    for (int i = 0; i < modules_n; i++) {
+        free(modules[i].name);
+        free(modules[i].package);
+    }
     modules_n = 0;
 }
 static char workspace[PATH_MAX], manifest_root[PATH_MAX], shared_manifest[PATH_MAX];
@@ -73,6 +77,18 @@ static bool qualified_query(const char *query, const char *prefix) {
     return !strncmp(query, prefix, n) && !strncmp(query + n, "::", 2);
 }
 
+static bool append_module(char *key, const char *part, size_t length) {
+    char name[NAME_CAP];
+    size_t used = strlen(key);
+    if (length >= sizeof name || used + length + 2 >= MODULE_CAP) return false;
+    memcpy(name, part, length);
+    name[length] = 0;
+    if (!part_name(name)) return false;
+    if (used) strcat(key, "::");
+    strcat(key, name);
+    return true;
+}
+
 // API and find also accept paths, without following imports. Recover the
 // package prefix from the workspace layout.
 static void module_from_path(const char *input, char *key, const char *query) {
@@ -84,8 +100,8 @@ static void module_from_path(const char *input, char *key, const char *query) {
     size_t lib_len = strlen(lib);
     if (!strncmp(full, lib, lib_len) && full[lib_len] == '/' &&
         file == full + lib_len + 1 && ends(file, ".ins")) {
-        size_t n = strlen(file) - 4;
-        if (n < NAME_CAP) snprintf(key, MODULE_CAP, "std::%.*s", (int)n, file);
+        strcpy(key, "std");
+        append_module(key, file, strlen(file) - 4);
         return;
     }
     char stem[NAME_CAP] = "";
@@ -102,19 +118,21 @@ static void module_from_path(const char *input, char *key, const char *query) {
         parent(base);
         if (!strcmp(leaf(base), "apps") || !strcmp(leaf(base), "packages")) {
             const char *name = leaf(pkg);
-            if (!part_name(name)) return;
+            if (!append_module(key, name, strlen(name))) return;
             const char *sub = full + strlen(pkg);
             if (!strncmp(sub, "/src/", 5)) sub += 4;
-            if (*sub && part_name(sub + 1) && strcmp(sub, "/src") && strcmp(sub, "/tests"))
-                snprintf(key, MODULE_CAP, "%.*s::%.*s", NAME_CAP - 1, name, NAME_CAP - 1, sub + 1);
-            else {
-                strcpy(key, name);
-                if (part_name(stem) && (!*sub || !strcmp(sub, "/src"))) {
-                    char candidate[MODULE_CAP];
-                    snprintf(candidate, sizeof candidate, "%.*s::%.*s", NAME_CAP - 1, name, NAME_CAP - 1, stem);
-                    if (qualified_query(query, candidate) || qualified_query(query, stem))
-                        strcpy(key, candidate);
-                }
+            if (!strcmp(sub, "/src") || !strcmp(sub, "/tests")) sub += strlen(sub);
+            while (*sub) {
+                const char *part = sub + 1;
+                size_t length = strcspn(part, "/");
+                if (!append_module(key, part, length)) return;
+                sub = part + length;
+            }
+            if (part_name(stem)) {
+                size_t used = strlen(key);
+                if (append_module(key, stem, strlen(stem)) &&
+                    !qualified_query(query, key) && !qualified_query(query, stem))
+                    key[used] = 0;
             }
             return;
         }
@@ -139,11 +157,29 @@ static bool package_path(char *dest, const char *base, const char *name) {
 
 static void source_path(char *dst, const char *name, const char *sub, const char *file, int line,
                         char *package) {
-    char base[PATH_MAX], dir[PATH_MAX];
-    if (!part_name(name) || (*sub && !part_name(sub)))
-        import_error(file, line, "invalid import", name);
+    char base[PATH_MAX], dir[PATH_MAX], relative[PATH_MAX];
+    if (!part_name(name)) import_error(file, line, "invalid import", name);
+    char *out = relative;
+    for (const char *part = sub; *part;) {
+        size_t length = strcspn(part, ":");
+        char segment[NAME_CAP];
+        if (length >= sizeof segment || (size_t)(out - relative) + length + 5 >= sizeof relative)
+            import_error(file, line, "invalid import", sub);
+        memcpy(segment, part, length);
+        segment[length] = 0;
+        if (!part_name(segment)) import_error(file, line, "invalid import", sub);
+        memcpy(out, segment, length);
+        out += length;
+        part += length;
+        if (*part) {
+            if (part[1] != ':' || !part[2]) import_error(file, line, "invalid import", sub);
+            *out++ = '/';
+            part += 2;
+        }
+    }
+    *out = 0;
     if (!strcmp(name, "std")) {
-        if (!*sub || !strcmp(sub, "prelude")) import_error(file, line, "invalid std import", sub);
+        if (!*sub || strchr(relative, '/') || !strcmp(sub, "prelude")) import_error(file, line, "invalid std import", sub);
         path(dir, root, "stdlib");
     } else {
         if (!package_path(base, workspace, name)) {
@@ -169,12 +205,12 @@ static void source_path(char *dst, const char *name, const char *sub, const char
             return;
         }
     }
-    char leafname[NAME_CAP + 6];
-    snprintf(leafname, sizeof leafname, "%s.ins", sub);
-    path(dst, dir, leafname);
+    strcpy(out, ".ins");
+    path(dst, dir, relative);
     struct stat st;
     if ((!stat(dst, &st) && S_ISREG(st.st_mode)) || instar_lsp_document(dst)) return;
-    path(dst, dir, sub);
+    *out = 0;
+    path(dst, dir, relative);
     if (strcmp(name, "std") && directory(dst)) return;
     import_error(file, line, "missing module", sub);
 }
@@ -262,147 +298,175 @@ static bool collect_native(void) {
 }
 
 typedef struct {
-    const char *file;
-    int line;
-    char name[NAME_CAP], sub[NAME_CAP];
+    int origin, line, target, next;
+    char name[NAME_CAP];
+    char *sub;
 } Import;
 typedef struct {
     Import *imports;
-    char *package;
-    int id, count, capacity, cursor;
-} ModuleWalk;
+    int count, capacity;
+} ImportList;
 
-static void read_imports(ModuleWalk *walk, int begin, int end) {
-    modules[walk->id].active = true;
-    for (int i = begin; i < end; i++) {
-        const char *file = files[i].file;
-        FILE *in = source_input(file);
-        if (!in) ioerr(file);
-        int line = 1, nested = 0, prev = ';', indent = 0, margin = 0, c;
-        bool body = false;
-        while ((c = next_byte(in, &line, &indent)) != EOF) {
-            // An indented body has no braces, so nesting alone can't tell a declaration from
-            // a statement or field inside one. The body starts when a declaration goes on in a
-            // deeper line than it began, and lasts until a line is back at that column.
-            bool ended = prev == ';' || prev == '}', back = indent >= 0 && indent <= margin;
-            if (!nested && indent >= 0) body = !back && (body || !ended);
-            bool declares = !nested && !body && (back || ended);
-            if (declares && indent >= 0) margin = indent;
-            indent = -1;
-            prev = c;
-            bool raw = false;
-            if (c == 'r') {
-                int next = getc_unlocked(in);
-                raw = next == '"';
-                if (!raw && next != EOF) ungetc(next, in);
-            }
-            if (c == '"' || raw) {
-                while ((c = getc_unlocked(in)) != EOF && c != '"') {
-                    if (!raw && c == '\\') c = getc_unlocked(in);
-                    if (c == '\n') line++;
-                }
-            } else if (c == '{' || c == '(' || c == '[') nested++;
-            else if (c == '}' || c == ')' || c == ']') nested--;
-            else if (isalpha(c) || c == '_') {
-                char word[NAME_CAP], name[NAME_CAP], sub[NAME_CAP] = "";
-                if (!read_word(in, c, word) || !declares) continue;
-                if (!walk->id && !strcmp(word, "test")) {
-                    // Match the compiled suite's substring filter even for
-                    // test names longer than a package identifier.
-                    static char test_name[65537];
-                    size_t used = 0;
-                    c = next_byte(in, &line, &indent);
-                    while (isalnum(c) || c == '_') {
-                        if (used < sizeof test_name - 1) test_name[used++] = (char)c;
-                        c = getc_unlocked(in);
-                    }
-                    test_name[used] = 0;
-                    if (c != EOF) ungetc(c, in);
-                    if (strstr(test_name, lm_query)) has_tests = true;
-                }
-                if (strcmp(word, "import")) continue;
-                int at = line;
-                if (!read_word(in, next_byte(in, &line, &indent), name))
-                    import_error(file, at, "invalid package", "");
-                c = import_end(in, &line, &indent);
-                if (c == ':' && getc_unlocked(in) == ':') {
-                    if (!read_word(in, next_byte(in, &line, &indent), sub))
-                        import_error(file, at, "invalid module in", name);
-                    c = import_end(in, &line, &indent);
-                }
-                if (c != ';') import_error(file, at, "expected a line break after import", name);
-                prev = ';';
-                walk->imports = discovery_grow(walk->imports, walk->count, &walk->capacity,
-                                               sizeof *walk->imports);
-                Import *next = &walk->imports[walk->count++];
-                *next = (Import){.file = file, .line = at};
-                strcpy(next->name, name);
-                strcpy(next->sub, sub);
-            }
+static void read_imports(ImportList *list, int origin) {
+    const char *file = files[origin].file;
+    FILE *in = source_input(file);
+    if (!in) ioerr(file);
+    int line = 1, nested = 0, prev = ';', indent = 0, margin = 0, c;
+    bool body = false;
+    while ((c = next_byte(in, &line, &indent)) != EOF) {
+        // An indented body has no braces, so nesting alone can't tell a declaration from
+        // a statement or field inside one. The body starts when a declaration goes on in a
+        // deeper line than it began, and lasts until a line is back at that column.
+        bool ended = prev == ';' || prev == '}', back = indent >= 0 && indent <= margin;
+        if (!nested && indent >= 0) body = !back && (body || !ended);
+        bool declares = !nested && !body && (back || ended);
+        if (declares && indent >= 0) margin = indent;
+        indent = -1;
+        prev = c;
+        bool raw = false;
+        if (c == 'r') {
+            int next = getc_unlocked(in);
+            raw = next == '"';
+            if (!raw && next != EOF) ungetc(next, in);
         }
-        if (ferror(in) || fclose(in)) ioerr(file);
+        if (c == '"' || raw) {
+            while ((c = getc_unlocked(in)) != EOF && c != '"') {
+                if (!raw && c == '\\') c = getc_unlocked(in);
+                if (c == '\n') line++;
+            }
+        } else if (c == '{' || c == '(' || c == '[') nested++;
+        else if (c == '}' || c == ')' || c == ']') nested--;
+        else if (isalpha(c) || c == '_') {
+            char word[NAME_CAP], name[NAME_CAP], sub[MODULE_CAP] = "";
+            if (!read_word(in, c, word) || !declares) continue;
+            if (!files[origin].owner && !strcmp(word, "test")) {
+                // Match the compiled suite's substring filter even for
+                // test names longer than a package identifier.
+                static char test_name[65537];
+                size_t used = 0;
+                c = next_byte(in, &line, &indent);
+                while (isalnum(c) || c == '_') {
+                    if (used < sizeof test_name - 1) test_name[used++] = (char)c;
+                    c = getc_unlocked(in);
+                }
+                test_name[used] = 0;
+                if (c != EOF) ungetc(c, in);
+                if (strstr(test_name, lm_query)) has_tests = true;
+            }
+            if (strcmp(word, "import")) continue;
+            int at = line;
+            if (!read_word(in, next_byte(in, &line, &indent), name))
+                import_error(file, at, "invalid package", "");
+            c = import_end(in, &line, &indent);
+            while (c == ':' && getc_unlocked(in) == ':') {
+                char part[NAME_CAP];
+                if (!read_word(in, next_byte(in, &line, &indent), part) ||
+                    !append_module(sub, part, strlen(part)))
+                    import_error(file, at, "invalid module in", name);
+                c = import_end(in, &line, &indent);
+            }
+            if (c != ';') import_error(file, at, "expected a line break after import", name);
+            prev = ';';
+            list->imports = discovery_grow(list->imports, list->count, &list->capacity,
+                                           sizeof *list->imports);
+            Import *next = &list->imports[list->count++];
+            *next = (Import){.origin = origin, .line = at};
+            strcpy(next->name, name);
+            next->sub = strdup(sub);
+            if (!next->sub) ioerr("module import");
+        }
     }
+    if (ferror(in) || fclose(in)) ioerr(file);
 }
-// Return a new traversal frame for an unvisited dependency.
-static bool dependency(int owner, const Import *import, ModuleWalk *walk) {
-    const char *file = import->file, *name = import->name, *sub = import->sub;
+static void own_source(int origin, int owner) {
+    files[origin].owner = owner;
+    files[origin].module = modules[owner].name;
+}
+
+static int dependency(const Import *import) {
+    const char *file = files[import->origin].file, *name = import->name, *sub = import->sub;
     int line = import->line;
     char key[MODULE_CAP];
-    snprintf(key, sizeof key, "%s%s%s", name, *sub ? "::" : "", sub);
+    if (snprintf(key, sizeof key, "%s%s%s", name, *sub ? "::" : "", sub) >= (int)sizeof key)
+        import_error(file, line, "module path too long for", name);
     for (int i = 0; i < modules_n; i++) {
-        if (strcmp(key, modules[i].name)) continue;
-        edge(owner, key);
-        if (modules[i].active) import_error(file, line, "import cycle through", key);
-        return false;
+        if (!strcmp(key, modules[i].name)) return i;
     }
     int id = add_module(key);
-    edge(owner, key);
-    *walk = (ModuleWalk){.id = id};
     char source[PATH_MAX], package[PATH_MAX] = "";
     source_path(source, name, sub, file, line, package);
     if (*package && collect_native()) {
-        walk->package = strdup(package);
-        if (!walk->package) ioerr(package);
+        modules[id].package = strdup(package);
+        if (!modules[id].package) ioerr(package);
     }
     int first = file_count;
     if (directory(source)) {
         if (!collect(source)) import_error(file, line, "empty package", key);
     } else {
-        int i = add_file(source);
-        // A package glob can already contain an explicitly imported submodule.
-        // Give that file the more specific owner regardless of import order.
-        bool same_package = !strcmp(files[i].module, name) ||
-                            (!*files[i].module && !strcmp(modules[0].name, name));
-        if (*sub && same_package) files[i].module = modules[id].name;
+        int origin = add_file(source);
+        // An explicitly imported file can also have been found in a parent
+        // module's glob. Its imports belong to the most specific owner.
+        const char *prior = modules[files[origin].owner].name;
+        if (*sub && qualified_query(key, prior)) own_source(origin, id);
     }
     qsort(files + first, file_count - first, sizeof *files, by_name);
-    for (int i = first; i < file_count; i++) files[i].module = modules[id].name;
-    read_imports(walk, first, file_count);
-    return true;
+    for (int i = first; i < file_count; i++) own_source(i, id);
+    return id;
 }
 
-static void visit_modules(void) {
-    int count = 1, capacity = 0;
-    ModuleWalk *stack = discovery_grow(NULL, 0, &capacity, sizeof *stack);
-    stack[0] = (ModuleWalk){0};
-    read_imports(&stack[0], 0, file_count);
-    while (count) {
-        ModuleWalk *current = &stack[count - 1];
-        if (current->cursor < current->count) {
-            ModuleWalk child;
-            if (dependency(current->id, &current->imports[current->cursor++], &child)) {
-                stack = discovery_grow(stack, count, &capacity, sizeof *stack);
-                stack[count++] = child;
+typedef struct { int module, cursor; } ModuleWalk;
+
+static void walk_import_graph(const ImportList *list) {
+    int count = 0, capacity = 0;
+    ModuleWalk *stack = NULL;
+    for (int root = 0; root < modules_n; root++) {
+        if (modules[root].visited) continue;
+        stack = discovery_grow(stack, count, &capacity, sizeof *stack);
+        stack[count++] = (ModuleWalk){root, modules[root].first_import};
+        modules[root].active = true;
+        while (count) {
+            ModuleWalk *current = &stack[count - 1];
+            Module *owner = &modules[current->module];
+            if (current->cursor < 0) {
+                owner->visited = true;
+                owner->active = false;
+                if (owner->package) instar_native_add(&native_packages, owner->package);
+                count--;
+                continue;
             }
-        } else {
-            modules[current->id].active = false;
-            if (current->package) instar_native_add(&native_packages, current->package);
-            free(current->package);
-            free(current->imports);
-            count--;
+            const Import *import = &list->imports[current->cursor];
+            current->cursor = import->next;
+            Module *target = &modules[import->target];
+            edge(current->module, target->name);
+            if (target->active)
+                import_error(files[import->origin].file, import->line, "import cycle through", target->name);
+            if (target->visited) continue;
+            target->active = true;
+            stack = discovery_grow(stack, count, &capacity, sizeof *stack);
+            stack[count++] = (ModuleWalk){import->target, target->first_import};
         }
     }
     free(stack);
+}
+
+static void visit_modules(void) {
+    ImportList list = {0};
+    for (int i = 0; i < file_count; i++) {
+        int first = list.count;
+        read_imports(&list, i);
+        for (int j = first; j < list.count; j++) list.imports[j].target = dependency(&list.imports[j]);
+    }
+    // Discovery can assign a file to a deeper module after reading it.
+    // Derive graph edges from the final origins before traversing for cycles.
+    for (int i = list.count - 1; i >= 0; i--) {
+        Import *import = &list.imports[i];
+        Module *owner = &modules[files[import->origin].owner];
+        import->next = owner->first_import;
+        owner->first_import = i;
+        free(import->sub);
+    }
+    walk_import_graph(&list);
+    free(list.imports);
 }
 static void add_prelude_modules(void) {
     const char *const modules[] = {"std::option", "std::result"};

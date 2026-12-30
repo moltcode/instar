@@ -101,12 +101,29 @@ fn scalar_temp(s: Buffer, o: Buffer, t: String, code: String) -> String {
   };
   return v;
 }
+// Reuse lexical depth across bodies instead of retaining a table entry for
+// each scope encountered anywhere in the package.
 fn open_scope(s: Buffer) -> Unit {
-  let id=fresh(s);
-  put(s,"parent:"+id,lookup(s,"scope"));
-  put(s,"scope",id);
+  put(s,"scope",text(num(lookup(s,"scope"))+1));
 }
-fn close_scope(s: Buffer) -> Unit {put(s,"scope",lookup(s,"parent:"+lookup(s,"scope")));}
+fn enclosing_scope(id: String) -> String {
+  if id=="1" {return "";};
+  return text(num(id)-1);
+}
+fn close_scope(s: Buffer) -> Unit {
+  let id=lookup(s,"scope");
+  let key="bindings:"+id;
+  let names=split(lookup(s,key));
+  var i=0;
+  while i<len(names) {
+    let binding=id+":"+item(names,i);
+    put(s,binding,"");
+    put(s,"let:"+binding,"");
+    i=i+1;
+  };
+  put(s,key,"");
+  put(s,"scope",enclosing_scope(id));
+}
 fn bind(s: Buffer, n: String, v: String) -> Unit {
   let key=lookup(s,"scope")+":"+n;
   if lookup(s,key)!="" {bad(s,"duplicate binding "+n);};
@@ -122,17 +139,33 @@ fn find_binding(s: Buffer, n: String, want_scope: Bool) -> String {
       if want_scope {return id;};
       return v;
     };
-    id=lookup(s,"parent:"+id);
+    id=enclosing_scope(id);
   };
   return "";
 }
 fn local(s: Buffer, n: String) -> String {
   return find_binding(s,n,false);
 }
-fn values(a: Buffer) -> String {
+// Each call consumes its arguments before the next call reuses this array.
+// This avoids a separate C compound literal on the stack at every call site.
+fn values(s: Buffer, a: Buffer) -> String {
   if js_target() {return "["+join(a,",")+"]";};
   if len(a)==0 {return "NULL";};
-  return "(V[]){"+join(a,",")+"}";
+  if len(a)>num(lookup(s,"arg_slots")) {put(s,"arg_slots",text(len(a)));};
+  let entries=buffer();
+  var i=0;
+  while i<len(a) {
+    let value=item(a,i);
+    let to="call_args["+text(i)+"]";
+    let raw=lookup(s,"raw:"+value);
+    if raw=="" {
+      push(entries,to+"="+value);
+    } else {
+      push(entries,"lm_put_"+scalar_box(ty(s,value))+"(&"+to+","+raw+")");
+    };
+    i=i+1;
+  };
+  return "("+join(entries,",")+",call_args)";
 }
 fn path(s: Buffer) -> String {
   var n=take(s);
@@ -156,7 +189,15 @@ fn value_name(s: Buffer, n: String, at: Int) -> String {
     let end=start+i;
     if upper(part(n,start,end)) {
       let owner=struct_name(s,part(n,0,end),at);
-      return namespace_name(s,"member",owner+part(n,end,len(n)),at);
+      let key=namespace_name(s,"member",owner+part(n,end,len(n)),at);
+      if lookup(s,"ret:"+key)!="" {return key;};
+      let method=part(n,end+2,len(n));
+      if owner=="Option" && has("unwrap_or map and_then map_or unwrap_or_else",method) {
+        return "option::"+method;
+      };
+      if owner=="Result" && has("unwrap_or map and_then map_err",method) {return "result::"+method;};
+      if owner=="List" && method=="map" {return "list::map";};
+      return key;
     };
     start=end+2;
     i=index_of(part(n,start,len(n)),"::");
@@ -167,6 +208,11 @@ fn bare(n: String) -> String {
   let i=index_of(n,"::");
   if i<0 {return n;};
   return bare(part(n,i+2,len(n)));
+}
+fn variant_owner(s: Buffer, n: String) -> String {
+  let local=lookup(s,"owner:@"+lookup(s,"module")+":"+n);
+  if local!="" {return local;};
+  return lookup(s,"owner:"+n);
 }
 fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
   if index_of(n,"::")>=0 {
@@ -181,8 +227,7 @@ fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
     check_owner(s,"type",type_name,at,n);
     return candidate;
   };
-  var owner=lookup(s,"owner:@"+lookup(s,"module")+":"+n);
-  if owner=="" {owner=lookup(s,"owner:"+n);};
+  let owner=variant_owner(s,n);
   if owner=="!" {bad(s,"ambiguous "+n+", qualify it with Type::");};
   if owner=="" {
     if lookup(s,"hidden:variant:"+n)!="" {private_access(s,at,n);};
@@ -204,7 +249,10 @@ fn frame(s: Buffer, polls: Bool, counted: Bool) -> String {
   if framed {how=how+"|LM_FRAMED";top="lm_top";link=" lm_top=&fr;";};
   if scoped {how=how+"|LM_SCOPED";};
   if counted {how=how+"|LM_COUNTED";};
-  return "V v["+text(n+1)+"]={0}; LmFrame fr={"+top+",v,"+text(n)+"};"+link+" enum{how="+how+"}; (void)a; unsigned loop_budget=LM_LOOP_BATCH; (void)loop_budget;";
+  let args=lookup(s,"arg_slots");
+  var scratch="";
+  if num(args)>0 {scratch=" V call_args["+args+"];";};
+  return "V v["+text(n+1)+"]={0}; LmFrame fr={"+top+",v,"+text(n)+"};"+link+scratch+" enum{how="+how+"}; (void)a; unsigned loop_budget=LM_LOOP_BATCH; (void)loop_budget;";
 }
 fn leave(v: String) -> String {
   if js_target() {return v+";";};
@@ -263,6 +311,8 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   let arity=len(params)-1;
   let n=num(lookup(s,"slots"));
   let scalars=num(lookup(s,"scalars"));
+  let args=lookup(s,"arg_slots");
+  put(s,"arg_slots","0");
   let code=buffer();
   let id="lambda_"+fresh(s);
   let saved=lookup(s,"lambda");
@@ -331,7 +381,8 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   emit_body(s,join(code,"")+"return "+leave(result)+"}\n");
   put(s,"slots",text(n));
   put(s,"scalars",text(scalars));
-  return temp(s,o,t,"closure("+id+","+text(len(captures))+","+values(captures)+","+text(arity)+")");
+  put(s,"arg_slots",args);
+  return temp(s,o,t,"closure("+id+","+text(len(captures))+","+values(s,captures)+","+text(arity)+")");
 }
 // The driver calls the compiler's own entry point. Everything else is private, see entry.h.
 fn linkage(n: String) -> String {
@@ -380,6 +431,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
   validate(s,ret,vars);
   put(s,"slots","0");
   put(s,"scalars","0");
+  put(s,"arg_slots","0");
   put(s,"actor","");
   put(s,"result",ret);
   put(s,"live","");
@@ -481,6 +533,7 @@ fn compile() -> Unit {
   if mode()=="api" {signatures(s);return ();};
   register_types(s,heads);
   imports(s);
+  put(s,"module","");
   put(s,"prelude_names","yes");
   prelude(s);
   put(s,"prelude_names","");

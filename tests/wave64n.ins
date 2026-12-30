@@ -1,0 +1,104 @@
+import std::list
+
+struct Wave64nClosureItem
+  label: String
+
+fn wave64n_apply_callback(f: fn(String) -> Int) -> Int
+  f("notes")
+
+fn wave64n_apply_later<T>(f: fn(T) -> Int, value: T) -> Int
+  f(value)
+
+fn wave64n_returned_callback() -> fn(String) -> Int
+  let length = |value| value.len()
+  length
+
+fn wave64n_explicitly_returned_callback() -> fn(String) -> Int {
+  var length = |value| value.len()
+  return length;
+}
+
+fn wave64n_nested_literals() -> Unit {
+  let in_list = |value| Wave64nClosureItem { label: value }
+  assert([in_list("list").label] == ["list"])
+  let in_struct = |value| value.len()
+  let item = Wave64nClosureItem { label: text(in_struct("fields")) }
+  assert(item.label == "6")
+  let in_tuple = |value| value.len()
+  let pair = (in_tuple("tuple"), true)
+  assert(pair.0 == 5 and pair.1)
+  let in_map = |value| value.len()
+  assert({in_map("key"): "value"}.get(3) == Some("value"))
+}
+
+fn wave64n_control_flow() -> Unit {
+  let branch = |value| value.len()
+  assert((if true { branch("then") } else { branch("else") }) == 4)
+  let arm = |value| Wave64nClosureItem { label: value }
+  assert((match Some("arm") { Some(value) => arm(value).label, None => "" }) == "arm")
+
+  let in_for = |value| value.len()
+  for value in ["for"] { assert(in_for(value) == 3); };
+  var remaining = 1
+  let in_while = |value| value.len()
+  while remaining > 0 {
+    remaining = remaining - in_while("x")
+  };
+  assert(remaining == 0)
+  let block_call = |value| Wave64nClosureItem { label: value }
+  assert({ block_call("block").label } == "block")
+}
+
+fn wave64n_callbacks_and_mutation() -> Unit {
+  var prefix = "old:"
+  var callback = |value| prefix + value
+  prefix = "new:"
+  assert(["arg"].map(callback) == ["old:arg"])
+  callback = |value| prefix + value
+  assert(callback("arg") == "new:arg")
+
+  let direct = |value| value.len()
+  assert(wave64n_apply_callback(direct) == 5)
+  let delayed = |value| value.len()
+  assert(wave64n_apply_later(delayed, "later") == 5)
+  assert(wave64n_returned_callback()("returned") == 8)
+  assert(wave64n_explicitly_returned_callback()("return") == 6)
+  let make = || |value| value.len()
+  let length: fn(String) -> Int = make()
+  assert(length("factory") == 7)
+}
+
+fn wave64n_overlapping_uses() -> Unit {
+  let from_option = |value| value.unwrap_or("none").len()
+  let first = from_option(None)
+  assert(from_option(Some("some")) == 4 and first == 4)
+
+  let combined = |left, right| (left.len(), right.unwrap_or("none").len())
+  let first_pair = combined([], Some("some"))
+  assert(combined([1], None) == (1, 4) and first_pair == (0, 4))
+
+  let wrap: fn(String) -> fn(String) -> String = |prefix| {
+    let separator = ":"
+    let suffix = "!"
+    let outer = |value| Wave64nClosureItem { label: prefix + separator + value + suffix }
+    let inner: fn(String) -> String = |value| outer(value).label
+    inner
+  }
+  assert(wrap("nested")("call") == "nested:call!")
+
+  let shadowed = |value| value.len()
+  let inside = {
+    let shadowed = |value| value + 1
+    shadowed(2)
+  }
+  assert(inside == 3 and shadowed("outer") == 5)
+}
+
+fn exercise_wave64n_closures() -> Unit
+  wave64n_nested_literals()
+  wave64n_control_flow()
+  wave64n_callbacks_and_mutation()
+  wave64n_overlapping_uses()
+
+test general_local_closures
+  exercise_wave64n_closures()

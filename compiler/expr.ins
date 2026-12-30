@@ -353,7 +353,13 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   let at=pos(s);
   let name=path(s);
   let v=local(s,name);
-  if v!="" {return read_local(s,o,v);};
+  if v!="" {
+    if lookup(s,"pending_lambda:"+v)!="" {
+      let expected=context_before(s,want,statement,pos(s));
+      if outer(resolve(s,expected))=="fn" {settle_local_closure(s,v,expected);};
+    };
+    return read_local(s,o,v);
+  };
   if upper(bare(name)) {
     if peek(s)=="{" && record_constructor(s,name,want) {
       let r=struct_name(s,name,at);
@@ -434,7 +440,7 @@ fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> St
     if peek(s)=="(" && joins_expression(s,statement) {
       let field=lookup(s,"field:"+outer(t)+"."+n);
       if field!="" && !has_method(s,n,t,at) {
-        if outer(field_type(s,t,field))=="fn" {return indirect_call(s,o,field_value(s,o,x,n));};
+        if outer(field_type(s,t,field))=="fn" {return indirect_call(s,o,field_value(s,o,x,n),want,statement);};
       };
       take(s);
       return call_expr(s,o,n,x,"",false,at,want,statement);
@@ -449,7 +455,7 @@ fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> St
     if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
     return field_value(s,o,x,n);
   };
-  return indirect_call(s,o,x);
+  return indirect_call(s,o,x,want,statement);
 }
 // Calls, indices and subtraction share a spelling with expressions that
 // can start the next statement. A break inside an argument still wraps.
@@ -620,8 +626,8 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   if eat(s,":") {t=read_type(s);validate(s,t,lookup(s,"vars:"+lookup(s,"fn")));};
   need(s,"=");
   if service {service_result(s,o,t);return ();};
-  if !mutable && t=="" && n!="_" && callback_ahead(s) {
-    if defer_local_closure(s,o,n,binding_at) {return ();};
+  if t=="" && n!="_" && callback_ahead(s) {
+    if defer_local_closure(s,o,n,binding_at,mutable) {return ();};
   };
   // Nothing else can be bound by {}, so it is a map, whose type follows from its use. More can
   // come after it, as in {} == seen, so that is only the type of the first part.
@@ -630,7 +636,9 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   let x=box_trait(s,o,resolve(s,t),parse_expr(s,o,1,first,false,true));
   fit(s,t,ty(s,x));
   var typ=resolve(s,ty(s,x));
-  if index_of(typ,"?")>0 {still_open(s,typ);} else {typ=known(s,typ);};
+  if index_of(typ,"?")>0 || lookup(s,"local_closure_result:"+typ)!="" {
+    still_open(s,typ);
+  } else {typ=known(s,typ);};
   if n!="_" {
     let v=load(s,o,typ,x);
     var declaration="";

@@ -13,6 +13,7 @@ fn slot(s: Buffer, typ: String) -> String {
   put(s,"slots",text(i+1));
   put(s,v,typ);
   put(s,"var:"+v,"");
+  put(s,"closure_source:"+v,"");
   put(s,"rest:"+v,"");
   if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,"");};
   return v;
@@ -262,7 +263,9 @@ fn frame(s: Buffer, polls: Bool, counted: Bool) -> String {
   if framed {how=how+"|LM_FRAMED";top="lm_top";link=" lm_top=&fr;";};
   if scoped {how=how+"|LM_SCOPED";};
   if counted {how=how+"|LM_COUNTED";};
-  let args=lookup(s,"arg_slots");
+  var args=lookup(s,"arg_slots");
+  let captures=lookup(s,"capture_slots:"+capture_owner(s));
+  if num(args)<num(captures) {args=captures;};
   var scratch="";
   if num(args)>0 {scratch=" V call_args["+args+"];";};
   return "V v["+text(n+1)+"]={0}; LmFrame fr={"+top+",v,"+text(n)+"};"+link+scratch+" enum{how="+how+"}; (void)a; unsigned loop_budget=LM_LOOP_BATCH; (void)loop_budget;";
@@ -316,6 +319,11 @@ fn emit_scalars(s: Buffer, start: Int) -> Unit {
 fn spend(s: Buffer) -> Unit {
   if lookup(s,"live")!="" {problem(s,pos(s)-1,"L102","live reply at transition, reply exactly once on every normal path");};
 }
+fn capture_owner(s: Buffer) -> String {
+  let owner=lookup(s,"lambda");
+  if owner!="" {return owner;};
+  return lookup(s,"c_function");
+}
 fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, statement: Bool) -> String {
   require_preemptible(s,"closures");
   let t=resolve(s,want);
@@ -363,10 +371,10 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
   if index_of(resolve(s,t),"?")>=0 {still_open(s,t);};
   put(s,"result",saved_ret);
   close_scope(s);
-  put(s,"lambda",saved);
   var header="static V "+id+"(V *env,V *a){(void)a;\n";
   if js_target() {header="function "+id+"(env,a){\n";};
   emit_body(s,header+frame(s,true,false)+"\n");
+  put(s,"lambda",saved);
   put(s,"scoped",scoped);
   put(s,"alloc_scope",alloc);
   put(s,"in_loop",in_loop);
@@ -399,7 +407,12 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
   put(s,"slots",text(n));
   put(s,"scalars",text(scalars));
   put(s,"arg_slots",args);
+  // Inference can reach an initializer from a nested closure. Reserve
+  // its capture array in the frame that will actually create it.
+  let owner="capture_slots:"+capture_owner(s);
+  if !js_target() && len(captures)>num(lookup(s,owner)) {put(s,owner,text(len(captures)));};
   let init="closure("+id+","+text(len(captures))+","+values(s,captures)+","+text(arity)+")";
+  put(s,"arg_slots",args);
   if destination=="" {return temp(s,o,t,init);};
   line(o,assign(s,destination,init));
   return destination;

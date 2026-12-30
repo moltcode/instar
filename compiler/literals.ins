@@ -52,7 +52,11 @@ fn read_local(s: Buffer, o: Buffer, v: String) -> String {
   if v=="__error" {poison();};
   capture_local(s,v);
   if lookup(s,"selector")!="" {return selector_operand(s,v);};
-  if lookup(s,"var:"+v)!="" {return load(s,o,ty(s,v),v);};
+  if lookup(s,"var:"+v)!="" {
+    let copy=load(s,o,ty(s,v),v);
+    if lookup(s,"pending_lambda:"+v)!="" {put(s,"closure_source:"+copy,v);};
+    return copy;
+  };
   return v;
 }
 fn record_layout(s: Buffer, owner: String, n: String) -> String {

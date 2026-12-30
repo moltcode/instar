@@ -4,7 +4,7 @@ fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit
     if len(a)>=len(ps) {bad(s,"too many arguments");};
     let t=subst(s,item(ps,len(a)),vars);
     var end=pos(s);
-    if callback_ahead(s) && open_callback_inputs(s,t) {end=argument_end(s);};
+    if (callback_ahead(s) || outer(t)=="fn" && local_callback_ahead(s)) && open_callback_inputs(s,t) {end=argument_end(s);};
     if end>pos(s) && item(s,end)=="," && item(s,end+1)!=")" {
       push(delayed,text(len(a)));push(delayed,text(pos(s)));push(delayed,text(end));push(delayed,text(len(o)));
       push(a,"");
@@ -20,6 +20,12 @@ fn callback_ahead(s: Buffer) -> Bool {
   var i=pos(s);
   while item(s,i)=="(" {i=i+1;};
   return has("| ||",item(s,i));
+}
+fn local_callback_ahead(s: Buffer) -> Bool {
+  var i=pos(s);
+  while item(s,i)=="(" {i=i+1;};
+  let v=local(s,item(s,i));
+  return has(", )",item(s,i+1)) && v!="" && lookup(s,"pending_lambda:"+v)!="";
 }
 fn open_callback_inputs(s: Buffer, typ: String) -> Bool {
   let t=resolve(s,typ);
@@ -112,7 +118,7 @@ fn answer(s: Buffer, o: Buffer) -> String {
   eat(s,",");need(s,")");
   return temp(s,o,"Unit","rt_reply("+r+","+payload+")");
 }
-fn indirect_call(s: Buffer, o: Buffer, x: String) -> String {
+fn indirect_call(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> String {
   let t=ty(s,x);
   if outer(t)!="fn" || lookup(s,"guard")!="" {bad(s,"expected a callable value");};
   require_preemptible(s,"indirect calls");
@@ -122,9 +128,19 @@ fn indirect_call(s: Buffer, o: Buffer, x: String) -> String {
   truncate(params,len(params)-1);
   let a=buffer();
   parse_args(s,o,params,a,buffer());
-  let pending=lookup(s,"pending_lambda:"+x);
-  if pending!="" && lookup(s,"lambda_scope:"+pending)==lookup(s,"scope") {
-    check_local_closure(s,pending);
+  let source=lookup(s,"closure_source:"+x);
+  var binding=x;
+  if source!="" {binding=source;};
+  let pending=lookup(s,"pending_lambda:"+binding);
+  if pending!="" {
+    infer_context(s,context_before(s,want,statement,pos(s)),ret);
+    if joins_expression(s,statement) && has(". [ ? (",peek(s)) && char_at(resolve(s,ret),0)=="?" {
+      // A projection needs the result's shape now. The body may establish
+      // it even while the element type of None or [] is still open.
+      check_local_closure(s,pending);
+    } else {settle_local_closure(s,binding,"");};
+    let result=resolve(s,ret);
+    if char_at(result,0)=="?" {put(s,"local_closure_result:"+result,"yes");};
   };
   return invoke_closure(s,o,x,ret,a);
 }

@@ -49,8 +49,8 @@ fn immediate_closure(s: Buffer, o: Buffer, want: String, statement: Bool, start:
   return invoke_closure(s,o,f,ret,args);
 }
 
-// The call is checked in the live scope. The initializer sees the bindings
-// that were visible before the let, even if the call follows a shadowing let.
+// Uses are checked in the live scope, while the initializer sees the
+// bindings at its declaration.
 fn freeze_locals(s: Buffer, id: String) -> Unit {
   let bindings=subbuffer(s,"lambda_locals:"+id);
   var scope=lookup(s,"scope");
@@ -69,7 +69,7 @@ fn freeze_locals(s: Buffer, id: String) -> Unit {
     scope=visible_parent(s,scope);
   };
 }
-fn defer_local_closure(s: Buffer, o: Buffer, name: String, declaration: Int) -> Bool {
+fn defer_local_closure(s: Buffer, o: Buffer, name: String, declaration: Int, mutable: Bool) -> Bool {
   let start=pos(s);
   let next=statement_end(s,start);
   var end=next;
@@ -78,13 +78,6 @@ fn defer_local_closure(s: Buffer, o: Buffer, name: String, declaration: Int) -> 
   if lambda<0 {return false;};
   require_preemptible(s,"closures");
   let typ=inferred_lambda_type(s,lambda);
-  if arg(typ,1)=="" {
-    // A zero-argument literal needs no call-site information.
-    let v=statement_value(s,o,typ);
-    bind_local(s,name,load(s,o,ty(s,v),v),text(declaration));
-    end_statement(s);
-    return true;
-  };
   let v=slot(s,typ);
   let id=fresh(s);
   let scope=lookup(s,"scope");
@@ -93,14 +86,17 @@ fn defer_local_closure(s: Buffer, o: Buffer, name: String, declaration: Int) -> 
   if lambda==start {put(s,"lambda_statement:"+id,"yes");};
   put(s,"lambda_slot:"+id,v);
   put(s,"lambda_line:"+id,text(len(o)));
-  put(s,"lambda_scope:"+id,scope);
+  put(s,"lambda_owner:"+id,lookup(s,"lambda"));
+  if mutable {put(s,"var:"+v,"yes");};
   put(s,"pending_lambda:"+v,id);
   let pending="local_lambdas:"+scope;
   put(s,pending,join_names(lookup(s,pending),id));
   freeze_locals(s,id);
   line(o,"");
   put(s,"busy","yes");
-  bind_local(s,name,v,text(declaration));
+  var binding="";
+  if !mutable {binding=text(declaration);};
+  bind_local(s,name,v,binding);
   seek(s,next);
   return true;
 }
@@ -109,6 +105,9 @@ fn check_local_closure(s: Buffer, id: String) -> Unit {
   let frozen=lookup(s,"frozen_scope");
   let bindings=subbuffer(s,"lambda_locals:"+id);
   let v=lookup(s,"lambda_slot:"+id);
+  let owner=lookup(s,"lambda");
+  put(s,"lambda",lookup(s,"lambda_owner:"+id));
+  put(s,"pending_lambda:"+v,"");
   open_scope(s);
   put(s,"frozen_scope",lookup(s,"scope"));
   var i=0;
@@ -122,10 +121,17 @@ fn check_local_closure(s: Buffer, id: String) -> Unit {
   closure_expr(s,code,ty(s,v),v,lookup(s,"lambda_statement:"+id)!="");
   if pos(s)!=num(lookup(s,"lambda_end:"+id)) {bad(s,"expected the end of the closure");};
   put(s,"lambda_init:"+id,join(code,""));
-  put(s,"pending_lambda:"+v,"");
   close_scope(s);
+  put(s,"lambda",owner);
   put(s,"frozen_scope",frozen);
   seek(s,back);
+}
+// A partially typed call can supply constraints without forcing the body.
+fn settle_local_closure(s: Buffer, v: String, want: String) -> Unit {
+  let id=lookup(s,"pending_lambda:"+v);
+  if id=="" {return ();};
+  if outer(resolve(s,want))=="fn" {fit(s,want,ty(s,v));};
+  if !open_callback_inputs(s,ty(s,v)) {check_local_closure(s,id);};
 }
 fn finish_local_closures(s: Buffer, o: Buffer) -> Unit {
   let pending="local_lambdas:"+lookup(s,"scope");

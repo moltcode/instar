@@ -20,6 +20,15 @@ printf '\nfn main() -> Unit { exercise_inferred_closures(); }\n' >> "$work/wave6
 "${CC:-cc}" -std=c11 -I. -O0 -Werror -Wframe-larger-than=49151 -c "$work/wave64g.c" -o "$work/wave64g.o"
 echo 'PASS inferred IIFEs and local closures on native and JS with C frames below 48 KiB'
 
+./instar test tests/wave64n.ins
+cat tests/wave64n.ins > "$work/wave64n.ins"
+printf '\nfn main() -> Unit { exercise_wave64n_closures(); }\n' >> "$work/wave64n.ins"
+./instar build --target js "$work/wave64n.ins" -o "$work/wave64n.mjs"
+"$NODE_BIN" "$work/wave64n.mjs"
+./instar emit "$work/wave64n.ins" > "$work/wave64n.c"
+"${CC:-cc}" -std=c11 -I. -O0 -Werror -Wframe-larger-than=49151 -c "$work/wave64n.c" -o "$work/wave64n.o"
+echo 'PASS nested local closure inference on native and JS with C frames below 48 KiB'
+
 cat > "$work/wave64g-invalid.ins" <<'INSTAR'
 fn main() -> Unit
   let unused = |value| value

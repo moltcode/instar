@@ -1,57 +1,89 @@
 import shared
 import std::dom
 import std::json
-import std::text
 
-fn refresh(rows: dom::Signal<List<shared::Task>>, status: dom::Signal<String>) -> Unit
-  dom::fetch("/api/tasks", "GET", None, |response| match response {
-    Ok(reply) if reply.status == 200 => match json::parse<List<shared::Task>>(reply.body) {
-      Ok(tasks) => { dom::set(rows, tasks); dom::set(status, "") },
-      Err(error) => dom::set(status, error)
-    },
-    _ => dom::set(status, "Could not load tasks")
+struct TaskBoard
+  rows: dom::Signal<List<shared::Task>>
+  status: dom::Signal<String>
+  busy: dom::Signal<Bool>
+
+fn refresh(board: TaskBoard) -> Unit
+  dom::fetch("/api/tasks", "GET", None, |response| {
+    match response {
+      Ok(reply) if reply.status == 200 => match json::parse<List<shared::Task>>(reply.body) {
+        Ok(tasks) => { board.rows.set(tasks); board.status.set("") },
+        Err(error) => board.status.set(error)
+      },
+      _ => board.status.set("Could not load tasks")
+    };
+    board.busy.set(false)
   })
 
-fn save(title: String, id: String, rows: dom::Signal<List<shared::Task>>,
-        status: dom::Signal<String>) -> Unit
-  let url = if id == "" { "/api/tasks" } else { "/api/tasks/" + id }
-  let method = if id == "" { "POST" } else { "PUT" }
-  let draft = shared::TaskDraft { title: title }
-  let body = json::encode(json::from(draft))
-  dom::fetch(url, method, Some(body), |response| match response {
-    Ok(reply) if reply.status == 200 or reply.status == 201 => refresh(rows, status),
-    Ok(reply) => dom::set(status, reply.body),
-    Err(error) => dom::set(status, error)
+fn mutate(board: TaskBoard, url: String, method: String, body: Option<String>, done: fn() -> Unit) -> Unit
+  if board.busy.get() { return () }
+  board.busy.set(true)
+  let _ = dom::fetch_with(url, method, body, [("Content-Type", "application/json")], |response| match response {
+    Ok(reply) if reply.status >= 200 and reply.status < 300 => { done(); refresh(board) },
+    Ok(reply) => { board.status.set(reply.body); board.busy.set(false) },
+    Err(error) => { board.status.set(error); board.busy.set(false) }
   })
 
-fn delete_task(id: String, rows: dom::Signal<List<shared::Task>>, status: dom::Signal<String>) -> Unit
-  dom::fetch("/api/tasks/" + id, "DELETE", None, |response| match response {
-    Ok(reply) if reply.status == 204 => refresh(rows, status),
-    Ok(reply) => dom::set(status, reply.body),
-    Err(error) => dom::set(status, error)
+fn save(board: TaskBoard, url: String, method: String, input: dom::Node, done: fn() -> Unit) -> Unit
+  let draft = shared::TaskDraft { title: dom::input_value(input) }
+  mutate(board, url, method, Some(json::encode(json::from(draft))), done)
+
+fn title_input(label: String) -> dom::Node
+  dom::el("input", [("aria-label", label), ("maxlength", "200"), ("required", "")], [])
+
+fn action(board: TaskBoard, kind: String, label: String) -> dom::Node
+  let button = dom::el("button", [("type", kind)], [dom::text(label)])
+  let _ = dom::attr(button, "disabled", || if board.busy.get() { Some("") } else { None })
+  button
+
+fn task_row(board: TaskBoard, task: dom::Signal<shared::Task>) -> dom::Node
+  let id = task.get().id
+  let url = "/api/tasks/{id}"
+  let input = title_input("Title for task {id}")
+  let saved_title = dom::signal(task.get().title)
+  dom::set_value(input, saved_title.get())
+  let _ = dom::effect(|| {
+    let current = task.get().title;
+    saved_title.update(|prior| {
+      if current != prior { dom::set_value(input, current) };
+      current
+    })
   })
+  let save_button = action(board, "submit", "Save")
+  let delete_button = action(board, "button", "Delete")
+  let form = dom::el("form", [], [input, save_button, delete_button])
+  let _ = dom::on(form, "submit", |event| {
+    dom::prevent_default(event);
+    save(board, url, "PUT", input, || ())
+  })
+  let _ = dom::on(input, "keydown", |event| {
+    if dom::key(event) == "Escape" { dom::set_value(input, task.get().title) }
+  })
+  let _ = dom::on(delete_button, "click", |event| mutate(board, url, "DELETE", None, || ()))
+  dom::el("li", [("data-task-id", "{id}")], [form])
 
 fn main() -> Unit
-  let rows = dom::signal<List<shared::Task>>([])
-  let status = dom::signal("Loading tasks…")
-  let title = dom::el("input", [("id", "task-title"), ("maxlength", "200")], [])
-  let id = dom::el("input", [("id", "task-id"), ("type", "number"), ("min", "1")], [])
-  let save_button = dom::el("button", [("type", "button")], [dom::text("Save task")])
-  let delete_button = dom::el("button", [("type", "button")], [dom::text("Delete task")])
-  let _ = dom::on(save_button, "click", |event| save(dom::input_value(title), dom::input_value(id), rows, status))
-  let _ = dom::on(delete_button, "click", |event| {
-    let value = dom::input_value(id);
-    if value == "" { dom::set(status, "Enter a task ID to delete") } else { delete_task(value, rows, status) }
+  let board = TaskBoard {
+    rows: dom::signal<List<shared::Task>>([]),
+    status: dom::signal("Loading tasks…"),
+    busy: dom::signal(true),
+  }
+  let input = title_input("New task title")
+  let add = action(board, "submit", "Add task")
+  let form = dom::el("form", [("id", "new-task")], [input, add])
+  let _ = dom::on(form, "submit", |event| {
+    dom::prevent_default(event);
+    save(board, "/api/tasks", "POST", input, || dom::set_value(input, ""))
   })
-  let listing = dom::reactive_text(|| {
-    let tasks = dom::get(rows);
-    if tasks.len() == 0 { "No tasks" } else { text::join(tasks.map { "{it.id}. {it.title}" }, "\n") }
-  })
+  let rows = dom::each(board.rows, |task| task.id, |item| task_row(board, item))
+  let empty = dom::show(|| board.rows.get().len() == 0 and not board.busy.get(),
+    || dom::el("p", [], [dom::text("No tasks")]))
   dom::mount("#app", dom::el("section", [], [
-    dom::el("pre", [], [listing]),
-    dom::el("p", [], [dom::el("label", [("for", "task-title")], [dom::text("Title")]), title]),
-    dom::el("p", [], [dom::el("label", [("for", "task-id")], [dom::text("Task ID (leave blank to add)")]), id]),
-    save_button, delete_button,
-    dom::el("p", [("role", "status")], [dom::reactive_text(|| dom::get(status))]),
+    form, empty, dom::el("ul", [], [rows]),
+    dom::el("p", [("role", "status")], [dom::reactive_text(|| board.status.get())]),
   ]))
-  refresh(rows, status)
+  refresh(board)

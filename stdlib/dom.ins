@@ -1,4 +1,6 @@
 // Browser handles are available on the ES2022 target.
+import std::json
+
 pub struct Signal<T>
   handle: Buffer
 
@@ -34,14 +36,49 @@ pub extern fn dom::memo<T>(compute: fn() -> T) -> Signal<T>
 // Mount replaces the contents of the first element matching the selector.
 pub extern fn dom::mount(selector: String, child: Node) -> Unit
 pub extern fn dom::el(tag: String, attrs: List<(String, String)>, children: List<Node>) -> Node
+pub extern fn dom::svg(tag: String, attrs: List<(String, String)>, children: List<Node>) -> Node
 pub extern fn dom::text(value: String) -> Node
 pub extern fn dom::reactive_text(read: fn() -> String) -> Node
+// Keys must be unique. The item signal updates without rerendering its row.
+pub extern fn dom::each<T, K>(items: Signal<List<T>>, key: fn(T) -> K, render: fn(Signal<T>) -> Node) -> Node
+pub extern fn dom::show(when: fn() -> Bool, render: fn() -> Node) -> Node
+pub extern fn dom::attr(node: Node, name: String, read: fn() -> Option<String>) -> fn() -> Unit
+pub extern fn dom::class_if(node: Node, name: String, read: fn() -> Bool) -> fn() -> Unit
+pub extern fn dom::style(node: Node, name: String, read: fn() -> Option<String>) -> fn() -> Unit
 pub extern fn dom::on(node: Node, event: String, handler: fn(Event) -> Unit) -> fn() -> Unit
 pub extern fn dom::input_value(node: Node) -> String
+pub extern fn dom::set_value(node: Node, value: String) -> Unit
+pub extern fn dom::checked(node: Node) -> Bool
+pub extern fn dom::set_checked(node: Node, checked: Bool) -> Unit
+pub extern fn dom::focus(node: Node) -> Unit
 pub extern fn dom::set_title(title: String) -> Unit
+
+pub extern fn dom::prevent_default(event: Event) -> Unit
+pub extern fn dom::stop_propagation(event: Event) -> Unit
+pub extern fn dom::key(event: Event) -> String
+pub extern fn dom::target_value(event: Event) -> String
+pub extern fn dom::target_checked(event: Event) -> Bool
 
 // Fetch calls done once with the HTTP response or a transport error.
 pub extern fn dom::fetch(url: String, method: String, body: Option<String>, done: fn(Result<Response, String>) -> Unit) -> Unit
+// The returned function aborts a pending fetch. Cancellation reaches done as Err.
+pub extern fn dom::fetch_with(url: String, method: String, body: Option<String>, headers: List<(String, String)>, done: fn(Result<Response, String>) -> Unit) -> fn() -> Unit
 pub extern fn dom::ws_open(url: String, handler: fn(SocketEvent) -> Unit) -> Result<Socket, String>
 pub extern fn dom::ws_send(socket: Socket, message: String) -> Result<Unit, String>
 pub extern fn dom::ws_close(socket: Socket) -> Unit
+
+pub extern fn dom::pathname() -> String
+pub extern fn dom::push_state(url: String) -> Result<Unit, String>
+pub extern fn dom::on_popstate(handler: fn() -> Unit) -> fn() -> Unit
+
+// Each timer returns a cancellation function. RAF passes milliseconds since the time origin.
+pub extern fn dom::set_timeout(ms: Int, run: fn() -> Unit) -> fn() -> Unit
+pub extern fn dom::set_interval(ms: Int, run: fn() -> Unit) -> fn() -> Unit
+pub extern fn dom::raf(run: fn(Float) -> Unit) -> fn() -> Unit
+
+pub extern fn dom::storage_get(key: String) -> Result<Option<String>, String>
+pub extern fn dom::storage_set(key: String, value: String) -> Result<Unit, String>
+pub extern fn dom::storage_remove(key: String) -> Result<Unit, String>
+
+// Synchronize with named handlers registered on globalThis.InstarInterop using JSON values.
+pub extern fn dom::js_call(name: String, payload: Json) -> Result<Json, String>

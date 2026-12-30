@@ -535,14 +535,50 @@ function X_std_dom_set({handle}, next) {
 }
 // @ X_std_dom_update : X_std_dom_set
 const X_std_dom_update = (s, f) => X_std_dom_set(s, f([s.handle.value]));
-// @ X_std_dom_effect : observed flush pending
-function X_std_dom_effect(f) {
-  const job = observed(() => f([]), () => pending.add(job));
-  job.invalidate();
-  flush();
-  return () => { pending.delete(job); job.clear(); return null; };
+// @ domOwned
+let domOwner;
+function domOwned(cleanup) {
+  const owner = domOwner;
+  let live = true;
+  const dispose = () => {
+    if (live) {
+      live = false;
+      owner?.delete(dispose);
+      cleanup();
+    }
+    return null;
+  };
+  owner?.add(dispose);
+  return dispose;
 }
-// @ X_std_dom_memo : observed X_std_dom_signal notify
+// @ domDispose
+const domDispose = scope => { for (const dispose of scope) dispose(); };
+// @ domScope : domOwned domDispose
+function domScope(scope, run) {
+  const owner = domOwner;
+  domOwner = scope;
+  try { return run(); }
+  catch (error) { domDispose(scope); throw error; }
+  finally { domOwner = owner; }
+}
+// @ X_std_dom_effect : observed flush pending domOwned domScope domDispose
+function X_std_dom_effect(f) {
+  const scope = new Set();
+  const job = observed(() => {
+    domDispose(scope);
+    return domScope(scope, () => f([]));
+  }, () => pending.add(job));
+  const dispose = domOwned(() => {
+    pending.delete(job);
+    job.clear();
+    domDispose(scope);
+  });
+  job.invalidate();
+  try { flush(); }
+  catch (error) { dispose(); throw error; }
+  return dispose;
+}
+// @ X_std_dom_memo : observed X_std_dom_signal notify domOwned
 function X_std_dom_memo(f) {
   const s = X_std_dom_signal(), h = s.handle;
   let dirty = true;
@@ -552,43 +588,208 @@ function X_std_dom_memo(f) {
   h.refresh = () => {
     if (dirty) { h.value = job.run(); dirty = false; }
   };
+  domOwned(() => { job.clear(); h.refresh = () => {}; });
   return s;
 }
-// @ X_std_dom_mount : lm_fail
+// @ domBind domClean : domDispose
+const domCleanup = new WeakMap();
+function domBind(handle, dispose) {
+  if (!domCleanup.has(handle)) domCleanup.set(handle, new Set());
+  const scope = domCleanup.get(handle);
+  scope.add(dispose);
+  return () => { scope.delete(dispose); return dispose(); };
+}
+function domClean(handle) {
+  const scope = domCleanup.get(handle);
+  domCleanup.delete(handle);
+  if (scope) domDispose(scope);
+  for (let child = handle.firstChild; child; child = child.nextSibling) domClean(child);
+}
+// @ domFirst domLast domInsert
+const domFirst = node => node.first ?? node.handle;
+const domLast = node => node.last ?? node.handle;
+function domInsert(parent, node, before) {
+  const last = domLast(node);
+  let child = domFirst(node);
+  if (child.parentNode === parent && (child === before || last.nextSibling === before)) return;
+  for (;;) {
+    const next = child.nextSibling;
+    if (parent.moveBefore && child.parentNode === parent) parent.moveBefore(child, before);
+    else parent.insertBefore(child, before);
+    if (child === last) break;
+    child = next;
+  }
+}
+// @ X_std_dom_mount : lm_fail domClean domInsert domLast
 function X_std_dom_mount(selector, node) {
   const root = document.querySelector(selector);
   if (!root) lm_fail("mount target missing: " + selector);
-  root.replaceChildren(node.handle);
+  domInsert(root, node, root.firstChild);
+  while (domLast(node).nextSibling) {
+    const child = domLast(node).nextSibling;
+    domClean(child);
+    child.remove();
+  }
   return null;
 }
-// @ X_std_dom_el
-function X_std_dom_el(name, attrs, children) {
-  const handle = document.createElement(name);
-  for (const [key,value] of attrs) handle.setAttribute(key, value);
-  for (const child of children) handle.appendChild(child.handle);
+// @ domElement : domInsert
+function domElement(handle, attrs, children) {
+  for (const [key, value] of attrs) handle.setAttribute(key, value);
+  for (const child of children) domInsert(handle, child, null);
   return {handle};
 }
+// @ X_std_dom_el : domElement
+const X_std_dom_el = (name, attrs, children) => domElement(document.createElement(name), attrs, children);
+// @ X_std_dom_svg : domElement
+const X_std_dom_svg = (name, attrs, children) =>
+  domElement(document.createElementNS("http://www.w3.org/2000/svg", name), attrs, children);
 // @ X_std_dom_text
 const X_std_dom_text = value => ({handle:document.createTextNode(value)});
-// @ X_std_dom_on
+// @ domListen : domOwned
+function domListen(target, name, listener) {
+  target.addEventListener(name, listener);
+  return domOwned(() => target.removeEventListener(name, listener));
+}
+// @ X_std_dom_on : domBind domListen
 function X_std_dom_on({handle}, name, f) {
-  const listener = event => f([{handle:event}]);
-  handle.addEventListener(name, listener);
-  return () => { handle.removeEventListener(name, listener); return null; };
+  return domBind(handle, domListen(handle, name, event => f([{handle:event}])));
 }
 // @ X_std_dom_input_value
 const X_std_dom_input_value = ({handle}) => String(handle.value ?? "");
 // @ X_std_dom_set_title
 const X_std_dom_set_title = title => { document.title = title; return null; };
-// @ X_std_dom_reactive_text : X_std_dom_text X_std_dom_effect
+// @ X_std_dom_reactive_text : X_std_dom_text X_std_dom_effect domBind
 function X_std_dom_reactive_text(f) {
   const node = X_std_dom_text("");
-  X_std_dom_effect(() => { node.handle.data = f([]); });
+  domBind(node.handle, X_std_dom_effect(() => { node.handle.data = f([]); }));
   return node;
 }
-// @ X_std_dom_fetch : ok err tag
-function X_std_dom_fetch(url, method, body, done) {
-  const options = {method};
+// @ domRegion domRow domRemoveRow : observer domScope domDispose domFirst domLast domClean domBind domOwned X_std_dom_effect
+function domRegion(run, cleanup) {
+  const handle = document.createDocumentFragment();
+  const first = document.createComment(""), last = document.createComment("");
+  handle.append(first, last);
+  const stop = X_std_dom_effect(() => run(first.parentNode, last));
+  domBind(first, domOwned(() => { stop(); cleanup(); }));
+  return {handle, first, last};
+}
+function domRow(render) {
+  const scope = new Set();
+  const parent = observer;
+  observer = undefined;
+  try { return {node:domScope(scope, render), scope}; }
+  finally { observer = parent; }
+}
+function domRemoveRow({node, scope}) {
+  domDispose(scope);
+  let child = domFirst(node);
+  const last = domLast(node);
+  for (;;) {
+    const next = child.nextSibling;
+    domClean(child);
+    child.remove();
+    if (child === last) break;
+    child = next;
+  }
+}
+// @ X_std_dom_each : domRegion domRow domRemoveRow domFirst domInsert domDispose X_std_dom_get X_std_dom_signal X_std_dom_set mapKey lm_fail
+function X_std_dom_each(items, key, render) {
+  const find = (rows, id) => id && typeof id === "object" ? mapKey(rows, id) : id;
+  let rows = new Map();
+  return domRegion((parent, end) => {
+    const values = new Map();
+    for (const value of X_std_dom_get(items)) {
+      const id = key([value]);
+      if (values.has(find(values, id))) lm_fail("duplicate dom::each key");
+      values.set(find(rows, id), value);
+    }
+    const next = new Map();
+    try {
+      for (const [id, value] of values) {
+        let row = rows.get(id);
+        if (!row) {
+          const item = X_std_dom_signal(value);
+          row = {...domRow(() => render([item])), item};
+        }
+        next.set(id, row);
+      }
+    } catch (error) {
+      for (const [id, row] of next) if (!rows.has(id)) domRemoveRow(row);
+      throw error;
+    }
+    for (const [id, row] of rows) if (!next.has(id)) domRemoveRow(row);
+    rows = next;
+    for (const [id, row] of rows) X_std_dom_set(row.item, values.get(id));
+
+    const focused = document.activeElement;
+    const start = focused?.selectionStart, finish = focused?.selectionEnd, dir = focused?.selectionDirection;
+    let cursor = end;
+    for (const {node} of [...rows.values()].reverse()) {
+      domInsert(parent, node, cursor);
+      cursor = domFirst(node);
+    }
+    if (focused?.isConnected && focused !== document.activeElement) {
+      focused.focus({preventScroll:true});
+      if (start != null) focused.setSelectionRange(start, finish, dir);
+    }
+  }, () => { for (const row of rows.values()) domDispose(row.scope); rows.clear(); });
+}
+// @ X_std_dom_show : domRegion domRow domRemoveRow domInsert domDispose
+function X_std_dom_show(when, render) {
+  let row;
+  return domRegion((parent, end) => {
+    if (when([])) {
+      if (!row) {
+        row = domRow(() => render([]));
+        domInsert(parent, row.node, end);
+      }
+    } else if (row) {
+      domRemoveRow(row);
+      row = undefined;
+    }
+  }, () => { if (row) domDispose(row.scope); });
+}
+// @ domProperty : domBind X_std_dom_effect
+const domProperty = (handle, read, write) => domBind(handle, X_std_dom_effect(() => write(read([]))));
+// @ X_std_dom_attr : domProperty is_tag
+function X_std_dom_attr({handle}, name, read) {
+  return domProperty(handle, read, value => {
+    if (is_tag(value, "Some")) handle.setAttribute(name, value.fields[0]);
+    else handle.removeAttribute(name);
+  });
+}
+// @ X_std_dom_class_if : domProperty
+const X_std_dom_class_if = ({handle}, name, read) =>
+  domProperty(handle, read, value => handle.classList.toggle(name, value));
+// @ X_std_dom_style : domProperty is_tag
+function X_std_dom_style({handle}, name, read) {
+  return domProperty(handle, read, value => {
+    if (is_tag(value, "Some")) handle.style.setProperty(name, value.fields[0]);
+    else handle.style.removeProperty(name);
+  });
+}
+// @ X_std_dom_set_value
+function X_std_dom_set_value({handle}, value) {
+  if (handle.value !== value) handle.value = value;
+  return null;
+}
+// @ X_std_dom_checked X_std_dom_set_checked
+const X_std_dom_checked = ({handle}) => !!handle.checked;
+const X_std_dom_set_checked = ({handle}, checked) => { handle.checked = checked; return null; };
+// @ X_std_dom_focus
+const X_std_dom_focus = ({handle}) => { handle.focus(); return null; };
+// @ X_std_dom_prevent_default
+const X_std_dom_prevent_default = ({handle}) => { handle.preventDefault(); return null; };
+// @ X_std_dom_stop_propagation
+const X_std_dom_stop_propagation = ({handle}) => { handle.stopPropagation(); return null; };
+// @ X_std_dom_key
+const X_std_dom_key = ({handle}) => handle.key ?? "";
+// @ X_std_dom_target_value
+const X_std_dom_target_value = ({handle}) => String(handle.target?.value ?? "");
+// @ X_std_dom_target_checked
+const X_std_dom_target_checked = ({handle}) => !!handle.target?.checked;
+// @ domRequest : ok err is_tag
+function domRequest(url, body, options, done) {
   if (is_tag(body, "Some")) options.body = body.fields[0];
   (async () => {
     let result;
@@ -598,7 +799,75 @@ function X_std_dom_fetch(url, method, body, done) {
     } catch (e) { result = err(e.message); }
     done([result]);
   })();
+}
+// @ X_std_dom_fetch : domRequest
+function X_std_dom_fetch(url, method, body, done) {
+  domRequest(url, body, {method}, done);
   return null;
+}
+// @ X_std_dom_fetch_with : domRequest domOwned
+function X_std_dom_fetch_with(url, method, body, headers, done) {
+  const controller = new AbortController();
+  let settled = false;
+  const cancel = domOwned(() => { if (!settled) controller.abort(); });
+  domRequest(url, body, {method, headers, signal:controller.signal}, result => {
+    settled = true;
+    cancel();
+    done(result);
+  });
+  return cancel;
+}
+// @ X_std_dom_pathname
+const X_std_dom_pathname = () => location.pathname;
+// @ X_std_dom_push_state : ok err
+function X_std_dom_push_state(url) {
+  try { history.pushState(null, "", url); return ok(null); }
+  catch (error) { return err(error.message); }
+}
+// @ X_std_dom_on_popstate : domListen
+const X_std_dom_on_popstate = f => domListen(globalThis, "popstate", () => f([]));
+// @ X_std_dom_set_timeout : domOwned
+function X_std_dom_set_timeout(ms, run) {
+  const id = setTimeout(() => { cancel(); run([]); }, Number(ms));
+  const cancel = domOwned(() => clearTimeout(id));
+  return cancel;
+}
+// @ X_std_dom_set_interval : domOwned
+function X_std_dom_set_interval(ms, run) {
+  const id = setInterval(() => run([]), Number(ms));
+  return domOwned(() => clearInterval(id));
+}
+// @ X_std_dom_raf : domOwned
+function X_std_dom_raf(run) {
+  const id = requestAnimationFrame(time => { cancel(); run([time]); });
+  const cancel = domOwned(() => cancelAnimationFrame(id));
+  return cancel;
+}
+// @ X_std_dom_storage_get : ok err some none
+function X_std_dom_storage_get(key) {
+  try {
+    const value = localStorage.getItem(key);
+    return ok(value === null ? none : some(value));
+  } catch (error) { return err(error.message); }
+}
+// @ X_std_dom_storage_set : ok err
+function X_std_dom_storage_set(key, value) {
+  try { localStorage.setItem(key, value); return ok(null); }
+  catch (error) { return err(error.message); }
+}
+// @ X_std_dom_storage_remove : ok err
+function X_std_dom_storage_remove(key) {
+  try { localStorage.removeItem(key); return ok(null); }
+  catch (error) { return err(error.message); }
+}
+// @ X_std_dom_js_call : B_Json_encode B_Json_decode err
+function X_std_dom_js_call(name, payload) {
+  const handlers = globalThis.InstarInterop;
+  if (!handlers || !Object.hasOwn(handlers, name)) return err("unknown JS handler: " + name);
+  try {
+    const value = handlers[name](JSON.parse(B_Json_encode(payload)));
+    return B_Json_decode(JSON.stringify(value));
+  } catch (error) { return err(String(error?.message ?? error)); }
 }
 // @ X_std_dom_ws_open X_std_dom_ws_send X_std_dom_ws_close : J ok err
 function X_std_dom_ws_open(url, f) {

@@ -82,6 +82,10 @@ if LC_ALL=C grep -Eq 'dead-code-marker|unavailable|^#include' "$work/codec.mjs";
     echo 'unreachable functions or C output in JS module' >&2
     exit 1
 fi
+if grep -Eq 'AbortController|requestAnimationFrame|localStorage|createDocumentFragment' "$work/codec.mjs"; then
+    echo 'browser helpers leaked into a codec-only module' >&2
+    exit 1
+fi
 "$NODE_BIN" "$work/codec.mjs" > "$work/js.json"
 ./instar build "$work/apps/codec" -o "$work/native"
 "$work/native" > "$work/native.json"
@@ -248,9 +252,32 @@ class Element {
   children = [];
   attributes = new Map();
   listeners = new Map();
+  classes = new Set();
+  classList = {toggle: (name, on) => on ? this.classes.add(name) : this.classes.delete(name)};
+  styles = new Map();
+  style = {setProperty: this.styles.set.bind(this.styles), removeProperty: this.styles.delete.bind(this.styles)};
+  parentNode = null;
+  get firstChild() { return this.children[0] ?? null; }
+  get nextSibling() {
+    if (!this.parentNode) return null;
+    const siblings = this.parentNode.children;
+    return siblings[siblings.indexOf(this) + 1] ?? null;
+  }
   setAttribute(key, value) { this.attributes.set(key, value); }
-  appendChild(child) { this.children.push(child); }
-  replaceChildren(...children) { this.children = children; }
+  removeAttribute(key) { this.attributes.delete(key); }
+  insertBefore(child, before) {
+    child.remove();
+    this.children.splice(before ? this.children.indexOf(before) : this.children.length, 0, child);
+    child.parentNode = this;
+  }
+  append(...children) { for (const child of children) this.insertBefore(child, null); }
+  remove() {
+    if (!this.parentNode) return;
+    const siblings = this.parentNode.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parentNode = null;
+  }
+  focus() { document.activeElement = this; }
   addEventListener(name, listener) {
     if (!this.listeners.has(name)) this.listeners.set(name, new Set());
     this.listeners.get(name).add(listener);
@@ -259,11 +286,14 @@ class Element {
   fire(name, event) { for (const listener of this.listeners.get(name) ?? []) listener(event); }
 }
 
-const root = new Element();
+const root = new Element(), widgets = new Element();
 globalThis.document = {
-  querySelector: selector => selector === "#app" ? root : null,
+  querySelector: selector => ({"#app": root, "#widgets": widgets})[selector],
   createElement: () => new Element(),
-  createTextNode: data => ({data}),
+  createElementNS: (namespace, tagName) => Object.assign(new Element(), {namespace, tagName}),
+  createTextNode: data => Object.assign(new Element(), {data}),
+  createDocumentFragment: () => new Element(),
+  createComment: () => Object.assign(new Element(), {comment:true}),
 };
 let fetched = false;
 globalThis.fetch = async (url, init) => {
@@ -303,8 +333,191 @@ assert.equal(label.data, "hidden");
 toggle.fire("click", {});
 assert.equal(label.data, "2 / 4");
 assert.equal(document.title, "observed 3");
+
+await import("./widgets.mjs");
+const [list, swap, hide, reset, field, svg] = widgets.firstChild.children;
+const rows = () => list.children.filter(node => !node.comment);
+const [a, b, shown] = rows();
+assert.deepEqual(rows().map(node => node.firstChild.data), ["a:0", "b:0", "visible:0"]);
+assert.equal(a.attributes.get("title"), "a");
+assert.equal(a.styles.get("color"), "blue");
+assert(a.classes.has("selected"));
+assert.equal(svg.namespace, "http://www.w3.org/2000/svg");
+assert.equal(svg.firstChild.tagName, "circle");
+assert.equal(field.value, "ready");
+assert.equal(field.checked, true);
+assert.equal(document.activeElement, field);
+const event = {
+  key:"Enter", target:field,
+  preventDefault() { this.prevented = true; },
+  stopPropagation() { this.stopped = true; },
+};
+field.fire("keydown", event);
+assert(event.prevented && event.stopped);
+swap.fire("click", {});
+assert.deepEqual(rows(), [b, a, shown]);
+assert.deepEqual(rows().map(node => node.firstChild.data), ["B:0", "A:0", "visible:0"]);
+assert.equal(a.attributes.has("title"), false);
+assert.equal(a.styles.has("color"), false);
+assert.equal(a.classes.has("selected"), false);
+hide.fire("click", {});
+assert.deepEqual(rows(), [b]);
+assert.equal(a.firstChild.data, "A:0");
+assert.equal(shown.firstChild.data, "visible:0");
+assert.equal(b.firstChild.data, "B:1");
+assert.equal(a.children[1].value, "0");
+assert.equal(b.children[1].value, "1");
+a.fire("click", {});
+assert.equal(document.title, "observed 3");
+reset.fire("click", {});
+assert.equal(widgets.firstChild.data, "reset");
+assert.equal(b.firstChild.data, "B:1");
 JS
+cat > "$work/widgets.ins" <<'INSTAR'
+import std::dom
+
+fn row(item: dom::Signal<(Int, String)>, count: dom::Signal<Int>) -> dom::Node
+  let current = dom::memo(|| item.get().1)
+  let input = dom::el("input", [], [])
+  let _ = dom::effect(|| {
+    let _ = dom::effect(|| dom::set_value(input, "{count.get()}"));
+    ()
+  })
+  let tag = dom::el("li", [], [dom::reactive_text(|| "{current.get()}:{count.get()}"), input])
+  let _ = dom::attr(tag, "title", || if current.get() == "a" { Some("a") } else { None })
+  let _ = dom::style(tag, "color", || if current.get() == "a" { Some("blue") } else { None })
+  let _ = dom::class_if(tag, "selected", || current.get() == "a")
+  let _ = dom::on(tag, "click", |event| dom::set_title("row clicked"))
+  tag
+
+fn main() -> Unit
+  let items = dom::signal([(1, "a"), (2, "b")])
+  let count = dom::signal(0)
+  let visible = dom::signal(true)
+  let list = dom::each(items, |item| (item.0, "key"), |item| row(item, count))
+  let shown = dom::show(|| visible.get(), || dom::el("li", [], [dom::reactive_text(|| "visible:{count.get()}")]))
+  let swap = dom::el("button", [], [])
+  let hide = dom::el("button", [], [])
+  let reset = dom::el("button", [], [])
+  let field = dom::el("input", [], [])
+  let icon = dom::svg("svg", [], [dom::svg("circle", [("r", "2")], [])])
+  let _ = dom::on(swap, "click", |event| items.set([(2, "B"), (1, "A")]))
+  let _ = dom::on(hide, "click", |event| {
+    items.set([(2, "B")]);
+    visible.set(false);
+    count.set(1)
+  })
+  let _ = dom::on(reset, "click", |event| {
+    dom::mount("#widgets", dom::text("reset"));
+    count.set(2)
+  })
+  let _ = dom::on(field, "keydown", |event| {
+    assert(dom::key(event) == "Enter");
+    assert(dom::target_value(event) == "ready" and dom::target_checked(event));
+    dom::prevent_default(event);
+    dom::stop_propagation(event)
+  })
+  dom::mount("#widgets", dom::el("main", [], [dom::el("ul", [], [list, shown]), swap, hide, reset, field, icon]))
+  dom::set_value(field, "ready")
+  dom::set_checked(field, true)
+  assert(dom::checked(field))
+  dom::focus(field)
+INSTAR
+./instar build --target js -o "$work/widgets.mjs" "$work/widgets.ins"
 "$NODE_BIN" "$work/verify.mjs"
+
+cat > "$work/browser_api.ins" <<'INSTAR'
+import std::dom
+import std::json
+
+fn main() -> Unit
+  assert(dom::pathname() == "/start")
+  assert(dom::push_state("/next?x=1") == Ok(()))
+  assert(dom::pathname() == "/next")
+  let pop = dom::on_popstate(|| dom::set_title(dom::pathname()))
+  let cancel_listener = dom::set_timeout(1, pop)
+  cancel_listener()
+  let ticks = dom::signal(0)
+  let interval = dom::set_interval(10, || ticks.update(|n| n + 1))
+  let _ = dom::set_timeout(20, || { interval(); assert(ticks.get() == 2) })
+  let frame = dom::raf(|time| assert(time == 12.5))
+  let cancelled = dom::raf(|time| panic("cancelled frame ran"))
+  cancelled()
+  assert(dom::storage_get("draft") == Ok(None))
+  assert(dom::storage_set("draft", "hello") == Ok(()))
+  assert(dom::storage_get("draft") == Ok(Some("hello")))
+  assert(dom::storage_remove("draft") == Ok(()))
+  assert(dom::storage_get("draft") == Ok(None))
+  assert(dom::js_call("echo", Text("λ")) == Ok(Text("λ")))
+  match dom::js_call("toString", Null)
+    Err(_) => ()
+    _ => panic("unexpected inherited callback")
+  let pending = dom::fetch_with("/wait", "GET", None, [], |response| match response {
+    Err(_) => dom::set_title("aborted"),
+    _ => panic("cancelled fetch returned a response")
+  })
+  pending()
+  let _ = dom::fetch_with("/tasks", "PUT", Some("payload"), [("Content-Type", "application/json")],
+    |response| match response {
+      Ok(reply) => assert(reply.status == 200 and reply.body == "saved"),
+      Err(error) => panic(error)
+    })
+INSTAR
+./instar build --target js -o "$work/browser_api.mjs" "$work/browser_api.ins"
+cat > "$work/verify_api.mjs" <<'JS'
+import assert from "node:assert/strict";
+
+const root = new EventTarget();
+globalThis.addEventListener = root.addEventListener.bind(root);
+globalThis.removeEventListener = root.removeEventListener.bind(root);
+globalThis.document = {};
+globalThis.location = new URL("https://example.org/start");
+globalThis.history = {pushState: (_, title, url) => { location = new URL(url, location); }};
+const data = new Map();
+globalThis.localStorage = {
+  getItem: key => data.get(key) ?? null,
+  setItem: (key, value) => data.set(key, value),
+  removeItem: key => data.delete(key),
+};
+globalThis.InstarInterop = {echo: value => value};
+
+const timeouts = new Map(), intervals = new Map(), frames = new Map();
+globalThis.setTimeout = (run, ms) => { timeouts.set(ms, run); return ms; };
+globalThis.clearTimeout = id => timeouts.delete(id);
+globalThis.setInterval = (run, ms) => { intervals.set(ms, run); return ms; };
+globalThis.clearInterval = id => intervals.delete(id);
+let frameID = 0;
+globalThis.requestAnimationFrame = run => { frames.set(++frameID, run); return frameID; };
+globalThis.cancelAnimationFrame = id => frames.delete(id);
+
+let saved = false;
+globalThis.fetch = async (url, options) => {
+  if (url === "/wait") return new Promise((_, reject) => {
+    options.signal.addEventListener("abort", () => reject(options.signal.reason), {once:true});
+  });
+  assert.equal(url, "/tasks");
+  assert.equal(options.method, "PUT");
+  assert.equal(options.body, "payload");
+  assert.deepEqual(options.headers, [["Content-Type", "application/json"]]);
+  return {status:200, text:async () => { saved = true; return "saved"; }};
+};
+
+await import("./browser_api.mjs");
+assert.equal(document.title, "aborted");
+assert(saved);
+root.dispatchEvent(new Event("popstate"));
+assert.equal(document.title, "/next");
+assert.equal(timeouts.size, 1);
+intervals.get(10)();
+intervals.get(10)();
+timeouts.get(20)();
+assert.equal(intervals.size, 0);
+assert.equal(timeouts.size, 0);
+assert.equal(frames.size, 1);
+frames.get(1)(12.5);
+assert.equal(frames.size, 0);
+JS
+"$NODE_BIN" "$work/verify_api.mjs"
 
 cat > "$work/overflow.ins" <<'INSTAR'
 fn main() -> Unit { let _ = 9223372036854775807 + 1; }
@@ -323,9 +536,11 @@ fi
 grep -q 'does not support unavailable' "$work/error"
 cmp "$work/codec.mjs" "$work/emitted.mjs"
 
-for app in codec collections html browser; do
+for app in codec collections html browser widgets browser_api; do
+    budget=8192
+    if [ "$app" = widgets ]; then budget=9728; fi
     bytes=$(awk '/^\/\/ Instar program$/ { exit } { n += length($0) + 1 } END { print n }' "$work/$app.mjs")
-    if [ "$bytes" -ge 8192 ]; then
+    if [ "$bytes" -ge "$budget" ]; then
         echo "$app JS runtime exceeds budget ($bytes bytes)" >&2
         exit 1
     fi

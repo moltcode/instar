@@ -337,3 +337,11 @@ V instar_net_owned_is_open(int n, V *args) {
     net_release(s);
     return vb(open);
 }
+
+V std_live_secure_transport(int n, V *args) {
+    if (n < 1 || args[0].kind != V_INT) return vb(false);
+    RtNetSlot *s = net_acquire(args[0].i);
+    bool secure = s && s->read_transport;
+    net_release(s);
+    return vb(secure);
+}

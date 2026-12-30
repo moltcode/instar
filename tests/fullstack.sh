@@ -16,8 +16,10 @@ if [ "$limit" != unlimited ] && [ "$limit" -lt 2048 ]; then
 fi
 ./instar build --target js examples/fullstack_app/apps/client -o "$work/public/app.mjs"
 "$node_bin" --check "$work/public/app.mjs"
+runtime_bytes=$(awk '/^\/\/ Instar program$/ { exit } { n += length($0) + 1 } END { print n }' "$work/public/app.mjs")
+[ "$runtime_bytes" -lt 14336 ] || { echo "Full-stack JS runtime exceeds budget ($runtime_bytes bytes)" >&2; exit 1; }
 ./instar build --release examples/fullstack_app/apps/server -o "$work/server"
-python3 - "$work" <<'PY'
+python3 - "$work" "$node_bin" <<'PY'
 import asyncio
 import base64
 from hashlib import sha1
@@ -26,6 +28,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import socket
 import struct
 import subprocess
@@ -69,6 +72,7 @@ class Live:
             headers[name.lower()] = value.strip()
         expected = base64.b64encode(sha1((key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").encode()).digest())
         assert headers[b"sec-websocket-accept"] == expected, headers
+        self.markup = None
 
     def send(self, opcode, payload):
         assert len(payload) < 126
@@ -83,7 +87,16 @@ class Live:
             length, = struct.unpack("!H", self.reader.read(2))
         elif length == 127:
             length, = struct.unpack("!Q", self.reader.read(8))
-        return json.loads(self.reader.read(length))["html"]
+        message = json.loads(self.reader.read(length))
+        if self.markup is None:
+            assert list(message) == ["html"], message
+            self.markup = message["html"].encode()
+        else:
+            assert list(message) == ["patch"], message
+            start, removed, inserted = message["patch"]
+            assert 0 <= start <= start + removed <= len(self.markup), message
+            self.markup = self.markup[:start] + inserted.encode() + self.markup[start + removed:]
+        return self.markup.decode()
 
     def __enter__(self):
         return self
@@ -174,6 +187,12 @@ with log.open("wb") as output:
             assert "Updated from the API" not in tab.html()
         request(port, "GET", item, 404)
         assert json.loads(get("/api/tasks")) == []
+
+        chrome = os.environ.get("INSTAR_TEST_CHROME") or shutil.which("google-chrome") or shutil.which("chromium")
+        if chrome:
+            subprocess.run([sys.argv[2], "tests/fullstack_browser.mjs", chrome, str(work / "chrome"),
+                            f"http://{address}:{port}"], check=True, timeout=35)
+            assert json.loads(get("/api/tasks")) == []
 
         started = time.monotonic()
         count = 1024

@@ -40,10 +40,11 @@ fn live_test_info(state: LiveTestState, topic: String, msg: (String, Json)) -> L
 
 fn live_test_render(state: LiveTestState) -> html::Html
   html::frag([
-    html::p([html::attr("id", "state")], [html::text("{state.source}:{state.count}:{state.name}")]),
+    html::p([html::attr("id", "state")], [html::text("λ {state.source}:{state.count}:{state.name}")]),
     html::button([html::attr("ins-click", "inc")], [html::text("+1")]),
     html::form([html::attr("ins-submit", "save")], [
-      html::input([html::attr("name", "name"), html::attr("ins-change", "changed"), html::attr("ins-keydown", "key")]),
+      html::input([html::attr("name", "name"), html::attr("ins-change", "changed"), html::attr("ins-keydown", "key"),
+        html::attr("ins-input", "typed"), html::attr("ins-debounce", "30")]),
     ]),
   ])
 
@@ -54,12 +55,26 @@ fn live_test_view() -> live::LiveView<LiveTestState>
     render: live_test_render, topics: Some(["score"]),
   }
 
-fn live_test_patch(socket: WsConn) -> String
+fn live_test_wire(socket: WsConn) -> Json
   match live_test_ok(ws::recv(socket, 3000))
-    WsText(wire) =>
-      let body = live_test_ok(json::decode(wire))
-      json::string(body, "html").unwrap_or("")
-    _ => panic("expected an HTML update")
+    WsText(wire) => live_test_ok(json::decode(wire))
+    _ => panic("expected a Live update")
+
+fn live_test_snapshot(socket: WsConn) -> String
+  json::string(live_test_wire(socket), "html").unwrap_or("")
+
+fn live_test_patch(socket: WsConn, before: String, insert: String) -> String
+  let msg = live_test_wire(socket)
+  assert(json::get(msg, "html") == None)
+  match json::get(msg, "patch")
+    Some(Array([Integer(start), Integer(remove), Text(added)])) =>
+      assert(added == insert)
+      let data = bytes(before)
+      let prefix = utf8(slice(data, 0, start).unwrap_or(bytes(""))).unwrap_or("")
+      let suffix = utf8(slice(data, start + remove, data.len() - start - remove).unwrap_or(bytes(""))).unwrap_or("")
+      assert(prefix != "" and suffix != "")
+      prefix + added + suffix
+    _ => panic("expected a UTF-8 splice")
 
 fn live_test_send(socket: WsConn, event: String, payload: Json) -> Unit
   let wire = json::encode(Object({ "event": Text(event), "payload": payload }))
@@ -77,11 +92,11 @@ test live_ssr_events_pubsub_and_disconnect
   let base = "http://" + host
   let reply = live_test_ok(http::get(base + "/?name=first"))
   let shim = live::client_js()
-  assert(bytes(shim).len() > 0 and bytes(shim).len() < 5000)
+  assert(bytes(shim).len() > 0 and bytes(shim).len() < 7500)
   assert(reply.status == 200 and starts_with(reply.body, "<!DOCTYPE html>"))
   assert(http::resp_header(reply, "cache-control") == Some("no-store"))
   assert(reply.body.contains("<title>&lt;Counter&gt;</title>"))
-  assert(reply.body.contains("<div id=\"instar-live\" data-ws=\"/live\"><p id=\"state\">ssr:0:first</p>"))
+  assert(reply.body.contains("<div id=\"instar-live\" data-ws=\"/live\"><p id=\"state\">λ ssr:0:first</p>"))
   assert(reply.body.contains("ins-click=\"inc\"") and reply.body.contains("ins-submit=\"save\""))
   assert(reply.body.contains("ins-change=\"changed\"") and reply.body.contains("ins-keydown=\"key\""))
   assert(reply.body.contains(shim))
@@ -89,23 +104,33 @@ test live_ssr_events_pubsub_and_disconnect
   assert(live_test_ok(http::get(base + "/missing")).status == 404)
 
   let route = "ws://" + host + "/live"
-  let blocked = ws::connect(route, { "Origin": "http://other.example" }, 3000)
-  match blocked
-    Ok(_) => panic("cross-origin upgrade accepted")
+  for origin in ["http://other.example", "https://" + host, "null", base + "/", base + ", " + base]
+    match ws::connect(route, { "Origin": origin }, 3000)
+      Ok(_) => panic("cross-origin upgrade accepted")
+      Err(_) => ()
+  match ws::connect(route, { "Sec-Fetch-Site": "same-origin" }, 3000)
+    Ok(_) => panic("browser upgrade without Origin accepted")
     Err(_) => ()
   let a = live_test_ok(ws::connect(route + "?name=first", { "Origin": base }, 3000))
   let b = live_test_ok(ws::connect(route + "?name=second", {}, 3000))
-  assert(live_test_patch(a).contains("live:0:first"))
-  assert(live_test_patch(b).contains("live:0:second"))
+  let first = live_test_snapshot(a)
+  let second = live_test_snapshot(b)
+  assert(first.contains("live:0:first"))
+  assert(second.contains("live:0:second"))
   assert(pubsub::subscriber_count(server.bus, "score") == 2)
 
   live_test_send(a, "inc", json::object())
-  assert(live_test_patch(a).contains("live:1:first"))
-  live_test_send(a, "save", Object({ "name": Text("<edit>") }))
-  assert(live_test_patch(a).contains("live:1:&lt;edit&gt;"))
+  let incremented = live_test_patch(a, first, "1")
+  assert(incremented.contains("live:1:first"))
+  live_test_send(a, "save", Object({ "name": Text("<🌟>") }))
+  let edited = live_test_patch(a, incremented, "&lt;🌟&gt;")
+  assert(edited.contains("live:1:&lt;🌟&gt;"))
+  live_test_send(a, "save", Object({ "name": Text("<🚟>") }))
+  let unicode = live_test_patch(a, edited, "🚟")
+  assert(unicode.contains("live:1:&lt;🚟&gt;"))
   assert(pubsub::broadcast(server.bus, "score", "reset", Object({ "count": Integer(7) })) == 2)
-  assert(live_test_patch(a).contains("live:7:&lt;edit&gt;"))
-  assert(live_test_patch(b).contains("live:7:second"))
+  assert(live_test_patch(a, unicode, "7").contains("live:7:&lt;🚟&gt;"))
+  assert(live_test_patch(b, second, "7").contains("live:7:second"))
 
   // A graceful peer close receives a close frame, while abrupt TCP loss
   // still drops the other tab's subscription.
@@ -118,10 +143,29 @@ test live_ssr_events_pubsub_and_disconnect
   assert(pubsub::broadcast(server.bus, "score", "reset", json::object()) == 0)
 
   let c = live_test_ok(ws::connect(route, {}, 3000))
-  assert(live_test_patch(c).contains("live:0:first"))
+  assert(live_test_snapshot(c).contains("live:0:first"))
   assert(pubsub::subscriber_count(server.bus, "score") == 1)
   live_test_send(c, "crash", json::object())
   assert(live_test_ok(ws::recv(c, 3000)) == WsClosed)
   live_test_ok(net::close(TcpConn { handle: c.handle }))
   live_test_wait_count(server.bus, 0, 300)
   live_test_ok(live::shutdown(server, 3000))
+
+test live_tls_requires_https_origin
+  let cert = env::get("INSTAR_TEST_TLS_CERT")
+  let key = env::get("INSTAR_TEST_TLS_KEY")
+  if let (Some(cert_path), Some(key_path)) = (cert, key)
+    let view = live_test_view()
+    let bus = pubsub::start()
+    let listener = live_test_ok(http::serve_tls("127.0.0.1", 0, cert_path, key_path,
+      |conn, req| live::attach(conn, req, view, bus)))
+    let host = "localhost:{listener.port}"
+    let route = "wss://{host}/live"
+    match ws::connect(route, { "Origin": "http://" + host }, 3000)
+      Ok(_) => panic("insecure Origin accepted over TLS")
+      Err(_) => ()
+    let tab = live_test_ok(ws::connect(route, { "Origin": "https://" + host }, 3000))
+    assert(live_test_snapshot(tab).contains("live:0:first"))
+    live_test_ok(ws::close(tab))
+    live_test_ok(http::shutdown(listener, 3000))
+    pubsub::shutdown(bus)

@@ -25,7 +25,8 @@ pub struct LiveServer
 
 // Client messages are {event, payload}. Forms send text fields, with repeated
 // values grouped into arrays. Other controls send value, name, checked, and
-// key when available. The browser morphs each HTML snapshot into the page.
+// key when available. The first message is {html}. Later messages carry one
+// UTF-8 splice {patch: [start, delete_count, insert]} against the last markup.
 pub fn live::client_js() -> String
   "(() => {
   const root = document.getElementById('instar-live')
@@ -33,9 +34,11 @@ pub fn live::client_js() -> String
   const url = new URL(root.dataset.ws, location.href)
   if (url.origin !== location.origin) return
   url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:'
-  url.search = location.search
-  let socket, delay = 250, active
+  let socket, delay = 250, active, markup, navigated = false
+  let route = location.pathname + location.search
   const edited = new WeakSet()
+  const timers = new Map()
+  const encoder = new TextEncoder(), decoder = new TextDecoder('utf-8', {'ignoreBOM': true})
 
   function children(parent, fresh) {
     const keyed = new Map()
@@ -83,13 +86,25 @@ pub fn live::client_js() -> String
   }
 
   function connect() {
+    url.search = location.search
     socket = new WebSocket(url)
+    markup = null
+    socket.onopen = () => navigated && sendLocation()
     socket.onmessage = e => {
-      const html = JSON.parse(e.data).html
-      if (typeof html !== 'string') return
+      const msg = JSON.parse(e.data)
+      if (typeof msg.html === 'string') markup = encoder.encode(msg.html)
+      else if (markup && Array.isArray(msg.patch)) {
+        const [start, remove, insert] = msg.patch
+        const added = encoder.encode(insert)
+        const next = new Uint8Array(markup.length - remove + added.length)
+        next.set(markup.subarray(0, start))
+        next.set(added, start)
+        next.set(markup.subarray(start + remove), start + added.length)
+        markup = next
+      } else return
       delay = 250
       const fragment = document.createElement('template')
-      fragment.innerHTML = html
+      fragment.innerHTML = decoder.decode(markup)
       active = document.activeElement
       const start = active?.selectionStart, end = active?.selectionEnd, dir = active?.selectionDirection
       children(root, fragment.content)
@@ -100,6 +115,7 @@ pub fn live::client_js() -> String
       active = null
     }
     socket.onclose = () => {
+      clearPending()
       setTimeout(connect, delay)
       delay = Math.min(delay * 2, 5000)
     }
@@ -115,19 +131,71 @@ pub fn live::client_js() -> String
     return data
   }
 
+  function clearPending(form) {
+    for (const [el, timer] of timers) if (!form || form.contains(el)) {
+      clearTimeout(timer)
+      timers.delete(el)
+    }
+  }
+
+  function send(event, payload) {
+    if (socket?.readyState === WebSocket.OPEN)
+      socket.send(JSON.stringify({'event': event, 'payload': payload}))
+  }
+
+  function navigate() {
+    const next = location.pathname + location.search
+    if (next === route) return
+    route = next
+    navigated = true
+    clearPending()
+    sendLocation()
+  }
+
+  function sendLocation() {
+    send('navigate', {'path': location.pathname, 'query': location.search.slice(1)})
+  }
+
+  root.addEventListener('click', e => {
+    const link = e.target.closest('a[ins-nav][href]')
+    if (!link || !root.contains(link) || e.defaultPrevented || e.button ||
+        e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || link.hasAttribute('download') ||
+        (link.target && link.target !== '_self') || socket?.readyState !== WebSocket.OPEN) return
+    const next = new URL(link.href)
+    if (next.origin !== location.origin || next.pathname + next.search === route) return
+    e.preventDefault()
+    history.pushState(null, '', next.href)
+    navigate()
+  })
+  addEventListener('popstate', navigate)
+
   for (const kind of ['input', 'change']) root.addEventListener(kind, e => edited.add(e.target))
-  for (const kind of ['click', 'submit', 'change', 'keydown']) {
+  for (const kind of ['click', 'submit', 'change', 'keydown', 'input']) {
     const attr = 'ins-' + kind
     root.addEventListener(kind, e => {
+      if (e.defaultPrevented) return
       const el = e.target.closest('[' + attr + ']')
       if (!el || !root.contains(el) || socket?.readyState !== WebSocket.OPEN) return
       const event = el.getAttribute(attr)
       if (!event) return
       if (kind === 'click' || kind === 'submit') e.preventDefault()
+      if (kind === 'submit') clearPending(el)
       const payload = el instanceof HTMLFormElement ? fields(el, e.submitter) :
         {'value': el.getAttribute('ins-value') ?? el.value ?? '', 'name': el.name, 'checked': el.checked}
       if (kind === 'keydown') payload.key = e.key
-      socket.send(JSON.stringify({'event': event, 'payload': payload}))
+      if (kind === 'input') {
+        clearTimeout(timers.get(el))
+        timers.delete(el)
+        const ms = Number(el.getAttribute('ins-debounce'))
+        if (ms > 0) {
+          timers.set(el, setTimeout(() => {
+            timers.delete(el)
+            if (root.contains(el) && el.getAttribute(attr) === event) send(event, payload)
+          }, Math.min(ms, 2147483647)))
+          return
+        }
+      }
+      send(event, payload)
     })
   }
   connect()
@@ -189,11 +257,35 @@ fn live_cleanup(conn: WsConn, bridge: Option<Pid<PubSubEvent>>) -> Unit
 fn live_snapshot(conn: WsConn, markup: String) -> Result<Unit, String>
   ws::send_text(conn, json::encode(Object({ "html": Text(markup) })))
 
+fn live_continuation(value: Int) -> Bool
+  value >= 128 and value < 192
+
+fn live_diff(conn: WsConn, before: String, markup: String) -> Result<Unit, String>
+  let old = bytes(before)
+  let next = bytes(markup)
+  let old_len = old.len()
+  let next_len = next.len()
+  let limit = if old_len < next_len { old_len } else { next_len }
+  var start = 0
+  while start < limit and old[start] == next[start]
+    start = start + 1
+  while start < next_len and live_continuation(next[start])
+    start = start - 1
+  var suffix = 0
+  while suffix < limit - start and old[old_len - suffix - 1] == next[next_len - suffix - 1]
+    suffix = suffix + 1
+  while suffix > 0 and live_continuation(next[next_len - suffix])
+    suffix = suffix - 1
+  let inserted = slice(next, start, next_len - start - suffix).unwrap_or(bytes(""))
+  let text = utf8(inserted).unwrap_or("")
+  let patch = Array([Integer(start), Integer(old_len - start - suffix), Text(text)])
+  ws::send_text(conn, json::encode(Object({ "patch": patch })))
+
 actor live_tab(conn: WsConn, turn: LiveTurn, bridge: Option<Pid<PubSubEvent>>) receives LiveSessionMsg
   receive
     LiveUpdate(input, result) =>
       let next = turn.update(input)
-      let sent = if next.markup == turn.markup { Ok(()) } else { live_snapshot(conn, next.markup) }
+      let sent = if next.markup == turn.markup { Ok(()) } else { live_diff(conn, turn.markup, next.markup) }
       reply(result, sent)
       match sent
         Ok(_) => live_tab(conn, next, bridge)
@@ -255,27 +347,43 @@ fn live_valid_path(path: String) -> Bool
     not (path.contains("?") or path.contains("#") or path.contains("\\")) and
     text::chars(path).all { it >= "!" and it <= "~" }
 
-fn live_same_origin(req: HttpReq) -> Bool
-  match http::header(req, "sec-fetch-site")
+extern fn live::secure_transport(handle: Int) -> Bool
+
+fn live_origin(conn: TcpConn, req: HttpReq) -> String
+  let secure = live::secure_transport(conn.handle)
+  let host = text::lower_ascii(http::header(req, "host").unwrap_or(""))
+  if host == "" { return "" }
+  let port = if secure { ":443" } else { ":80" }
+  let authority = if ends_with(host, port) {
+    let prefix = slice(bytes(host), 0, host.len() - port.len()).unwrap_or(bytes(""));
+    utf8(prefix).unwrap_or("")
+  } else { host }
+  let scheme = if secure { "https://" } else { "http://" }
+  scheme + authority
+
+fn live_same_origin(req: HttpReq, expected: String) -> Bool
+  let site = http::header(req, "sec-fetch-site")
+  match site
     Some(site) if site != "same-origin" => return false
     _ => ()
   match http::header(req, "origin")
-    None => true
-    Some(origin) =>
-      let host = text::lower_ascii(http::header(req, "host").unwrap_or(""))
-      let source = text::lower_ascii(origin)
-      host != "" and (source == "http://" + host or source == "https://" + host)
+    None => site == None
+    Some(origin) => expected != "" and text::lower_ascii(origin) == expected
 
 // Call inside an HTTP handler. Its request supplies mount's cookies, query,
 // and headers. Browser upgrades must have an Origin matching the public Host.
 pub fn live::attach<S>(conn: TcpConn, req: HttpReq, view: LiveView<S>, bus: PubSub) -> Unit
+  live::attach_with_origin(conn, req, view, bus, live_origin(conn, req))
+
+// Supply the public origin from server configuration when a proxy terminates TLS.
+pub fn live::attach_with_origin<S>(conn: TcpConn, req: HttpReq, view: LiveView<S>, bus: PubSub, public_origin: String) -> Unit
   if not live_valid_path(view.ws_path) or req.path != view.ws_path
     let _ = http::send_text(conn, 404, "Not Found")
     return ()
   if not req.is_ws_upgrade
     let _ = http::send_text(conn, 400, "Expected WebSocket upgrade")
     return ()
-  if not live_same_origin(req)
+  if not live_same_origin(req, text::lower_ascii(public_origin))
     let _ = http::send_text(conn, 403, "Forbidden")
     return ()
   match ws::accept(conn, req)

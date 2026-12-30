@@ -129,6 +129,7 @@ void rt_net_signal_shutdown(void) {
                 if (s->in_use && !s->closing) close_slot_locked(s);
             }
         rt_netpoll_stop_locked();
+        http_idle_expire_locked(INT64_MAX);
         if (g_net_stop_pipe[1] >= 0) {
             char byte = 1;
             while (write(g_net_stop_pipe[1], &byte, 1) < 0 && errno == EINTR) {}

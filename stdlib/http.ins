@@ -26,6 +26,21 @@ struct HttpBytesResp
   headers: Json
   body: Bytes
 
+// A body reader is valid only for its originating request and connection.
+struct HttpUpload
+  handle: Int
+  request_id: Int
+
+struct HttpClientOptions
+  max_redirects: Int
+  keep_alive: Bool
+
+fn http::client_options() -> HttpClientOptions
+  HttpClientOptions { max_redirects: 0, keep_alive: true }
+
+extern fn instar_http_read_request_head(handle: Int, timeout_ms: Int, upload_limit: Int) -> Result<Option<Json>, String>
+extern fn instar_http_read_upload(handle: Int, request_id: Int) -> Result<Option<Bytes>, String>
+
 extern fn instar_http_read_request(handle: Int, timeout_ms: Int) -> Result<Option<Json>, String>
 extern fn instar_http_send_response(
   handle: Int,
@@ -56,6 +71,8 @@ extern fn instar_http_client_request(
   body: Bytes,
   timeout_ms: Int,
   mode: Int,
+  max_redirects: Int,
+  keep_alive: Bool,
 ) -> Result<(Json, Bytes, Int), String>
 
 extern fn instar_web_static_root(root: String) -> Result<String, String>
@@ -63,17 +80,40 @@ extern fn instar_web_send_static(
   conn: Int, root: String, relative: String, content_type: String, conditional: String, headers: String,
 ) -> Result<Unit, String>
 
+extern fn instar_web_rate_init(capacity: Int, burst: Int, per_second: Int) -> Bool
+extern fn instar_web_rate_take(key: Bytes) -> Bool
+extern fn instar_web_multipart_boundary(header: String) -> Result<Bytes, String>
+extern fn instar_web_multipart_headers(headers: Bytes) -> Result<(String, Option<String>, Option<String>), String>
+extern fn instar_web_multipart_find(data: Bytes, marker: Bytes, body: Bool) -> Int
+
+fn http::decode_request(raw: Json) -> HttpReq
+  HttpReq {
+    method: option::unwrap_or(json::string(raw, "method"), ""),
+    path: option::unwrap_or(json::string(raw, "path"), "/"),
+    query: option::unwrap_or(json::string(raw, "query"), ""),
+    headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
+    body: option::unwrap_or(json::string(raw, "body"), ""),
+    is_ws_upgrade: option::unwrap_or(json::bool(raw, "is_ws_upgrade"), false),
+  }
+
 fn http::read_request(conn: TcpConn, timeout_ms: Int) -> Result<Option<HttpReq>, String>
-  match instar_http_read_request(conn.handle, timeout_ms)?
+  let raw = instar_http_read_request(conn.handle, timeout_ms)?
+  Ok(option::map(raw, http::decode_request))
+
+// Read the head without materializing the body. One deadline covers both.
+fn http::read_upload_request(conn: TcpConn, timeout_ms: Int, max_bytes: Int) -> Result<Option<(HttpReq, HttpUpload)>, String>
+  if max_bytes < 1 or max_bytes > 67108864 or timeout_ms < 1
+    return Err("HTTP uploads require a positive timeout and a byte limit of 1..67108864")
+  match instar_http_read_request_head(conn.handle, timeout_ms, max_bytes)?
     None => Ok(None)
-    Some(raw) => Ok(Some(HttpReq {
-      method: option::unwrap_or(json::string(raw, "method"), ""),
-      path: option::unwrap_or(json::string(raw, "path"), "/"),
-      query: option::unwrap_or(json::string(raw, "query"), ""),
-      headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
-      body: option::unwrap_or(json::string(raw, "body"), ""),
-      is_ws_upgrade: option::unwrap_or(json::bool(raw, "is_ws_upgrade"), false),
-    }))
+    Some(raw) =>
+      let id = option::unwrap_or(json::integer(raw, "upload_id"), 0)
+      Ok(Some((http::decode_request(raw), HttpUpload { handle: conn.handle, request_id: id })))
+
+// Each successful read produces at most 64 KiB. Read through None to finish
+// chunked framing. Returning early closes the connection after the response.
+fn http::read_upload(upload: HttpUpload) -> Result<Option<Bytes>, String>
+  instar_http_read_upload(upload.handle, upload.request_id)
 
 fn http::header(req: HttpReq, name: String) -> Option<String>
   json::string(req.headers, text::lower_ascii(name))
@@ -129,7 +169,13 @@ fn http::request(
   body: String,
   timeout_ms: Int,
 ) -> Result<HttpResp, String>
-  let (raw, _, _) = instar_http_client_request(method, url, headers, bytes(body), timeout_ms, 0)?
+  http::request_with(method, url, headers, body, timeout_ms, http::client_options())
+
+fn http::request_with(
+  method: String, url: String, headers: Map<String, String>, body: String,
+  timeout_ms: Int, options: HttpClientOptions,
+) -> Result<HttpResp, String>
+  let (raw, _, _) = instar_http_client_request(method, url, headers, bytes(body), timeout_ms, 0, options.max_redirects, options.keep_alive)?
   Ok(HttpResp {
     status: option::unwrap_or(json::integer(raw, "status"), 0),
     headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
@@ -144,7 +190,14 @@ fn http::request_bytes(
   body: Bytes,
   timeout_ms: Int,
 ) -> Result<HttpBytesResp, String>
-  let (raw, data, _) = instar_http_client_request(method, url, headers, body, timeout_ms, 1)?
+  http::request_bytes_with(method, url, headers, body, timeout_ms, http::client_options())
+
+// Redirects are opt-in. One timeout covers the entire chain.
+fn http::request_bytes_with(
+  method: String, url: String, headers: Map<String, String>, body: Bytes,
+  timeout_ms: Int, options: HttpClientOptions,
+) -> Result<HttpBytesResp, String>
+  let (raw, data, _) = instar_http_client_request(method, url, headers, body, timeout_ms, 1, options.max_redirects, options.keep_alive)?
   Ok(HttpBytesResp {
     status: option::unwrap_or(json::integer(raw, "status"), 0),
     headers: option::unwrap_or(json::get(raw, "headers"), json::object()),
@@ -162,16 +215,20 @@ fn http::post_json(url: String, payload: Json) -> Result<HttpResp, String>
 type HttpConnMsg
   HttpConnStop
 
-actor http_conn_actor(
-  conn: TcpConn,
-  handler: fn(TcpConn, HttpReq) -> Unit,
-  idle_timeout_ms: Int,
-) receives HttpConnMsg
-  match http::read_request(conn, idle_timeout_ms)
-    Ok(Some(req)) =>
-      handler(conn, req)
+struct HttpService
+  read: fn(TcpConn) -> Result<Option<(HttpReq, Option<HttpUpload>)>, String>
+  handle_request: fn(TcpConn, HttpReq, Option<HttpUpload>) -> Unit
+  idle_timeout_ms: Int
+  prepare: fn(TcpListener, TcpConn, Int) -> Bool
+
+actor http_conn_actor(conn: TcpConn, service: HttpService) receives HttpConnMsg
+  let read_request = service.read
+  let handler = service.handle_request
+  match read_request(conn)
+    Ok(Some((req, upload))) =>
+      handler(conn, req, upload)
       if instar_http_finish(conn.handle)
-        http_conn_actor(conn, handler, idle_timeout_ms)
+        http_conn_actor(conn, service)
       else
         let _ = net::close(conn)
         stop
@@ -179,31 +236,73 @@ actor http_conn_actor(
       let _ = net::close(conn)
       stop
 
-actor http_start_conn(
-  listener: TcpListener,
-  conn: TcpConn,
-  handler: fn(TcpConn, HttpReq) -> Unit,
-  idle_timeout_ms: Int,
-  prepare: fn(TcpListener, TcpConn, Int) -> Bool,
-) receives HttpConnMsg
-  if instar_http_attach(listener.handle, conn.handle) and prepare(listener, conn, idle_timeout_ms)
-    http_conn_actor(conn, handler, idle_timeout_ms)
+actor http_start_conn(listener: TcpListener, conn: TcpConn, service: HttpService) receives HttpConnMsg
+  let prepare = service.prepare
+  if instar_http_attach(listener.handle, conn.handle) and prepare(listener, conn, service.idle_timeout_ms)
+    http_conn_actor(conn, service)
   else
     let _ = net::close(conn)
     stop
 
-actor http_accept_loop(
-  listener: TcpListener,
-  handler: fn(TcpConn, HttpReq) -> Unit,
-  idle_timeout_ms: Int,
-  prepare: fn(TcpListener, TcpConn, Int) -> Bool,
-) receives HttpConnMsg
+actor http_accept_loop(listener: TcpListener, service: HttpService) receives HttpConnMsg
   match net::accept(listener, -1)
     Ok(Some(conn)) =>
-      let _ = spawn http_start_conn(listener, conn, handler, idle_timeout_ms, prepare)
-      http_accept_loop(listener, handler, idle_timeout_ms, prepare)
-    Ok(None) => http_accept_loop(listener, handler, idle_timeout_ms, prepare)
+      let _ = spawn http_start_conn(listener, conn, service)
+      http_accept_loop(listener, service)
+    Ok(None) => http_accept_loop(listener, service)
     Err(_) => stop
+
+fn http::cleartext(server: TcpListener, conn: TcpConn, timeout: Int) -> Bool
+  true
+
+fn http::read_buffered_service(conn: TcpConn, timeout_ms: Int) -> Result<Option<(HttpReq, Option<HttpUpload>)>, String>
+  let req = http::read_request(conn, timeout_ms)?
+  Ok(option::map(req, |value| (value, None)))
+
+fn http::read_upload_service(conn: TcpConn, timeout_ms: Int, max_bytes: Int) -> Result<Option<(HttpReq, Option<HttpUpload>)>, String>
+  let incoming = http::read_upload_request(conn, timeout_ms, max_bytes)?
+  Ok(option::map(incoming, |pair| (pair.0, Some(pair.1))))
+
+fn http::handle_upload(conn: TcpConn, req: HttpReq, upload: Option<HttpUpload>, handler: fn(TcpConn, HttpReq, HttpUpload) -> Unit) -> Unit
+  match upload
+    Some(body) => handler(conn, req, body)
+    None => ()
+
+fn http::buffered_service(
+  idle_timeout_ms: Int,
+  handler: fn(TcpConn, HttpReq) -> Unit,
+  prepare: fn(TcpListener, TcpConn, Int) -> Bool,
+) -> HttpService
+  HttpService {
+    read: |conn| http::read_buffered_service(conn, idle_timeout_ms),
+    handle_request: |conn, req, upload| handler(conn, req),
+    idle_timeout_ms: idle_timeout_ms,
+    prepare: prepare,
+  }
+
+fn http::upload_service(
+  timeout_ms: Int,
+  max_bytes: Int,
+  handler: fn(TcpConn, HttpReq, HttpUpload) -> Unit,
+  prepare: fn(TcpListener, TcpConn, Int) -> Bool,
+) -> Result<HttpService, String>
+  if timeout_ms < 1 or max_bytes < 1 or max_bytes > 67108864
+    return Err("HTTP uploads require a positive timeout and a byte limit of 1..67108864")
+  Ok(HttpService {
+    read: |conn| http::read_upload_service(conn, timeout_ms, max_bytes),
+    handle_request: |conn, req, upload| http::handle_upload(conn, req, upload, handler),
+    idle_timeout_ms: timeout_ms,
+    prepare: prepare,
+  })
+
+fn http::serve_upload(
+  host: String, port: Int, timeout_ms: Int, max_bytes: Int,
+  handler: fn(TcpConn, HttpReq, HttpUpload) -> Unit,
+) -> Result<TcpListener, String>
+  let service = http::upload_service(timeout_ms, max_bytes, handler, http::cleartext)?
+  let listener = net::listen(host, port)?
+  let _ = spawn http_accept_loop(listener, service)
+  Ok(listener)
 
 fn http::serve_with_idle_timeout(
   host: String,
@@ -213,7 +312,8 @@ fn http::serve_with_idle_timeout(
 ) -> Result<TcpListener, String>
   if idle_timeout_ms <= 0 { return Err("HTTP idle timeout must be positive") }
   let listener = net::listen(host, port)?
-  let _ = spawn http_accept_loop(listener, handler, idle_timeout_ms, |server, conn, timeout| true)
+  let service = http::buffered_service(idle_timeout_ms, handler, http::cleartext)
+  let _ = spawn http_accept_loop(listener, service)
   Ok(listener)
 
 fn http::serve(host: String, port: Int, handler: fn(TcpConn, HttpReq) -> Unit) -> Result<TcpListener, String>
@@ -221,6 +321,14 @@ fn http::serve(host: String, port: Int, handler: fn(TcpConn, HttpReq) -> Unit) -
 
 fn http_prepare_tls(listener: TcpListener, conn: TcpConn, timeout_ms: Int) -> Bool
   instar_http_tls_handshake(listener.handle, conn.handle, timeout_ms)
+
+fn http::listen_tls(host: String, port: Int, cert: String, key: String) -> Result<TcpListener, String>
+  let listener = net::listen(host, port)?
+  match instar_http_tls_configure(listener.handle, cert, key)
+    Ok(_) => Ok(listener)
+    Err(error) =>
+      let _ = net::close_listener(listener)
+      Err(error)
 
 // The certificate PEM contains the server certificate followed by any
 // intermediates. The key PEM must be readable without a passphrase.
@@ -231,9 +339,18 @@ fn http::serve_tls(
   key_pem_path: String,
   handler: fn(TcpConn, HttpReq) -> Unit,
 ) -> Result<TcpListener, String>
-  let listener = net::listen(host, port)?
-  let _ = instar_http_tls_configure(listener.handle, cert_pem_path, key_pem_path)?
-  let _ = spawn http_accept_loop(listener, handler, 15000, http_prepare_tls)
+  let listener = http::listen_tls(host, port, cert_pem_path, key_pem_path)?
+  let service = http::buffered_service(15000, handler, http_prepare_tls)
+  let _ = spawn http_accept_loop(listener, service)
+  Ok(listener)
+
+fn http::serve_upload_tls(
+  host: String, port: Int, cert_pem_path: String, key_pem_path: String,
+  timeout_ms: Int, max_bytes: Int, handler: fn(TcpConn, HttpReq, HttpUpload) -> Unit,
+) -> Result<TcpListener, String>
+  let service = http::upload_service(timeout_ms, max_bytes, handler, http_prepare_tls)?
+  let listener = http::listen_tls(host, port, cert_pem_path, key_pem_path)?
+  let _ = spawn http_accept_loop(listener, service)
   Ok(listener)
 
 // Stop accepting, close idle connections, and give running handlers time to

@@ -4,6 +4,7 @@ import std::crypto
 import std::encoding
 import std::json
 import std::list
+import std::map
 import std::net
 import std::supervisor
 import std::text
@@ -39,10 +40,22 @@ struct Frame
   kind: Int
   body: Bytes
 
+pub type PgValue
+  PgValue(Json)
+  PgBytea(Bytes)
+
+struct Prepared
+  name: String
+  digest: Bytes
+  parameters: List<Int>
+  binary_columns: List<Bool>
+
 struct State
   pending: Option<Header>
   notifications: List<Notification>
   status: Int
+  prepared: List<Prepared>
+  dirty: Bool
 
 pub struct Conn
   socket: TcpConn
@@ -52,9 +65,10 @@ pub struct Conn
 struct Column
   name: String
   oid: Int
+  binary: Bool
 
 struct Response
-  rows: List<Json>
+  rows: List<Map<String, PgValue>>
   changes: Int
   command: String
 
@@ -137,12 +151,25 @@ pub fn pg::options(address: String) -> Result<Options, String>
 fn pg::state(conn: Conn) -> State
   match vec::get(conn.state, 0)
     Some(state) => state
-    None => State { pending: None, notifications: [], status: 73 }
+    None => State { pending: None, notifications: [], status: 73, prepared: [], dirty: false }
 
-fn pg::save(conn: Conn, pending: Option<Header>, notifications: List<Notification>, status: Int) -> Unit
-  let state = State { pending: pending, notifications: notifications, status: status }
+fn pg::save_state(conn: Conn, state: State) -> Unit
   if vec::is_empty(conn.state) { vec::push(conn.state, state) }
   else { vec::set(conn.state, 0, state) }
+
+fn pg::save(conn: Conn, pending: Option<Header>, notifications: List<Notification>, status: Int) -> Unit
+  let current = pg::state(conn)
+  pg::save_state(conn, State {
+    pending: pending, notifications: notifications, status: status,
+    prepared: current.prepared, dirty: current.dirty,
+  })
+
+fn pg::mark(conn: Conn, dirty: Bool, prepared: List<Prepared>) -> Unit
+  let current = pg::state(conn)
+  pg::save_state(conn, State {
+    pending: current.pending, notifications: current.notifications, status: current.status,
+    prepared: prepared, dirty: current.dirty or dirty,
+  })
 
 fn pg::read_part(conn: Conn, length: Int, deadline: Int) -> Result<Option<Bytes>, String>
   let remaining = deadline - time::mono_ms()
@@ -362,35 +389,57 @@ fn pg::parameter(value: Json) -> Result<Bytes, String>
   if not pg::no_nul(text) { return Err("PostgreSQL text parameter contains a NUL byte") }
   Ok(bytes(text))
 
-fn pg::extended(sql: String, params: List<Json>) -> Result<Bytes, String>
-  if bytes(sql).len() > 1048576 or not pg::no_nul(sql) { return Err("invalid PostgreSQL statement") }
-  if params.len() > 256 { return Err("too many PostgreSQL parameters") }
+fn pg::parse(out: BytesBuilder, name: String, sql: String, params: List<PgValue>) -> Unit
   let parse = bytes::builder()
-  bytes::push_u8(parse, 0)
+  pg::put_string(parse, name)
   pg::put_string(parse, sql)
-  bytes::push_u16_be(parse, 0)
+  bytes::push_u16_be(parse, params.len())
+  params.each |value|
+    let oid = match value { PgBytea(_) => 17, _ => 0 }
+    bytes::push_u32_be(parse, oid)
+  pg::put_frame(out, 80, bytes::finish(parse))
+
+fn pg::bind_value(bind: BytesBuilder, data: Bytes) -> Result<Unit, String>
+  if bytes::builder_len(bind) + 4 + data.len() > 3000000 { return Err("PostgreSQL bind data exceeds limit") }
+  bytes::push_u32_be(bind, data.len())
+  bytes::push(bind, data)
+  Ok(())
+
+fn pg::bind(out: BytesBuilder, name: String, params: List<PgValue>, binary_columns: List<Bool>) -> Result<Unit, String>
   let bind = bytes::builder()
-  bytes::push_zeroes(bind, 4)
+  bytes::push_u8(bind, 0)
+  pg::put_string(bind, name)
+  let binary = params.any { match it { PgBytea(_) => true, _ => false } }
+  bytes::push_u16_be(bind, if binary { params.len() } else { 0 })
+  if binary
+    params.each |value|
+      bytes::push_u16_be(bind, match value { PgBytea(_) => 1, _ => 0 })
   bytes::push_u16_be(bind, params.len())
   params.each |value|
     match value
-      Null => bytes::push_u32_be(bind, 4294967295)
-      _ =>
-        let data = pg::parameter(value)?
-        if bytes::builder_len(bind) + data.len() > 3000000 { return Err("PostgreSQL bind data exceeds limit") }
-        bytes::push_u32_be(bind, data.len())
-        bytes::push(bind, data)
-  bytes::push_u16_be(bind, 0)
+      PgValue(Null) => bytes::push_u32_be(bind, 4294967295)
+      PgValue(json) => { let _ = pg::bind_value(bind, pg::parameter(json)?)? }
+      PgBytea(data) => { let _ = pg::bind_value(bind, data)? }
+  bytes::push_u16_be(bind, binary_columns.len())
+  binary_columns.each |is_binary|
+    bytes::push_u16_be(bind, if is_binary { 1 } else { 0 })
+  pg::put_frame(out, 66, bytes::finish(bind))
+  Ok(())
 
+fn pg::extended(sql: String, params: List<PgValue>) -> Result<Bytes, String>
+  if bytes(sql).len() > 1048576 or not pg::no_nul(sql) { return Err("invalid PostgreSQL statement") }
+  if params.len() > 256 { return Err("too many PostgreSQL parameters") }
   let out = bytes::builder()
-  pg::put_frame(out, 80, bytes::finish(parse)) // Parse unnamed statement
-  pg::put_frame(out, 66, bytes::finish(bind))  // Bind unnamed portal, text formats
-  let describe = bytes::builder()
-  pg::put_string(describe, "P")
-  pg::put_frame(out, 68, bytes::finish(describe))
-  pg::put_frame(out, 69, bytes::zeroes(5))      // Execute with no row limit
-  pg::put_frame(out, 83, bytes::empty())        // Sync
+  // Leave the existing text-only default inference to PostgreSQL.
+  pg::parse(out, "", sql, if params.any { match it { PgBytea(_) => true, _ => false } } { params } else { [] })
+  let _ = pg::bind(out, "", params, [])?
+  pg::execute(out)
   Ok(bytes::finish(out))
+
+fn pg::execute(out: BytesBuilder) -> Unit
+  pg::put_frame(out, 68, bytes("P\u0000")) // Describe unnamed portal
+  pg::put_frame(out, 69, bytes::zeroes(5))  // Execute with no row limit
+  pg::put_frame(out, 83, bytes::empty())    // Sync
 
 fn pg::columns(raw: Bytes) -> Result<List<Column>, String>
   let count = pg::u16(raw, 0)?
@@ -400,8 +449,9 @@ fn pg::columns(raw: Bytes) -> Result<List<Column>, String>
   count.times
     let (name, next) = pg::cstring(raw, offset)?
     let oid = pg::u32(raw, next + 6)?
-    if pg::u16(raw, next + 16)? != 0 { return Err("unexpected PostgreSQL binary column") }
-    columns = columns.push(Column { name: name, oid: oid })
+    let format = pg::u16(raw, next + 16)?
+    if format != 0 and (format != 1 or oid != 17) { return Err("unexpected PostgreSQL binary column") }
+    columns = columns.push(Column { name: name, oid: oid, binary: format == 1 })
     offset = next + 18
   if offset != raw.len() { return Err("invalid PostgreSQL row description") }
   Ok(columns)
@@ -420,21 +470,27 @@ fn pg::decode_cell(value: String, oid: Int) -> Result<Json, String>
     3802 => json::decode(value)
     _ => Ok(Text(value))
 
-fn pg::row(raw: Bytes, columns: List<Column>) -> Result<Json, String>
+extern fn pg::decode_bytea(data: Bytes) -> Result<Bytes, String>
+
+fn pg::row(raw: Bytes, columns: List<Column>, typed: Bool) -> Result<Map<String, PgValue>, String>
   if pg::u16(raw, 0)? != columns.len() { return Err("PostgreSQL column count changed") }
   var offset = 2
-  var row: Map<String, Json> = Map::new()
+  var row: Map<String, PgValue> = Map::new()
   columns.each |column|
     let length = pg::u32(raw, offset)?
     offset = offset + 4
     if length == 4294967295
-      row = row.insert(column.name, Null)
+      row = row.insert(column.name, PgValue(Null))
     else
-      let value = pg::decode_utf8(pg::wire_slice(raw, offset, length)?)?
-      row = row.insert(column.name, pg::decode_cell(value, column.oid)?)
+      let data = pg::wire_slice(raw, offset, length)?
+      let value = if column.binary { PgBytea(data) } else if typed and column.oid == 17
+        PgBytea(pg::decode_bytea(data)?)
+      else
+        PgValue(pg::decode_cell(pg::decode_utf8(data)?, column.oid)?)
+      row = row.insert(column.name, value)
       offset = offset + length
   if offset != raw.len() { return Err("invalid PostgreSQL row length") }
-  Ok(Object(row))
+  Ok(row)
 
 fn pg::notification(raw: Bytes) -> Result<Notification, String>
   let pid = pg::u32(raw, 0)?
@@ -452,11 +508,12 @@ fn pg::enqueue(conn: Conn, body: Bytes) -> Result<Unit, String>
 
 struct QueryState
   columns: List<Column>
-  rows: List<Json>
+  rows: List<Map<String, PgValue>>
   total: Int
   command: String
   changes: Int
   failure: Option<String>
+  typed: Bool
 
 fn pg::responses(conn: Conn, collect: Bool, deadline: Int, state: QueryState) -> Result<Result<Response, String>, String>
   let frame = pg::read_required(conn, deadline)?
@@ -474,6 +531,10 @@ fn pg::responses(conn: Conn, collect: Bool, deadline: Int, state: QueryState) ->
       if end != frame.body.len() { return Err("invalid PostgreSQL command tag") }
       command = tag
       let parts = tag.split(" ")
+      let verb = List::at(parts, 0)
+      let current = pg::state(conn)
+      if not ["SELECT", "INSERT", "UPDATE", "DELETE", "MERGE", "BEGIN", "COMMIT", "ROLLBACK"].contains(verb)
+        pg::mark(conn, true, if tag == "DISCARD ALL" or verb == "DEALLOCATE" { [] } else { current.prepared })
       changes = match text::parse_int(List::at(parts, parts.len() - 1)) { Some(n) => n, None => 0 }
     68 =>
       if collect and failure == None
@@ -481,7 +542,7 @@ fn pg::responses(conn: Conn, collect: Bool, deadline: Int, state: QueryState) ->
         if total > 16777216 or rows.len() >= 10000
           failure = Some("PostgreSQL query exceeds result limits")
         else
-          match pg::row(frame.body, columns)
+          match pg::row(frame.body, columns, state.typed)
             Ok(row) => { rows = rows.push(row) }
             Err(error) => { failure = Some(error) }
     69 => { failure = Some(pg::error_message(frame.body)) }
@@ -492,37 +553,177 @@ fn pg::responses(conn: Conn, collect: Bool, deadline: Int, state: QueryState) ->
     90 =>
       let _ = pg::ready(conn, frame.body)?
       let response = match failure
-        Some(e) => Err(e)
+        Some(e) =>
+          pg::mark(conn, true, pg::state(conn).prepared)
+          Err(e)
         None => Ok(Response { rows: rows, changes: changes, command: command })
       return Ok(response)
-    kind if kind == 49 or kind == 50 or kind == 73 or kind == 78 or kind == 83 or kind == 110 => {}
+    kind if kind == 49 or kind == 50 or kind == 51 or kind == 73 or kind == 78 or kind == 83 or kind == 110 => {}
     _ => return Err("unsupported PostgreSQL query response")
   pg::responses(conn, collect, deadline, QueryState {
-    columns: columns, rows: rows, total: total, command: command, changes: changes, failure: failure,
+    columns: columns, rows: rows, total: total, command: command, changes: changes, failure: failure, typed: state.typed,
   })
 
-fn pg::run(conn: Conn, packet: Bytes, collect: Bool) -> Result<Response, String>
+fn pg::run(conn: Conn, packet: Bytes, collect: Bool, typed: Bool) -> Result<Response, String>
   let _ = pg::check(conn)?
   let deadline = time::mono_ms() + conn.timeout_ms
-  let result = pg::exchange(conn, packet, collect, deadline)
+  let result = pg::exchange(conn, packet, collect, typed, deadline)
   match result
     Ok(response) => response
     Err(error) =>
       let _ = pg::abort(conn)
       Err(error)
 
-fn pg::exchange(conn: Conn, packet: Bytes, collect: Bool, deadline: Int) -> Result<Result<Response, String>, String>
+fn pg::exchange(conn: Conn, packet: Bytes, collect: Bool, typed: Bool, deadline: Int) -> Result<Result<Response, String>, String>
   let _ = pg::write(conn, packet, deadline)?
-  let initial = QueryState { columns: [], rows: [], total: 0, command: "", changes: 0, failure: None }
+  let initial = QueryState { columns: [], rows: [], total: 0, command: "", changes: 0, failure: None, typed: typed }
   pg::responses(conn, collect, deadline, initial)
 
-pub fn pg::exec(conn: Conn, sql: String, params: List<Json>) -> Result<Int, String>
-  let response = pg::run(conn, pg::extended(sql, params)?, false)?
+pub fn pg::exec_params(conn: Conn, sql: String, params: List<PgValue>) -> Result<Int, String>
+  let response = pg::run(conn, pg::extended(sql, params)?, false, false)?
   Ok(response.changes)
 
-pub fn pg::query(conn: Conn, sql: String, params: List<Json>) -> Result<List<Json>, String>
-  let response = pg::run(conn, pg::extended(sql, params)?, true)?
+pub fn pg::query_params(conn: Conn, sql: String, params: List<PgValue>) -> Result<List<Map<String, PgValue>>, String>
+  let response = pg::run(conn, pg::extended(sql, params)?, true, true)?
   Ok(response.rows)
+
+pub fn pg::exec(conn: Conn, sql: String, params: List<Json>) -> Result<Int, String>
+  pg::exec_params(conn, sql, params.map { PgValue(it) })
+
+fn pg::json_value(value: PgValue) -> Json
+  match value
+    PgValue(json) => json
+    PgBytea(raw) => Text("\\x" + crypto::hex(raw))
+
+pub fn pg::query(conn: Conn, sql: String, params: List<Json>) -> Result<List<Json>, String>
+  let response = pg::run(conn, pg::extended(sql, params.map { PgValue(it) })?, true, false)?
+  Ok(response.rows.map { Object(pg::json_fields(it)) })
+
+fn pg::json_fields(row: Map<String, PgValue>) -> Map<String, Json>
+  var out: Map<String, Json> = {}
+  map::entries(row).each |entry|
+    out = out.insert(entry.key, pg::json_value(entry.value))
+  out
+
+struct PrepareState
+  parsed: Bool
+  parameters: Option<List<Int>>
+  columns: Option<List<Bool>>
+  failure: Option<String>
+
+fn pg::parameter_oids(raw: Bytes) -> Result<List<Int>, String>
+  let count = pg::u16(raw, 0)?
+  if count > 256 or raw.len() != 2 + count * 4 { return Err("invalid PostgreSQL parameter description") }
+  Ok(count.map { pg::u32(raw, 2 + it * 4)? })
+
+fn pg::prepare_responses(
+  conn: Conn, deadline: Int, state: PrepareState,
+) -> Result<Result<(List<Int>, List<Bool>), String>, String>
+  let frame = pg::read_required(conn, deadline)?
+  var parsed = state.parsed
+  var parameters = state.parameters
+  var columns = state.columns
+  var failure = state.failure
+  match frame.kind
+    49 if not parsed and frame.body.len() == 0 => { parsed = true }
+    65 => { let _ = pg::enqueue(conn, frame.body)? }
+    69 => { failure = Some(pg::error_message(frame.body)) }
+    84 if columns == None =>
+      let fields = pg::columns(frame.body)?
+      columns = Some(fields.map { it.oid == 17 })
+    90 =>
+      let _ = pg::ready(conn, frame.body)?
+      match failure
+        Some(error) =>
+          pg::mark(conn, true, pg::state(conn).prepared)
+          if parsed { return Err(error) }
+          return Ok(Err(error))
+        None =>
+          if not parsed { return Err("missing PostgreSQL ParseComplete") }
+          let types = pg::need(parameters, "missing PostgreSQL parameter description")?
+          let formats = pg::need(columns, "missing PostgreSQL statement description")?
+          return Ok(Ok((types, formats)))
+    110 if columns == None and frame.body.len() == 0 => { columns = Some([]) }
+    116 if parameters == None => { parameters = Some(pg::parameter_oids(frame.body)?) }
+    kind if kind == 78 or kind == 83 => {}
+    _ => return Err("invalid PostgreSQL prepare response")
+  pg::prepare_responses(conn, deadline, PrepareState {
+    parsed: parsed, parameters: parameters, columns: columns, failure: failure,
+  })
+
+fn pg::prepare_exchange(conn: Conn, packet: Bytes, deadline: Int) -> Result<Result<(List<Int>, List<Bool>), String>, String>
+  let _ = pg::write(conn, packet, deadline)?
+  pg::prepare_responses(conn, deadline, PrepareState {
+    parsed: false, parameters: None, columns: None, failure: None,
+  })
+
+// Up to 64 distinct named statements per connection, with 256 parameters and
+// 256 result columns per statement. Repeated prepare of identical SQL is local.
+pub fn pg::prepare(conn: Conn, name: String, sql: String) -> Result<Unit, String>
+  let _ = pg::check(conn)?
+  if name == "" or bytes(name).len() > 63 or not pg::no_nul(name) or
+    bytes(sql).len() > 1048576 or not pg::no_nul(sql)
+    return Err("invalid PostgreSQL prepared statement")
+  let state = pg::state(conn)
+  let digest = crypto::sha256(bytes(sql))
+  match state.prepared.find { it.name == name }
+    Some(statement) =>
+      if statement.digest == digest { return Ok(()) }
+      return Err("PostgreSQL statement name already in use")
+    None => ()
+  if state.prepared.len() >= 64 { return Err("PostgreSQL prepared statement limit reached") }
+
+  let packet = bytes::builder()
+  pg::parse(packet, name, sql, [])
+  pg::put_frame(packet, 68, bytes::concat(bytes("S"), bytes::concat(bytes(name), bytes::zeroes(1))))
+  pg::put_frame(packet, 83, bytes::empty())
+  let deadline = time::mono_ms() + conn.timeout_ms
+  let described = match pg::prepare_exchange(conn, bytes::finish(packet), deadline)
+    Ok(result) => result
+    Err(error) =>
+      let _ = pg::abort(conn)
+      Err(error)
+  let (parameters, columns) = described?
+  let current = pg::state(conn)
+  pg::mark(conn, false, current.prepared.push(Prepared {
+    name: name, digest: digest, parameters: parameters, binary_columns: columns,
+  }))
+  Ok(())
+
+fn pg::prepared_packet(conn: Conn, name: String, params: List<PgValue>) -> Result<Bytes, String>
+  let _ = pg::check(conn)?
+  let state = pg::state(conn)
+  let statement = pg::need(state.prepared.find { it.name == name }, "unknown PostgreSQL prepared statement")?
+  if params.len() != statement.parameters.len() { return Err("wrong PostgreSQL prepared parameter count") }
+  var index = 0
+  params.each |value|
+    match value
+      PgBytea(_) if statement.parameters.at(index) != 17 => return Err("binary parameter requires PostgreSQL BYTEA")
+      _ => ()
+    index = index + 1
+  let out = bytes::builder()
+  let _ = pg::bind(out, name, params, statement.binary_columns)?
+  pg::execute(out)
+  Ok(bytes::finish(out))
+
+pub fn pg::exec_prepared(conn: Conn, name: String, params: List<PgValue>) -> Result<Int, String>
+  let response = pg::run(conn, pg::prepared_packet(conn, name, params)?, false, true)?
+  Ok(response.changes)
+
+pub fn pg::query_prepared(conn: Conn, name: String, params: List<PgValue>) -> Result<List<Map<String, PgValue>>, String>
+  let response = pg::run(conn, pg::prepared_packet(conn, name, params)?, true, true)?
+  Ok(response.rows)
+
+pub fn pg::unprepare(conn: Conn, name: String) -> Result<Unit, String>
+  let _ = pg::check(conn)?
+  let current = pg::state(conn)
+  if not current.prepared.any { it.name == name } { return Err("unknown PostgreSQL prepared statement") }
+  let packet = bytes::builder()
+  pg::put_frame(packet, 67, bytes::concat(bytes("S"), bytes::concat(bytes(name), bytes::zeroes(1))))
+  pg::put_frame(packet, 83, bytes::empty())
+  let _ = pg::run(conn, bytes::finish(packet), false, false)?
+  pg::mark(conn, false, pg::state(conn).prepared.keep { it.name != name })
+  Ok(())
 
 pub fn pg::query_as<T>(conn: Conn, sql: String, params: List<Json>) -> Result<List<T>, String>
   let rows = pg::query(conn, sql, params)?
@@ -536,11 +737,12 @@ pub fn pg::exec_batch(conn: Conn, sql: String) -> Result<Unit, String>
   pg::put_string(body, sql)
   let packet = bytes::builder()
   pg::put_frame(packet, 81, bytes::finish(body))
-  let _ = pg::run(conn, bytes::finish(packet), false)?
+  pg::mark(conn, true, pg::state(conn).prepared)
+  let _ = pg::run(conn, bytes::finish(packet), false, false)?
   Ok(())
 
 fn pg::control(conn: Conn, sql: String) -> Result<String, String>
-  let result = pg::run(conn, pg::extended(sql, [])?, false)?
+  let result = pg::run(conn, pg::extended(sql, [])?, false, false)?
   Ok(result.command)
 
 pub fn pg::transaction<T>(conn: Conn, body: fn(Conn) -> Result<T, String>) -> Result<T, String>
@@ -594,7 +796,7 @@ pub fn pg::poll_notify(conn: Conn, timeout_ms: Int) -> Result<Option<Notificatio
 // Pool callbacks and their results carry the same type parameter. Workers
 // forward the result unchanged and never inspect its payload.
 type Work<T>
-  Run(fn(Conn) -> Result<T, String>, Reply<Result<T, String>>)
+  Run(Bool, fn(Conn) -> Result<T, String>, Reply<Result<T, String>>)
 
 type Route
   Next(Reply<Option<Pid<Work<Unit>>>>)
@@ -610,8 +812,15 @@ fn pg::reset(conn: Conn) -> Result<Unit, String>
   if pg::state(conn).status != 73
     let _ = pg::control(conn, "ROLLBACK")?
   let _ = pg::control(conn, "DISCARD ALL")?
-  pg::save(conn, None, [], 73)
+  pg::save_state(conn, State { pending: None, notifications: [], status: 73, prepared: [], dirty: false })
   Ok(())
+
+fn pg::finish_callback<T>(conn: Conn, clean: Bool, result: Result<T, String>) -> Result<Unit, String>
+  let _ = pg::check(conn)?
+  let state = pg::state(conn)
+  match result
+    Ok(_) if clean and not state.dirty and state.status == 73 and state.notifications.len() == 0 => Ok(())
+    _ => pg::reset(conn)
 
 fn pg::worker_conn(opts: Options, previous: Option<Conn>) -> Result<Conn, String>
   match previous
@@ -621,14 +830,14 @@ fn pg::worker_conn(opts: Options, previous: Option<Conn>) -> Result<Conn, String
 
 actor pg::worker(opts: Options, previous: Option<Conn>) receives Work<Unit>
   receive
-    Run(body, response) =>
+    Run(clean, body, response) =>
       match pg::worker_conn(opts, previous)
         Err(error) =>
           reply(response, Err(error))
           pg::worker(opts, None)
         Ok(conn) =>
           let result = body(conn)
-          let next = match pg::reset(conn)
+          let next = match pg::finish_callback(conn, clean, result)
             Ok(_) => Some(conn)
             Err(_) =>
               let _ = pg::close(conn)
@@ -672,12 +881,21 @@ fn pg::call_error(error: CallError) -> String
 // The callback runs on the connection's owner. Connection handles returned
 // from it cannot be used by a caller or by another actor.
 pub fn pg::pool_with<T>(pool: Pool, body: fn(Conn) -> Result<T, String>) -> Result<T, String>
+  pg::pool_call(pool, false, body)
+
+// Opt in when the callback's queries, including server-side functions and
+// triggers, leave session state unchanged. Transaction status and errors still
+// trigger cleanup. Named statements prepared through pg::prepare may persist.
+pub fn pg::pool_with_clean<T>(pool: Pool, body: fn(Conn) -> Result<T, String>) -> Result<T, String>
+  pg::pool_call(pool, true, body)
+
+fn pg::pool_call<T>(pool: Pool, clean: Bool, body: fn(Conn) -> Result<T, String>) -> Result<T, String>
   let route = pg::need(pool.routes.lookup("route"), "PostgreSQL pool is closed")?
   let worker = match call(route, Next, 5s)
     Ok(worker) => pg::need(worker, "PostgreSQL pool has no available workers")
     Err(error) => Err(pg::call_error(error))
   let typed: Pid<Work<T>> = pg::worker_pid(worker?)
-  match call(typed, |reply| Run(body, reply), 120s)
+  match call(typed, |reply| Run(clean, body, reply), 120s)
     Ok(result) => result
     Err(error) => Err(pg::call_error(error))
 

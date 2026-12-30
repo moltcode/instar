@@ -259,8 +259,10 @@ static void *poll_loop(void *arg) {
                 while ((ready & (1U << dir)) && s->lanes[dir].io) complete(s->lanes[dir].io, 1);
             sync_interest(s);
         }
-        int64_t left = poller.len ? poller.heap[0]->deadline - rt_netpoll_now_ms() : -1;
-        timeout = !poller.len ? -1 : left <= 0 ? 0 : left > INT_MAX ? INT_MAX : (int)left;
+        int64_t expiry = http_idle_expire_locked(now);
+        if (poller.len && (expiry < 0 || poller.heap[0]->deadline < expiry)) expiry = poller.heap[0]->deadline;
+        int64_t left = expiry < 0 ? -1 : expiry - now;
+        timeout = expiry < 0 ? -1 : left <= 0 ? 0 : left > INT_MAX ? INT_MAX : (int)left;
         pthread_mutex_unlock(&rt_net_mu);
     }
     return NULL;
@@ -279,6 +281,12 @@ static bool start_locked(void) {
     close(poller.fd);
     poller.wake[0] = poller.wake[1] = poller.fd = -1;
     return false;
+}
+
+bool rt_netpoll_wake_idle_locked(void) {
+    if (!start_locked()) return false;
+    notify_poller();
+    return true;
 }
 
 static int park_locked(RtNetWait *wait) {

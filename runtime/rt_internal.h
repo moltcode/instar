@@ -310,6 +310,7 @@ struct InstarProc {
     int64_t monitor_out_count;
     RtCallWatchNode *call_watches;
     RtExitHook *exit_hooks;
+    struct WebRateTable *web_rate_table;
 
     // Active outgoing call (if parked in PROC_CALL_WAITING)
     RtCallSlot *active_call;

@@ -138,3 +138,54 @@ test pg_rejects_bad_scram_signature_and_tls_downgrade
   match env::get("INSTAR_TEST_PG_BAD_HOST")
     Some(address) => assert(pg_test_error(pg::connect(address)) == "PostgreSQL TLS handshake or certificate verification failed")
     None => {}
+
+fn pg_test_blob_query(conn: pg::Conn, raw: Bytes) -> Result<Unit, String>
+  let stmt = "SELECT $1::bytea AS data, $2::text AS label"
+  let _ = pg::prepare(conn, "roundtrip", stmt)?
+  let _ = pg::prepare(conn, "roundtrip", stmt)?
+  assert(pg_test_failed(pg::prepare(conn, "roundtrip", "SELECT 1")))
+  assert(pg_test_failed(pg::query_prepared(conn, "roundtrip", [])))
+  let binary = pg::PgValue::PgBytea(raw)
+  let label = pg::PgValue::PgValue(Text("bytea"))
+  assert(pg_test_failed(pg::query_prepared(conn, "roundtrip", [binary, binary])))
+  let rows = pg::query_prepared(conn, "roundtrip", [binary, label])?
+  assert(rows.at(0).get("data") == Some(binary))
+  assert(rows.at(0).get("label") == Some(label))
+  assert(pg::exec_prepared(conn, "roundtrip", [binary, label]) == Ok(1))
+  Ok(())
+
+fn pg_test_production(address: String) -> Result<Unit, String>
+  let opts = pg::options(address)?
+  let raw = crypto::from_hex("00ff5c")?
+  let db = pg::connect_opts(opts)?
+  let binary = pg::PgValue::PgBytea(raw)
+  let rows = pg::query_params(db, "SELECT $1::bytea AS data", [binary])?
+  assert(rows.at(0).get("data") == Some(binary))
+  assert(rows.at(1).get("data") == Some(binary))
+  assert(rows.at(2).get("data") == Some(pg::PgValue::PgValue(Null)))
+  let _ = pg_test_blob_query(db, raw)?
+  let _ = pg::unprepare(db, "roundtrip")?
+  assert(pg_test_failed(pg::exec_prepared(db, "roundtrip", [])))
+  let _ = pg_test_blob_query(db, raw)?
+  let _ = pg::close(db)?
+
+  let pool = pg::pool_start(opts, 1)?
+  assert(pg::pool_with_clean(pool, |conn| pg::exec(conn, "SELECT 101", [])) == Ok(1))
+  let _ = pg::pool_with_clean(pool, |conn| pg_test_blob_query(conn, raw))?
+  let _ = pg::pool_with_clean(pool, |conn| pg_test_blob_query(conn, raw))?
+  assert(pg::pool_with_clean(pool, |conn| pg::exec(conn, "UPDATE clean_items SET n = 102", [])) == Ok(1))
+  assert(pg::pool_with_clean(pool, |conn| pg::exec(conn, "SET application_name = 'pool-test'", [])) == Ok(0))
+  let was_reset = pg::pool_with_clean(pool, |conn| {
+    assert(pg_test_failed(pg::query_prepared(conn, "roundtrip", [])));
+    pg::exec(conn, "SELECT 103", [])
+  })
+  assert(was_reset == Ok(1))
+  assert(pg_test_failed(pg::pool_with_clean(pool, |conn| pg::exec(conn, "SELECT bad_idle", []))))
+  assert(pg::pool_with_clean(pool, |conn| pg::exec(conn, "SELECT 104", [])) == Ok(1))
+  pg::pool_close(pool)
+  Ok(())
+
+test pg_bytea_named_statements_and_clean_pool
+  match env::get("INSTAR_TEST_PG_URL")
+    Some(address) => pg_test_value(pg_test_production(address))
+    None => {}

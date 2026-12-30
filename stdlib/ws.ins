@@ -31,7 +31,7 @@ fn ws::accept(conn: TcpConn, req: HttpReq) -> Result<WsConn, String>
 
 fn ws::connect(url: String, headers: Map<String, String>, timeout_ms: Int) -> Result<WsConn, String>
   if starts_with(url, "wss://")
-    let (_, _, h) = instar_http_client_request("", url, headers, bytes(""), timeout_ms, 2)?
+    let (_, _, h) = instar_http_client_request("", url, headers, bytes(""), timeout_ms, 2, 0, false)?
     Ok(WsConn { handle: h })
   else
     let h = instar_ws_connect(url, headers, timeout_ms)?

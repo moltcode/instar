@@ -183,8 +183,9 @@ test http_request_close_overrides_response_keep_alive
     let extra = if req.path == "/own" { "X-A: 1\r\nConnection: keep-alive" } else { "X-Note: connection: maybe" };
     let _ = http::send_with_headers(conn, 200, "text/plain", extra, "");
   }))
-  let own = wire_ok(http::get("http://127.0.0.1:{srv.port}/own"))
-  let other = wire_ok(http::get("http://127.0.0.1:{srv.port}/other"))
+  let close = { "Connection": "close" }
+  let own = wire_ok(http::request("GET", "http://127.0.0.1:{srv.port}/own", close, "", 5000))
+  let other = wire_ok(http::request("GET", "http://127.0.0.1:{srv.port}/other", close, "", 5000))
   let _ = net::close_listener(srv)
   assert(http::resp_header(own, "connection") == Some("close"))
   assert(http::resp_header(other, "connection") == Some("close"))

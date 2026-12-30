@@ -106,3 +106,14 @@ fn crypto::ed25519_sign(secret: Bytes, msg: Bytes) -> Result<Bytes, String>
 
 fn crypto::ed25519_verify(public: Bytes, msg: Bytes, sig: Bytes) -> Bool
   instar_crypto_ed25519_verify(public, msg, sig)
+
+extern fn instar_crypto_hash_password(password: String) -> Result<String, String>
+extern fn instar_crypto_verify_password(hash: String, password: String) -> Result<Bool, String>
+
+// Argon2id interactive profile. At most two jobs are admitted per process.
+fn crypto::hash_password(password: String) -> Result<String, String>
+  instar_crypto_hash_password(password)
+
+// Accepts the Argon2id profile issued by hash_password.
+fn crypto::verify_password(hash: String, password: String) -> Result<Bool, String>
+  instar_crypto_verify_password(hash, password)

@@ -7,7 +7,7 @@
 
 // What HTTP and WebSocket reads may still do. After a message that was refused or cut off, the next
 // byte is inside it. Parsing on from there would let its sender write requests or frames of its own.
-typedef enum { RT_NET_READ_OPEN, RT_NET_READ_CLOSED, RT_NET_READ_FAILED } RtNetReadState;
+typedef enum { RT_NET_READ_OPEN, RT_NET_READ_CLOSED, RT_NET_READ_FAILED, RT_NET_READ_HTTP_BODY } RtNetReadState;
 #define RT_NET_ERR_READ_FAILED "an earlier message on this connection was invalid or cut off"
 
 struct RtNetSlot {
@@ -37,12 +37,16 @@ struct RtNetSlot {
     // HTTP connection lifecycle, protected by rt_net_mu.
     struct RtNetSlot *http_parent, *http_children, *http_prev, *http_next;
     bool http_active, http_keep, http_head, http10, http_started, http_complete;
+    bool http_body_complete;
 
     // Buffered read leftovers (protected by the read lane)
     uint8_t *rbuf;
     size_t rlen;
     size_t rcap;
     RtNetReadState read_state; // CLOSED after a WebSocket close frame
+    int64_t upload_id, upload_deadline;
+    size_t upload_left, upload_budget;
+    bool upload_chunked, upload_chunk_end;
 };
 
 int64_t net_alloc_slot(int fd, bool is_listener, bool is_client_ws, uint16_t local_port,

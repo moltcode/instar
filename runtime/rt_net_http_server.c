@@ -63,7 +63,7 @@ static void http_read_req_cleanup(void *ud) {
 
 // Read one request (caller holds the read lane). Until the head is whole nothing is taken from rbuf,
 // so a timeout there can be tried again. After that, false leaves the rest of the request unread.
-static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
+static bool http_read_message(HttpReadReqJob *j, int64_t deadline, size_t upload_limit) {
     RtNetSlot *s = j->op.slot;
     ssize_t hdr_end = -1;
     while ((hdr_end = find_crlfcrlf(s->rbuf, s->rlen)) < 0) {
@@ -136,7 +136,34 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
     }
     is_ws = is_ws && !http10 && method_len == 3 && memcmp(method, "GET", 3) == 0;
 
-    if (chunked) {
+    if (s->upload_id == INT64_MAX) {
+        snprintf(j->err, sizeof(j->err), "HTTP request sequence exhausted");
+        goto done;
+    }
+    s->upload_id++;
+    bool pending = false;
+    if (upload_limit) {
+        if (content_length > (int64_t)upload_limit) {
+            static const char too_large[] = "HTTP/1.1 413 Payload Too Large\r\n"
+                                            "Connection: close\r\nContent-Length: 0\r\n\r\n";
+            net_write_all(s, (const uint8_t *)too_large, sizeof(too_large) - 1, deadline);
+            snprintf(j->err, sizeof(j->err), "HTTP upload exceeds configured limit");
+            goto done;
+        }
+        pending = chunked || content_length > 0;
+        s->upload_deadline = deadline;
+        s->upload_budget = upload_limit;
+        s->upload_left = content_length > 0 ? (size_t)content_length : 0;
+        s->upload_chunked = chunked;
+        s->upload_chunk_end = false;
+        if (pending && !http10 && http_field_has_token(hdr_start, hdr_rem, "expect", "100-continue")) {
+            static const char proceed[] = "HTTP/1.1 100 Continue\r\n\r\n";
+            if (!net_write_all(s, (const uint8_t *)proceed, sizeof(proceed) - 1, deadline)) {
+                snprintf(j->err, sizeof(j->err), "failed to send HTTP 100 Continue");
+                goto done;
+            }
+        }
+    } else if (chunked) {
         if (http_read_chunked(s, &j->body, deadline) != 1) {
             snprintf(j->err, sizeof(j->err), "failed reading chunked HTTP body");
             goto done;
@@ -151,7 +178,10 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
             goto done;
         }
     }
-    s->read_state = RT_NET_READ_OPEN;
+    s->read_state = pending ? RT_NET_READ_HTTP_BODY : RT_NET_READ_OPEN;
+
+    char upload_json[64];
+    snprintf(upload_json, sizeof(upload_json), ",\"upload_id\":%" PRId64 "}", s->upload_id);
 
     built = nb_puts(&out, "{\"method\":") &&
             nb_append_json_str(&out, method, method_len) &&
@@ -164,13 +194,15 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
             nb_puts(&out, ",\"body\":") &&
             nb_append_json_str(&out, j->body.data ? (const char *)j->body.data : "", j->body.len) &&
             nb_puts(&out, ",\"is_ws_upgrade\":") &&
-            nb_puts(&out, is_ws ? "true}" : "false}");
+            nb_puts(&out, is_ws ? "true" : "false") &&
+            nb_puts(&out, upload_limit ? upload_json : "}");
     if (built) {
         j->json = (char *)out.data;
         j->json_len = out.len;
         pthread_mutex_lock(&rt_net_mu);
         if (s->http_parent && !s->http_parent->closing) {
             s->http_active = true;
+            s->http_body_complete = !pending;
             s->http10 = http10;
             s->http_head = method_len == 4 && memcmp(method, "HEAD", 4) == 0;
             // HTTP/1.0 is served once. HTTP/1.1 is persistent unless either side closes.
@@ -179,6 +211,7 @@ static bool http_read_message(HttpReadReqJob *j, int64_t deadline) {
         }
         pthread_mutex_unlock(&rt_net_mu);
     } else {
+        s->read_state = RT_NET_READ_FAILED;
         nb_free(&out);
         snprintf(j->err, sizeof(j->err), "HTTP request JSON exceeds 4 MiB");
     }
@@ -190,6 +223,8 @@ V instar_http_read_request(int n, V *args) {
     if (n < 2 || args[0].kind != V_INT || args[1].kind != V_INT) {
         return rt_err(vs("http::read_request expects (handle, timeout_ms)"));
     }
+    int64_t limit = n >= 3 && args[2].kind == V_INT ? args[2].i : 0;
+    if (limit < 0 || limit > HTTP_UPLOAD_MAX) return rt_err(vs("HTTP upload limit must be 1..64 MiB"));
     RtNetSlot *s = net_acquire(args[0].i);
     if (!s) return rt_err(vs("invalid or closed socket handle"));
 
@@ -201,7 +236,7 @@ V instar_http_read_request(int n, V *args) {
     int64_t deadline = net_make_deadline(args[1].i);
     int ready = rt_netpoll_lock(&job->op, RT_NET_READ, deadline);
     if (ready == 1) {
-        if (s->read_state == RT_NET_READ_OPEN) job->ok = http_read_message(job, deadline);
+        if (s->read_state == RT_NET_READ_OPEN) job->ok = http_read_message(job, deadline, (size_t)limit);
         else snprintf(job->err, sizeof(job->err), RT_NET_ERR_READ_FAILED);
         rt_netpoll_unlock(&job->op);
     } else {
@@ -223,6 +258,46 @@ V instar_http_read_request(int n, V *args) {
         return rt_ok(rt_some(at(dec, 0)));
     }
     return rt_err(vs("failed decoding parsed HTTP request"));
+}
+
+V instar_http_read_request_head(int n, V *args) {
+    return instar_http_read_request(n, args);
+}
+
+V instar_http_read_upload(int n, V *args) {
+    if (n != 2 || args[0].kind != V_INT || args[1].kind != V_INT || args[1].i <= 0)
+        return rt_err(vs("invalid HTTP upload"));
+    int64_t upload_id = args[1].i;
+    RtNetSlot *s = net_acquire(args[0].i);
+    if (!s) return rt_err(vs("invalid or closed socket handle"));
+    HttpReadReqJob *job = calloc(1, sizeof(*job));
+    if (!job) { net_release(s); return rt_err(vs("out of memory")); }
+    job->op.slot = s;
+    rt_hold(http_read_req_cleanup, job);
+    nb_init(&job->body, HTTP_UPLOAD_CHUNK);
+    int result = -1;
+    // Acquire the read lane before accessing the upload's framing state.
+    if (rt_netpoll_lock(&job->op, RT_NET_READ, -1) == 1) {
+        if (s->upload_id == upload_id) {
+            if (s->read_state == RT_NET_READ_OPEN) {
+                result = 0;
+            } else if (s->read_state == RT_NET_READ_HTTP_BODY) {
+                result = rt_netpoll_now_ms() >= s->upload_deadline ? -2 : http_upload_part(s, &job->body);
+                if (result < 0) s->read_state = RT_NET_READ_FAILED;
+                if (result == 0 || (result == 1 && !s->upload_chunked && s->upload_left == 0)) {
+                    s->read_state = RT_NET_READ_OPEN;
+                    pthread_mutex_lock(&rt_net_mu);
+                    s->http_body_complete = true;
+                    pthread_mutex_unlock(&rt_net_mu);
+                }
+            }
+        }
+        rt_netpoll_unlock(&job->op);
+    }
+    V response = result < 0 ? rt_err(vs(result == -2 ? "HTTP upload timed out" : "invalid or oversized HTTP upload")) :
+                 result == 0 ? rt_ok(rt_none()) : rt_ok(rt_some(v_bytes(job->body.data, job->body.len)));
+    rt_release();
+    return response;
 }
 
 static const char BAD_EXTRA[] = "extra headers must be whole \"Name: value\" lines without a body length";
@@ -262,7 +337,7 @@ V instar_http_finish(int n, V *args) {
     RtNetSlot *s = net_acquire(args[0].i);
     if (!s) return vb(false);
     pthread_mutex_lock(&rt_net_mu);
-    bool reuse = s->http_parent && !s->http_parent->closing && s->http_keep && s->http_complete;
+    bool reuse = s->http_parent && !s->http_parent->closing && s->http_keep && s->http_complete && s->http_body_complete;
     bool finished = !reuse && s->http_complete;
     if (reuse) s->http_active = false;
     pthread_mutex_unlock(&rt_net_mu);
@@ -451,7 +526,7 @@ static V http_send_run(HttpSendJob *j) {
     pthread_mutex_lock(&rt_net_mu);
     bool managed = s->http_parent != NULL;
     bool allowed = !s->closing && (!managed || (s->http_active && !s->http_started));
-    bool keep = managed && !s->http_parent->closing && s->http_keep &&
+    bool keep = managed && !s->http_parent->closing && s->http_keep && s->http_body_complete &&
                 !http_field_has_token(j->extra, j->extra_len, "connection", "close");
     bool head_only = managed && s->http_head;
     bool http10 = managed && s->http10;

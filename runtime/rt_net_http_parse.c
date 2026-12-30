@@ -105,35 +105,66 @@ int http_read_body_part(RtNetSlot *s, NetBuf *out, size_t len, int64_t deadline)
     return 1;
 }
 
+// Discard trailer fields up to the empty line that ends the message.
+static int http_read_trailers(RtNetSlot *s, int64_t deadline) {
+    size_t trailers = 0;
+    ssize_t line;
+    while ((line = http_peek_line(s, RT_NET_MAX_HEADER_BYTES, deadline)) > 0) {
+        trailers += (size_t)line + 2;
+        if (trailers > RT_NET_MAX_HEADER_BYTES ||
+            http_field_name((const char *)s->rbuf, (size_t)line) == 0) return -1;
+        net_rbuf_consume(s, (size_t)line + 2);
+    }
+    if (line < 0) return (int)line;
+    net_rbuf_consume(s, 2);
+    return 1;
+}
+
+static int http_next_chunk(RtNetSlot *s, int64_t deadline, size_t limit, size_t *size) {
+    ssize_t line = http_peek_line(s, 1024, deadline);
+    if (line < 0) return (int)line;
+    if (!http_chunk_size(s->rbuf, (size_t)line, limit, size)) return -1;
+    net_rbuf_consume(s, (size_t)line + 2);
+    return *size == 0 ? http_read_trailers(s, deadline) : 1;
+}
+
+static int http_end_chunk(RtNetSlot *s, int64_t deadline) {
+    uint8_t crlf[2];
+    int read = net_read_exact(s, crlf, sizeof(crlf), deadline, false);
+    if (read != 1) return read;
+    return crlf[0] == '\r' && crlf[1] == '\n' ? 1 : -1;
+}
+
+int http_upload_part(RtNetSlot *s, NetBuf *out) {
+    int64_t deadline = s->upload_deadline;
+    if (s->upload_left == 0 && s->upload_chunked) {
+        if (s->upload_chunk_end) {
+            int end = http_end_chunk(s, deadline);
+            if (end != 1) return end;
+        }
+        int next = http_next_chunk(s, deadline, s->upload_budget, &s->upload_left);
+        if (next != 1) return next;
+        s->upload_budget -= s->upload_left;
+        s->upload_chunk_end = s->upload_left != 0;
+    }
+    size_t take = s->upload_left > HTTP_UPLOAD_CHUNK ? HTTP_UPLOAD_CHUNK : s->upload_left;
+    if (!take) return 0;
+    int read = http_read_body_part(s, out, take, deadline);
+    if (read == 1) s->upload_left -= take;
+    return read;
+}
+
 // Read chunked transfer body into `body_out` (caller holds the read lane).
 int http_read_chunked(RtNetSlot *s, NetBuf *body_out, int64_t deadline_ms) {
     for (;;) {
-        size_t chunk_sz = 0;
-        ssize_t line = http_peek_line(s, 1024, deadline_ms);
-        if (line < 0) return (int)line;
-        if (!http_chunk_size(s->rbuf, (size_t)line, body_out->limit, &chunk_sz)) return -1;
-        net_rbuf_consume(s, (size_t)line + 2);
-
-        if (chunk_sz == 0) {
-            // Discard trailer fields up to the empty line that ends the message.
-            size_t trailers = 0;
-            while ((line = http_peek_line(s, RT_NET_MAX_HEADER_BYTES, deadline_ms)) > 0) {
-                trailers += (size_t)line + 2;
-                if (trailers > RT_NET_MAX_HEADER_BYTES ||
-                    http_field_name((const char *)s->rbuf, (size_t)line) == 0) return -1;
-                net_rbuf_consume(s, (size_t)line + 2);
-            }
-            if (line < 0) return (int)line;
-            net_rbuf_consume(s, 2);
-            return 1;
-        }
+        size_t chunk_sz;
+        int next = http_next_chunk(s, deadline_ms, body_out->limit - body_out->len, &chunk_sz);
+        if (next != 1 || chunk_sz == 0) return next;
         int read = http_read_body_part(s, body_out, chunk_sz, deadline_ms);
         if (read != 1) return read;
 
-        uint8_t crlf2[2];
-        read = net_read_exact(s, crlf2, 2, deadline_ms, false);
+        read = http_end_chunk(s, deadline_ms);
         if (read != 1) return read;
-        if (crlf2[0] != '\r' || crlf2[1] != '\n') return -1;
     }
 }
 
@@ -240,7 +271,8 @@ bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs
         bool dup = false;
         for (int i = 0; i < seen_n && !dup; i++) dup = strcmp(seen[i], lkey) == 0;
         // Two hosts are two answers to where the request goes.
-        if (dup && strcmp(lkey, "host") == 0) ok = false;
+        if (dup && (strcmp(lkey, "host") == 0 || strcmp(lkey, "origin") == 0 ||
+                    strcmp(lkey, "x-csrf-token") == 0)) ok = false;
         if (dup) continue;
         ok = seen_n < MAX_FIELDS && (seen[seen_n] = strdup(lkey)) != NULL &&
              (seen_n == 0 || nb_putc(hdrs_json, ',')) &&
@@ -309,10 +341,8 @@ bool http_put_host(NetBuf *b, const char *host, int port) {
            nb_puts(b, tail);
 }
 
-bool parse_url_parts(V url_v, const char *expect_scheme, int default_port,
-                            char host_out[256], int *port_out, char **target_out,
-                            char *err, size_t err_cap) {
-    const char *url = str(url_v);
+bool http_parse_url(const char *url, size_t len, const char *expect_scheme, int default_port,
+                    char host_out[256], int *port_out, char **target_out, char *err, size_t err_cap) {
     size_t slen = strlen(expect_scheme);
     if (strncmp(url, expect_scheme, slen) != 0) {
         snprintf(err, err_cap, "URL must start with %s", expect_scheme);
@@ -320,10 +350,10 @@ bool parse_url_parts(V url_v, const char *expect_scheme, int default_port,
     }
     // The target goes on the request line as is. A space or line break there would end it
     // early and let the rest of the URL add headers or a second request.
-    for (int i = 0; i < size(url_v); i++) {
+    for (size_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)url[i];
-        if (c <= ' ' || c == 0x7F) {
-            snprintf(err, err_cap, "URL contains a space or control character");
+        if (c <= ' ' || c == 0x7F || c == '\\') {
+            snprintf(err, err_cap, "URL contains a space, backslash or control character");
             return false;
         }
     }
@@ -351,6 +381,10 @@ bool parse_url_parts(V url_v, const char *expect_scheme, int default_port,
         memcpy(host_out, host_start, hlen);
         host_out[hlen] = '\0';
     }
+    if (memchr(p, '@', (size_t)(host_end - p))) {
+        snprintf(err, err_cap, "HTTP URLs do not accept user information");
+        return false;
+    }
     if (colon) {
         int port = 0;
         for (const char *c = colon + 1; c < host_end && port <= 65535; c++) {
@@ -372,6 +406,11 @@ bool parse_url_parts(V url_v, const char *expect_scheme, int default_port,
     target[tlen + (rooted ? 0 : 1)] = '\0';
     *target_out = target;
     return true;
+}
+
+bool parse_url_parts(V url_v, const char *scheme, int port, char host[256],
+                     int *port_out, char **target, char *err, size_t err_cap) {
+    return http_parse_url(str(url_v), (size_t)size(url_v), scheme, port, host, port_out, target, err, err_cap);
 }
 
 // `own_host` turns true when the caller names the Host, which then replaces ours.
@@ -429,7 +468,34 @@ char *headers_map_to_wire(V map, bool *own_host, char *err, size_t err_cap) {
     return (char *)b.data;
 }
 
-static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head, char *err, size_t err_cap) {
+bool http_is_redirect(int status) {
+    return status == 301 || status == 302 || status == 303 || status == 307 || status == 308;
+}
+
+static bool http_location(const char *p, size_t len, char *value, size_t cap) {
+    value[0] = '\0';
+    bool seen = false;
+    while (len) {
+        size_t line = http_line_len(p, len);
+        if (http_field_is(p, line, "location")) {
+            if (seen) return false;
+            seen = true;
+            const char *start = p + http_field_name(p, line) + 1, *end = p + line;
+            while (start < end && (*start == ' ' || *start == '\t')) start++;
+            while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
+            if ((size_t)(end - start) >= cap) return false;
+            memcpy(value, start, (size_t)(end - start));
+            value[end - start] = '\0';
+        }
+        size_t step = line < len ? line + 2 : len;
+        p += step;
+        len -= step;
+    }
+    return true;
+}
+
+static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head,
+                               char *location, size_t location_cap, char *err, size_t err_cap) {
     ssize_t end;
     while ((end = find_crlfcrlf(s->rbuf, s->rlen)) < 0) {
         ssize_t r = s->rlen >= RT_NET_MAX_HEADER_BYTES ? -3 : net_rbuf_fill(s, deadline);
@@ -459,6 +525,13 @@ static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head, c
         snprintf(err, err_cap, "failed parsing HTTP response headers");
         return false;
     }
+    head->persistent = block[7] == '1' && !http_field_has_token(block + skip, len - skip, "connection", "close");
+    if (location && http_is_redirect(head->status) &&
+        !http_location(block + skip, len - skip, location, location_cap)) {
+        nb_free(&head->headers);
+        snprintf(err, err_cap, "invalid or oversized HTTP redirect location");
+        return false;
+    }
     head->websocket_upgrade = head->status == 101 && block[7] == '1' &&
         http_field_has_token(block + skip, len - skip, "upgrade", "websocket") &&
         http_field_has_token(block + skip, len - skip, "connection", "upgrade") &&
@@ -469,9 +542,11 @@ static bool http_read_one_head(RtNetSlot *s, int64_t deadline, HttpHead *head, c
 
 // Read the head of the final response. Interim ones such as 103 Early Hints come before it and
 // have no body. 101 is final, because the connection then stops being HTTP.
-bool http_read_response_head(RtNetSlot *s, int64_t deadline, HttpHead *head, char *err, size_t err_cap) {
+bool http_read_response_head(RtNetSlot *s, int64_t deadline, HttpHead *head,
+                               char *location, size_t location_cap, char *err, size_t err_cap) {
+    if (location) location[0] = '\0';
     for (int interim = 0; interim < 16; interim++) {
-        if (!http_read_one_head(s, deadline, head, err, err_cap)) return false;
+        if (!http_read_one_head(s, deadline, head, location, location_cap, err, err_cap)) return false;
         if (head->status >= 200 || head->status == 101) return true;
         nb_free(&head->headers);
     }

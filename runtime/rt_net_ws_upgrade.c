@@ -154,7 +154,7 @@ static void ws_connect_worker(void *ud) {
     nb_free(&req);
 
     HttpHead head;
-    if (!http_read_response_head(&tmp_slot, deadline, &head, j->err, sizeof(j->err))) {
+    if (!http_read_response_head(&tmp_slot, deadline, &head, NULL, 0, j->err, sizeof(j->err))) {
         goto fail;
     }
     // Quotes inside a header value are escaped, so this text can only be the header itself.

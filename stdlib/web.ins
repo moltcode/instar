@@ -1,4 +1,7 @@
 // Route handlers return responses. Middleware runs in registration order.
+import std::bytes
+import std::compress
+import std::crypto
 import std::fs
 import std::html
 import std::http
@@ -7,6 +10,7 @@ import std::list
 import std::net
 import std::path
 import std::text
+import std::time
 import std::url
 
 pub type WebMethod
@@ -385,3 +389,347 @@ pub fn web::static_dir(prefix: String, root: String) -> Result<WebRoute, String>
   if not fs::is_dir(real) { return Err("static root must be a directory") }
   let pattern = prefix + (if ends_with(prefix, "/") { "*file" } else { "/*file" })
   web::route(WebGet, pattern, |req| web_static_response(real, req))
+
+fn web::response_header(response: WebResponse, name: String) -> String
+  let fields = response.headers.keep { text::lower_ascii(it.0) == name }
+  text::join(fields.map { it.1 }, ",")
+
+fn web::compressible(content_type: String) -> Bool
+  let media = text::lower_ascii(text::trim(list::at(text::split(content_type, ";"), 0)))
+  starts_with(media, "text/") or ends_with(media, "+json") or
+    ["application/json", "application/javascript", "application/xml", "image/svg+xml"].contains(media)
+
+fn web::gzip_weight(part: String) -> Bool
+  let fields = text::split(text::lower_ascii(text::trim(part)), ";").map { text::trim(it) }
+  if list::at(fields, 0) != "gzip" { return false }
+  if fields.len() == 1 { return true }
+  if fields.len() != 2 { return false }
+  let weight = list::at(fields, 1)
+  if not starts_with(weight, "q=") { return false }
+  let q = text::split(web_suffix(weight, 2), ".")
+  let whole = list::at(q, 0)
+  if q.len() == 1 { return whole == "1" }
+  if q.len() != 2 or (whole != "0" and whole != "1") { return false }
+  let fraction = bytes(list::at(q, 1))
+  let digits = List::build(fraction.len(), |i| fraction.get(i).unwrap_or(0))
+  if digits.len() > 3 or not digits.all { it >= 48 and it <= 57 } { return false }
+  if whole == "1" { digits.all { it == 48 } } else { digits.any { it > 48 } }
+
+// Compress opt-in routes with eligible buffered bodies from 1 KiB to 4 MiB.
+pub fn web::compress() -> fn(WebRequest, fn(WebRequest) -> WebResponse) -> WebResponse
+  return |req, next| web::compress_response(req, next(req))
+
+fn web::compress_response(req: WebRequest, response: WebResponse) -> WebResponse
+  let body = match response.body { WebBytes(data) => data, _ => return response }
+  if body.len() < 1024 or body.len() > 4194304 or response.status < 200 or
+    [204, 205, 206, 304].contains(response.status) or not web::compressible(response.content_type) or
+    web::response_header(response, "content-encoding") != "" or web::response_header(response, "etag") != "" or
+    web::response_header(response, "content-range") != "" or
+    text::split(web::response_header(response, "cache-control"), ",").any { text::lower_ascii(text::trim(it)) == "no-transform" }
+    return response
+  let vary = text::split(web::response_header(response, "vary"), ",").map { text::lower_ascii(text::trim(it)) }
+  let varied = if vary.contains("*") or vary.contains("accept-encoding")
+    response
+  else
+    web::with_header(response, "Vary", "Accept-Encoding")
+  let encodings = http::header(req.http, "accept-encoding").unwrap_or("")
+  if not text::split(encodings, ",").any { web::gzip_weight(it) } { return varied }
+  match compress::gzip(body)
+    Ok(data) if data.len() < body.len() =>
+      WebResponse {
+        status: varied.status, content_type: varied.content_type,
+        headers: varied.headers + [("Content-Encoding", "gzip")], body: WebBytes(data),
+      }
+    _ => varied
+
+// Binds a session to its cookie name, encrypts the expiry, and caps the value
+// so it fits in a browser cookie. Use a randomly generated 32-byte key.
+pub fn web::session_seal(name: String, key: Bytes, data: Bytes, ttl_seconds: Int) -> Result<String, String>
+  if bytes(name).len() > 128 or not web_token(name) or data.len() > 2800 or ttl_seconds < 1 or ttl_seconds > 2592000
+    return Err("invalid session cookie name, size, or lifetime")
+  let nonce = crypto::random_bytes(12)?
+  let expiry = bytes::u64_be(time::epoch_ms() / 1000 + ttl_seconds)
+  let plaintext = bytes::concat(expiry, data)
+  let sealed = crypto::aead_seal(key, nonce, bytes("instar session v1:" + name), plaintext)?
+  Ok(crypto::base64url(bytes::concat(nonce, sealed)))
+
+pub fn web::session_open(name: String, key: Bytes, value: String) -> Result<Bytes, String>
+  if bytes(value).len() > 3782 or bytes(name).len() > 128
+    return Err("invalid session cookie")
+  let raw = crypto::from_base64url(value)?
+  if raw.len() < 36 or raw.len() > 2836 { return Err("invalid session cookie") }
+  let nonce = raw.slice(0, 12).unwrap_or(bytes(""))
+  let sealed = raw.slice(12, raw.len() - 12).unwrap_or(bytes(""))
+  let plaintext = crypto::aead_open(key, nonce, bytes("instar session v1:" + name), sealed)?
+  let expiry = bytes::read_u64_be(plaintext, 0).unwrap_or(0)
+  if expiry <= time::epoch_ms() / 1000 { return Err("session expired") }
+  Ok(bytes::drop(plaintext, 8).unwrap_or(bytes("")))
+
+pub fn web::session_cookie(name: String, key: Bytes, data: Bytes, ttl_seconds: Int) -> Result<String, String>
+  let value = web::session_seal(name, key, data, ttl_seconds)?
+  web::set_cookie(name, value, CookieOptions {
+    http_only: true, secure: true, same_site: Some(SameSiteLax), path: Some("/"), max_age: Some(ttl_seconds),
+  })
+
+pub type JwtSigningKey
+  JwtHmacKey(Bytes)
+  JwtEd25519Secret(Bytes)
+
+pub type JwtVerificationKey
+  JwtVerifyHmac(Bytes)
+  JwtEd25519Public(Bytes)
+
+fn web::jwt_mac(key: Bytes, data: Bytes) -> Result<Bytes, String>
+  if key.len() < 32 or key.len() > 256 { return Err("HS256 requires a 32..256 byte key") }
+  Ok(crypto::hmac_sha256(key, data))
+
+fn web::jwt_claim_time(claims: Json, name: String, fallback: Int) -> Result<Int, String>
+  match json::get(claims, name)
+    None => Ok(fallback)
+    Some(Integer(value)) if value >= 0 => Ok(value)
+    _ => Err("invalid JWT NumericDate: " + name)
+
+fn web::jwt_claims(claims: Json, now: Int) -> Result<Unit, String>
+  match claims { Object(_) => (), _ => return Err("JWT claims must be an object") }
+  let exp = web::jwt_claim_time(claims, "exp", 0)?
+  let nbf = web::jwt_claim_time(claims, "nbf", 0)?
+  let iat = web::jwt_claim_time(claims, "iat", 0)?
+  if exp <= now { return Err("JWT expired or missing exp") }
+  if nbf > now or iat > now { return Err("JWT is not yet valid") }
+  Ok(())
+
+pub fn web::jwt_sign(key: JwtSigningKey, claims: Json) -> Result<String, String>
+  let _ = web::jwt_claims(claims, time::epoch_ms() / 1000)?
+  let alg = match key
+    JwtHmacKey(_) => "HS256"
+    JwtEd25519Secret(_) => "EdDSA"
+  let header = json::encode(Object({ "alg": Text(alg), "typ": Text("JWT") }))
+  let payload = bytes(json::encode(claims))
+  if payload.len() > 6000 { return Err("JWT claims exceed 6000 bytes") }
+  let input = crypto::base64url(bytes(header)) + "." + crypto::base64url(payload)
+  let signature = match key
+    JwtHmacKey(secret) => web::jwt_mac(secret, bytes(input))
+    JwtEd25519Secret(secret) => crypto::ed25519_sign(secret, bytes(input))
+  Ok(input + "." + crypto::base64url(signature?))
+
+fn web::jwt_decode(encoded: String) -> Result<Json, String>
+  let data = crypto::from_base64url(encoded)?
+  if crypto::base64url(data) != encoded { return Err("noncanonical JWT encoding") }
+  match utf8(data)
+    Some(value) => json::decode(value)
+    None => Err("invalid JWT UTF-8")
+
+// Verify signature, algorithm and NumericDates. Callers check the claims
+// specific to their application, such as issuer and audience.
+pub fn web::jwt_verify(key: JwtVerificationKey, token: String) -> Result<Json, String>
+  if bytes(token).len() > 8192 { return Err("JWT exceeds 8192 bytes") }
+  let parts = text::split(token, ".")
+  if parts.len() != 3 { return Err("invalid JWT compact serialization") }
+  let head = list::at(parts, 0)
+  let payload = list::at(parts, 1)
+  let signature = list::at(parts, 2)
+  let header = web::jwt_decode(head)?
+  if json::get(header, "crit") != None or json::get(header, "b64") != None
+    return Err("unsupported JWT header")
+  let alg = json::string(header, "alg").unwrap_or("")
+  let raw = crypto::from_base64url(signature)?
+  if crypto::base64url(raw) != signature { return Err("noncanonical JWT signature") }
+  let data = bytes(head + "." + payload)
+  let valid = match key
+    JwtVerifyHmac(secret) => alg == "HS256" and crypto::secure_eq(web::jwt_mac(secret, data)?, raw)
+    JwtEd25519Public(public) => alg == "EdDSA" and crypto::ed25519_verify(public, data, raw)
+  if not valid { return Err("invalid JWT signature or algorithm") }
+  let claims = web::jwt_decode(payload)?
+  let _ = web::jwt_claims(claims, time::epoch_ms() / 1000)?
+  Ok(claims)
+
+pub fn web::csrf_token() -> Result<String, String>
+  crypto::token(32)
+
+pub fn web::csrf_cookie(token: String) -> Result<String, String>
+  web::set_cookie("__Host-instar-csrf", token, CookieOptions {
+    http_only: false, secure: true, same_site: Some(SameSiteStrict), path: Some("/"), max_age: None,
+  })
+
+pub fn web::csrf(origins: List<String>) -> fn(WebRequest, fn(WebRequest) -> WebResponse) -> WebResponse
+  return |req, next| web::csrf_response(origins, req, next)
+
+fn web::csrf_cookie_value(req: HttpReq) -> String
+  let header = http::header(req, "cookie").unwrap_or("")
+  if bytes(header).len() > 8192 { return "" }
+  let pairs = text::split(header, ";").map { text::split(it, "=") }
+  let tokens = pairs.keep { text::trim(list::at(it, 0)) == "__Host-instar-csrf" }
+  if tokens.len() != 1 { return "" }
+  let cookie = list::at(tokens, 0)
+  if cookie.len() != 2 { return "" }
+  text::trim(list::at(cookie, 1))
+
+fn web::csrf_response(origins: List<String>, req: WebRequest, next: fn(WebRequest) -> WebResponse) -> WebResponse
+  if ["GET", "HEAD", "OPTIONS", "TRACE"].contains(req.http.method) { return next(req) }
+  let origin = http::header(req.http, "origin").unwrap_or("")
+  let header = http::header(req.http, "x-csrf-token").unwrap_or("")
+  let cookie = web::csrf_cookie_value(req.http)
+  if origin == "" or origin == "null" or not origins.contains(origin) or
+    bytes(header).len() != 43 or not web_token(header) or not crypto::secure_eq_str(header, cookie)
+    web::text(403, "Forbidden")
+  else
+    next(req)
+
+type RateRequest
+  RateTake(Bytes, Reply<Bool>)
+  RateReady(Reply<Bool>)
+
+pub struct RateLimiter
+  actor_pid: Pid<RateRequest>
+
+actor web_rate_actor(ready: Bool) receives RateRequest
+  receive
+    RateTake(key, response) =>
+      reply(response, ready and instar_web_rate_take(key))
+      web_rate_actor(ready)
+    RateReady(response) =>
+      reply(response, ready)
+      web_rate_actor(ready)
+
+actor web_rate_start(capacity: Int, burst: Int, per_second: Int) receives RateRequest
+  web_rate_actor(instar_web_rate_init(capacity, burst, per_second))
+
+// Limiter storage is exactly 24 + 48 * capacity bytes (196632 at 4096 keys).
+// The actor additionally has at most 128 queued fixed-size key digests.
+pub fn web::rate_limiter(capacity: Int, burst: Int, per_second: Int) -> Result<RateLimiter, String>
+  if capacity < 1 or capacity > 4096 or burst < 1 or burst > 1000000 or per_second < 1 or per_second > 1000000
+    return Err("invalid rate limiter bounds")
+  let opts = SpawnOpts { mailbox_limit: Some(128), overflow: Reject, max_heap_bytes: Some(1048576), worker: None }
+  let pid = spawn_with(opts, web_rate_start(capacity, burst, per_second))
+  match call(pid, RateReady, 1s)
+    Ok(true) => Ok(RateLimiter { actor_pid: pid })
+    _ =>
+      web::rate_limiter_stop(RateLimiter { actor_pid: pid })
+      Err("rate limiter unavailable")
+
+pub fn web::rate_limiter_stop(limiter: RateLimiter) -> Unit
+  kill(limiter.actor_pid)
+
+pub fn web::rate_limit(limiter: RateLimiter, identify: fn(WebRequest) -> String) -> fn(WebRequest, fn(WebRequest) -> WebResponse) -> WebResponse
+  return |req, next| web::rate_response(limiter, identify(req), req, next)
+
+fn web::rate_response(limiter: RateLimiter, key: String, req: WebRequest, next: fn(WebRequest) -> WebResponse) -> WebResponse
+  let raw = bytes(key)
+  if raw.len() == 0 or raw.len() > 256 { return web::text(429, "Too Many Requests") }
+  let digest = crypto::sha256(raw)
+  match call(limiter.actor_pid, |response| RateTake(digest, response), 1s)
+    Ok(true) => next(req)
+    Ok(false) => web::text(429, "Too Many Requests")
+    Err(_) => web::text(503, "Service Unavailable")
+
+pub struct MultipartPart
+  name: String
+  filename: Option<String>
+  content_type: Option<String>
+
+pub type MultipartEvent
+  MultipartField(String, String)
+  MultipartFileStart(MultipartPart)
+  MultipartFileData(Bytes)
+  MultipartFileEnd
+
+struct MultipartReader
+  upload: HttpUpload
+  marker: Bytes
+  max_parts: Int
+  max_part_bytes: Int
+  consume: fn(MultipartEvent) -> Result<Unit, String>
+
+fn web::multipart_more(upload: HttpUpload, buf: Bytes) -> Result<Bytes, String>
+  match http::read_upload(upload)?
+    Some(chunk) => Ok(bytes::concat(buf, chunk))
+    None => Err("truncated multipart body")
+
+fn web::multipart_prefix(upload: HttpUpload, buf: Bytes, need: Int) -> Result<Bytes, String>
+  if buf.len() >= need { return Ok(buf) }
+  web::multipart_prefix(upload, web::multipart_more(upload, buf)?, need)
+
+fn web::multipart_finish(upload: HttpUpload, buf: Bytes) -> Result<Unit, String>
+  if buf == bytes("\r\n")
+    match http::read_upload(upload)?
+      None => Ok(())
+      Some(_) => Err("unexpected data after multipart closing delimiter")
+  else if buf.len() < 2
+    match http::read_upload(upload)?
+      None => if buf.len() == 0 { Ok(()) } else { Err("invalid multipart ending") }
+      Some(raw) => web::multipart_finish(upload, bytes::concat(buf, raw))
+  else
+    Err("invalid multipart ending")
+
+fn web::multipart_headers(upload: HttpUpload, buf: Bytes) -> Result<(MultipartPart, Bytes), String>
+  let end = instar_web_multipart_find(buf, bytes("\r\n\r\n"), false)
+  if end >= 0 and end <= 8192
+    let (name, filename, content_type) = instar_web_multipart_headers(bytes::take(buf, end).unwrap_or(bytes("")))?
+    let part = MultipartPart { name: name, filename: filename, content_type: content_type }
+    Ok((part, bytes::drop(buf, end + 4).unwrap_or(bytes(""))))
+  else if end > 8192 or buf.len() > 8195
+    Err("multipart part headers exceed 8192 bytes")
+  else
+    web::multipart_headers(upload, web::multipart_more(upload, buf)?)
+
+fn web::multipart_data(reader: MultipartReader, field: Option<BytesBuilder>, data: Bytes) -> Result<Unit, String>
+  if data.len() == 0 { return Ok(()) }
+  match field
+    Some(out) =>
+      if bytes::builder_len(out) + data.len() > 65536 { return Err("multipart text field exceeds 64 KiB") }
+      bytes::push(out, data)
+      Ok(())
+    None =>
+      let consume = reader.consume
+      consume(MultipartFileData(data))
+
+fn web::multipart_body(reader: MultipartReader, field: Option<BytesBuilder>, buf: Bytes, left: Int) -> Result<Bytes, String>
+  let end = instar_web_multipart_find(buf, reader.marker, true)
+  let keep = reader.marker.len() + 1
+  let count = if end >= 0 { end } else if buf.len() > keep { buf.len() - keep } else { 0 }
+  if count > left { return Err("multipart part exceeds configured byte limit") }
+  let _ = web::multipart_data(reader, field, bytes::take(buf, count).unwrap_or(bytes("")))?
+  if end >= 0 { return Ok(bytes::drop(buf, end + reader.marker.len()).unwrap_or(bytes(""))) }
+  let tail = bytes::drop(buf, count).unwrap_or(bytes(""))
+  web::multipart_body(reader, field, web::multipart_more(reader.upload, tail)?, left - count)
+
+fn web::multipart_parts(reader: MultipartReader, buf: Bytes, parts: Int) -> Result<Unit, String>
+  let head = web::multipart_prefix(reader.upload, buf, 2)?
+  let ending = bytes::take(head, 2).unwrap_or(bytes(""))
+  let rest = bytes::drop(head, 2).unwrap_or(bytes(""))
+  if ending == bytes("--") { return web::multipart_finish(reader.upload, rest) }
+  if ending != bytes("\r\n") { return Err("invalid multipart delimiter") }
+  if parts >= reader.max_parts { return Err("too many multipart parts") }
+  let (part, data) = web::multipart_headers(reader.upload, rest)?
+  let media = text::lower_ascii(text::trim(list::at(text::split(part.content_type.unwrap_or("text/plain"), ";"), 0)))
+  let field = if part.filename == None and media == "text/plain" { Some(bytes::builder()) } else { None }
+  let consume = reader.consume
+  if part.filename != None or media != "text/plain"
+    let _ = consume(MultipartFileStart(part))?
+  let next = web::multipart_body(reader, field, data, reader.max_part_bytes)?
+  let delivered = match field
+    Some(out) =>
+      match utf8(bytes::finish(out))
+        Some(value) => consume(MultipartField(part.name, value))
+        None => Err("multipart text field is not UTF-8")
+    None => consume(MultipartFileEnd)
+  let _ = delivered?
+  web::multipart_parts(reader, next, parts + 1)
+
+// Parse a streaming upload. Text fields are UTF-8 and capped at 64 KiB.
+// File events carry opaque bytes. Commit caller-managed output only after Ok.
+pub fn web::multipart(
+  req: HttpReq, upload: HttpUpload, max_parts: Int, max_part_bytes: Int,
+  consume: fn(MultipartEvent) -> Result<Unit, String>,
+) -> Result<Unit, String>
+  if max_parts < 1 or max_parts > 256 or max_part_bytes < 1 or max_part_bytes > 67108864
+    return Err("invalid multipart limits")
+  let boundary = instar_web_multipart_boundary(http::header(req, "content-type").unwrap_or(""))?
+  let start = bytes::concat(bytes("--"), boundary)
+  let head = web::multipart_prefix(upload, bytes(""), start.len() + 2)?
+  if bytes::take(head, start.len()) != Some(start) { return Err("invalid opening multipart delimiter") }
+  let reader = MultipartReader {
+    upload: upload, marker: bytes::concat(bytes("\r\n"), start),
+    max_parts: max_parts, max_part_bytes: max_part_bytes, consume: consume,
+  }
+  web::multipart_parts(reader, bytes::drop(head, start.len()).unwrap_or(bytes("")), 0)

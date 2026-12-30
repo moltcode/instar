@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
 
 typedef struct HttpClientJob {
@@ -21,11 +22,13 @@ typedef struct HttpClientJob {
     char *extra_headers;
     bool own_host;
     bool tls;
-    bool binary;
+    bool binary, keep_alive;
+    int max_redirects;
+    char location[8193];
     NetBuf response_body;
     uint8_t *body;
     size_t body_len;
-    int64_t timeout_ms;
+    int64_t deadline;
     char *resp_json;
     size_t resp_json_len;
     bool ok;
@@ -336,7 +339,8 @@ static bool http_client_send(HttpClientJob *j, RtNetSlot *s, int64_t deadline) {
     NetBuf req;
     nb_init(&req, RT_NET_MAX_HEADER_BYTES);
     char length[64];
-    snprintf(length, sizeof(length), "Connection: close\r\nContent-Length: %zu\r\n", j->body_len);
+    snprintf(length, sizeof(length), "Content-Length: %zu\r\n%s",
+             j->body_len, j->keep_alive ? "" : "Connection: close\r\n");
     bool ok = nb_puts(&req, j->method) && nb_putc(&req, ' ') && nb_puts(&req, j->target) &&
               nb_puts(&req, " HTTP/1.1\r\n") &&
               (j->own_host || http_put_host(&req, j->host, j->port)) &&
@@ -356,7 +360,8 @@ static bool http_client_send(HttpClientJob *j, RtNetSlot *s, int64_t deadline) {
 static bool http_client_body(HttpClientJob *j, RtNetSlot *s, const HttpHead *head,
                              NetBuf *body, int64_t deadline) {
     int status = head->status;
-    if (status == 101 || status == 204 || status == 304 || strcmp(j->method, "HEAD") == 0)
+    if (status == 101 || status == 204 || status == 304 || strcmp(j->method, "HEAD") == 0 ||
+        (status >= 200 && status < 300 && strcmp(j->method, "CONNECT") == 0))
         return true; // These never have a body, whatever length their headers name.
 
     if (head->chunked) {
@@ -392,54 +397,211 @@ static bool http_client_body(HttpClientJob *j, RtNetSlot *s, const HttpHead *hea
     }
 }
 
-static void http_client_exchange(HttpClientJob *j, RtNetSlot *s, int64_t deadline) {
-    if (!http_client_send(j, s, deadline)) return;
-    HttpHead head;
-    if (!http_read_response_head(s, deadline, &head, j->err, sizeof(j->err))) return;
-
-    NetBuf body, out;
-    nb_init(&body, j->binary ? HTTP_MAX_BINARY_BODY : RT_NET_MAX_FRAME_BYTES);
+static bool http_client_encode(HttpClientJob *j, const HttpHead *head, NetBuf *body) {
+    NetBuf out;
     nb_init(&out, RT_NET_MAX_FRAME_BYTES);
-    if (http_client_body(j, s, &head, &body, deadline)) {
-        if (s->transport) {
-            int error;
-            (void)tls_call(s->transport, TLS_SHUTDOWN, NULL, 0, &error);
-        }
-        char status[32];
-        snprintf(status, sizeof(status), "{\"status\":%d,\"headers\":", head.status);
-        if (nb_puts(&out, status) &&
-            nb_append(&out, head.headers.data, head.headers.len) &&
-            (j->binary || (nb_puts(&out, ",\"body\":") &&
-             nb_append_json_str(&out, body.data ? (const char *)body.data : "", body.len))) &&
-            nb_putc(&out, '}')) {
-            j->resp_json = (char *)out.data;
-            j->resp_json_len = out.len;
-            j->ok = true;
-            if (j->binary) {
-                j->response_body = body;
-                body.data = NULL;
-            }
-        } else {
-            snprintf(j->err, sizeof(j->err), "HTTP response JSON exceeds 4 MiB");
-            nb_free(&out);
-        }
+    char status[32];
+    snprintf(status, sizeof(status), "{\"status\":%d,\"headers\":", head->status);
+    if (!nb_puts(&out, status) ||
+        !nb_append(&out, head->headers.data, head->headers.len) ||
+        (!j->binary && (!nb_puts(&out, ",\"body\":") ||
+         !nb_append_json_str(&out, body->data ? (const char *)body->data : "", body->len))) ||
+        !nb_putc(&out, '}')) {
+        snprintf(j->err, sizeof(j->err), "HTTP response JSON exceeds 4 MiB");
+        nb_free(&out);
+        return false;
     }
+    j->resp_json = (char *)out.data;
+    j->resp_json_len = out.len;
+    if (j->binary) {
+        j->response_body = *body;
+        body->data = NULL;
+    }
+    return true;
+}
+
+// Returns 0 if no final response was read, -1 on a later failure, or its status.
+static int http_client_exchange(HttpClientJob *j, RtNetSlot *s, int64_t deadline, bool *reuse) {
+    if (!http_client_send(j, s, deadline)) return 0;
+    HttpHead head;
+    if (!http_read_response_head(s, deadline, &head, j->max_redirects ? j->location : NULL,
+                                 sizeof(j->location), j->err, sizeof(j->err))) return 0;
+    NetBuf body;
+    nb_init(&body, j->binary ? HTTP_MAX_BINARY_BODY : RT_NET_MAX_FRAME_BYTES);
+    int status = head.status;
+    if (http_client_body(j, s, &head, &body, deadline)) {
+        bool empty = status == 204 || status == 304 || strcmp(j->method, "HEAD") == 0;
+        *reuse = j->keep_alive && head.persistent && status != 101 && s->rlen == 0 &&
+                 (empty || head.chunked || head.content_length >= 0);
+        if (s->transport && SSL_has_pending(((TlsTransport *)s->transport)->ssl)) *reuse = false;
+        if (!http_is_redirect(status) || !j->location[0])
+            j->ok = http_client_encode(j, &head, &body);
+    } else status = -1;
     nb_free(&head.headers);
     nb_free(&body);
+    return status;
+}
+
+static void http_client_filter_headers(HttpClientJob *j, bool cross_origin, bool drop_body) {
+    char *read = j->extra_headers, *write = read;
+    size_t remain = strlen(read);
+    while (remain) {
+        size_t line = http_line_len(read, remain);
+        size_t step = line + 2;
+        bool skip = http_field_is(read, line, "connection") ||
+            (cross_origin && (http_field_is(read, line, "authorization") ||
+                              http_field_is(read, line, "proxy-authorization") ||
+                              http_field_is(read, line, "cookie") || http_field_is(read, line, "cookie2") ||
+                              http_field_is(read, line, "host"))) ||
+            (drop_body && (http_field_is(read, line, "content-type") ||
+                           http_field_is(read, line, "content-encoding") ||
+                           http_field_is(read, line, "expect")));
+        if (!skip) {
+            memmove(write, read, step);
+            write += step;
+        }
+        read += step;
+        remain -= step;
+    }
+    *write = '\0';
+    if (cross_origin) j->own_host = false;
+}
+
+static bool http_client_parse_url(const char *url, size_t len, bool *tls, char *host,
+                                  int *port, char **target, char *err, size_t err_cap) {
+    *tls = strncmp(url, "https://", 8) == 0;
+    if (!*tls && strncmp(url, "http://", 7) != 0) {
+        snprintf(err, err_cap, "URL must start with http:// or https://");
+        return false;
+    }
+    if (len > RT_NET_MAX_HEADER_BYTES) {
+        snprintf(err, err_cap, "HTTP URL exceeds 64 KiB");
+        return false;
+    }
+    return http_parse_url(url, len, *tls ? "https://" : "http://", *tls ? 443 : 80,
+                          host, port, target, err, err_cap);
+}
+
+// Remove literal dot segments in a resolved redirect path, retaining its query.
+static void http_client_remove_dots(char *target) {
+    char *in = target, *out = target;
+    while (*in && *in != '?') {
+        char *end = in + 1 + strcspn(in + 1, "/?");
+        size_t n = (size_t)(end - in);
+        bool dot = n == 2 && in[1] == '.';
+        bool parent = n == 3 && in[1] == '.' && in[2] == '.';
+        if (parent && out > target) {
+            do { out--; } while (out > target && *out != '/');
+        }
+        if (!dot && !parent) {
+            memmove(out, in, n);
+            out += n;
+        } else if (*end != '/') {
+            *out++ = '/';
+        }
+        in = end;
+    }
+    memmove(out, in, strlen(in) + 1);
+}
+
+static bool http_client_follow(HttpClientJob *j, int status) {
+    NetBuf url;
+    nb_init(&url, RT_NET_MAX_HEADER_BYTES);
+    const char *location = j->location;
+    // A colon in the first segment denotes an absolute URI with its own scheme.
+    const char *sep = location + strcspn(location, ":/?#");
+    bool built;
+    if (*sep == ':') {
+        built = nb_puts(&url, location);
+    } else if (strncmp(location, "//", 2) == 0) {
+        built = nb_puts(&url, j->tls ? "https:" : "http:") && nb_puts(&url, location);
+    } else {
+        const char *path = j->target;
+        size_t path_len = strcspn(path, "?");
+        size_t prefix = 0;
+        if (*location == '#') prefix = strlen(path);
+        else if (*location == '?') prefix = path_len;
+        else if (*location != '/') {
+            prefix = path_len;
+            while (prefix && path[prefix - 1] != '/') prefix--;
+        }
+        char port[16];
+        snprintf(port, sizeof(port), ":%d", j->port);
+        bool v6 = strchr(j->host, ':') != NULL;
+        built = nb_puts(&url, j->tls ? "https://" : "http://") &&
+                nb_puts(&url, v6 ? "[" : "") && nb_puts(&url, j->host) && nb_puts(&url, v6 ? "]" : "") &&
+                nb_puts(&url, port) && nb_append(&url, path, prefix) && nb_puts(&url, location);
+    }
+    bool tls;
+    char host[256], *target = NULL;
+    int port;
+    bool ok = built && http_client_parse_url((char *)url.data, url.len, &tls, host, &port, &target,
+                                              j->err, sizeof(j->err));
+    nb_free(&url);
+    if (!built) snprintf(j->err, sizeof(j->err), "HTTP redirect URL exceeds 64 KiB");
+    if (!ok) return false;
+    if (j->tls && !tls) {
+        free(target);
+        snprintf(j->err, sizeof(j->err), "HTTPS redirect to plaintext is disabled");
+        return false;
+    }
+    bool cross_origin = j->tls != tls || j->port != port || strcasecmp(j->host, host) != 0;
+    bool drop_body = (status == 303 && strcmp(j->method, "HEAD") != 0) ||
+                     ((status == 301 || status == 302) && strcmp(j->method, "POST") == 0);
+    if (drop_body) {
+        strcpy(j->method, "GET");
+        j->body_len = 0;
+    }
+    http_client_filter_headers(j, cross_origin, drop_body);
+    http_client_remove_dots(target);
+    free(j->target);
+    j->target = target;
+    strcpy(j->host, host);
+    j->port = port;
+    j->tls = tls;
+    return true;
+}
+
+static int http_client_attempt(HttpClientJob *j, int64_t deadline, bool allow_reuse) {
+    RtNetSlot slot = {.fd = -1};
+    bool recycled = allow_reuse && http_idle_take(j->host, j->port, j->tls, &slot);
+    if (!recycled) {
+        slot.fd = net_connect_raw(j->host, j->port, deadline, j->err, sizeof(j->err));
+        if (slot.fd < 0) return -1;
+        if (j->tls && !tls_open(&slot, j->host, deadline, j->err, sizeof(j->err))) {
+            http_client_close(&slot);
+            return -1;
+        }
+    }
+    bool reuse = false;
+    int status = http_client_exchange(j, &slot, deadline, &reuse);
+    if (reuse) http_idle_put(j->host, j->port, j->tls, &slot);
+    else {
+        if (slot.transport && status > 0) tls_finish(&slot);
+        http_client_close(&slot);
+    }
+    // An idle close can race checkout. Only replay a safe, bodyless request.
+    if (status == 0 && recycled && !tls_timed_out(deadline) && j->body_len == 0 &&
+        (strcmp(j->method, "GET") == 0 || strcmp(j->method, "HEAD") == 0))
+        return http_client_attempt(j, deadline, false);
+    return status;
 }
 
 static void http_client_worker(void *ud) {
     HttpClientJob *j = ud;
-    int64_t deadline = net_make_deadline(j->timeout_ms);
-    int fd = net_connect_raw(j->host, j->port, deadline, j->err, sizeof(j->err));
-    if (fd < 0) return;
-
-    RtNetSlot slot = {.fd = fd};
-    if (!j->tls || tls_open(&slot, j->host, deadline, j->err, sizeof(j->err)))
-        http_client_exchange(j, &slot, deadline);
-    free(slot.rbuf);
-    if (slot.free_transport) slot.free_transport(slot.transport);
-    close(fd);
+    for (int hops = 0;; hops++) {
+        if (tls_timed_out(j->deadline)) {
+            snprintf(j->err, sizeof(j->err), "timeout");
+            return;
+        }
+        int status = http_client_attempt(j, j->deadline, j->keep_alive);
+        if (!http_is_redirect(status) || !j->location[0]) return;
+        if (hops == j->max_redirects) {
+            snprintf(j->err, sizeof(j->err), "HTTP redirect limit reached");
+            return;
+        }
+        if (!http_client_follow(j, status)) return;
+    }
 }
 
 static void close_ws_result(void *ud) { net_close_handle((int64_t)(intptr_t)ud); }
@@ -473,18 +635,16 @@ V instar_http_client_request(int n, V *args) {
     rt_hold(http_client_cleanup, job);
     memcpy(job->method, str(args[0]), mlen);
     job->method[mlen] = '\0';
-    job->timeout_ms = args[4].i;
+    job->deadline = net_make_deadline(args[4].i);
     job->binary = binary;
-
-    const char *url = str(args[1]);
-    job->tls = strncmp(url, "https://", 8) == 0;
-    if (!job->tls && strncmp(url, "http://", 7) != 0) {
+    if (n >= 8 && (args[6].kind != V_INT || args[6].i < 0 || args[6].i > 20 || args[7].kind != V_BOOL)) {
         rt_release();
-        return rt_err(vs("URL must start with http:// or https://"));
+        return rt_err(vs("HTTP max_redirects must be in 0..20"));
     }
-    if (!parse_url_parts(args[1], job->tls ? "https://" : "http://", job->tls ? 443 : 80,
-                         job->host, &job->port, &job->target,
-                         job->err, sizeof(job->err))) {
+    job->max_redirects = n >= 8 ? (int)args[6].i : 0;
+    job->keep_alive = n >= 8 && args[7].i && strcmp(job->method, "CONNECT") != 0;
+    if (!http_client_parse_url(str(args[1]), (size_t)size(args[1]), &job->tls,
+                               job->host, &job->port, &job->target, job->err, sizeof(job->err))) {
         V e = rt_err(vs(job->err));
         rt_release();
         return e;
@@ -495,6 +655,10 @@ V instar_http_client_request(int n, V *args) {
         rt_release();
         return e;
     }
+    size_t hlen = strlen(job->extra_headers);
+    if (http_field_has_token(job->extra_headers, hlen, "connection", "close") ||
+        http_has_field(job->extra_headers, hlen, "upgrade") || job->own_host) job->keep_alive = false;
+    http_client_filter_headers(job, false, false);
     if (blen > 0) {
         job->body = (uint8_t *)malloc(blen);
         if (!job->body) { rt_release(); return rt_err(vs("out of memory")); }

@@ -1,0 +1,252 @@
+import std::bytes
+import std::compress
+import std::crypto
+import std::http
+import std::json
+import std::list
+import std::net
+import std::text
+import std::time
+import std::web
+
+fn backend_ok<T>(result: Result<T, String>) -> T
+  match result { Ok(value) => value, Err(error) => panic(error) }
+
+fn backend_err<T>(result: Result<T, String>) -> Bool
+  match result { Err(_) => true, Ok(_) => false }
+
+test password_argon2id_round_trip
+  let password = "correct horse\u0000 battery staple"
+  let one = backend_ok(crypto::hash_password(password))
+  let two = backend_ok(crypto::hash_password(password))
+  assert(starts_with(one, "$argon2id$") and one != two)
+  assert(crypto::verify_password(one, password) == Ok(true))
+  assert(crypto::verify_password(one, "correct horse") == Ok(false))
+  assert(backend_err(crypto::verify_password("invalid", password)))
+  let excessive = text::replace(one, "m=65536", "m=1048576")
+  assert(backend_err(crypto::verify_password(excessive, password)))
+  assert(backend_err(crypto::hash_password(text::repeat_text("a", 1025))))
+
+fn backend_tamper(value: String) -> String
+  let raw = bytes(value)
+  let lead = raw.slice(0, 1).unwrap_or(bytes(""))
+  let changed = if lead == bytes("A") { "B" } else { "A" }
+  changed + utf8(bytes::drop(raw, 1).unwrap_or(bytes(""))).unwrap_or("")
+
+fn backend_fixture_jwt(key: Bytes, claims: Json) -> String
+  let header = bytes(json::encode(Object({ "alg": Text("HS256"), "typ": Text("JWT") })))
+  let input = crypto::base64url(header) + "." + crypto::base64url(bytes(json::encode(claims)))
+  input + "." + crypto::base64url(crypto::hmac_sha256(key, bytes(input)))
+
+test web_sessions_and_jwt
+  let key = backend_ok(crypto::random_bytes(32))
+  let wrong = backend_ok(crypto::random_bytes(32))
+  let data = backend_ok(crypto::from_hex("00ff01"))
+  let first = backend_ok(web::session_seal("__Host-sid", key, data, 60))
+  let second = backend_ok(web::session_seal("__Host-sid", key, data, 60))
+  assert(first != second)
+  assert(web::session_open("__Host-sid", key, first) == Ok(data))
+  assert(backend_err(web::session_open("__Host-sid", wrong, first)))
+  assert(backend_err(web::session_open("__Host-sid", key, backend_tamper(first))))
+  assert(backend_err(web::session_open("__Host-other", key, first)))
+  let cookie = backend_ok(web::session_cookie("__Host-sid", key, data, 60))
+  assert(cookie.contains("; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=60"))
+  let now = time::epoch_ms() / 1000
+  let claims = Object({ "sub": Text("example"), "exp": Integer(now + 60), "iat": Integer(now), "nbf": Integer(now) })
+  let hmac_sign = web::JwtSigningKey::JwtHmacKey(key)
+  let hmac_verify = web::JwtVerificationKey::JwtVerifyHmac(key)
+  let token = backend_ok(web::jwt_sign(hmac_sign, claims))
+  assert(web::jwt_verify(hmac_verify, token) == Ok(claims))
+  assert(backend_err(web::jwt_verify(web::JwtVerificationKey::JwtVerifyHmac(wrong), token)))
+  let segments = text::split(token, ".")
+  let edited = segments.at(0) + "." + segments.at(1) + "." + backend_tamper(segments.at(2))
+  assert(backend_err(web::jwt_verify(hmac_verify, edited)))
+  let pair = backend_ok(crypto::ed25519_keypair())
+  let ed_sign = web::JwtSigningKey::JwtEd25519Secret(pair.secret)
+  let ed_verify = web::JwtVerificationKey::JwtEd25519Public(pair.public)
+  let ed_token = backend_ok(web::jwt_sign(ed_sign, claims))
+  assert(web::jwt_verify(ed_verify, ed_token) == Ok(claims))
+  assert(backend_err(web::jwt_verify(ed_verify, token)))
+  assert(backend_err(web::jwt_verify(hmac_verify, ed_token)))
+  assert(backend_err(web::jwt_sign(hmac_sign, json::put(claims, "exp", Integer(now - 1)))))
+  assert(backend_err(web::jwt_sign(hmac_sign, json::put(claims, "iat", Integer(now + 60)))))
+  assert(backend_err(web::jwt_sign(hmac_sign, json::put(claims, "nbf", Integer(now + 60)))))
+
+  assert(backend_err(web::jwt_verify(hmac_verify, backend_fixture_jwt(key, json::put(claims, "exp", Integer(now - 1))))))
+  assert(backend_err(web::jwt_verify(hmac_verify, backend_fixture_jwt(key, json::put(claims, "nbf", Integer(now + 60))))))
+  assert(backend_err(web::jwt_verify(hmac_verify, backend_fixture_jwt(key, json::put(claims, "iat", Integer(now + 60))))))
+
+fn backend_text(req: web::WebRequest) -> web::WebResponse
+  web::text(200, text::repeat_text("payload ", 1024))
+
+test web_middleware_gzip_csrf_and_rate_limit
+  var router = web::use(web::router(), web::compress())
+  router = web::add(router, backend_ok(web::route(web::WebMethod::WebGet, "/gzip", backend_text)))
+  let server = backend_ok(web::serve("127.0.0.1", 0, router))
+  let url = "http://127.0.0.1:{server.port}/gzip"
+  let compressed = backend_ok(http::request_bytes("GET", url, { "Accept-Encoding": "br, GZIP;q=0.5" }, bytes(""), 5000))
+  assert(json::string(compressed.headers, "content-encoding") == Some("gzip"))
+  assert(json::string(compressed.headers, "vary") == Some("Accept-Encoding"))
+  assert(compress::gunzip(compressed.body, 8192) == Ok(bytes(text::repeat_text("payload ", 1024))))
+  let plain = backend_ok(http::request_bytes("GET", url, { "Accept-Encoding": "gzip;q=0" }, bytes(""), 5000))
+  assert(json::string(plain.headers, "content-encoding") == None and plain.body.len() == 8192)
+  assert(json::string(plain.headers, "vary") == Some("Accept-Encoding"))
+  backend_ok(http::shutdown(server, 3000))
+
+  let limiter = backend_ok(web::rate_limiter(1, 1, 1))
+  var secured = web::use(web::router(), web::csrf(["https://app.test"]))
+  secured = web::use(secured, web::rate_limit(limiter, |req| web::param(req, "key").unwrap_or("")))
+  secured = web::add(secured, backend_ok(web::route(web::WebMethod::WebPatch, "/:key", backend_text)))
+  let service = backend_ok(web::serve("127.0.0.1", 0, secured))
+  let base = "http://127.0.0.1:{service.port}"
+  let token = backend_ok(web::csrf_token())
+  let cookie = "__Host-instar-csrf=" + token
+  let approved = { "Origin": "https://app.test", "Cookie": cookie, "X-CSRF-Token": token }
+  let bad_origin = approved.insert("Origin", "https://elsewhere.test")
+  assert(backend_ok(http::request("PATCH", base + "/one", bad_origin, "", 3000)).status == 403)
+  assert(backend_ok(http::request("PATCH", base + "/one", approved.insert("X-CSRF-Token", backend_tamper(token)), "", 3000)).status == 403)
+  assert(backend_ok(http::request("PATCH", base + "/one", approved, "", 3000)).status == 200)
+  assert(backend_ok(http::request("PATCH", base + "/one", approved, "", 3000)).status == 429)
+  assert(backend_ok(http::request("PATCH", base + "/two", approved, "", 3000)).status == 429)
+  time::sleep_ms(1050)
+  assert(backend_ok(http::request("PATCH", base + "/two", approved, "", 3000)).status == 200)
+  backend_ok(http::shutdown(service, 3000))
+  web::rate_limiter_stop(limiter)
+
+fn backend_redirect_target(conn: TcpConn, req: HttpReq) -> Unit
+  let auth = http::header(req, "authorization").unwrap_or("")
+  let cookie = http::header(req, "cookie").unwrap_or("")
+  backend_ok(http::send_text(conn, 200, "{req.method}|{req.path}?{req.query}|{auth}|{cookie}|{req.body}|{conn.handle}"))
+
+fn backend_redirect_origin(conn: TcpConn, req: HttpReq, target_port: Int) -> Unit
+  match req.path
+    "/a/start" => backend_ok(http::send_with_headers(conn, 302, "text/plain", "Location: ../end?ok=1#ignored", ""))
+    "/cross" => backend_ok(http::send_with_headers(conn, 307, "text/plain", "Location: //127.0.0.1:{target_port}/end", ""))
+    "/loop" => backend_ok(http::send_with_headers(conn, 308, "text/plain", "Location: /loop", ""))
+    _ => backend_redirect_target(conn, req)
+
+test http_client_redirect_policies_and_pool
+  let target = backend_ok(http::serve("127.0.0.1", 0, backend_redirect_target))
+  let server = backend_ok(http::serve("127.0.0.1", 0, |conn, req| backend_redirect_origin(conn, req, target.port)))
+  let base = "http://127.0.0.1:{server.port}"
+  let follow = HttpClientOptions { max_redirects: 3, keep_alive: true }
+  let credentials = { "Authorization": "Bearer test", "Cookie": "auth=test" }
+  assert(backend_ok(http::get(base + "/a/start")).status == 302)
+  let same = backend_ok(http::request_with("POST", base + "/a/start", credentials, "body", 5000, follow))
+  assert(starts_with(same.body, "GET|/end?ok=1|Bearer test|auth=test||"))
+  let cross = backend_ok(http::request_with("POST", base + "/cross", credentials, "body", 5000, follow))
+  assert(starts_with(cross.body, "POST|/end?|||body|"))
+  assert(backend_err(http::request_with("GET", base + "/loop", {}, "", 5000, follow)))
+  let first = backend_ok(http::get("http://127.0.0.1:{target.port}/end"))
+  let next = backend_ok(http::get("http://127.0.0.1:{target.port}/end"))
+  assert(first.body == next.body)
+  let isolated = HttpClientOptions { max_redirects: 0, keep_alive: false }
+  let fresh = backend_ok(http::request_with("GET", "http://127.0.0.1:{target.port}/end", {}, "", 5000, isolated))
+  assert(fresh.body != next.body)
+  backend_ok(http::shutdown(server, 3000))
+  backend_ok(http::shutdown(target, 3000))
+
+fn backend_sum_upload(upload: HttpUpload, total: Int) -> Result<Int, String>
+  match http::read_upload(upload)?
+    None => Ok(total)
+    Some(chunk) =>
+      assert(chunk.len() > 0 and chunk.len() <= 65536)
+      backend_sum_upload(upload, total + chunk.len())
+
+fn backend_multipart_event(event: web::MultipartEvent, writes: BytesBuilder) -> Result<Unit, String>
+  match event
+    web::MultipartEvent::MultipartField(name, value) =>
+      assert(name == "title" and value == "report")
+      bytes::push_u64_be(writes, 1)
+    web::MultipartEvent::MultipartFileStart(part) =>
+      assert(part.name == "data" and part.filename == Some("sample.bin"))
+      assert(part.content_type == Some("application/octet-stream"))
+      bytes::push_u64_be(writes, 2)
+    web::MultipartEvent::MultipartFileData(chunk) =>
+      assert(chunk.len() <= 65536)
+      bytes::push_u64_be(writes, chunk.len() * 10)
+    web::MultipartEvent::MultipartFileEnd => bytes::push_u64_be(writes, 3)
+  Ok(())
+
+fn backend_sum_events(data: Bytes, offset: Int, total: Int) -> Int
+  match bytes::read_u64_be(data, offset)
+    Some(count) => backend_sum_events(data, offset + 8, total + count)
+    None => total
+
+fn backend_upload(conn: TcpConn, req: HttpReq, upload: HttpUpload) -> Unit
+  if req.path == "/upload"
+    match backend_sum_upload(upload, 0)
+      Ok(count) => backend_ok(http::send_text(conn, 200, text(count)))
+      Err(_) => backend_ok(http::send_text(conn, 400, "invalid upload"))
+  else if req.path == "/multipart"
+    let writes = bytes::builder()
+    match web::multipart(req, upload, 2, 6000000, |event| backend_multipart_event(event, writes))
+      Ok(_) => backend_ok(http::send_text(conn, 200, text(backend_sum_events(bytes::finish(writes), 0, 0))))
+      Err(_) => backend_ok(http::send_text(conn, 400, "invalid multipart"))
+  else
+    backend_ok(http::send_text(conn, 200, text(conn.handle)))
+
+test http_streaming_and_multipart_over_four_mib
+  let server = backend_ok(http::serve_upload("127.0.0.1", 0, 15000, 6000000, backend_upload))
+  let url = "http://127.0.0.1:{server.port}"
+  let size = 5 * 1024 * 1024 + 37
+  let chunk = bytes::zeroes(size)
+  let before = backend_ok(http::get(url + "/id"))
+  let raw = backend_ok(http::request_bytes("POST", url + "/upload", {}, chunk, 10000))
+  assert(raw.status == 200 and raw.body == bytes(text(size)))
+  let following = backend_ok(http::get(url + "/id"))
+  assert(before.body == following.body)
+  let preamble = bytes("--Kit42\r\nContent-Disposition: form-data; name=title\r\n\r\nreport\r\n--Kit42\r\nContent-Disposition: form-data; name=data; filename=\"../../sample.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+  let false_delimiter = bytes("\r\n--Kit42X!")
+  let body = bytes::join([preamble, chunk, false_delimiter, bytes("\r\n--Kit42--\r\n")])
+  let headers = { "Content-Type": "multipart/form-data; boundary=\"Kit42\"" }
+  let upload = backend_ok(http::request_bytes("POST", url + "/multipart", headers, body, 10000))
+  assert(upload.status == 200 and upload.body == bytes(text((size + false_delimiter.len()) * 10 + 6)))
+  let malformed = backend_ok(http::request_bytes("POST", url + "/multipart", headers, preamble, 10000))
+  assert(malformed.status == 400)
+  let bad_boundary = { "Content-Type": "multipart/form-data; boundary=Kit42; boundary=again" }
+  let bad = backend_ok(http::request_bytes("POST", url + "/multipart", bad_boundary, preamble, 10000))
+  assert(bad.status == 400)
+  backend_ok(http::shutdown(server, 3000))
+
+test http_client_reuses_tls_connections
+  match env::get("INSTAR_TEST_HTTPS_PORT")
+    None => ()
+    Some(port) =>
+      let url = "https://localhost:{port}/reusable"
+      assert(backend_ok(http::get(url)).body == "1")
+      assert(backend_ok(http::get(url)).body == "2")
+      let close = HttpClientOptions { max_redirects: 0, keep_alive: false }
+      assert(backend_ok(http::request_with("GET", url, {}, "", 5000, close)).body == "1")
+
+fn backend_reply_head(conn: TcpConn, acc: String) -> String
+  let data = backend_ok(net::read_exact(conn, 1, 3000)).unwrap_or(bytes(""))
+  assert(data.len() == 1)
+  let head = acc + utf8(data).unwrap_or("")
+  if ends_with(head, "\r\n\r\n") { head } else { backend_reply_head(conn, head) }
+
+test http_chunked_upload_and_connection_boundaries
+  let server = backend_ok(http::serve_upload("127.0.0.1", 0, 10000, 5000000, backend_upload))
+  let conn = backend_ok(net::connect("127.0.0.1", server.port, 3000))
+  let head = "POST /upload HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n"
+  let _ = backend_ok(net::write_text(conn, head))
+  assert(starts_with(backend_reply_head(conn, ""), "HTTP/1.1 100 "))
+  let block = bytes::join([bytes("10000\r\n"), bytes::zeroes(65536), bytes("\r\n")])
+  65.times
+    let _ = backend_ok(net::write(conn, block))
+  let _ = backend_ok(net::write_text(conn, "0\r\nX-Finished: yes\r\n\r\n"))
+  let response = backend_reply_head(conn, "")
+  assert(starts_with(response, "HTTP/1.1 200 ") and response.contains("Connection: keep-alive"))
+  assert(backend_ok(net::read_exact(conn, 7, 3000)) == Some(bytes(text(65 * 65536))))
+  let _ = backend_ok(net::write_text(conn, "POST /upload HTTP/1.1\r\nHost: test\r\nContent-Length: 5000001\r\n\r\n"))
+  assert(starts_with(backend_reply_head(conn, ""), "HTTP/1.1 413 "))
+  assert(backend_ok(net::read(conn, 1, 3000)) == None)
+  backend_ok(net::close(conn))
+
+  let over = backend_ok(net::connect("127.0.0.1", server.port, 3000))
+  let _ = backend_ok(net::write_text(over, "POST /upload HTTP/1.1\r\nHost: test\r\nTransfer-Encoding: chunked\r\n\r\n"))
+  let _ = backend_ok(net::write_text(over, "500000\r\n"))
+  let denied = backend_reply_head(over, "")
+  assert(starts_with(denied, "HTTP/1.1 400 ") and denied.contains("Connection: close"))
+  backend_ok(net::close(over))
+  backend_ok(http::shutdown(server, 3000))

@@ -101,34 +101,48 @@ def authenticate(conn, user):
     return True
 
 
-def parse_extended(conn, data):
+def read_codes(data, offset, width):
+    count = struct.unpack_from("!H", data, offset)[0]
+    offset += 2
+    codes = struct.unpack_from("!" + ("H" if width == 2 else "I") * count, data, offset)
+    return codes, offset + width * count
+
+
+def parse_statement(data):
     name, query, remaining = data.split(b"\0", 2)
-    assert name == b"" and remaining == u16(0)
-    kind, bind = recv_frame(conn)
-    assert kind == b"B" and bind[:4] == bytes(4)
-    count = struct.unpack_from("!H", bind, 4)[0]
+    oids, end = read_codes(remaining, 0, 4)
+    assert end == len(remaining)
+    return name, query, oids
+
+
+def parse_bind(conn, data):
+    portal, name, data = data.split(b"\0", 2)
+    assert portal == b""
+    formats, offset = read_codes(data, 0, 2)
+    count = struct.unpack_from("!H", data, offset)[0]
+    offset += 2
     params = []
-    offset = 6
     for _ in range(count):
-        size = struct.unpack_from("!i", bind, offset)[0]
+        size = struct.unpack_from("!i", data, offset)[0]
         offset += 4
         assert size >= -1
         if size == -1:
             params.append(None)
         else:
-            assert offset + size <= len(bind)
-            params.append(bind[offset:offset + size])
+            assert offset + size <= len(data)
+            params.append(data[offset:offset + size])
             offset += size
-    assert bind[offset:] == u16(0)
+    results, end = read_codes(data, offset, 2)
+    assert end == len(data)
     assert recv_frame(conn) == (b"D", b"P\0")
     assert recv_frame(conn) == (b"E", bytes(5))
     assert recv_frame(conn) == (b"S", b"")
-    return query, params
+    return name, params, formats, results
 
 
 def row_description(columns):
-    fields = [name + b"\0" + struct.pack("!IHIhih", 0, 0, oid, width, -1, 0)
-              for name, oid, width in columns]
+    fields = [col[0] + b"\0" + struct.pack("!IHIhih", 0, 0, col[1], col[2], -1, col[3] if len(col) == 4 else 0)
+              for col in columns]
     return frame(b"T", u16(len(fields)) + b"".join(fields))
 
 
@@ -150,8 +164,43 @@ class Session:
         self.savepoint = None
         self.migrations = {}
         self.channel = None
+        self.prepared = {}
+        self.clean_stage = None
+        self.marker = False
 
-    def query(self, sql, params):
+    def query(self, sql, params, input_formats=(), output_formats=()):
+        if sql == b"SELECT $1::bytea AS data, $2::text AS label":
+            assert input_formats == (1, 0)
+            assert output_formats == (1, 0)
+            return rows([(b"data", 17, -1, 1), (b"label", 25, -1)], [params]), b"SELECT 1"
+        if sql == b"SELECT $1::bytea AS data":
+            assert params == [b"\x00\xff\\"] and input_formats == (1,) and not output_formats
+            return rows([(b"data", 17, -1)], [[b"\\x00ff5c"], [b"\\000\\377\\\\"], [None]]), b"SELECT 3"
+        if sql == b"SELECT 101":
+            assert self.clean_stage is None
+            self.clean_stage = "read"
+            return b"", b"SELECT 1"
+        if sql == b"UPDATE clean_items SET n = 102":
+            assert self.clean_stage == "read"
+            self.clean_stage = "write"
+            return b"", b"UPDATE 1"
+        if sql == b"SET application_name = 'pool-test'":
+            assert self.clean_stage == "write" and not self.marker
+            self.clean_stage = "dirty"
+            self.marker = True
+            return b"", b"SET"
+        if sql == b"SELECT 103":
+            assert self.clean_stage == "reset" and not self.marker
+            self.clean_stage = "verified"
+            return b"", b"SELECT 1"
+        if sql == b"SELECT bad_idle":
+            assert self.clean_stage == "verified"
+            self.clean_stage = "failed"
+            return frame(b"E", b"SERROR\0C42703\0Mmissing\0\0"), None
+        if sql == b"SELECT 104":
+            assert self.clean_stage == "reset failure"
+            self.clean_stage = "verified after failure"
+            return b"", b"SELECT 1"
         if sql == b"BEGIN":
             assert self.state == b"I"
             self.state = b"T"
@@ -212,6 +261,11 @@ class Session:
             return b"", b"DROP TABLE"
         if sql == b"DISCARD ALL":
             assert self.state == b"I"
+            if self.clean_stage is not None:
+                assert self.clean_stage in ("dirty", "failed")
+                self.clean_stage = "reset" if self.clean_stage == "dirty" else "reset failure"
+            self.marker = False
+            self.prepared.clear()
             return b"", b"DISCARD ALL"
         if sql == b"SELECT 1":
             return rows([(b"?column?", 23, 4)], [[b"1"]]), b"SELECT 1"
@@ -233,11 +287,37 @@ class Session:
                     b"INSERT INTO pg_items VALUES (7); INSERT INTO pg_items VALUES (8);\0": [b"INSERT 0 1", b"INSERT 0 1"],
                 }
                 output = b"".join(frame(b"C", tag + b"\0") for tag in scripts[body])
+            elif kind == b"C":
+                assert body.startswith(b"S") and body.endswith(b"\0")
+                del self.prepared[body[1:-1]]
+                assert recv_frame(conn) == (b"S", b"")
+                output = frame(b"3")
             else:
-                assert kind == b"P"
-                sql, params = parse_extended(conn, body)
-                output, command = self.query(sql, params)
-                output = frame(b"1") + frame(b"2") + output
+                parsed = b""
+                if kind == b"P":
+                    name, sql, oids = parse_statement(body)
+                    parsed = frame(b"1")
+                    if name:
+                        assert name not in self.prepared and oids == ()
+                        self.prepared[name] = sql
+                        assert recv_frame(conn) == (b"D", b"S" + name + b"\0")
+                        assert recv_frame(conn) == (b"S", b"")
+                        assert sql == b"SELECT $1::bytea AS data, $2::text AS label"
+                        parameters = frame(b"t", u16(2) + u32(17) + u32(25))
+                        cols = row_description([(b"data", 17, -1), (b"label", 25, -1)])
+                        conn.sendall(parsed + parameters + cols + frame(b"Z", self.state))
+                        continue
+                    assert oids == ((17,) if sql == b"SELECT $1::bytea AS data" else ())
+                    kind, body = recv_frame(conn)
+                assert kind == b"B"
+                bound, params, input_formats, output_formats = parse_bind(conn, body)
+                if bound:
+                    assert not parsed
+                    sql = self.prepared[bound]
+                else:
+                    assert parsed
+                output, command = self.query(sql, params, input_formats, output_formats)
+                output = parsed + frame(b"2") + output
                 if command is not None:
                     output += frame(b"C", command + b"\0")
             conn.sendall(output + frame(b"Z", self.state))

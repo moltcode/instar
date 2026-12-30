@@ -81,6 +81,9 @@ class HttpsPeer(socketserver.BaseRequestHandler):
                 name, value = line.split(b":", 1)
                 headers[name.lower()] = value.strip()
             payload = stream.read(int(headers.get(b"content-length", b"0")))
+            if path == b"/reusable":
+                self.reusable(conn, stream, headers)
+                return
             if path == b"/ws":
                 self.upgrade(conn, stream, headers)
                 return
@@ -102,6 +105,29 @@ class HttpsPeer(socketserver.BaseRequestHandler):
         else:
             conn.sendall(b"0\r\n\r\n")
 
+
+    @staticmethod
+    def reusable(conn, stream, headers):
+        count = 0
+        while True:
+            count += 1
+            close = headers.get(b"connection") == b"close"
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n"
+                + (b"Connection: close\r\n" if close else b"")
+                + b"\r\n" + str(count % 10).encode("ascii")
+            )
+            if close:
+                return
+            request = stream.readline().split()
+            if not request:
+                return
+            assert request == [b"GET", b"/reusable", b"HTTP/1.1"]
+            headers = {}
+            for line in iter(stream.readline, b"\r\n"):
+                assert line
+                name, value = line.split(b":", 1)
+                headers[name.lower()] = value.strip()
 
     @staticmethod
     def upgrade(conn, stream, headers):

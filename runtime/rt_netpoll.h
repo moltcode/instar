@@ -34,6 +34,8 @@ extern pthread_mutex_t rt_net_mu;
 RtNetSlot *net_slot_at_locked(uint16_t index);
 void rt_netpoll_close_locked(RtNetSlot *s);
 void rt_netpoll_stop_locked(void);
+bool rt_netpoll_wake_idle_locked(void);
+int64_t http_idle_expire_locked(int64_t now);
 void rt_netpoll_cleanup(void);
 
 #endif

@@ -509,6 +509,65 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
     return r2_expr_ok_pre(st1, mod_prefix + "::" + r2_safe_member_name(last) + "(" + arg_str + ")", apre)
   r2_expr_ok_pre(st1, r2_safe_fn_name(last) + "(" + arg_str + ")", apre)
 
+fn r2_lower_expr_path(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
+  let segs = r2_join_path(ex, "path")
+  let fixed = segs.map { if it == "Self" and self_ty != "" { self_ty } else { it } }
+  if fixed.len() == 1
+    let raw = List::at(fixed, 0)
+    if ["None", "Some", "Ok", "Err"].contains(raw)
+      return r2_expr_ok(st, raw)
+    if raw == "self"
+      return r2_expr_ok(st, "self")
+    match st.consts.get(raw)
+      Some(cfn) => return r2_expr_ok(st, cfn + "()")
+      None => ()
+    match st.known_enum_variants.get(raw)
+      Some(vn) => return r2_expr_ok(st, vn)
+      None => ()
+    return r2_expr_ok(st, r2_safe_ident(raw))
+  let joined = text::join(fixed, "::")
+  if joined == "std::f64::consts::PI" or joined == "PI"
+    return r2_expr_ok(r2_add_import(st, "std::math"), "math::pi()")
+  if joined == "std::f64::consts::TAU" or joined == "TAU"
+    return r2_expr_ok(r2_add_import(st, "std::math"), "(2.0 * math::pi())")
+  if joined == "Duration::ZERO"
+    return r2_expr_ok(st, "0ms")
+  if joined == "i32::MAX"
+    return r2_expr_ok(st, "2147483647")
+  if joined == "i32::MIN"
+    return r2_expr_ok(st, "-2147483648")
+  if joined == "i64::MAX"
+    return r2_expr_ok(st, "9223372036854775807")
+  if joined == "u8::MAX"
+    return r2_expr_ok(st, "255")
+  if joined == "u16::MAX"
+    return r2_expr_ok(st, "65535")
+  if joined == "u32::MAX"
+    return r2_expr_ok(st, "4294967295")
+  if joined == "usize::MAX"
+    return r2_expr_ok(st, "9223372036854775807")
+  let last = r2_last_seg(fixed)
+  if fixed.len() >= 2
+    let owner_raw = List::at(fixed, fixed.len() - 2)
+    let owner = r2_safe_type_name(owner_raw)
+    match st.consts.get(owner + "::" + last)
+      Some(cfn) => return r2_expr_ok(st, cfn + "()")
+      None => ()
+    match st.consts.get(owner_raw + "::" + last)
+      Some(cfn) => return r2_expr_ok(st, cfn + "()")
+      None => ()
+    if r2_is_lower_start(owner_raw) and not r2_is_lower_start(last)
+      return r2_expr_ok(st, r2_safe_field(owner_raw) + "::" + r2_const_fn_name(last) + "()")
+    match st.known_enum_variants.get(owner + "::" + last)
+      Some(vn) => return r2_expr_ok(st, vn)
+      None => ()
+    if r2_is_upper_start(List::at(fixed, fixed.len() - 2))
+      if r2_is_upper_start(last)
+        return r2_expr_ok(st, owner + "::" + r2_safe_variant_name(owner, last))
+      return r2_expr_ok(st, owner + "::" + r2_safe_member_name(last))
+    return r2_expr_ok(st, r2_safe_field(List::at(fixed, fixed.len() - 2)) + "::" + r2_safe_member_name(last))
+  r2_expr_ok(st, r2_safe_ident(last))
+
 fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2ExprOut
   let kind = r2_j_str(ex, "kind")
   if kind == "lit"
@@ -516,63 +575,7 @@ fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2Ex
       Some(l) => return r2_expr_ok(st, r2_lower_lit(l))
       None => return r2_expr_ok(st, "()")
   if kind == "path"
-    let segs = r2_join_path(ex, "path")
-    let fixed = segs.map { if it == "Self" and self_ty != "" { self_ty } else { it } }
-    if fixed.len() == 1
-      let raw = List::at(fixed, 0)
-      if ["None", "Some", "Ok", "Err"].contains(raw)
-        return r2_expr_ok(st, raw)
-      if raw == "self"
-        return r2_expr_ok(st, "self")
-      match st.consts.get(raw)
-        Some(cfn) => return r2_expr_ok(st, cfn + "()")
-        None => ()
-      match st.known_enum_variants.get(raw)
-        Some(vn) => return r2_expr_ok(st, vn)
-        None => ()
-      return r2_expr_ok(st, r2_safe_ident(raw))
-    let joined = text::join(fixed, "::")
-    if joined == "std::f64::consts::PI" or joined == "PI"
-      return r2_expr_ok(r2_add_import(st, "std::math"), "math::pi()")
-    if joined == "std::f64::consts::TAU" or joined == "TAU"
-      return r2_expr_ok(r2_add_import(st, "std::math"), "(2.0 * math::pi())")
-    if joined == "Duration::ZERO"
-      return r2_expr_ok(st, "0ms")
-    if joined == "i32::MAX"
-      return r2_expr_ok(st, "2147483647")
-    if joined == "i32::MIN"
-      return r2_expr_ok(st, "-2147483648")
-    if joined == "i64::MAX"
-      return r2_expr_ok(st, "9223372036854775807")
-    if joined == "u8::MAX"
-      return r2_expr_ok(st, "255")
-    if joined == "u16::MAX"
-      return r2_expr_ok(st, "65535")
-    if joined == "u32::MAX"
-      return r2_expr_ok(st, "4294967295")
-    if joined == "usize::MAX"
-      return r2_expr_ok(st, "9223372036854775807")
-    let last = r2_last_seg(fixed)
-    if fixed.len() >= 2
-      let owner_raw = List::at(fixed, fixed.len() - 2)
-      let owner = r2_safe_type_name(owner_raw)
-      match st.consts.get(owner + "::" + last)
-        Some(cfn) => return r2_expr_ok(st, cfn + "()")
-        None => ()
-      match st.consts.get(owner_raw + "::" + last)
-        Some(cfn) => return r2_expr_ok(st, cfn + "()")
-        None => ()
-      if r2_is_lower_start(owner_raw) and not r2_is_lower_start(last)
-        return r2_expr_ok(st, r2_safe_field(owner_raw) + "::" + r2_const_fn_name(last) + "()")
-      match st.known_enum_variants.get(owner + "::" + last)
-        Some(vn) => return r2_expr_ok(st, vn)
-        None => ()
-      if r2_is_upper_start(List::at(fixed, fixed.len() - 2))
-        if r2_is_upper_start(last)
-          return r2_expr_ok(st, owner + "::" + r2_safe_variant_name(owner, last))
-        return r2_expr_ok(st, owner + "::" + r2_safe_member_name(last))
-      return r2_expr_ok(st, r2_safe_field(List::at(fixed, fixed.len() - 2)) + "::" + r2_safe_member_name(last))
-    return r2_expr_ok(st, r2_safe_ident(last))
+    return r2_lower_expr_path(ex, self_ty, st)
   if kind == "field"
     match r2_j_get(ex, "receiver")
       Some(recv) =>
@@ -630,6 +633,9 @@ fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2Ex
         let init = if lines.len() > 1 { list::take(lines, lines.len() - 1) } else { [] }
         return r2_expr_ok_pre(s3, tmp, ["// [unsafe]"] + init + ["let " + tmp + " = " + last])
       None => return r2_expr_ok(s1, "()")
+  r2_lower_expr_ops(ex, kind, self_ty, st, stmt_pos)
+
+fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_pos: Bool) -> R2ExprOut
   if kind == "cast"
     match r2_j_get(ex, "expr")
       Some(inner) =>
@@ -779,6 +785,9 @@ fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2Ex
     return r2_expr_ok(st, "break")
   if kind == "continue"
     return r2_expr_ok(st, "continue")
+  r2_lower_expr_ctrl(ex, kind, self_ty, st, stmt_pos)
+
+fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt_pos: Bool) -> R2ExprOut
   if kind == "if"
     match r2_j_get(ex, "cond")
       Some(cond) =>

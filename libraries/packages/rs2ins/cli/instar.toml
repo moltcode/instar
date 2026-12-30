@@ -1,0 +1,6 @@
+[package]
+name = "rs2ins_cli"
+version = "0.2.0"
+
+[dependencies]
+rs2ins = { path = ".." }

@@ -1,0 +1,106 @@
+import rs2ins
+import std::fs
+import std::json
+import std::text
+
+struct CliConfig
+  input: String
+  out_file: String
+  report_file: String
+  opts: LowerOptions
+  error: String
+
+fn parse_cli(argv: List<String>) -> CliConfig
+  var cfg = CliConfig {
+    input: "",
+    out_file: "",
+    report_file: "",
+    opts: rs2ins::default_options(),
+    error: ""
+  }
+  var i = 1
+  while i < argv.len()
+    let a = List::at(argv, i)
+    if a == "--input" or a == "-i"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --input" } }
+      cfg = CliConfig { ..cfg, input: List::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--out" or a == "-o"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --out" } }
+      cfg = CliConfig { ..cfg, out_file: List::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--report"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing path after --report" } }
+      cfg = CliConfig { ..cfg, report_file: List::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--target-wave"
+      if i + 1 >= argv.len() { return CliConfig { ..cfg, error: "missing 4 or 5 after --target-wave" } }
+      let w = List::at(argv, i + 1)
+      let wave = match text::parse_int(w)
+        Some(4) => 4
+        Some(5) => 5
+        _ => return CliConfig { ..cfg, error: "--target-wave expects 4 or 5" }
+      cfg = CliConfig { ..cfg, opts: { ..cfg.opts, target_wave: wave } }
+      i = i + 2
+    else if a == "--include-tests"
+      cfg = CliConfig { ..cfg, opts: { ..cfg.opts, include_tests: true } }
+      i = i + 1
+    else if a == "--no-serde"
+      cfg = CliConfig { ..cfg, opts: { ..cfg.opts, include_serde: false } }
+      i = i + 1
+    else if a == "--no-comments"
+      cfg = CliConfig { ..cfg, opts: { ..cfg.opts, emit_comments: false } }
+      i = i + 1
+    else if starts_with(a, "-")
+      return CliConfig { ..cfg, error: "unknown flag: " + a }
+    else
+      cfg = CliConfig { ..cfg, input: a }
+      i = i + 1
+  if cfg.input == ""
+    return CliConfig { ..cfg, error: "usage: rs2ins_cli <ast.json> [--out file.ins] [--report file.json] [--target-wave 4|5] [--include-tests] [--no-serde] [--no-comments]" }
+  cfg
+
+struct ReportDoc
+  module_path: String
+  imports: List<String>
+  native_toml: String
+  stats: LowerStats
+  diagnostics: List<LowerDiagnostic>
+
+fn result_to_report(r: LowerResult) -> String
+  let doc = ReportDoc {
+    module_path: r.module_path,
+    imports: r.imports,
+    native_toml: r.native_toml,
+    stats: r.stats,
+    diagnostics: r.diagnostics
+  }
+  json::encode(json::from(doc))
+
+fn main() -> Unit
+  let cfg = parse_cli(args())
+  if cfg.error != ""
+    eprint(cfg.error)
+    return ()
+  let raw = match fs::read_file(cfg.input)
+    Ok(s) => s
+    Err(reason) =>
+      eprint("read error: " + reason)
+      return ()
+  let lowered = match rs2ins::lower_json_with(raw, cfg.opts)
+    Ok(res) => res
+    Err(err) =>
+      eprint(err.code + ": " + err.reason)
+      return ()
+  if cfg.out_file != ""
+    match fs::write_file(cfg.out_file, lowered.source)
+      Ok(_) => ()
+      Err(reason) =>
+        eprint("write error: " + reason)
+        return ()
+  else
+    print(lowered.source)
+  if cfg.report_file != ""
+    match fs::write_file(cfg.report_file, result_to_report(lowered))
+      Ok(_) => ()
+      Err(reason) => eprint("report write error: " + reason)

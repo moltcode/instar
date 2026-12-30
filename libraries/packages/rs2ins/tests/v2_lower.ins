@@ -1,0 +1,102 @@
+// Wave 5.2 rs2ins v2 lowering tests (Wave 4.1+ & Wave 5 modes).
+// Exercises structs, enums, generics, traits/dyn, RefCell/Arc<Mutex>, serde,
+// async/tokio, unsafe/extern "C", control flow, and OR-pattern expansion.
+
+import std::fs
+
+fn v2_root() -> String match env::get("INSTAR_HOME")
+  Some(root) => root
+  None => os::cwd()
+
+fn v2_extract_ast(rs_src: String) -> Result<String, String>
+  let dir = fs::temp_dir("rs2ins-v2-ast-")?
+  let rs_path = dir + "/sample.rs"
+  let json_path = dir + "/sample.json"
+  let _ = fs::write_file(rs_path, rs_src)?
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let _ = os::capture(bin, [rs_path, "--out", json_path])?
+  let ast_json = fs::read_file(json_path)?
+  let _ = fs::remove_all(dir)
+  Ok(ast_json)
+
+fn v2_check_instar(code: String) -> Result<Unit, String>
+  let dir = fs::temp_dir("rs2ins-v2-chk-")?
+  let ins_path = dir + "/out.ins"
+  let _ = fs::write_file(ins_path, code)?
+  let res = os::capture(v2_root() + "/instar", ["check", ins_path])
+  let _ = fs::remove_all(dir)
+  match res
+    Ok(_) => Ok(())
+    Err(msg) => Err(msg)
+
+fn v2_lower_sample(rs_src: String, opts: LowerOptions) -> LowerResult
+  let ast = match v2_extract_ast(rs_src)
+    Ok(s) => s
+    Err(reason) =>
+      assert(false)
+      return LowerResult { module_path: "", source: reason, imports: [], native_toml: "", stats: r2_empty_stats(), diagnostics: [] }
+  match rs2ins::lower_json_with(ast, opts)
+    Ok(r) => r
+    Err(err) =>
+      assert(false)
+      LowerResult { module_path: "", source: err.reason, imports: [], native_toml: "", stats: r2_empty_stats(), diagnostics: [] }
+
+test v2_serde_struct_and_enum_compile
+  let src = "use serde::\u007bSerialize, Deserialize\u007d;\n#[derive(Debug, Clone, Serialize, Deserialize)]\n#[serde(rename_all = \"camelCase\")]\npub struct Msg \u007b\n  pub id: i64,\n  pub text: Option<String>,\n\u007d\n#[derive(Serialize, Deserialize)]\npub enum Kind \u007b\n  Ping,\n  Data(Vec<u8>),\n  Named \u007b code: i32, note: String \u007d,\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::default_options())
+  assert(r.imports.contains("std::json"))
+  assert(r.stats.structs == 1 and r.stats.enums == 1)
+  assert(r.stats.serde_helpers == 3)
+  assert(r.source.contains("json::from(self)"))
+  assert(r.source.contains("json::into<Msg>(raw)"))
+  assert(r.source.contains("json::parse<Msg>(raw)"))
+  assert(r.source.contains("pub struct KindNamed"))
+  assert(r.source.contains("G_SERDE_BYTES") or r.source.contains("serde skipped for Kind"))
+  assert(v2_check_instar(r.source) == Ok(()))
+
+test v2_traits_dyn_wave4_vs_wave5
+  let src = "pub trait Drawable \u007b\n  fn draw(&self, scale: f64) -> i64;\n\u007d\npub struct Boxed<T> \u007b\n  pub val: T,\n\u007d\nimpl<T> Drawable for Boxed<T> \u007b\n  fn draw(&self, scale: f64) -> i64 \u007b scale as i64 \u007d\n\u007d\npub fn take_dyn(d: &dyn Drawable) -> i64 \u007b 1 \u007d\n"
+  let r4 = v2_lower_sample(src, rs2ins::default_options())
+  assert(r4.source.contains("// [Wave 5 trait]"))
+  assert(r4.source.contains("struct RsDynDrawable"))
+  assert(r4.source.contains("fn Boxed<T>::draw(self, scale: Float) -> Int"))
+  assert(v2_check_instar(r4.source) == Ok(()))
+  let r5 = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r5.source.contains("pub trait Drawable"))
+  assert(r5.source.contains("impl Drawable for Boxed<T>"))
+  assert(r5.source.contains("dyn Drawable"))
+  assert(r5.stats.dyn_trait_lowers == 1)
+
+test v2_refcell_and_arc_mutex_wave4_vs_wave5
+  let src = "use std::rc::Rc;\nuse std::cell::RefCell;\nuse std::sync::\u007bArc, Mutex\u007d;\npub struct State \u007b\n  pub count: Rc<RefCell<i64>>,\n  pub shared: Arc<Mutex<i64>>,\n\u007d\npub fn read_count(s: &State) -> i64 \u007b\n  *s.count.borrow()\n\u007d\n"
+  let r4 = v2_lower_sample(src, rs2ins::default_options())
+  assert(r4.source.contains("struct RsRef<T>"))
+  assert(r4.source.contains("struct RsMutex<T>"))
+  assert(r4.source.contains("rs_ref_get(s.count)"))
+  assert(r4.stats.refcell_lowers >= 1 and r4.stats.mutex_lowers >= 1)
+  assert(v2_check_instar(r4.source) == Ok(()))
+  let r5 = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(r5.source.contains("count: Ref<Int>"))
+  assert(r5.source.contains("shared: Ref<Int>"))
+
+test v2_async_tokio_and_control_flow
+  let src = "pub async fn fetch_sum(n: i64) -> Result<i64, String> \u007b\n  let mut acc = 0;\n  for i in 0..=n \u007b\n    if i == 2 \u007b continue; \u007d\n    acc += i;\n  \u007d\n  let picked: Option<i64> = Some(acc);\n  if let Some(v) = picked \u007b\n    match v \u007b\n      0 | 1 => return Ok(1),\n      _ => return Ok(v),\n    \u007d\n  \u007d\n  Ok(0)\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::default_options())
+  assert(r.imports.contains("std::task"))
+  assert(r.stats.async_functions == 1)
+  assert(r.source.contains("task::async"))
+  assert(r.source.contains("0..(n + 1)"))
+  assert(r.source.contains("0 => return Ok(1)"))
+  assert(r.source.contains("1 => return Ok(1)"))
+  assert(r.stats.coverage_pct >= 95.0)
+  assert(v2_check_instar(r.source) == Ok(()))
+
+test v2_unsafe_and_extern_c_stubs
+  let src = "extern \"C\" \u007b\n  pub fn c_add(a: i32, b: i32) -> i32;\n\u007d\npub fn call_add(x: i32) -> i32 \u007b\n  unsafe \u007b c_add(x, 1) \u007d\n\u007d\n"
+  let r = v2_lower_sample(src, rs2ins::default_options())
+  assert(r.source.contains("pub extern fn c_add(a: Int, b: Int) -> Int"))
+  assert(r.native_toml.contains("[native]"))
+  assert(r.native_toml.contains("c_add"))
+  assert(r.stats.extern_items == 1)
+  assert(r.stats.unsafe_markers >= 1)
+  assert(v2_check_instar(r.source) == Ok(()))

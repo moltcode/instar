@@ -1,0 +1,258 @@
+// JSON accessors, string escaping, and identifier sanitization for rs2ins v2.
+
+import std::json
+import std::text
+
+fn r2_j_get(v: Json, key: String) -> Option<Json>
+  json::get(v, key)
+
+fn r2_j_str(v: Json, key: String) -> String
+  match json::string(v, key)
+    Some(s) => s
+    None => ""
+
+fn r2_j_opt_str(v: Json, key: String) -> Option<String>
+  json::string(v, key)
+
+fn r2_j_bool(v: Json, key: String) -> Bool
+  match json::bool(v, key)
+    Some(b) => b
+    None => false
+
+fn r2_j_int(v: Json, key: String) -> Int
+  match json::integer(v, key)
+    Some(n) => n
+    None => 0
+
+fn r2_j_arr(v: Json, key: String) -> List<Json>
+  match json::get(v, key)
+    Some(Array(xs)) => xs
+    _ => []
+
+fn r2_j_obj(v: Json, key: String) -> Option<Json>
+  match json::get(v, key)
+    Some(Object(m)) => Some(Object(m))
+    _ => None
+
+fn r2_j_is_some(v: Json, key: String) -> Bool
+  match json::get(v, key)
+    Some(Null) => false
+    Some(_) => true
+    None => false
+
+fn r2_indent(code: String, spaces: Int) -> String
+  let pad = text::repeat_text(" ", spaces)
+  pad + text::replace(code, "\n", "\n" + pad)
+
+fn r2_escape_str(s: String) -> String
+  let b = text::builder()
+  text::push(b, "\"")
+  let raw = bytes(s)
+  var i = 0
+  let n = raw.len()
+  while i < n
+    let c = raw[i]
+    if c == 92
+      text::push(b, "\\\\")
+    else if c == 34
+      text::push(b, "\\\"")
+    else if c == 10
+      text::push(b, "\\n")
+    else if c == 13
+      text::push(b, "\\r")
+    else if c == 9
+      text::push(b, "\\t")
+    else if c == 123
+      text::push(b, "\\u007b")
+    else if c == 125
+      text::push(b, "\\u007d")
+    else if c == 0
+      text::push(b, "\\0")
+    else if c >= 32 and c < 127
+      let chunk = match slice(raw, i, 1)
+        Some(sl) => match utf8(sl)
+          Some(ch) => ch
+          None => ""
+        None => ""
+      text::push(b, chunk)
+    else
+      // Preserve valid UTF-8 multibyte sequence as-is.
+      var seq = 1
+      if c >= 240
+        seq = 4
+      else if c >= 224
+        seq = 3
+      else if c >= 192
+        seq = 2
+      if i + seq <= n
+        let chunk = match slice(raw, i, seq)
+          Some(sl) => match utf8(sl)
+            Some(ch) => ch
+            None => ""
+          None => ""
+        text::push(b, chunk)
+        i = i + seq - 1
+    i = i + 1
+  text::push(b, "\"")
+  text::finish(b)
+
+fn r2_is_upper_start(s: String) -> Bool
+  let raw = bytes(s)
+  if raw.len() == 0 { return false }
+  let c = raw[0]
+  c >= 65 and c <= 90
+
+fn r2_is_lower_start(s: String) -> Bool
+  let raw = bytes(s)
+  if raw.len() == 0 { return false }
+  let c = raw[0]
+  c >= 97 and c <= 122
+
+fn r2_pascal_case(s: String) -> String
+  if s == "" { return "Unit" }
+  let parts = text::split(s, "_")
+  let b = text::builder()
+  for p in parts
+    if p.len() > 0
+      let first = text::slice(p, 0, 1)
+      let rest = if p.len() > 1 { text::slice(p, 1, text::chars(p).len() - 1) } else { "" }
+      text::push(b, text::upper(first) + rest)
+  let out = text::finish(b)
+  if out == "" { "RsType" } else { out }
+
+fn r2_snake_case(s: String) -> String
+  if s == "" { return "val" }
+  let b = text::builder()
+  let raw = bytes(s)
+  var i = 0
+  while i < raw.len()
+    let c = raw[i]
+    if c >= 65 and c <= 90
+      if i > 0 and raw[i - 1] != 95 and not (raw[i - 1] >= 65 and raw[i - 1] <= 90)
+        text::push(b, "_")
+      let ch = match slice(raw, i, 1)
+        Some(sl) => match utf8(sl)
+          Some(x) => x
+          None => ""
+        None => ""
+      text::push(b, text::lower_ascii(ch))
+    else
+      let ch = match slice(raw, i, 1)
+        Some(sl) => match utf8(sl)
+          Some(x) => x
+          None => "_"
+        None => "_"
+      text::push(b, ch)
+    i = i + 1
+  text::finish(b)
+
+fn r2_safe_ident(name: String) -> String
+  if name == "" or name == "_" { return name }
+  let clean = text::replace(name, "r#", "")
+  let reserved = [
+    "fn", "type", "actor", "receives", "receive", "struct", "test", "let", "var",
+    "if", "else", "after", "defer", "spawn", "spawn_link", "while", "for", "in",
+    "break", "continue", "return", "match", "true", "false", "stop", "with", "and",
+    "or", "not", "nonpreemptive", "pub", "import", "extern", "ref", "it",
+    "print", "eprint", "len", "text", "bytes", "assert", "panic", "sleep", "args",
+    "any", "link", "unlink", "send", "exit", "kill", "range", "keys", "list",
+    "join", "insert", "remove", "slice", "utf8", "starts_with", "ends_with",
+    "split_on", "split_lines", "split_words", "replace_all", "trim_space",
+    "parse_decimal", "ascii_lower", "time_now_ms", "self"
+  ]
+  if reserved.contains(clean)
+    return "rs_" + clean
+  if r2_is_upper_start(clean)
+    return "c_" + r2_snake_case(clean)
+  clean
+
+fn r2_safe_field(name: String) -> String
+  if name == "" { return "value" }
+  let clean = text::replace(name, "r#", "")
+  if ["fn", "type", "actor", "receives", "receive", "struct", "test", "let", "var", "if", "else", "after", "defer", "spawn", "while", "for", "in", "break", "continue", "return", "match", "true", "false", "stop", "with", "and", "or", "not", "nonpreemptive", "pub", "import", "extern", "ref", "it", "self"].contains(clean)
+    return "f_" + clean
+  if r2_is_upper_start(clean)
+    return r2_snake_case(clean)
+  clean
+
+fn r2_safe_member_name(name: String) -> String
+  if name == "" { return "rs_fn" }
+  let clean = text::replace(name, "r#", "")
+  let kw = [
+    "fn", "type", "actor", "receives", "receive", "struct", "test", "let", "var",
+    "if", "else", "after", "defer", "spawn", "spawn_link", "while", "for", "in",
+    "break", "continue", "return", "match", "true", "false", "stop", "with", "and",
+    "or", "not", "nonpreemptive", "pub", "import", "extern", "ref", "it"
+  ]
+  if kw.contains(clean)
+    return "rs_" + clean
+  if r2_is_upper_start(clean)
+    return r2_snake_case(clean)
+  clean
+
+fn r2_safe_fn_name(name: String) -> String
+  if name == "" { return "rs_fn" }
+  let clean = text::replace(name, "r#", "")
+  let reserved = [
+    "fn", "type", "actor", "receives", "receive", "struct", "test", "let", "var",
+    "if", "else", "after", "defer", "spawn", "spawn_link", "while", "for", "in",
+    "break", "continue", "return", "match", "true", "false", "stop", "with", "and",
+    "or", "not", "nonpreemptive", "pub", "import", "extern", "ref", "it",
+    "print", "eprint", "len", "text", "bytes", "assert", "panic", "sleep", "args",
+    "any", "link", "unlink", "send", "exit", "kill", "range", "keys", "list",
+    "join", "insert", "remove", "slice", "utf8", "starts_with", "ends_with",
+    "split_on", "split_lines", "split_words", "replace_all", "trim_space",
+    "parse_decimal", "ascii_lower", "time_now_ms"
+  ]
+  if reserved.contains(clean)
+    return "rs_" + clean
+  if r2_is_upper_start(clean)
+    return r2_snake_case(clean)
+  clean
+
+fn r2_safe_type_name(name: String) -> String
+  if name == "" { return "Unit" }
+  let clean = text::replace(name, "r#", "")
+  let clash = [
+    "Int", "Bool", "Float", "Duration", "Unit", "Bytes", "Buffer", "AnyPid", "Monitor",
+    "NodeId", "SupervisorMsg", "DynamicSupMsg", "Pid", "Reply", "List", "Map", "Set",
+    "Vec", "Table", "Registry", "Option", "Result", "CallError", "SendError", "RegError",
+    "ExitReason", "Strategy", "TableKind", "Overflow", "Allocator", "AllocStats",
+    "SpawnOpts", "ProcInfo", "SupError", "ChildSpec", "SupervisorOpts", "TableOpts",
+    "Json", "Task", "TaskHolder", "TextBuilder", "BytesBuilder", "String"
+  ]
+  if clash.contains(clean)
+    return "Rs" + clean
+  if r2_is_lower_start(clean)
+    return r2_pascal_case(clean)
+  clean
+
+fn r2_safe_variant_name(owner: String, name: String) -> String
+  let clash = [
+    "Some", "None", "Ok", "Err", "Null", "Boolean", "Integer", "Decimal", "Number",
+    "Text", "String", "Array", "Object", "Timeout", "Exited", "NoProc", "MailboxFull",
+    "Normal", "Shutdown", "Panic", "Custom", "Permanent", "Transient", "Temporary",
+    "Hash", "Ordered", "Heap", "Arena", "Pool", "Fixed", "Ring", "TurnArena"
+  ]
+  let clean = if r2_is_lower_start(name) { r2_pascal_case(name) } else { name }
+  if clash.contains(clean) or clean == owner
+    return owner + clean
+  clean
+
+fn r2_const_fn_name(name: String) -> String
+  "const_" + text::lower_ascii(r2_safe_field(name))
+
+fn r2_join_path(v: Json, key: String) -> List<String>
+  var out: List<String> = []
+  for item in r2_j_arr(v, key)
+    let seg = match item
+      Text(s) => s
+      _ => ""
+    out = out + [seg]
+  out
+
+fn r2_last_seg(segs: List<String>) -> String
+  if segs.len() == 0 { "" } else { List::at(segs, segs.len() - 1) }
+
+fn r2_starts_lower(s: String) -> Bool
+  r2_is_lower_start(s)

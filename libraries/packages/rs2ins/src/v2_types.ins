@@ -1,0 +1,190 @@
+// Wave 5.2 rs2ins v2 types and option constructors.
+// Uses the package's shared namespace (no `pub`) so v1 rs2ins::port stays exported.
+
+struct LowerOptions
+  target_wave: Int
+  include_serde: Bool
+  include_tests: Bool
+  emit_comments: Bool
+  emit_stubs: Bool
+  module_prefix: String
+
+struct LowerDiagnostic
+  code: String
+  severity: String
+  item: String
+  message: String
+
+struct LowerStats
+  items_total: Int
+  items_lowered: Int
+  items_stubbed: Int
+  items_skipped: Int
+  structs: Int
+  enums: Int
+  traits: Int
+  impls: Int
+  functions: Int
+  async_functions: Int
+  consts: Int
+  extern_items: Int
+  serde_helpers: Int
+  unsafe_markers: Int
+  refcell_lowers: Int
+  mutex_lowers: Int
+  dyn_trait_lowers: Int
+  exprs_total: Int
+  exprs_lowered: Int
+  exprs_fallback: Int
+  coverage_pct: Float
+
+struct LowerResult
+  module_path: String
+  source: String
+  imports: List<String>
+  native_toml: String
+  stats: LowerStats
+  diagnostics: List<LowerDiagnostic>
+
+struct LowerError
+  code: String
+  reason: String
+
+struct R2FnCtx
+  self_ty: String
+  is_async: Bool
+  is_mut_self: Bool
+  has_mut_self_ret: Bool
+  in_impl_trait: String
+  local_consts: Map<String, String>
+  needs_ref_helper: Bool
+  needs_mutex_helper: Bool
+  needs_dyn_types: List<String>
+  enum_named_types: Map<String, String>
+  known_types: Map<String, String>
+  known_enum_variants: Map<String, String>
+  temp_seq: Int
+
+struct R2State
+  opts: LowerOptions
+  imports: Map<String, Bool>
+  consts: Map<String, String>
+  local_fns: Map<String, String>
+  var_types: Map<String, String>
+  known_types: Map<String, String>
+  known_enum_variants: Map<String, String>
+  enum_named_structs: List<String>
+  dyn_stubs: Map<String, Bool>
+  needs_ref_helper: Bool
+  needs_mutex_helper: Bool
+  needs_bytes_helper: Bool
+  native_items: List<String>
+  diagnostics: List<LowerDiagnostic>
+  stats: LowerStats
+  temp_seq: Int
+
+struct R2ExprOut
+  code: String
+  prelude: List<String>
+  state: R2State
+
+struct R2TypeOut
+  code: String
+  state: R2State
+
+fn rs2ins::default_options() -> LowerOptions
+  LowerOptions {
+    target_wave: 4,
+    include_serde: true,
+    include_tests: false,
+    emit_comments: true,
+    emit_stubs: true,
+    module_prefix: ""
+  }
+
+fn rs2ins::wave5_options() -> LowerOptions
+  LowerOptions {
+    target_wave: 5,
+    include_serde: true,
+    include_tests: false,
+    emit_comments: true,
+    emit_stubs: true,
+    module_prefix: ""
+  }
+
+fn r2_empty_stats() -> LowerStats
+  LowerStats {
+    items_total: 0,
+    items_lowered: 0,
+    items_stubbed: 0,
+    items_skipped: 0,
+    structs: 0,
+    enums: 0,
+    traits: 0,
+    impls: 0,
+    functions: 0,
+    async_functions: 0,
+    consts: 0,
+    extern_items: 0,
+    serde_helpers: 0,
+    unsafe_markers: 0,
+    refcell_lowers: 0,
+    mutex_lowers: 0,
+    dyn_trait_lowers: 0,
+    exprs_total: 0,
+    exprs_lowered: 0,
+    exprs_fallback: 0,
+    coverage_pct: 100.0
+  }
+
+fn r2_new_state(opts: LowerOptions) -> R2State
+  R2State {
+    opts: opts,
+    imports: Map::new(),
+    consts: Map::new(),
+    local_fns: Map::new(),
+    var_types: Map::new(),
+    known_types: Map::new(),
+    known_enum_variants: Map::new(),
+    enum_named_structs: [],
+    dyn_stubs: Map::new(),
+    needs_ref_helper: false,
+    needs_mutex_helper: false,
+    needs_bytes_helper: false,
+    native_items: [],
+    diagnostics: [],
+    stats: r2_empty_stats(),
+    temp_seq: 0
+  }
+
+fn r2_add_import(st: R2State, mod_name: String) -> R2State
+  R2State { ..st, imports: st.imports.insert(mod_name, true) }
+
+fn r2_add_diag(st: R2State, code: String, severity: String, item: String, message: String) -> R2State
+  let d = LowerDiagnostic { code: code, severity: severity, item: item, message: message }
+  R2State { ..st, diagnostics: st.diagnostics + [d] }
+
+fn r2_fresh_temp(st: R2State, prefix: String) -> (String, R2State)
+  let n = st.temp_seq + 1
+  (prefix + "_" + text(n), R2State { ..st, temp_seq: n })
+
+fn r2_expr_ok(st: R2State, code: String) -> R2ExprOut
+  let s = R2State { ..st, stats: { ..st.stats, exprs_total: st.stats.exprs_total + 1, exprs_lowered: st.stats.exprs_lowered + 1 } }
+  R2ExprOut { code: code, prelude: [], state: s }
+
+fn r2_expr_ok_pre(st: R2State, code: String, prelude: List<String>) -> R2ExprOut
+  let s = R2State { ..st, stats: { ..st.stats, exprs_total: st.stats.exprs_total + 1, exprs_lowered: st.stats.exprs_lowered + 1 } }
+  R2ExprOut { code: code, prelude: prelude, state: s }
+
+fn r2_expr_fb(st: R2State, code: String, diag_code: String, msg: String) -> R2ExprOut
+  let s0 = r2_add_diag(st, diag_code, "gap", "", msg)
+  let s = R2State { ..s0, stats: { ..s0.stats, exprs_total: s0.stats.exprs_total + 1, exprs_fallback: s0.stats.exprs_fallback + 1 } }
+  R2ExprOut { code: code, prelude: [], state: s }
+
+fn r2_compute_coverage(s: LowerStats) -> LowerStats
+  let total = s.items_total - s.items_skipped
+  let item_pct = if total <= 0 { 100.0 } else { (s.items_lowered.to_float() * 100.0) / total.to_float() }
+  let expr_pct = if s.exprs_total <= 0 { item_pct } else { (s.exprs_lowered.to_float() * 100.0) / s.exprs_total.to_float() }
+  let pct = if total <= 0 and s.exprs_total <= 0 { 100.0 } else { (item_pct * 0.5) + (expr_pct * 0.5) }
+  let rounded = (pct * 10.0).round().to_float() / 10.0
+  LowerStats { ..s, coverage_pct: rounded }

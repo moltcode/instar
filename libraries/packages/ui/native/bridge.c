@@ -1,0 +1,188 @@
+#include "instar_ffi.h"
+#include "ui.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <zlib.h>
+
+static void be32(uint8_t *out, uint32_t value) {
+    out[0] = value >> 24;
+    out[1] = value >> 16;
+    out[2] = value >> 8;
+    out[3] = value;
+}
+
+static bool chunk(FILE *file, const char type[4], const uint8_t *data, uint32_t size) {
+    uint8_t word[4];
+    be32(word, size);
+    if (fwrite(word, 1, 4, file) != 4 || fwrite(type, 1, 4, file) != 4) return false;
+    uLong checksum = crc32(0, (const Bytef *)type, 4);
+    if (size) {
+        if (fwrite(data, 1, size, file) != size) return false;
+        checksum = crc32(checksum, data, size);
+    }
+    be32(word, (uint32_t)checksum);
+    return fwrite(word, 1, 4, file) == 4;
+}
+
+bool ui_png(const char *path, int width, int height, const uint8_t *rgba, size_t stride) {
+    const size_t row = (size_t)width * 4 + 1;
+    const size_t size = row * height;
+    uint8_t *raw = malloc(size);
+    if (!raw) return false;
+    for (int y = 0; y < height; y++) {
+        raw[y * row] = 0;
+        memcpy(raw + y * row + 1, rgba + y * stride, row - 1);
+    }
+
+    uLongf compressed = compressBound((uLong)size);
+    uint8_t *data = malloc(compressed);
+    bool ok = data && compress2(data, &compressed, raw, (uLong)size, 4) == Z_OK;
+    free(raw);
+
+    FILE *file = ok ? fopen(path, "wb") : NULL;
+    if (file) {
+        const uint8_t magic[] = {137, 80, 78, 71, 13, 10, 26, 10};
+        uint8_t header[13] = {0};
+        be32(header, width);
+        be32(header + 4, height);
+        header[8] = 8;
+        header[9] = 6;
+        ok = fwrite(magic, 1, sizeof(magic), file) == sizeof(magic) &&
+             chunk(file, "IHDR", header, sizeof(header)) &&
+             chunk(file, "IDAT", data, (uint32_t)compressed) &&
+             chunk(file, "IEND", NULL, 0);
+        if (fclose(file)) ok = false;
+    } else {
+        ok = false;
+    }
+    free(data);
+    return ok;
+}
+
+bool ui_post(uint64_t pid, int kind, int a, int b, int c, const char *value, size_t length) {
+    V slots[] = {instar_ffi_int(kind), instar_ffi_int(a), instar_ffi_int(b), instar_ffi_int(c), VUNIT, VUNIT};
+    LmFrame frame = {lm_top, slots, 6};
+    lm_top = &frame;
+    slots[4] = instar_ffi_string(value, length);
+    slots[5] = tag("Platform", 5, slots);
+    bool accepted = instar_ffi_send_raw(pid, slots[5]);
+    lm_top = frame.prev;
+    return accepted;
+}
+
+static char *copy_c_string(V value) {
+    size_t length;
+    const char *text = instar_ffi_as_string(value, &length);
+    if (memchr(text, '\0', length)) return NULL;
+    char *copy = malloc(length + 1);
+    if (copy) {
+        memcpy(copy, text, length);
+        copy[length] = '\0';
+    }
+    return copy;
+}
+
+static bool dimensions(int64_t width, int64_t height, int64_t scale) {
+    return scale >= 1 && scale <= 4 && width >= 1 && height >= 1 &&
+           width <= 4096 / scale && height <= 4096 / scale;
+}
+
+static UiDraw *commands(V geometry, V labels, size_t *count) {
+    int length = instar_ffi_list_len(geometry);
+    if (length != instar_ffi_list_len(labels)) return NULL;
+    UiDraw *draws = calloc(length ? (size_t)length : 1, sizeof(*draws));
+    if (!draws) return NULL;
+    for (int i = 0; i < length; i++) {
+        V row = v_list_at(geometry, i);
+        if (instar_ffi_list_len(row) != 15) {
+            free(draws);
+            return NULL;
+        }
+        int64_t d[15];
+        for (int j = 0; j < 15; j++) {
+            d[j] = instar_ffi_as_int(v_list_at(row, j));
+            if (j != 9 && j != 10 && (d[j] < -1000000 || d[j] > 1000000)) {
+                free(draws);
+                return NULL;
+            }
+        }
+        if (d[0] < UI_RECT || d[0] > UI_TEXT ||
+            (d[0] == UI_TEXT && (d[14] < 1 || d[14] > 256)) ||
+            (d[0] == UI_SHADOW && d[13] <= 0)) {
+            free(draws);
+            return NULL;
+        }
+        draws[i] = (UiDraw){
+            .kind = (int)d[0], .box = {d[1], d[2], d[3], d[4]}, .clip = {d[5], d[6], d[7], d[8]},
+            .fill = (uint32_t)d[9], .stroke = (uint32_t)d[10], .border = d[11],
+            .radius = d[12], .blur = d[13], .size = d[14],
+        };
+        draws[i].label = instar_ffi_as_string(v_list_at(labels, i), &draws[i].length);
+    }
+    *count = (size_t)length;
+    return draws;
+}
+
+V ui_native_capture(int argc, V *args) {
+    (void)argc;
+    int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
+    int64_t scale = instar_ffi_as_int(args[3]);
+    if (!dimensions(width, height, scale)) return instar_ffi_bool(false);
+    char *path = copy_c_string(args[0]);
+    size_t count;
+    UiDraw *draws = commands(args[4], args[5], &count);
+    bool ok = path && draws && ui_capture(path, (int)width, (int)height, (int)scale, draws, count);
+    free(draws);
+    free(path);
+    return instar_ffi_bool(ok);
+}
+
+V ui_native_open(int argc, V *args) {
+    (void)argc;
+    int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
+    if (!dimensions(width, height, 1)) return instar_ffi_bool(false);
+    char *title = copy_c_string(args[0]);
+    bool ok = title && ui_open(title, (int)width, (int)height, instar_ffi_pid(args[3]));
+    free(title);
+    return instar_ffi_bool(ok);
+}
+
+V ui_native_pump(int argc, V *args) {
+    (void)argc;
+    (void)args;
+    return instar_ffi_bool(ui_pump());
+}
+
+V ui_native_close(int argc, V *args) {
+    (void)argc;
+    (void)args;
+    ui_close();
+    return instar_ffi_unit();
+}
+
+V ui_native_present(int argc, V *args) {
+    (void)argc;
+    size_t count;
+    UiDraw *draws = commands(args[0], args[1], &count);
+    bool ok = draws && ui_present(draws, count);
+    free(draws);
+    return instar_ffi_bool(ok);
+}
+
+V ui_native_clipboard(int argc, V *args) {
+    (void)argc;
+    size_t length;
+    const char *value = instar_ffi_as_string(args[0], &length);
+    ui_clipboard(value, length);
+    return instar_ffi_unit();
+}
+
+V ui_native_text_width(int argc, V *args) {
+    (void)argc;
+    size_t length;
+    const char *value = instar_ffi_as_string(args[0], &length);
+    int64_t size = instar_ffi_as_int(args[1]);
+    return instar_ffi_int(size >= 1 && size <= 256 ? ui_measure_text(value, length, (int)size) : 0);
+}

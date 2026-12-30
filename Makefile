@@ -65,6 +65,7 @@ test: all selfhost $(BENCH_RUNNER)
 	python3 -B tests/pg_mock.py ./instar test tests/pg.ins
 	sh tests/native_link.sh
 	sh tests/native_ffi.sh
+	sh tests/desktop_ui.sh
 	sh tests/workspace.sh
 	python3 tests/world.py
 	./instar check examples/workspace_gateway

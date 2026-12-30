@@ -1,0 +1,79 @@
+import ui
+import std::list
+import std::option
+
+fn test_font(label: String, _size: Int) -> Int
+  label.len() * 7
+
+fn click_at(picture: ui::Frame, x: Int, y: Int) -> String
+  match ui::hit(picture, x, y)
+    Some(item) => item.click
+    None => ""
+
+test flex_basis_growth_and_hit_boundaries
+  let root = ui::row([
+    ui::button("A").on_click("a").w(20),
+    ui::button("B").on_click("b").w(20).grow(1),
+    ui::button("C").on_click("c").w(20).grow(2),
+  ]).p(5).gap(5)
+  let picture = ui::layout(root, 110, 40, ui::interaction(), test_font)
+  assert(picture.hits[0].box == ui::rect(5, 5, 20, 30))
+  assert(picture.hits[1].box == ui::rect(30, 5, 30, 30))
+  assert(picture.hits[2].box == ui::rect(65, 5, 40, 30))
+  assert(click_at(picture, 24, 8) == "a")
+  assert(click_at(picture, 25, 8) == "")
+  assert(click_at(picture, 30, 8) == "b")
+  let narrow = ui::layout(root, 50, 40, ui::interaction(), test_font)
+  assert(narrow.hits[0].box.w == 20 and narrow.hits[1].box.w == 5 and narrow.hits[2].box.w == 5)
+
+test clipping_scroll_and_shrink
+  let root = ui::col([
+    ui::button("Top").on_click("top").h(20),
+    ui::scroll("list", ui::col([
+      ui::button("First").on_click("first").h(30),
+      ui::button("Second").on_click("second").h(30),
+      ui::button("Last").on_click("last").h(30),
+    ])).grow(1),
+  ])
+  let input = ui::interaction()
+  let picture = ui::layout(root, 100, 55, input, test_font)
+  assert(click_at(picture, 4, 10) == "top")
+  assert(click_at(picture, 4, 50) == "second")
+  assert(click_at(picture, 4, 55) == "")
+  let ignored = ui::interact(picture, input, Wheel(4, 10, 75))
+  assert(ignored.interaction.offsets["list"] == None)
+  let moved = ui::interact(picture, input, Wheel(4, 41, 75))
+  assert(moved.interaction.offsets["list"] == Some(55))
+  let scrolled = ui::layout(root, 100, 55, moved.interaction, test_font)
+  assert(click_at(scrolled, 4, 19) == "top")
+  assert(click_at(scrolled, 4, 20) == "second")
+  assert(click_at(scrolled, 4, 25) == "last")
+  let top = ui::interact(scrolled, moved.interaction, Wheel(4, 23, -900))
+  assert(top.interaction.offsets["list"] == Some(0))
+
+test fieldnotes_input_filter_and_task_state
+  let blank = initial()
+  let idle = ui::interaction()
+  let home = ui::frame(view(blank), 980, 640, idle)
+  let (started, focus) = dispatch(blank, idle, click_event(home, "draft"))
+  assert(focus.focus == "draft")
+  let (typed, edit) = dispatch(started, focus, InsertText("Café\r\nnotes𐐀"))
+  assert(typed.draft == "Café notes𐐀")
+  let (shorter, current) = dispatch(typed, edit, DeleteBack)
+  assert(shorter.draft == "Café notes")
+  let editing = ui::frame(view(shorter), 980, 640, current)
+  let cut = ui::interact(editing, current, CutInput)
+  assert(cut.clipboard == Some("Café notes") and cut.action == Some(Edited("draft", "")))
+  let (added, settled) = dispatch(shorter, current, Submit)
+  assert(added.draft == "" and added.filter == Open)
+  assert(visible(added)[0].title == "Café notes")
+  let open_frame = ui::frame(view(added), 980, 640, settled)
+  let (finished, done) = dispatch(added, settled, click_event(open_frame, "task-9"))
+  assert(not visible(finished).any(|item| item.id == 9))
+  let done_frame = ui::frame(view(finished), 980, 640, done)
+  let (filtered, final_controls) = dispatch(finished, done, click_event(done_frame, "done"))
+  assert(filtered.filter == Done and visible(filtered)[0].done)
+  let filtered_frame = ui::frame(view(filtered), 980, 640, final_controls)
+  let (dark, _) = dispatch(filtered, final_controls, click_event(filtered_frame, "theme"))
+  assert(dark.dark)
+  assert(ui::text_width("Onboarding", 16) > ui::text_width("Onboarding", 8))

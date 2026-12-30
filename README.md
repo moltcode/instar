@@ -107,6 +107,31 @@ a read-only computed signal until a dependency changes. `dom::on` returns a
 function that removes the event listener. Fetch and WebSocket handlers
 receive typed responses and events through `std::dom`.
 
+### Build a desktop app
+
+[Fieldnotes](examples/desktop_app) builds a native task list with filters, a
+scrollable list, text entry and a theme toggle. The [UI package](libraries/packages/ui)
+exports `ui::row`, `ui::col`, `ui::text`, `ui::button`, `ui::input` and `ui::scroll`.
+Chain methods such as `.gap(8)`, `.p(12)`, `.grow(1)` and `.on_click("save")` on
+widgets. Pass a view and an action handler to `ui::run` from `main`.
+The Instar actor owns the model, layout and hit-testing. Use stable IDs for
+inputs and scroll views. The text field supports append, backspace, Enter to
+submit, and paste, copy and cut of the whole field.
+
+```sh
+./instar pkg sync examples/desktop_app
+./instar build examples/desktop_app -o bin/fieldnotes
+bin/fieldnotes
+bin/fieldnotes --capture bin/fieldnotes.png
+bin/fieldnotes --capture-2x bin/fieldnotes-2x.png
+```
+
+On macOS, AppKit hosts a Metal window and CoreText supplies the glyph atlas.
+Offscreen capture uses Metal without opening a window. The Linux backend
+renders PNGs without a display server and uses Cairo for font rasterization.
+On Debian and Ubuntu, install `libcairo2-dev`, `pkg-config` and a sans-serif
+font such as `fonts-dejavu-core` for the desktop tests in `make test`.
+
 ### Run the full-stack task board
 
 The [task board](examples/fullstack_app) shares Instar wire types between a

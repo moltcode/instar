@@ -1,0 +1,196 @@
+import std::option
+import std::list
+import std::math
+import std::vec
+
+pub struct Interaction
+  focus: String
+  mouse: Option<(Int, Int)>
+  offsets: Map<String, Int>
+
+pub fn interaction() -> Interaction
+  Interaction { focus: "", mouse: None, offsets: {} }
+
+pub struct Paint
+  kind: Int
+  box: Rect
+  clip: Rect
+  fill: Int
+  stroke: Int
+  stroke_width: Int
+  radius: Int
+  blur: Int
+  label: String
+  size: Int
+
+pub struct Hit
+  box: Rect
+  click: String
+  input: String
+  value: String
+  scroll: String
+  scroll_limit: Int
+
+pub struct Frame
+  paint: List<Paint>
+  hits: List<Hit>
+
+struct Measured
+  node: Node
+  w: Int
+  h: Int
+  text_w: Int
+  children: List<Measured>
+
+struct Layout
+  input: Interaction
+  paint: Vec<Paint>
+  hits: Vec<Hit>
+
+fn text_widget(kind: Widget) -> Bool
+  kind == Label or kind == Button or kind == Input
+
+fn measure(node: Node, font: fn(String, Int) -> Int) -> Measured
+  let children = node.children.map(|child| measure(child, font))
+  var w = 0
+  var h = 0
+  var text_w = 0
+  if text_widget(node.kind)
+    text_w = if node.label == "" { font(node.placeholder, node.font_px) } else { font(node.label, node.font_px) }
+    w = if node.kind == Input { 120 } else { text_w }
+    h = line_height(node.font_px)
+  else
+    for child in children
+      if node.kind == Row
+        w = w + child.w
+        h = math::max(h, child.h)
+      else
+        w = math::max(w, child.w)
+        h = h + child.h
+    let gaps = math::max(0, children.len() - 1) * node.spacing
+    if node.kind == Row { w = w + gaps } else { h = h + gaps }
+    if node.kind == Scroll { h = 0 }
+  Measured {
+    node, text_w, children,
+    w: if node.width < 0 { w + 2 * node.padding } else { node.width },
+    h: if node.height < 0 { h + 2 * node.padding } else { node.height },
+  }
+
+fn paint(kind: Int, box: Rect, clip: Rect, fill: Int) -> Paint
+  Paint { kind, box, clip, fill, stroke: 0, stroke_width: 0, radius: 0, blur: 0, label: "", size: 0 }
+
+fn over(input: Interaction, box: Rect) -> Bool
+  match input.mouse
+    Some((x, y)) => box.contains(x, y)
+    None => false
+
+fn decorate(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout) -> Unit
+  if node.blur > 0 and node.shade % 256 != 0
+    let drop = Rect { ..box, y: box.y + node.blur / 2 }
+    layout.paint.push(Paint { ..paint(1, drop, clip, node.shade), radius: node.rounding, blur: node.blur })
+  let fill = if node.over % 256 != 0 and over(layout.input, visible) { node.over } else { node.fill }
+  if fill % 256 != 0 or node.stroke_width > 0
+    layout.paint.push(Paint { ..paint(0, box, clip, fill), stroke: node.stroke,
+      stroke_width: node.stroke_width, radius: node.rounding })
+
+fn draw_label(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
+  let node = item.node
+  let focused = node.input_id != "" and node.input_id == layout.input.focus
+  let placeholder = node.label == "" and node.kind == Input
+  let label = if placeholder { node.placeholder } else { node.label }
+  let color = if placeholder { node.hint } else { node.ink }
+  let width = if placeholder { 0 } else { item.text_w }
+  let shift = if focused { math::max(0, width + 2 - inner.w) } else { 0 }
+  let baseline = inner.y + (inner.h - line_height(node.font_px)) / 2 + node.font_px
+  let text_box = Rect { ..inner, x: inner.x - shift, y: baseline }
+  let text_clip = inner.clip(clip)
+  if label != ""
+    layout.paint.push(Paint { ..paint(2, text_box, text_clip, color), label, size: node.font_px })
+  if focused
+    let caret = rect(text_box.x + width + 1, baseline - node.font_px + 1, 1, node.font_px + 2)
+    layout.paint.push(paint(0, caret, text_clip, node.ink))
+
+fn children_flow(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
+  let horizontal = item.node.kind == Row
+  let available = if horizontal { inner.w } else { inner.h }
+  let spacing = item.node.spacing
+  let gaps = math::max(0, item.children.len() - 1) * spacing
+  var basis = 0
+  var weight = 0
+  var growing_basis = 0
+  for child in item.children
+    let natural = if horizontal { child.w } else { child.h }
+    basis = basis + natural
+    weight = weight + child.node.weight
+    if child.node.weight > 0 { growing_basis = growing_basis + natural }
+  let room = math::max(0, available - gaps)
+  let extra = math::max(0, room - basis)
+  let deficit = math::max(0, basis - room)
+  let flex_shrink = math::min(deficit, growing_basis)
+  let even_shrink = deficit - flex_shrink
+  var grow_used = 0
+  var shrink_used = 0
+  var fixed_used = 0
+  var cursor = if horizontal { inner.x } else { inner.y }
+  for child in item.children
+    let natural = if horizontal { child.w } else { child.h }
+    let share = child.node.weight
+    var main = natural
+    if share > 0
+      main = main + ((grow_used + share) * extra / weight - grow_used * extra / weight)
+      grow_used = grow_used + share
+      if growing_basis > 0
+        main = main - ((shrink_used + natural) * flex_shrink / growing_basis - shrink_used * flex_shrink / growing_basis)
+        shrink_used = shrink_used + natural
+    else
+      let fixed = basis - growing_basis
+      if fixed > 0
+        main = main - ((fixed_used + natural) * even_shrink / fixed - fixed_used * even_shrink / fixed)
+        fixed_used = fixed_used + natural
+    let cross = if horizontal
+      if child.node.height < 0 and not text_widget(child.node.kind) { inner.h } else { math::min(inner.h, child.h) }
+    else
+      if child.node.width < 0 { inner.w } else { math::min(inner.w, child.w) }
+    let box = if horizontal { rect(cursor, inner.y + (inner.h - cross) / 2, main, cross) } else { rect(inner.x, cursor, cross, main) }
+    place(child, box, clip, layout)
+    cursor = cursor + main + spacing
+
+fn place(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
+  let visible = box.clip(clip)
+  if visible.w == 0 or visible.h == 0 { return () }
+  let node = item.node
+  let inner = rect(box.x + node.padding, box.y + node.padding, box.w - 2 * node.padding, box.h - 2 * node.padding)
+  decorate(node, box, visible, clip, layout)
+  let hit = Hit { box: visible, click: node.click_id, input: node.input_id, value: node.label, scroll: "", scroll_limit: 0 }
+  if node.kind == Scroll
+    let child = item.children[0]
+    let viewport = inner.clip(visible)
+    let limit = math::max(0, child.h - inner.h)
+    let offset = math::clamp(layout.input.offsets[node.scroll_id].unwrap_or(0), 0, limit)
+    layout.hits.push(Hit { ..hit, box: viewport, scroll: node.scroll_id, scroll_limit: limit })
+    place(child, rect(inner.x, inner.y - offset, inner.w, math::max(inner.h, child.h)), viewport, layout)
+    if limit > 0 and inner.h > 0 and inner.w > 8
+      let thumb = math::min(inner.h, math::max(18, inner.h * inner.h / child.h))
+      let y = inner.y + offset * (inner.h - thumb) / limit
+      let bar = rect(inner.x + inner.w - 4, y, 3, thumb)
+      layout.paint.push(Paint { ..paint(0, bar, viewport, node.ink / 256 * 256 + 94), radius: 2 })
+  else
+    if node.click_id != "" or node.input_id != "" { layout.hits.push(hit) }
+    if text_widget(node.kind)
+      draw_label(item, inner, visible, layout)
+    else
+      children_flow(item, inner, visible, layout)
+
+pub fn layout(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int) -> Int) -> Frame
+  let box = rect(0, 0, width, height)
+  let target = Layout { input, paint: vec::new(), hits: vec::new() }
+  place(measure(root, font), box, box, target)
+  Frame { paint: target.paint.to_list(), hits: target.hits.to_list() }
+
+pub fn hit(frame: Frame, x: Int, y: Int) -> Option<Hit>
+  var i = frame.hits.len()
+  while i > 0
+    i = i - 1
+    let item = frame.hits[i]
+    if item.box.contains(x, y) and (item.click != "" or item.input != "") { return Some(item) }
+  None

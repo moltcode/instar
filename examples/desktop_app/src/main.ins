@@ -1,0 +1,160 @@
+import ui
+import std::list
+import std::text
+
+type Filter
+  All
+  Open
+  Done
+
+struct Task
+  id: Int
+  title: String
+  detail: String
+  done: Bool
+
+struct Desk
+  tasks: List<Task>
+  draft: String
+  filter: Filter
+  dark: Bool
+  next_id: Int
+
+fn task(id: Int, title: String, detail: String, done: Bool) -> Task
+  Task { id, title, detail, done }
+
+fn initial() -> Desk
+  Desk {
+    tasks: [
+      task(1, "Review project brief", "Product · Today", false),
+      task(2, "Sketch onboarding flow", "Design · Today", false),
+      task(3, "Send interview notes", "Research · Tomorrow", false),
+      task(4, "Organize reference files", "Operations · This week", true),
+      task(5, "Draft release checklist", "Product · This week", false),
+      task(6, "Update team calendar", "Operations · This week", true),
+      task(7, "Collect feedback from pilot", "Research · Next week", false),
+      task(8, "Clean up draft notes", "Design · Next week", false),
+    ],
+    draft: "", filter: All, dark: false, next_id: 9,
+  }
+
+fn add_task(state: Desk, raw: String) -> Desk
+  let title = text::trim(raw)
+  if title == "" { return state }
+  let added = task(state.next_id, title, "Personal · Just added", false)
+  Desk { ..state, tasks: [added] + state.tasks, draft: "", filter: Open, next_id: state.next_id + 1 }
+
+fn click(state: Desk, id: String) -> Desk
+  match id
+    "theme" => Desk { ..state, dark: not state.dark }
+    "all" => Desk { ..state, filter: All }
+    "open" => Desk { ..state, filter: Open }
+    "done" => Desk { ..state, filter: Done }
+    "add" => add_task(state, state.draft)
+    _ =>
+      let tasks = state.tasks.map |item|
+        if "task-{item.id}" == id { Task { ..item, done: not item.done } } else { item }
+      Desk { ..state, tasks }
+
+fn update(state: Desk, action: ui::Action) -> Desk
+  match action
+    Clicked(id) => click(state, id)
+    Edited("draft", value) => Desk { ..state, draft: value }
+    Submitted("draft", value) => add_task(state, value)
+    _ => state
+
+fn tab(title: String, id: String, chosen: Bool, theme: ui::Theme) -> ui::Node
+  let fill = if chosen { theme.accent_bg } else { theme.sidebar }
+  let ink = if chosen { theme.accent } else { theme.ink }
+  ui::button(title).on_click(id).bg(fill).fg(ink).hover(theme.hover).h(40)
+
+fn sidebar(state: Desk, theme: ui::Theme, open: Int, done: Int) -> ui::Node
+  ui::col([
+    ui::text("Fieldnotes").size(23).fg(theme.ink),
+    ui::text("WORKSPACE").size(11).fg(theme.muted).h(29),
+    tab("All tasks    {open + done}", "all", state.filter == All, theme),
+    tab("Open    {open}", "open", state.filter == Open, theme),
+    tab("Completed    {done}", "done", state.filter == Done, theme),
+  ]).p(20).gap(8).w(223).bg(theme.sidebar)
+
+fn task_row(item: Task, theme: ui::Theme) -> ui::Node
+  let mark = if item.done { "✓" } else { " " }
+  let ink = if item.done { theme.muted } else { theme.ink }
+  ui::row([
+    ui::button(mark).size(12).p(4).w(24).h(24).radius(6).fg(theme.accent)
+      .bg(if item.done { theme.accent_bg } else { theme.surface }).border(1, theme.line),
+    ui::col([
+      ui::text(item.title).size(16).fg(ink),
+      ui::text(item.detail).size(12).fg(theme.muted),
+    ]).grow(1),
+  ]).p(13).gap(12).h(69).radius(10).border(1, theme.line)
+    .bg(theme.surface).hover(theme.hover).on_click("task-{item.id}")
+
+fn visible(state: Desk) -> List<Task>
+  match state.filter
+    All => state.tasks
+    Open => state.tasks.filter(|item| not item.done)
+    Done => state.tasks.filter(|item| item.done)
+
+fn view(state: Desk) -> ui::Node
+  let theme = if state.dark { ui::dark() } else { ui::light() }
+  let open = state.tasks.filter(|item| not item.done).len()
+  let name = match state.filter { All => "All tasks", Open => "Open tasks", Done => "Completed tasks" }
+  let mode = if state.dark { "Light mode" } else { "Dark mode" }
+  let rows = visible(state).map(|item| task_row(item, theme))
+  let cards = if rows.len() > 0 { rows } else { [ui::text("No tasks here yet.").fg(theme.muted).h(38)] }
+  let scroll_id = match state.filter { All => "all", Open => "open", Done => "done" }
+  ui::row([
+    sidebar(state, theme, open, state.tasks.len() - open),
+    ui::col([
+      ui::row([
+        ui::text(name).size(32).fg(theme.ink).grow(1),
+        ui::button(mode).on_click("theme").fg(theme.ink).bg(theme.surface).hover(theme.hover)
+          .border(1, theme.line).w(105).h(35),
+      ]).gap(14),
+      ui::row([
+        ui::input(state.draft, "Add a task").on_input("draft").grow(1)
+          .bg(theme.surface).fg(theme.ink).muted(theme.muted).border(1, theme.line),
+        ui::button("Add task").on_click("add").fg(theme.accent).bg(theme.accent_bg).hover(theme.hover)
+          .shadow(3, ui::rgba(22, 33, 60, 30)).w(88),
+      ]).gap(10),
+      ui::scroll(scroll_id, ui::col(cards).gap(9)).fg(theme.muted).grow(1),
+    ]).p(26).gap(17).grow(1),
+  ]).bg(theme.canvas)
+
+fn click_event(picture: ui::Frame, id: String) -> ui::Event
+  for target in picture.hits
+    if target.click == id or target.input == id
+      return Press(target.box.x + 1, target.box.y + 1)
+  panic("missing target {id}")
+
+fn dispatch(state: Desk, controls: ui::Interaction, event: ui::Event) -> (Desk, ui::Interaction)
+  let change = ui::interact(ui::frame(view(state), 980, 640, controls), controls, event)
+  let next = match change.action { Some(action) => update(state, action), None => state }
+  return (next, change.interaction)
+
+fn demo() -> Desk
+  let blank = initial()
+  let controls = ui::interaction()
+  let before = ui::frame(view(blank), 980, 640, controls)
+  let (started, focus) = dispatch(blank, controls, click_event(before, "draft"))
+  let (typed, edit) = dispatch(started, focus, InsertText("Plan café launch"))
+  let (added, settled) = dispatch(typed, edit, Submit)
+  let open_view = ui::frame(view(added), 980, 640, settled)
+  let (dark, _) = dispatch(added, settled, click_event(open_view, "theme"))
+  dark
+
+fn capture(path: String, state: Desk, scale: Int) -> Result<Unit, String>
+  ui::capture(path, 980, 640, scale, ui::frame(view(state), 980, 640, ui::interaction()))
+
+fn main() -> Unit
+  let argv = args()
+  if argv.len() != 1 and argv.len() != 3
+    panic("usage: desktop_app [--capture|--capture-demo|--capture-2x FILE]")
+  let result = match argv.get(1)
+    None => ui::run(ui::window("Fieldnotes", 980, 640), initial(), view, update)
+    Some("--capture") => capture(argv[2], initial(), 1)
+    Some("--capture-demo") => capture(argv[2], demo(), 1)
+    Some("--capture-2x") => capture(argv[2], initial(), 2)
+    Some(_) => Err("usage: desktop_app [--capture|--capture-demo|--capture-2x FILE]")
+  match result { Ok(_) => (), Err(message) => panic(message) }

@@ -1,0 +1,221 @@
+import std::option
+import std::list
+import std::math
+import std::text
+
+pub type Event
+  Pointer(Int, Int)
+  Press(Int, Int)
+  Wheel(Int, Int, Int)
+  InsertText(String)
+  DeleteBack
+  Submit
+  Unfocus
+  ClearInput
+  CopyInput
+  CutInput
+  PointerLeft
+
+pub type Action
+  Clicked(String)
+  Edited(String, String)
+  Submitted(String, String)
+
+pub struct Transition
+  interaction: Interaction
+  action: Option<Action>
+  clipboard: Option<String>
+
+fn focused(frame: Frame, id: String) -> Option<Hit>
+  if id == "" { return None }
+  for target in frame.hits
+    if target.input == id { return Some(target) }
+  None
+
+fn scroll_at(frame: Frame, state: Interaction, x: Int, y: Int, dy: Int) -> Interaction
+  var i = frame.hits.len()
+  while i > 0
+    i = i - 1
+    let target = frame.hits[i]
+    if target.scroll == "" or target.scroll_limit == 0 or not target.box.contains(x, y) { continue }
+    let before = math::clamp(state.offsets[target.scroll].unwrap_or(0), 0, target.scroll_limit)
+    let offset = math::clamp(before + dy, 0, target.scroll_limit)
+    if offset != before
+      return Interaction { ..state, offsets: state.offsets.insert(target.scroll, offset) }
+  state
+
+fn input_text(raw: String) -> String
+  let lines = text::replace(raw, "\r\n", " ")
+  text::replace(text::replace(text::replace(lines, "\r", " "), "\n", " "), "\t", " ")
+
+pub fn interact(frame: Frame, state: Interaction, event: Event) -> Transition
+  let change = Transition { interaction: state, action: None, clipboard: None }
+  match event
+    Pointer(x, y) => return Transition { ..change, interaction: Interaction { ..state, mouse: Some((x, y)) } }
+    PointerLeft => return Transition { ..change, interaction: Interaction { ..state, mouse: None } }
+    Press(x, y) =>
+      let target = hit(frame, x, y)
+      let pressed = Interaction { ..state, mouse: Some((x, y)), focus: "" }
+      match target
+        Some(item) =>
+          let action = if item.click == "" { None } else { Some(Clicked(item.click)) }
+          return Transition { ..change, interaction: Interaction { ..pressed, focus: item.input }, action }
+        None => return Transition { ..change, interaction: pressed }
+    Wheel(x, y, dy) => return Transition { ..change, interaction: scroll_at(frame, state, x, y, dy) }
+    Unfocus => return Transition { ..change, interaction: Interaction { ..state, focus: "" } }
+    _ => ()
+  let target = focused(frame, state.focus)
+  match target
+    None => change
+    Some(item) =>
+      match event
+        Submit => Transition { ..change, action: Some(Submitted(item.input, item.value)) }
+        InsertText(raw) => Transition { ..change, action: Some(Edited(item.input, item.value + input_text(raw))) }
+        DeleteBack =>
+          let count = text::chars(item.value).len()
+          let value = text::slice(item.value, 0, math::max(0, count - 1))
+          Transition { ..change, action: Some(Edited(item.input, value)) }
+        ClearInput => Transition { ..change, action: Some(Edited(item.input, "")) }
+        CopyInput => Transition { ..change, clipboard: Some(item.value) }
+        CutInput => Transition { ..change, clipboard: Some(item.value), action: Some(Edited(item.input, "")) }
+        _ => change
+
+pub struct Window
+  title: String
+  width: Int
+  height: Int
+
+pub fn window(title: String, width: Int, height: Int) -> Window
+  Window { title, width, height }
+
+type DesktopMsg
+  Platform(Int, Int, Int, Int, String)
+  Snapshot(Int, Reply<Update>)
+  Finish
+
+struct App
+  root: Node
+  update: fn(Action) -> App
+
+struct Desktop
+  app: App
+  frame: Frame
+  interaction: Interaction
+  width: Int
+  height: Int
+  revision: Int
+  clipboard: Option<String>
+
+struct Update
+  revision: Int
+  paint: List<Paint>
+  clipboard: Option<String>
+
+// The native window and event pump belong to the calling main thread.
+extern fn native_open(title: String, width: Int, height: Int, pid: Pid<DesktopMsg>) -> Bool;
+extern fn native_pump() -> Bool;
+extern fn native_close() -> Unit;
+extern fn native_present(geometry: List<List<Int>>, labels: List<String>) -> Bool;
+extern fn native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>) -> Bool;
+extern fn native_clipboard(value: String) -> Unit;
+extern fn native_text_width(value: String, size: Int) -> Int;
+
+pub fn text_width(value: String, size: Int) -> Int
+  native_text_width(value, size)
+
+pub fn frame(root: Node, width: Int, height: Int, input: Interaction) -> Frame
+  layout(root, width, height, input, text_width)
+
+fn geometry(commands: List<Paint>) -> List<List<Int>>
+  commands.map(|p| [
+    p.kind, p.box.x, p.box.y, p.box.w, p.box.h, p.clip.x, p.clip.y, p.clip.w, p.clip.h,
+    p.fill, p.stroke, p.stroke_width, p.radius, p.blur, p.size,
+  ])
+
+fn labels(commands: List<Paint>) -> List<String>
+  commands.map(|p| p.label)
+
+pub fn capture(path: String, width: Int, height: Int, scale: Int, picture: Frame) -> Result<Unit, String>
+  if native_capture(path, width, height, scale, geometry(picture.paint), labels(picture.paint))
+    Ok(())
+  else
+    Err("could not render desktop PNG")
+
+fn app<S>(model: S, view: fn(S) -> Node, update: fn(S, Action) -> S) -> App
+  App { root: view(model), update: |action| app(update(model, action), view, update) }
+
+fn refresh(state: Desktop) -> Desktop
+  Desktop { ..state, frame: frame(state.app.root, state.width, state.height, state.interaction),
+    revision: state.revision + 1 }
+
+fn apply_event(state: Desktop, event: Event) -> Desktop
+  let next = interact(state.frame, state.interaction, event)
+  let update = state.app.update
+  let model = match next.action
+    Some(action) => update(action)
+    None => state.app
+  let clipboard = match next.clipboard { Some(value) => Some(value), None => state.clipboard }
+  let changed = Desktop { ..state, app: model, interaction: next.interaction, clipboard }
+  match event
+    CopyInput => changed
+    _ => refresh(changed)
+
+fn key(value: String) -> Event
+  match value
+    "backspace" => DeleteBack
+    "return" => Submit
+    "escape" => Unfocus
+    "clear" => ClearInput
+    "copy" => CopyInput
+    "cut" => CutInput
+    _ => InsertText("")
+
+fn platform(state: Desktop, kind: Int, a: Int, b: Int, c: Int, value: String) -> Desktop
+  match kind
+    0 => refresh(Desktop { ..state, width: a, height: b })
+    1 => apply_event(state, Pointer(a, b))
+    2 => apply_event(state, Press(a, b))
+    3 => apply_event(state, Wheel(a, b, c))
+    4 => apply_event(state, InsertText(value))
+    5 => apply_event(state, key(value))
+    6 => apply_event(state, PointerLeft)
+    _ => state
+
+actor desktop(state: Desktop) receives DesktopMsg
+  receive
+    Platform(kind, a, b, c, value) => desktop(platform(state, kind, a, b, c, value))
+    Snapshot(seen, r) =>
+      let paint = if seen == state.revision { [] } else { state.frame.paint }
+      reply(r, Update { revision: state.revision, paint, clipboard: state.clipboard })
+      desktop(Desktop { ..state, clipboard: None })
+    Finish => stop
+
+fn render_window(pid: Pid<DesktopMsg>) -> Result<Unit, String>
+  var revision = -1
+  while native_pump()
+    let snapshot = match call(pid, |r| Snapshot(revision, r), 5s)
+      Ok(value) => value
+      Err(_) => return Err("desktop actor did not provide a frame")
+    match snapshot.clipboard
+      Some(value) => native_clipboard(value)
+      None => ()
+    if snapshot.revision != revision
+      if not native_present(geometry(snapshot.paint), labels(snapshot.paint))
+        return Err("could not present desktop frame")
+      revision = snapshot.revision
+    sleep(12ms)
+  Ok(())
+
+pub fn run<S>(window: Window, initial: S, view: fn(S) -> Node, update: fn(S, Action) -> S) -> Result<Unit, String>
+  let model = app(initial, view, update)
+  let input = interaction()
+  let first = frame(model.root, window.width, window.height, input)
+  let pid = spawn desktop(Desktop { app: model, frame: first, interaction: input,
+    width: window.width, height: window.height, revision: 0, clipboard: None })
+  let result = if native_open(window.title, window.width, window.height, pid)
+    render_window(pid)
+  else
+    Err("could not open a desktop window")
+  native_close()
+  let _ = send(pid, Finish)
+  result

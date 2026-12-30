@@ -1,0 +1,156 @@
+import std::math
+
+pub struct Rect
+  x: Int
+  y: Int
+  w: Int
+  h: Int
+
+pub fn rect(x: Int, y: Int, w: Int, h: Int) -> Rect
+  Rect { x, y, w: math::max(0, w), h: math::max(0, h) }
+
+pub fn Rect::contains(self, x: Int, y: Int) -> Bool
+  x >= self.x and x < self.x + self.w and y >= self.y and y < self.y + self.h
+
+pub fn Rect::clip(self, other: Rect) -> Rect
+  let x = math::max(self.x, other.x)
+  let y = math::max(self.y, other.y)
+  rect(x, y, math::min(self.x + self.w, other.x + other.w) - x,
+    math::min(self.y + self.h, other.y + other.h) - y)
+
+pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Int
+  ((r * 256 + g) * 256 + b) * 256 + a
+
+pub fn rgb(r: Int, g: Int, b: Int) -> Int
+  rgba(r, g, b, 255)
+
+pub struct Theme
+  canvas: Int
+  sidebar: Int
+  surface: Int
+  hover: Int
+  line: Int
+  ink: Int
+  muted: Int
+  accent: Int
+  accent_bg: Int
+
+pub fn light() -> Theme
+  Theme {
+    canvas: rgb(247, 248, 252), sidebar: rgb(236, 239, 248), surface: rgb(255, 255, 255),
+    hover: rgb(226, 232, 248), line: rgb(215, 221, 235), ink: rgb(33, 42, 67),
+    muted: rgb(86, 97, 124), accent: rgb(52, 75, 171), accent_bg: rgb(217, 226, 255),
+  }
+
+pub fn dark() -> Theme
+  Theme {
+    canvas: rgb(21, 25, 36), sidebar: rgb(27, 32, 46), surface: rgb(32, 38, 55),
+    hover: rgb(46, 56, 81), line: rgb(57, 67, 93), ink: rgb(238, 241, 251),
+    muted: rgb(163, 176, 206), accent: rgb(170, 188, 255), accent_bg: rgb(50, 64, 108),
+  }
+
+pub type Widget
+  Column
+  Row
+  Label
+  Button
+  Input
+  Scroll
+
+pub struct Node
+  kind: Widget
+  children: List<Node>
+  label: String
+  placeholder: String
+  click_id: String
+  input_id: String
+  scroll_id: String
+  spacing: Int
+  padding: Int
+  width: Int
+  height: Int
+  weight: Int
+  font_px: Int
+  fill: Int
+  ink: Int
+  over: Int
+  hint: Int
+  stroke: Int
+  stroke_width: Int
+  rounding: Int
+  blur: Int
+  shade: Int
+
+fn node(kind: Widget, children: List<Node>, label: String) -> Node
+  Node {
+    kind, children, label, placeholder: "", click_id: "", input_id: "", scroll_id: "",
+    spacing: 0, padding: 0, width: -1, height: -1, weight: 0, font_px: 15,
+    fill: 0, ink: rgb(33, 42, 67), over: 0, hint: rgb(86, 97, 124), stroke: 0,
+    stroke_width: 0, rounding: 0, blur: 0, shade: 0,
+  }
+
+pub fn col(children: List<Node>) -> Node
+  node(Column, children, "")
+
+pub fn row(children: List<Node>) -> Node
+  node(Row, children, "")
+
+pub fn ui::text(label: String) -> Node
+  node(Label, [], label)
+
+pub fn button(label: String) -> Node
+  node(Button, [], label).p(10).radius(8)
+
+pub fn input(value: String, placeholder: String) -> Node
+  Node { ..node(Input, [], value).p(10).radius(8), placeholder }
+
+pub fn scroll(id: String, child: Node) -> Node
+  Node { ..node(Scroll, [child], ""), scroll_id: id }
+
+pub fn Node::gap(self, pixels: Int) -> Node
+  Node { ..self, spacing: math::max(0, pixels) }
+
+pub fn Node::p(self, pixels: Int) -> Node
+  Node { ..self, padding: math::max(0, pixels) }
+
+pub fn Node::w(self, pixels: Int) -> Node
+  Node { ..self, width: math::max(0, pixels) }
+
+pub fn Node::h(self, pixels: Int) -> Node
+  Node { ..self, height: math::max(0, pixels) }
+
+pub fn Node::bg(self, color: Int) -> Node
+  Node { ..self, fill: color }
+
+pub fn Node::fg(self, color: Int) -> Node
+  Node { ..self, ink: color }
+
+pub fn Node::hover(self, color: Int) -> Node
+  Node { ..self, over: color }
+
+pub fn Node::muted(self, color: Int) -> Node
+  Node { ..self, hint: color }
+
+pub fn Node::radius(self, pixels: Int) -> Node
+  Node { ..self, rounding: math::max(0, pixels) }
+
+pub fn Node::border(self, pixels: Int, color: Int) -> Node
+  Node { ..self, stroke_width: math::max(0, pixels), stroke: color }
+
+pub fn Node::shadow(self, pixels: Int, color: Int) -> Node
+  Node { ..self, blur: math::max(0, pixels), shade: color }
+
+pub fn Node::grow(self, weight: Int) -> Node
+  Node { ..self, weight: math::max(0, weight) }
+
+pub fn Node::size(self, pixels: Int) -> Node
+  Node { ..self, font_px: math::clamp(pixels, 1, 256) }
+
+pub fn Node::on_click(self, id: String) -> Node
+  Node { ..self, click_id: id }
+
+pub fn Node::on_input(self, id: String) -> Node
+  Node { ..self, input_id: id }
+
+pub fn line_height(font_px: Int) -> Int
+  (font_px * 3 + 1) / 2

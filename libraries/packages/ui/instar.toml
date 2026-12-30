@@ -1,0 +1,15 @@
+[package]
+name = "ui"
+version = "0.1.0"
+
+[native]
+sources = ["native/bridge.c"]
+libs = ["z", "m"]
+
+[native.darwin]
+sources = ["native/metal.m"]
+frameworks = ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics"]
+
+[native.linux]
+sources = ["native/software.c"]
+pkg_config = ["cairo"]

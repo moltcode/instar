@@ -7,6 +7,9 @@ fn pixel_int(value: Float) -> Int
 pub fn Pixels::as_float(self) -> Float
   self.f0
 
+pub fn Pixels::to_float(self) -> Float
+  self.as_float()
+
 pub fn Edges::all<T>(value: T) -> Edges<T>
   Edges { top: value, right: value, bottom: value, left: value }
 

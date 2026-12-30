@@ -76,6 +76,7 @@ pub fn style() -> Style
 pub struct Div
   style: Style
   children: List<AnyElement>
+  scroll_handle: Option<ScrollHandle>
   focus_id: String
   click_id: String
   events: Listeners
@@ -83,7 +84,7 @@ pub struct Div
   key_scope: String
 
 pub fn div() -> Div
-  Div { style: style(), children: [], focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "" }
+  Div { style: style(), children: [], scroll_handle: None, focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "" }
 
 pub type CursorStyle
   CursorDefault
@@ -132,6 +133,9 @@ pub trait Styled
   fn get_style(self) -> Style
   fn flex(self) -> Self
     self.with_style(Style { ..self.get_style(), display: Flex, direction: Row })
+  fn flex_wrap(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, wrap: true } })
   fn flex_col(self) -> Self
     self.with_style(Style { ..self.get_style(), display: Flex, direction: Column })
   fn gap(self, pixels: Float) -> Self
@@ -148,7 +152,11 @@ pub trait Styled
   fn border_color_hsla(self, color: Hsla) -> Self
     self.border_color(color.to_rgba())
   fn rounded(self, pixels: Float) -> Self
-    self.with_style(Style { ..self.get_style(), radius_px: pixels })
+    let current = self.get_style()
+    self.with_style(Style { ..current, radius_px: pixels, decoration: ui::Decoration { ..current.decoration, round_full: false } })
+  fn rounded_full(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, round_full: true } })
   fn border_1(self) -> Self
     self.with_style(Style { ..self.get_style(), border_width: 1 })
   fn border_color(self, color: Rgba) -> Self
@@ -240,6 +248,14 @@ pub trait Styled
     self.with_style(Style { ..current, height_px: pixels, flow: ui::Flow { ..current.flow, height_fraction: fraction } })
   fn w_full(self) -> Self
     self.width(Definite(relative(1.0)), px(16.0))
+  fn min_h<H: HeightValue>(self, value: H) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, min_height: value.height_limit() } })
+  fn max_h<H: HeightValue>(self, value: H) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, max_height: value.height_limit() } })
+  fn min_h_0(self) -> Self
+    self.min_h(px(0.0))
   fn h_full(self) -> Self
     self.height(Definite(relative(1.0)), px(16.0))
   fn size_full(self) -> Self
@@ -280,16 +296,22 @@ pub trait Styled
     self.with_style(Style { ..self.get_style(), shadows })
   fn overflow_hidden(self) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: true } })
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: true, scroll_y: false } })
+  fn overflow_y_scroll(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, scroll_y: true, clip_children: true } })
   fn overflow_visible(self) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: false } })
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: false, scroll_y: false } })
   fn text_size(self, pixels: Float) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_size: Some(pixel_int(pixels)) } })
   fn text_color(self, color: Rgba) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_color: Some(color.packed()) } })
+  fn font_family(self, family: SharedString) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, font_family: Some(family) } })
   fn font_weight(self, weight: FontWeight) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, font_weight: Some(pixel_int(weight.f0)) } })
@@ -302,9 +324,34 @@ pub trait Styled
   fn cursor(self, cursor: CursorStyle) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, cursor: cursor_code(cursor) } })
+  fn cursor_pointer(self) -> Self
+    self.cursor(CursorPointingHand)
   fn role(self, role: Role) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, role: role_name(role) } })
+
+pub trait HeightValue
+  fn height_limit(self) -> Option<ui::HeightLimit>
+
+impl HeightValue for Pixels
+  fn height_limit(self) -> Option<ui::HeightLimit>
+    Some(HeightPixels(math::max(0, pixel_int(self.f0))))
+
+impl HeightValue for DefiniteLength
+  fn height_limit(self) -> Option<ui::HeightLimit>
+    match self
+      Fraction(value) => Some(HeightFraction(math::max_f(0.0, value)))
+      Absolute(value) => value.to_pixels(px(16.0)).height_limit()
+
+impl HeightValue for AbsoluteLength
+  fn height_limit(self) -> Option<ui::HeightLimit>
+    self.to_pixels(px(16.0)).height_limit()
+
+impl HeightValue for Length
+  fn height_limit(self) -> Option<ui::HeightLimit>
+    match self
+      Definite(value) => value.height_limit()
+      Auto => None
 
 pub trait LineHeightValue
   fn line_spacing(self) -> ui::LineSpacing
@@ -386,10 +433,14 @@ impl Element for Div
     let layout = if style.display == Flex and style.direction == Row { ui::row(children) } else { ui::col(children) }
     let shadows = style.shadows.map(|layer| ui::Shadow { x: pixel_int(layer.offset.x.f0), y: pixel_int(layer.offset.y.f0),
       blur: math::max(0, pixel_int(layer.blur_radius.f0)), spread: pixel_int(layer.spread_radius.f0), color: layer.color.to_rgba().packed() })
+    let scroll_id = match self.scroll_handle
+      Some(handle) => handle.id
+      None => self.events.id
     let sized = ui::Node { ..layout, shadows, probes: self.probes, key_scope: self.key_scope, key_listener: listener_handles_key(self.events),
       width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
       height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) },
-      flow: style.flow, decoration: style.decoration, element_id: self.events.id, clickable: listener_clickable(self.events) }
+      flow: ui::Flow { ..style.flow, wrap: style.display == Flex and style.flow.wrap },
+      decoration: style.decoration, scroll_id: if style.flow.scroll_y { scroll_id } else { "" }, element_id: self.events.id, clickable: listener_clickable(self.events) }
     sized.gap(pixel_int(style.gap_px)).p(pixel_int(style.padding_px))
       .bg(style.background.packed()).radius(pixel_int(style.radius_px))
       .border(style.border_width, style.border_color.packed()).grow(style.grow_weight)
@@ -404,7 +455,10 @@ impl Element for Div
     let own = if self.events.id == "" { [] } else { [self.events] }
     list::fold(self.children, own, |all, child| all + child.listeners())
   fn scroll_handles(self) -> List<ScrollHandle>
-    list::fold(self.children, [], |all, child| all + child.scroll_handles())
+    let own = match self.scroll_handle
+      Some(handle) if self.style.flow.scroll_y => [handle]
+      _ => []
+    list::fold(self.children, own, |all, child| all + child.scroll_handles())
 
 pub struct TextElement
   value: String
@@ -423,6 +477,10 @@ pub fn TextElement::font_size(self, font_size: Int) -> TextElement
 impl Element for TextElement
   fn as_node(self) -> ui::Node
     ui::text(self.value).fg(self.ink.packed()).size(self.font_size)
+
+impl Element for String
+  fn as_node(self) -> ui::Node
+    label(self).as_node()
 
 pub struct ScrollView
   id: String
@@ -452,12 +510,13 @@ pub fn tracked_scroll<E: Element>(handle: ScrollHandle, height: Int, child: E) -
 
 pub fn gpui::list(state: ListState, height: Pixels, row: fn(Int) -> AnyElement) -> ScrollView
   let rows: Vec<AnyElement> = vec::new()
-  for index in 0..state.count.get()
+  let count = state.item_count()
+  for index in 0..count
     let item = row(index)
     rows.push(div().h(state.row_height.to_float()).role(ListItemRole).children([item]).into_any_element())
   let viewport = math::max(0, pixel_int(height.f0))
   if state.following_tail.get()
-    state.scroll.requested.set(Some(math::max(0, state.count.get() * state.row_height - viewport)))
+    state.scroll.requested.set(Some(math::max(0, count * state.row_height - viewport)))
   tracked_scroll(state.scroll, viewport, div().role(ListRole).children(rows.to_list()))
 
 pub fn TextElement::into_any_element(self) -> AnyElement

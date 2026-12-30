@@ -12,9 +12,14 @@ pub struct Window
   scale: Float
   rem: Pixels
   mask: Option<ContentMask>
+  mouse_listeners: Ref<List<MouseEventListener>>
 
 pub fn window(title: String, width: Int, height: Int) -> Window
-  Window { title, width, height, scale: 1.0, rem: px(16.0), mask: None }
+  Window { title, width, height, scale: 1.0, rem: px(16.0), mask: None, mouse_listeners: Ref::new<List<MouseEventListener>>([]) }
+
+// Register during rendering. Each scene owns the registrations from its frame.
+pub fn Window::on_mouse_event(self, listener: MouseEventListener) -> Unit
+  self.mouse_listeners.update(|listeners| [listener] + listeners)
 
 pub fn Window::viewport_size(self) -> Size<Pixels>
   size(px(self.width.to_float()), px(self.height.to_float()))
@@ -58,7 +63,7 @@ pub fn App::window_appearance(self) -> WindowAppearance
 pub fn Window::focus(self, handle: FocusHandle, cx: Context) -> Unit
   cx.focus(Some(handle))
 
-pub fn Window::dispatch_action<A: Action>(self, action: A, app: App) -> Bool
+pub fn Window::dispatch_action(self, action: dyn Action, app: App) -> Bool
   app.dispatch(action.action_id())
 
 pub struct WindowOptions
@@ -83,6 +88,24 @@ pub fn application<R: Render>(root: R) -> Application
 
 pub fn App::run(self, options: WindowOptions) -> Result<Unit, String>
   run_window(options, self)
+
+fn Scene::mouse_phase(self, event: WindowMouseEvent, phase: DispatchPhase, cx: Context) -> Unit
+  match self.mouse_window
+    Some(window) =>
+      let listeners = window.mouse_listeners.get()
+      let ordered = if phase == Capture { list::reverse(listeners) } else { listeners }
+      for listener in ordered
+        if not cx.propagating.get() { break }
+        listener.dispatch(event, phase, window, cx)
+    None => ()
+
+fn Scene::dispatch_mouse<T>(self, event: WindowMouseEvent, model: App, fallback: T, handle: fn(App) -> T) -> T
+  let cx = Context { ..model.context, propagating: Ref::new(true) }
+  self.mouse_phase(event, Capture, cx)
+  if not cx.propagating.get() { return fallback }
+  let result = handle(App { ..model, context: cx })
+  self.mouse_phase(event, Bubble, cx)
+  result
 
 fn position(x: Int, y: Int) -> Point<Pixels>
   point(px(x.to_float()), px(y.to_float()))
@@ -149,11 +172,18 @@ fn move_at(model: App, scene: Scene, x: Int, y: Int, event: MouseMoveEvent) -> U
 
 pub fn App::press(self, scene: Scene, x: Int, y: Int) -> Unit
   let hits = at_pointer(scene, x, y)
-  focus_at(self, hits)
   let pos = position(x, y)
   let mods = modifiers(0)
-  mouse_down(self, scene, hits, MouseDownEvent { position: pos, button: LeftButton, modifiers: mods, count: 1 })
-  click_at(self, scene, hits, ClickEvent { position: pos, button: LeftButton, modifiers: mods, count: 1 })
+  let down = MouseDownEvent { position: pos, button: LeftButton, modifiers: mods, click_count: 1, first_mouse: false }
+  let up = MouseUpEvent { position: pos, button: LeftButton, modifiers: mods, click_count: 1 }
+  let pressed = scene.dispatch_mouse(PointerDown(down), self, false, |model| {
+    focus_at(model, hits)
+    mouse_down(model, scene, hits, down)
+    true
+  })
+  scene.dispatch_mouse(PointerUp(up), self, (), |model| {
+    if pressed { click_at(model, scene, hits, ClickEvent { position: pos, button: LeftButton, modifiers: mods, count: 1 }) }
+  })
 
 struct Desktop
   app: App
@@ -231,17 +261,21 @@ extern fn gpui::shell_present(geometry: List<List<Int>>, labels: List<String>) -
 
 fn Desktop::pointer(self, x: Int, y: Int, flags: Int) -> Desktop
   let mouse = Some((x, y))
-  let event = MouseMoveEvent { position: position(x, y), modifiers: modifiers(flags), dragging: self.controls.pressed, button: self.pressed_button }
-  move_at(self.app, self.scene, x, y, event)
+  let event = MouseMoveEvent { position: position(x, y), modifiers: modifiers(flags), pressed_button: self.pressed_button }
+  self.scene.dispatch_mouse(PointerMove(event), self.app, (), |model| move_at(model, self.scene, x, y, event))
   Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse } }.redraw()
 
 fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
   let hits = at_pointer(self.scene, x, y)
   let button = flags % 16
-  focus_at(self.app, hits)
-  mouse_down(self.app, self.scene, hits, MouseDownEvent { position: position(x, y),
-    button: button_from_code(button), modifiers: modifiers(flags / 16), count: math::max(1, flags / 4096) })
-  Desktop { ..self, pressed_targets: hits, pressed_button: Some(button_from_code(button)),
+  let event = MouseDownEvent { position: position(x, y), button: button_from_code(button),
+    modifiers: modifiers(flags / 16), click_count: math::max(1, flags / 4096), first_mouse: false }
+  let targets = self.scene.dispatch_mouse(PointerDown(event), self.app, [], |model| {
+    focus_at(model, hits)
+    mouse_down(model, self.scene, hits, event)
+    hits
+  })
+  Desktop { ..self, pressed_targets: targets, pressed_button: Some(button_from_code(button)),
     controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: true } }.redraw()
 
 fn same_target(first: ui::Hit, second: ui::Hit) -> Bool
@@ -251,10 +285,14 @@ fn same_target(first: ui::Hit, second: ui::Hit) -> Bool
 
 fn Desktop::button_up(self, x: Int, y: Int, flags: Int) -> Desktop
   let button = button_from_code(flags % 16)
-  if self.pressed_button == Some(button)
-    let hits = at_pointer(self.scene, x, y).filter(|hit| self.pressed_targets.any(|old| same_target(old, hit)))
-    click_at(self.app, self.scene, hits, ClickEvent { position: position(x, y),
-      button, modifiers: modifiers(flags / 16), count: math::max(1, flags / 4096) })
+  let event = MouseUpEvent { position: position(x, y), button, modifiers: modifiers(flags / 16), click_count: math::max(1, flags / 4096) }
+  self.scene.dispatch_mouse(PointerUp(event), self.app, (), |model| {
+    if self.pressed_button == Some(button) {
+      let hits = at_pointer(self.scene, x, y).filter(|hit| self.pressed_targets.any(|old| same_target(old, hit)))
+      click_at(model, self.scene, hits, ClickEvent { position: event.position,
+        button, modifiers: event.modifiers, count: event.click_count })
+    }
+  })
   Desktop { ..self, pressed_targets: [], pressed_button: None,
     controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: false } }.redraw()
 
@@ -270,11 +308,17 @@ fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String)
     1 => self.pointer(x, y, delta)
     2 => self.button_down(x, y, delta)
     3 =>
-      let next = ui::interact(self.scene.frame, self.controls, Wheel(x, y, delta))
-      Desktop { ..self, controls: next.interaction }.redraw()
+      let event = PointerScroll(ScrollEvent { position: position(x, y), delta: position(0, delta), modifiers: modifiers(0) })
+      let controls = self.scene.dispatch_mouse(event, self.app, self.controls,
+        |_| ui::interact(self.scene.frame, self.controls, Wheel(x, y, delta)).interaction)
+      Desktop { ..self, controls }.redraw()
     4 => self.key(value, delta)
     5 => self.key(value, delta)
-    6 => Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: None } }.redraw()
+    6 =>
+      let at = self.controls.mouse.unwrap_or((x, y))
+      let event = PointerExit(MouseExitEvent { position: position(at.0, at.1), modifiers: modifiers(delta), pressed_button: self.pressed_button })
+      self.scene.dispatch_mouse(event, self.app, (), |_| ())
+      Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse: None } }.redraw()
     7 => self.button_up(x, y, delta)
     8 =>
       self.app.context.clipboard.set(if x == 0 { None } else { Some(clipboard_item(value)) })
@@ -364,19 +408,19 @@ fn present_windows(model: App, live: Ref<List<LiveWindow>>) -> Result<Unit, Stri
     let requests = model.pending_windows.get()
     model.pending_windows.set([])
     for request in requests
-      if request.handle.snapshot() != None
+      if request.handle.snapshot().map_or(false, |_| true)
         let child = open_native(request)?
         live.update(|windows| windows + [child])
     let open_windows = live.get()
     for window in open_windows
       let id = window.handle.id
-      if window.handle.snapshot() == None or not gpui::shell_select(id) or not gpui::shell_pump()
+      if not window.handle.snapshot().map_or(false, |_| true) or not gpui::shell_select(id) or not gpui::shell_pump()
         window.close_native()
         live.update(|windows| windows.filter(|item| item.handle.id != id))
       else
         let next = window.present()?
         live.update(|windows| windows.map(|item| if item.handle.id == id { next } else { item }))
-    model.windows.update(|windows| windows.filter(|item| item.snapshot() != None))
+    model.windows.update(|windows| windows.filter(|item| item.snapshot().map_or(false, |_| true)))
     if live.get().len() > 0 { sleep(12ms) }
   Ok(())
 

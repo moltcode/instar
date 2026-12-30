@@ -25,10 +25,14 @@ impl Render for InteractiveView
     let focused = self.focus
     let count = self.count
     div().id(element_id("counter")).p(5.0).track_focus(focused).cursor(CursorPointingHand)
-      .on_mouse_down(|event, cx| count.update(cx, |n| n + event.click_count()))
+      .on_mouse_down(|event, cx| {
+        assert(event.click_count == event.click_count())
+        count.update(cx, |n| n + event.click_count)
+      })
       .on_click(|event, cx| count.update(cx, |n| n + 2))
       .on_mouse_move(|event, cx| {
-        if event.pressed_button() == Some(RightButton) { count.update(cx, |n| n + 3) }
+        assert(event.pressed_button() == event.pressed_button)
+        if event.pressed_button == Some(RightButton) { count.update(cx, |n| n + 3) }
       })
       .on_key_down(|event, cx| count.update(cx, |n| n + (if event.modifiers.shift { 10 } else { 1 })))
       .child(label("{count.read()}")).into_any_element()
@@ -84,7 +88,7 @@ test scroll_handle_and_list_state
   let state = list_state("rows", 10, 20)
   let model = app(Rows { state })
   let first = model.scene(100, 40, ui::interaction())
-  assert(state.scroll.max_offset() == 160)
+  assert(state.scroll.max_offset() == 160 and state.item_count() == 10)
   state.scroll_to(8, model.context)
   let next = model.scene(100, 40, first.controls)
   assert(state.visible_range(40) == (8, 10))
@@ -92,7 +96,7 @@ test scroll_handle_and_list_state
   assert(not next.frame.nodes.any(|item| item.text == "Row 0"))
   state.reset(1, model.context)
   let _ = model.scene(100, 40, next.controls)
-  assert(state.scroll.offset() == 0 and state.scroll.max_offset() == 0)
+  assert(state.scroll.offset() == 0 and state.scroll.max_offset() == 0 and state.item_count() == 1)
 
 test task_result
   let job = spawn_task(|| 42)
@@ -171,7 +175,11 @@ test globals_foreground_and_window_handles
   let cancelled = model.spawn_task(|cx| trace.set(99))
   cancelled.cancel()
   assert(cancelled.result(2s) == Err("task cancelled") and trace.get() == 10)
-  assert(model.background_executor().spawn_task(|| 42).result(2s) == Ok(42))
+  let background = model.background_executor()
+  assert(background.spawn_task(|| 42).result(2s) == Ok(42))
+  let start = background.now()
+  assert(background.timer(10ms).result(2s) == Ok(()))
+  assert(background.now() - start >= 10000000)
 
   let options = window_options("Inspector", 180, 100)
   let child = model.open_window(options, |window, cx| {
@@ -187,13 +195,13 @@ test globals_foreground_and_window_handles
   assert(model.window_handles()[0].id == handle.id)
   let view = asset_ok(child.read())
   assert(view.state.count.get() == 2)
-  let dispatch = AppReadyAction { name: "refresh" }
+  let dispatch: dyn Action = AppReadyAction { name: "refresh" }
   let bound = model.on_typed_action(dispatch, |cx| trace.set(11))
   assert(options.window.dispatch_action(dispatch, bound) and trace.get() == 11)
   let async_child = options.window.spawn_task(model, handle, |cx| cx.update(|window, app| window.height))
   assert(asset_ok(async_child.result(2s)) == Ok(100))
   child.close()
-  assert(model.window_handles().len() == 0 and handle.snapshot() == None)
+  assert(model.window_handles().len() == 0 and not handle.snapshot().map_or(false, |_| true))
   match child.read()
     Ok(_) => assert(false)
     Err(reason) => assert(reason == "window closed")
@@ -212,12 +220,13 @@ impl Render for VirtualRows
     any_element(uniform_list(element_id("virtual"), 100000, px(20.0), px(40.0), row).track_scroll(self.handle))
 
 test uniform_list_only_renders_visible_rows
-  let handle = UniformListScrollHandle::new(element_id("virtual"))
+  let handle = UniformListScrollHandle::new()
+  assert(handle.base_handle.id != UniformListScrollHandle::new().base_handle.id)
   let rendered = Ref::new(0)
   let model = app(VirtualRows { handle, rendered })
   let first = model.scene(180, 40, ui::interaction())
   assert(rendered.get() == 2 and handle.base_handle.max_offset() == 1999960)
-  handle.scroll_to_item(90000, ScrollCenter, model.context)
+  handle.scroll_to_item(90000, ScrollCenter)
   let next = model.scene(180, 40, first.controls)
   assert(handle.base_handle.offset() == 1799990 and rendered.get() == 5)
   assert(handle.logical_scroll_top_index() == 89999)
@@ -337,6 +346,11 @@ test audit_shadows_and_scoped_masks
   assert(scene.clip == ui::rect(20, 10, 70, 30))
   assert(scene.frame.paint.all(|item| item.clip.clip(scene.clip) == item.clip))
   assert(window.content_mask().bounds.bottom() == px(80.0))
+  match scene.hitbox(element_id("body"))
+    Some(hit) =>
+      assert(hit.content_mask == hit.content_mask())
+      assert(bound_rect(hit.content_mask.bounds) == scene.clip)
+    None => assert(false)
 
 test audit_text_layout_runs_and_utf8
   let model = app(Rows { state: list_state("unused", 0, 20) })
@@ -399,3 +413,90 @@ test audit_context_clipboard_and_list_queries
   state.scroll_to(1, model.context)
   let _ = model.scene(100, 40, first.controls)
   assert(not state.is_following_tail() and state.logical_scroll_top().item_ix == 1)
+
+test audit_div_wrap_height_and_font
+  let wrap = div().flex().flex_wrap().w(54.0).gap(2.0)
+    .child(div().id(element_id("first")).w(25.0).h(4.0).min_h(px(12.0)).cursor_pointer().rounded_full().bg(Rgba::white()).child("a"))
+    .child(div().id(element_id("second")).w(25.0).h(20.0).max_h(px(16.0)))
+    .child(div().id(element_id("third")).w(25.0).h(10.0).min_h(px(99.0)).min_h_0())
+  let bounds = ui::layout(wrap.as_node(), 54, 70, ui::interaction(), |text, size| 4)
+  assert(bounds.nodes.any(|entry| entry.id == "first" and entry.h == 12))
+  assert(bounds.nodes.any(|entry| entry.id == "second" and entry.h == 16 and entry.x == 27))
+  assert(bounds.nodes.any(|entry| entry.id == "third" and entry.h == 10 and entry.y == 18))
+  assert(bounds.hits.any(|hit| hit.element == "first" and hit.cursor == 2))
+  assert(bounds.paint.any(|ink| ink.kind == 0 and ink.radius == 6))
+  assert(px(12.5).to_float() == 12.5)
+  let label = div().font_family("monospace").child("raw").child(StyledText::new("styled"))
+  let glyphs = ui::frame(label.as_node(), 100, 70, ui::interaction()).paint
+  assert(glyphs.any(|ink| ink.label == "monospaceraw" and ink.blur == 9))
+  assert(glyphs.any(|ink| ink.label == "monospacestyled" and ink.blur == 9))
+
+struct ScrollPolishView
+  handle: ScrollHandle
+
+impl Render for ScrollPolishView
+  fn render(self, cx: Context) -> AnyElement
+    let scroll = div().id(element_id("scroll")).max_h(relative(0.5)).overflow_y_scroll().track_scroll(self.handle)
+      .child(div().h(20.0).child("first"))
+      .child(div().h(20.0).child("second"))
+      .child(div().h(20.0).child("third"))
+    div().child(scroll).into_any_element()
+
+test audit_div_scroll
+  let handle = scroll_handle("track")
+  let model = app(ScrollPolishView { handle })
+  let state = desktop(model, 100, 40)
+  assert(handle.max_offset() == 40 and handle.offset() == 0 and handle.bounds().size.height == px(20.0))
+  assert(state.scene.frame.nodes.any(|entry| entry.text == "first"))
+  let next = state.platform(3, 3, 3, 40, "")
+  assert(handle.offset() == 40 and next.scene.frame.nodes.any(|entry| entry.text == "third"))
+  assert(not next.scene.frame.nodes.any(|entry| entry.text == "first"))
+  handle.scroll_to(0, model.context)
+  let reset = next.redraw()
+  assert(handle.offset() == 0 and reset.scene.frame.nodes.any(|entry| entry.text == "first"))
+
+struct PointerPolishView
+  log: Ref<List<String>>
+  listen: Ref<Bool>
+  consume: Ref<Bool>
+
+impl Render for PointerPolishView
+  fn render(self, cx: Context) -> AnyElement
+    let log = self.log
+    let consume = self.consume
+    match cx.window()
+      Some(window) if self.listen.get() =>
+        window.on_mouse_event(OnMouseDown(|event, phase, window, cx| {
+          assert(event.click_count == 2)
+          log.update(|items| items + [if phase == Capture { "capture A" } else { "bubble A" }])
+          if phase == Capture and consume.get() { cx.stop_propagation() }
+        }))
+        window.on_mouse_event(OnMouseDown(|event, phase, window, cx|
+          log.update(|items| items + [if phase == Capture { "capture B" } else { "bubble B" }])))
+        window.on_mouse_event(OnMouseMove(|event, phase, window, cx| {
+          if phase == Bubble and event.pressed_button == Some(RightButton) { log.update(|items| items + ["drag"]) }
+        }))
+        window.on_mouse_event(OnMouseUp(|event, phase, window, cx| {
+          if phase == Bubble and event.button == RightButton { log.update(|items| items + ["up"]) }
+        }))
+      _ => ()
+    div().id(element_id("target")).on_mouse_down(|event, cx| log.update(|items| items + ["target"])).into_any_element()
+
+test audit_window_mouse_dispatch
+  let log = Ref::new<List<String>>([])
+  let listen = Ref::new(true)
+  let consume = Ref::new(false)
+  let model = app(PointerPolishView { log, listen, consume })
+  model.context.current_window.set(Some(window("Pointer", 100, 40)))
+  let state = desktop(model, 100, 40)
+  let down = state.platform(2, 5, 5, 8193, "")
+  assert(log.get() == ["capture A", "capture B", "target", "bubble B", "bubble A"])
+  let moved = down.platform(1, 5, 5, 0, "")
+  let up = moved.platform(7, 5, 5, 1, "")
+  assert(log.get().len() == 7 and log.get()[5] == "drag" and log.get()[6] == "up")
+  consume.set(true)
+  let swallowed = up.platform(2, 5, 5, 8193, "")
+  assert(log.get().len() == 8 and log.get()[7] == "capture A")
+  listen.set(false)
+  let _ = swallowed.redraw().platform(2, 5, 5, 8193, "")
+  assert(log.get().len() == 9 and log.get()[8] == "target")

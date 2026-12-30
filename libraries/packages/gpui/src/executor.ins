@@ -10,6 +10,9 @@ pub fn App::background_executor(self) -> BackgroundExecutor
 pub fn BackgroundExecutor::spawn_task<T>(self, work: fn() -> T) -> gpui::Task<T>
   spawn_task(work)
 
+pub fn BackgroundExecutor::timer(self, delay: Duration) -> gpui::Task<Unit>
+  self.spawn_task(|| sleep(delay))
+
 // Nanoseconds on the monotonic clock.
 pub fn BackgroundExecutor::now(self) -> Int
   time::mono_ns()
@@ -89,7 +92,7 @@ pub fn TypedContext<T>::spawn_task<U>(self, app: App, work: fn(WeakEntity<T>, As
 pub trait Action
   fn action_id(self) -> String
 
-pub fn App::on_typed_action<A: Action>(self, action: A, handler: fn(Context) -> Unit) -> App
+pub fn App::on_typed_action(self, action: dyn Action, handler: fn(Context) -> Unit) -> App
   self.on_action(action.action_id(), handler)
 
 struct GlobalValue

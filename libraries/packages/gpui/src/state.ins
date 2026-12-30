@@ -179,6 +179,11 @@ pub fn scroll_handle(id: String) -> ScrollHandle
   ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), requested: Ref::new<Option<Int>>(None),
     viewport: Ref::new<Option<(ui::Rect, ui::Rect)>>(None) }
 
+pub fn ScrollHandle::bounds(self) -> Bounds<Pixels>
+  match self.viewport.get()
+    Some((bounds, _)) => rect_bounds(bounds)
+    None => rect_bounds(ui::rect(0, 0, 0, 0))
+
 pub fn ScrollHandle::offset(self) -> Int
   self.position.get()
 
@@ -198,6 +203,9 @@ pub struct ListState
 pub fn list_state(id: String, count: Int, row_height: Int) -> ListState
   ListState { scroll: scroll_handle(id), count: Ref::new(math::max(0, count)),
     row_height: math::max(1, row_height), following_tail: Ref::new(false) }
+
+pub fn ListState::item_count(self) -> Int
+  self.count.get()
 
 pub fn ListState::reset(self, count: Int, cx: AppContext) -> Unit
   self.count.set(math::max(0, count))

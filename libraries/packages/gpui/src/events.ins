@@ -34,19 +34,68 @@ pub struct MouseDownEvent
   position: Point<Pixels>
   button: MouseButton
   modifiers: Modifiers
-  count: Int
+  click_count: Int
+  first_mouse: Bool
 
 pub fn MouseDownEvent::click_count(self) -> Int
-  self.count
+  self.click_count
 
 pub struct MouseMoveEvent
   position: Point<Pixels>
   modifiers: Modifiers
-  dragging: Bool
-  button: Option<MouseButton>
+  pressed_button: Option<MouseButton>
 
 pub fn MouseMoveEvent::pressed_button(self) -> Option<MouseButton>
-  self.button
+  self.pressed_button
+
+pub fn MouseMoveEvent::dragging(self) -> Bool
+  self.pressed_button != None
+
+pub struct MouseUpEvent
+  position: Point<Pixels>
+  button: MouseButton
+  modifiers: Modifiers
+  click_count: Int
+
+pub struct MouseExitEvent
+  position: Point<Pixels>
+  modifiers: Modifiers
+  pressed_button: Option<MouseButton>
+
+pub struct ScrollEvent
+  position: Point<Pixels>
+  delta: Point<Pixels>
+  modifiers: Modifiers
+
+pub type DispatchPhase
+  Capture
+  Bubble
+
+pub fn DispatchPhase::bubble(self) -> Bool
+  self == Bubble
+
+pub type MouseEventListener
+  OnMouseDown(fn(MouseDownEvent, DispatchPhase, Window, Context) -> Unit)
+  OnMouseUp(fn(MouseUpEvent, DispatchPhase, Window, Context) -> Unit)
+  OnMouseMove(fn(MouseMoveEvent, DispatchPhase, Window, Context) -> Unit)
+  OnMouseExit(fn(MouseExitEvent, DispatchPhase, Window, Context) -> Unit)
+  OnScroll(fn(ScrollEvent, DispatchPhase, Window, Context) -> Unit)
+
+type WindowMouseEvent
+  PointerDown(MouseDownEvent)
+  PointerUp(MouseUpEvent)
+  PointerMove(MouseMoveEvent)
+  PointerExit(MouseExitEvent)
+  PointerScroll(ScrollEvent)
+
+fn MouseEventListener::dispatch(self, event: WindowMouseEvent, phase: DispatchPhase, window: Window, cx: Context) -> Unit
+  match (self, event)
+    (OnMouseDown(handler), PointerDown(value)) => handler(value, phase, window, cx)
+    (OnMouseUp(handler), PointerUp(value)) => handler(value, phase, window, cx)
+    (OnMouseMove(handler), PointerMove(value)) => handler(value, phase, window, cx)
+    (OnMouseExit(handler), PointerExit(value)) => handler(value, phase, window, cx)
+    (OnScroll(handler), PointerScroll(value)) => handler(value, phase, window, cx)
+    _ => ()
 
 pub struct KeyDownEvent
   keystroke: Keystroke
@@ -82,6 +131,9 @@ pub fn Stateful<T>::child<E: Element>(self, child: E) -> Stateful<T>
 
 pub fn Stateful<T>::children(self, children: List<AnyElement>) -> Stateful<T>
   Stateful { value: self.value.children(children) }
+
+pub fn Stateful<T>::track_scroll(self, handle: ScrollHandle) -> Stateful<T>
+  Stateful { value: Div { ..self.value, scroll_handle: Some(handle) } }
 
 pub fn Stateful<T>::track_focus(self, focus: FocusHandle) -> Stateful<T>
   Stateful { value: self.value.track_focus(focus) }

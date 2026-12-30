@@ -80,9 +80,17 @@ pub type Justify
   JustifyEnd
   JustifyBetween
 
+pub type HeightLimit
+  HeightPixels(Int)
+  HeightFraction(Float)
+
 pub struct Flow
   padding: Insets
   margin: Insets
+  min_height: Option<HeightLimit>
+  max_height: Option<HeightLimit>
+  wrap: Bool
+  scroll_y: Bool
   width_fraction: Option<Float>
   height_fraction: Option<Float>
   align: Alignment
@@ -97,6 +105,7 @@ pub struct Flow
 pub fn flow() -> Flow
   let zero = insets(0, 0, 0, 0)
   Flow { padding: zero, margin: zero, width_fraction: None, height_fraction: None,
+    min_height: None, max_height: None, wrap: false, scroll_y: false,
     align: DefaultAlign, justify: JustifyStart, clip_children: true, flex_fixed: false, flex_zero: false,
     min_width_zero: false, max_width_full: false, relative_position: false }
 
@@ -112,11 +121,13 @@ pub struct Decoration
   text_size: Option<Int>
   text_color: Option<Int>
   font_weight: Option<Int>
+  font_family: Option<String>
+  round_full: Bool
   line_spacing: Option<LineSpacing>
 
 pub fn decoration() -> Decoration
   Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
-    text_color: None, font_weight: None, line_spacing: None }
+    text_color: None, font_weight: None, font_family: None, round_full: false, line_spacing: None }
 
 pub struct TextSpan
   value: String

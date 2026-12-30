@@ -64,11 +64,15 @@ pub struct Context
   revision: Ref<Int>
   observers: Ref<List<Observer>>
   notifying: Ref<Bool>
+  propagating: Ref<Bool>
   clipboard: Ref<Option<ClipboardItem>>
   pending_clipboard: Ref<Option<ClipboardItem>>
 
 pub fn Context::window(self) -> Option<Window>
   self.current_window.get()
+
+pub fn Context::stop_propagation(self) -> Unit
+  self.propagating.set(false)
 
 pub fn Context::focused(self, handle: FocusHandle) -> Bool
   self.active.get() == Some(handle)
@@ -150,7 +154,7 @@ pub struct App
 
 fn context(window: Ref<Option<Window>>) -> Context
   Context { active: Ref::new<Option<FocusHandle>>(None), current_window: window,
-    revision: Ref::new(0), observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false),
+    revision: Ref::new(0), observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false), propagating: Ref::new(true),
     clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) }
 
 pub fn app<R: Render>(root: R) -> App

@@ -44,7 +44,7 @@ pub fn WindowHandle<T>::close(self) -> Unit
   self.handle.close()
 
 pub fn App::window_handles(self) -> List<AnyWindowHandle>
-  self.windows.get().filter(|handle| handle.snapshot() != None)
+  self.windows.get().filter(|handle| handle.snapshot().map_or(false, |_| true))
 
 struct WindowRoot
   draw: fn(Context) -> AnyElement

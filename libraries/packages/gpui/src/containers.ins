@@ -65,11 +65,17 @@ pub struct UniformListScrollHandle
   target: Ref<Option<(Int, ScrollStrategy)>>
   row_step: Ref<Int>
 
-pub fn UniformListScrollHandle::new(id: ElementId) -> UniformListScrollHandle
+pub fn UniformListScrollHandle::new() -> UniformListScrollHandle
+  UniformListScrollHandle::with_id(element_id("$uniform-list:{gpui::next_id()}"))
+
+pub fn UniformListScrollHandle::with_id(id: ElementId) -> UniformListScrollHandle
   UniformListScrollHandle { base_handle: scroll_handle(id.value), target: Ref::new<Option<(Int, ScrollStrategy)>>(None), row_step: Ref::new(1) }
 
-pub fn UniformListScrollHandle::scroll_to_item(self, index: Int, strategy: ScrollStrategy, cx: AppContext) -> Unit
+pub fn UniformListScrollHandle::scroll_to_item(self, index: Int, strategy: ScrollStrategy) -> Unit
   self.target.set(Some((index, strategy)))
+
+pub fn UniformListScrollHandle::scroll_to_item_and_notify(self, index: Int, strategy: ScrollStrategy, cx: AppContext) -> Unit
+  self.scroll_to_item(index, strategy)
   cx.notify()
 
 pub fn UniformListScrollHandle::logical_scroll_top_index(self) -> Int
@@ -84,7 +90,7 @@ pub struct UniformList
   visible: Ref<ScrollView>
 
 pub fn uniform_list(id: ElementId, count: Int, row_height: Pixels, height: Pixels, row: fn(Int) -> AnyElement) -> UniformList
-  let handle = UniformListScrollHandle::new(id)
+  let handle = UniformListScrollHandle::with_id(id)
   let viewport = math::max(0, pixel_int(height.f0))
   UniformList { handle, item_count: math::max(0, count), row_height: math::max(1, pixel_int(row_height.f0)),
     height: viewport, row, visible: Ref::new(tracked_scroll(handle.base_handle, viewport, div())) }

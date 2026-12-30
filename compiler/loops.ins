@@ -1,0 +1,157 @@
+// All statement loops share the while budget. Charge the test on every
+// iteration, including when a continue skips the rest of the body.
+fn emit_loop(s: Buffer, o: Buffer, id: String, code: Buffer, update: String, busy: Bool) -> Unit {
+  let skip=lookup(s,"continue:"+id)!="";
+  let exits=lookup(s,"break:"+id)!="";
+  if js_target() {
+    var label="";
+    if skip || exits {label="loop_"+id+": ";};
+    line(o,label+"for(;;"+update+"){"+join(code,"")+"}");
+    return ();
+  };
+  var poll="lm_poll();";
+  var finish="";
+  if !busy {
+    put(s,"polls","yes");
+    poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
+    finish="lm_loop_flush(&loop_budget);";
+  };
+  line(o,"for(;;"+update+"){"+poll+join(code,"")+"}");
+  if exits {line(o,"break_"+id+":;");};
+  if finish!="" {line(o,finish);};
+}
+
+fn loop_statement(s: Buffer, o: Buffer, kind: String) -> Unit {
+  require_preemptible(s,kind+" loops");
+  let inside=lookup(s,"in_loop");
+  let enclosing=lookup(s,"statement_loop");
+  let id=fresh(s);
+  let code=buffer();
+  var update="";
+  var binding=-1;
+  var element="";
+  var value="";
+  var boxed=false;
+  if kind=="for" {
+    binding=pos(s);
+    for_binding_end(s);
+    need(s,"in");
+    let source=expression(s,o,"",false);
+    let plan=for_source(s,o,source);
+    let raw=scalar_expr(s,lookup(plan,"index"),"Int");
+    let limit=lookup(plan,"limit");
+    update=raw+"="+raw+"+"+target_int("1");
+    line(code,"if(!("+raw+"<"+limit+"))break;");
+    element=lookup(plan,"element");
+    value=lookup(plan,"read");
+    boxed=lookup(plan,"allocates")!="";
+  };
+  let live=lookup(s,"live");
+  let parent_busy=lookup(s,"busy");
+  put(s,"busy","");
+  put(s,"in_loop",id);
+  put(s,"statement_loop",id);
+  put(s,"loop_alloc:"+id,lookup(s,"alloc_scope"));
+  open_scope(s);
+  if kind=="while" {
+    let c=expression(s,code,"Bool",false);
+    line(code,"if(!"+scalar_expr(s,c,"Bool")+")break;");
+  } else {
+    let end=pos(s);
+    seek(s,binding);
+    var item_value="";
+    if boxed {item_value=temp(s,code,element,value);} else {item_value=load(s,code,element,value);};
+    if peek(s)=="(" {bind_tuple(s,code,item_value,element);} else {
+      if !eat(s,"_") {bind(s,ident(s,false),item_value);};
+    };
+    seek(s,end);
+  };
+  let step=block(s,code,"Unit",false);
+  close_scope(s);
+  put(s,"statement_loop",enclosing);
+  put(s,"in_loop",inside);
+  fit(s,"Unit",ty(s,step));
+  if lookup(s,"live")!=live {bad(s,"reply may not be spent in a loop");};
+  let busy=lookup(s,"busy")!="";
+  if !busy {put(s,"busy",parent_busy);};
+  if !js_target() && lookup(s,"continue:"+id)!="" {
+    line(code,"continue_"+id+":;");
+  };
+  emit_loop(s,o,id,code,update,busy);
+  end_statement(s);
+}
+
+fn for_binding_end(s: Buffer) -> Unit {
+  if peek(s)!="(" {
+    if !eat(s,"_") {ident(s,false);};
+    return ();
+  };
+  var depth=0;
+  while peek(s)=="(" || depth>0 {
+    if eat(s,"(") {depth=depth+1;} else {
+      if eat(s,")") {depth=depth-1;} else {
+        if !eat(s,",") && !eat(s,"_") {ident(s,false);};
+      };
+    };
+  };
+}
+
+fn for_source(s: Buffer, o: Buffer, x: String) -> Buffer {
+  let plan=buffer();
+  if eat(s,"..") {
+    fit(s,"Int",ty(s,x));
+    let end=expression(s,o,"Int",false);
+    let index=load(s,o,"Int",x);
+    put(plan,"index",index);
+    put(plan,"limit",scalar_expr(s,end,"Int"));
+    put(plan,"element","Int");
+    // The induction variable is copied into a fresh binding in the body.
+    put(plan,"read",index);
+    return plan;
+  };
+  let t=ty(s,x);
+  let kind=outer(t);
+  let index=scalar_temp(s,o,"Int",target_int("0"));
+  let raw=scalar_expr(s,index,"Int");
+  var xs=x;
+  var size="size("+x+")";
+  var elem=arg(t,0);
+  if kind=="Vec" {
+    xs=temp(s,o,combine("List",elem),"lm_vec_to_list("+x+")");
+    size="size("+xs+")";
+  };
+  var value="lm_list_at("+xs+","+raw+")";
+  if kind=="Map" {
+    xs=temp(s,o,t,"lm_map_pairs("+x+")");
+    elem=combine("Tuple",elem+","+arg(t,1));
+    size="lm_map_len("+x+")";
+    value="lm_map_pair_at("+xs+","+raw+")";
+  };
+  if !has("List Vec Map",kind) {bad(s,"for expects a List, Vec, Map or Int range, got "+t);};
+  put(plan,"index",index);
+  put(plan,"limit",scalar_expr(s,scalar_temp(s,o,"Int",size),"Int"));
+  put(plan,"element",elem);
+  put(plan,"read",value);
+  if kind=="Map" {put(plan,"allocates","yes");};
+  return plan;
+}
+
+fn loop_jump(s: Buffer, o: Buffer, kind: String) -> String {
+  let id=lookup(s,"statement_loop");
+  if id=="" {bad(s,kind+" requires an enclosing while or for loop");};
+  put(s,kind+":"+id,"yes");
+  if js_target() {
+    line(o,kind+" loop_"+id+";");
+  } else {
+    let kept=lookup(s,"loop_alloc:"+id);
+    var alloc=lookup(s,"alloc_scope");
+    if alloc!=kept {
+      while lookup(s,"alloc_parent:"+alloc)!=kept {alloc=lookup(s,"alloc_parent:"+alloc);};
+      line(o,"(void)lm_alloc_leave(&fr,m_"+alloc+","+lookup(s,"alloc_cut:"+alloc)+","+lookup(s,"slots")+",VUNIT);");
+    };
+    if lookup(s,"nonpreemptive")!="" {line(o,"lm_poll();");};
+    if lookup(s,"in_loop")!=id {line(o,"lm_loop_flush(&loop_budget);");};
+    line(o,"goto "+kind+"_"+id+";");
+  };
+  return slot(s,"Never");
+}

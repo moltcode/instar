@@ -22,7 +22,7 @@ The bootstrap runs only on the compiler sources. The native app runs independent
 
 ## How Instar reads
 
-An Instar function is a short list of rules: when the input looks like this, the answer is that. There are no loops. A rule that needs the rest of a list calls itself on the rest, and work on every item names what happens to each one. Indentation stands in for braces and semicolons.
+Instar combines pattern matching with ordinary control flow. Indentation stands in for braces and semicolons.
 
 ```instar
 fn read_words(words: List<String>, got: ParsedArgs) -> Result<ParsedArgs, String> match words
@@ -56,7 +56,10 @@ The [examples](examples/) and the [language tests](tests/natural.ins) are writte
 | `base ** exponent` | Checked `Int` power. Unary operators bind first, then `**`, then `*`, `/` and `%`. `2 ** 3 ** 2` is `2 ** (3 ** 2)`. A negative exponent or overflow panics, and `0 ** 0` is 1. |
 | `a + b` on lists | Concatenation. |
 | `map.insert(k, v)`, `map.remove(k)` | A new map that shares most of the old one, so growing a map one key at a time is cheap. Keys are read in the order they were first added. |
-| `while` | Rejected with L110. Only the compiler's own bootstrap sources (`compiler/*.ins` and `stdlib/prelude.ins`), built by `compiler/seed.c`, use the small braced `while` subset. |
+| `while cond`, `for x in xs`, `for i in start..end` | Statement loops support `break` and `continue`. Ranges exclude the end. A list yields elements, a Vec snapshots its elements on entry, and a map yields `(key, value)` tuples in insertion order. Native loops use the scheduler budget. Consume reply tokens outside loops. |
+| `xs[i]`, `map[k]` | List, Vec and Bytes indexing panics out of bounds. Map indexing returns `Option<V>`. |
+| `if let Some(x) = value` | Match a pattern in a conditional. Bindings are visible in the success block. |
+| `Row { name, age }`, `{ ..row, name }`, `view.render(state)` | A field can take its value from a same-named local when constructed or updated. Calls use an applicable method first, then a callable field. |
 
 ## 1. Run a program
 

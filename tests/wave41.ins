@@ -1,0 +1,123 @@
+import std::vec
+
+struct View<T>
+  name: String
+  render: fn(T) -> Int
+  title: fn() -> String
+
+fn View<T>::title(self) -> String
+  self.name
+
+fn render(value: Int) -> Int
+  value * 2
+
+fn title() -> String
+  "field"
+
+struct Callback<T>
+  render_text: fn(T) -> Int
+
+fn render_text(_view: Callback<String>, value: String) -> Int
+  value.len()
+
+fn make_view(name: String) -> View<Int>
+  let view = View { name, render: render, title: title }
+  { ..view, name }
+
+fn extract(entries: Map<Int, Int>, keys: List<Int>) -> Option<Int>
+  var sum = 0
+  for key in keys
+    sum = sum + entries[key]?
+  Some(sum)
+
+fn first_positive(xs: List<Int>) -> Option<Int>
+  for x in xs
+    if x > 0 { return Some(x) }
+  None
+
+fn conditional(value: Option<(Int, List<Int>)>) -> Int
+  if let Some((0, [head, ..rest])) = value
+    head + rest.len()
+  else if let Some((x, [])) = value
+    x
+  else
+    -1
+
+fn collect_range(lo: Int, hi: Int) -> List<Int>
+  var values: List<Int> = []
+  for i in lo..hi
+    values = values.push(i)
+  values
+
+fn exercise() -> Unit
+  var name = "view"
+  let render: fn(Int) -> Int = |x| x + 1
+  let title: fn() -> String = || "captured field"
+  let view = View { name, render, title }
+  name = "changed"
+  assert(view.name == "view" and view.render(4) == 5)
+  assert(view.title() == "view" and (view.title)() == "captured field")
+  assert(make_view(name).render(4) == 8)
+  let captured: fn() -> View<Int> = || View { name, render, title }
+  assert(captured().name == "changed")
+  let callback = Callback { render_text: render }
+  assert(callback.render_text(1) == 2)
+  let text_callback: Callback<String> = Callback { render_text: |_text| 0 }
+  assert(text_callback.render_text("method") == 6)
+
+  let xs = [2, 3, 4]
+  let vec = vec::from_list(xs)
+  assert(xs[1] == 3 and vec[2] == 4 and bytes("λ")[0] == 206)
+  var list_sum = 0
+  for x in xs
+    list_sum = list_sum + x
+  assert(list_sum == 9)
+  for (x, y) in [(1, 2), (3, 4)] { list_sum = list_sum + x + y; }
+  assert(list_sum == 19)
+  var vec_sum = 0
+  for x in vec
+    vec_sum = vec_sum + x
+    vec::push(vec, 99)
+  assert(vec_sum == 9 and vec[5] == 99)
+  let entries = { (0, 1): [7], (0, 2): [8] }
+  assert(entries[(0, 1)] == Some([7]) and entries[(1, 2)] == None)
+  var order: List<Int> = []
+  for ((_, key), values) in entries
+    order = order.push(key + values[0])
+  assert(order == [8, 10])
+  var map = { 99: 0 }
+  for i in 0..12
+    map = map.insert(i, i)
+  map = map.remove(2).insert(2, 200)
+  var keys: List<Int> = []
+  for (key, _) in map
+    keys = keys.push(key)
+  assert(keys == [99, 0, 1, 3, 4, 5, 6, 7, 8, 9, 10, 11, 2])
+  assert(extract(map, [0, 2]) == Some(200) and extract(map, [12]) == None)
+  assert(first_positive([-1, 9, 7]) == Some(9) and first_positive([]) == None)
+  assert(collect_range(-2, 2) == [-2, -1, 0, 1] and collect_range(2, 1) == [])
+  assert(collect_range(9223372036854775806, 9223372036854775807) == [9223372036854775806])
+
+  var i = 0
+  var total = 0
+  while i < 10
+    i = i + 1
+    match i
+      2 => continue
+      4 => break
+      _ => ()
+    for j in 0..i
+      if j == 0 { continue }
+      total = total + j
+      if j == 1 { break }
+  assert(i == 4 and total == 1)
+  while false { assert(false); }
+  assert(conditional(Some((0, [5, 6]))) == 6 and conditional(Some((9, []))) == 9)
+  assert(conditional(None) == -1 and conditional(Some((7, [1]))) == -1)
+  if let [head, ..rest] = xs
+    assert(head == 2 and rest == [3, 4])
+  if let 42 = i { assert(false); }
+  print("wave 4.1")
+
+test wave_4_1
+  exercise()

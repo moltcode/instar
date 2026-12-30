@@ -236,6 +236,25 @@ fn selector_operand(s: Buffer, v: String) -> String {
   put(s,key,root);
   return root;
 }
+// Type the scrutinee before checking the pattern. Only the success branch gets
+// its bindings, and each field is read after the shape tests have passed.
+fn if_pattern(s: Buffer, o: Buffer, yes: Buffer) -> String {
+  let start=pos(s);
+  while !has("= ; { }",peek(s)) && peek(s)!="" {take(s);};
+  let equals=pos(s);
+  need(s,"=");
+  let x=expression(s,o,"",false);
+  let end=pos(s);
+  seek(s,start);
+  let tests=buffer();
+  put(s,"guard","pattern");
+  pattern(s,o,tests,yes,yes,x,ty(s,x),false,buffer());
+  put(s,"guard","");
+  if pos(s)!=equals {bad(s,"expected = after if let pattern");};
+  seek(s,end);
+  if len(tests)==0 {return "true";};
+  return join(tests,"&&");
+}
 fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String {
   let uid=fresh(s);
   let selector="choose_"+uid;

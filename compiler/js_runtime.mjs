@@ -133,6 +133,8 @@ function at_index(xs, i) {
   return i;
 }
 const lm_list_at = (xs, i) => xs[at_index(xs, i)];
+// @ lm_bytes_at : at_index
+const lm_bytes_at = (xs, i) => BigInt(xs[at_index(xs, i)]);
 // @ B_List_push
 const B_List_push = (xs, x) => [...xs, x];
 // @ B_List_get : some none
@@ -180,6 +182,9 @@ function B_remove(m, k) {
   copy.delete(mapKey(m, k));
   return copy;
 }
+// @ lm_map_pairs lm_map_pair_at
+const lm_map_pairs = m => [...m];
+const lm_map_pair_at = (pairs, i) => pairs[i];
 // @ X_instar_list_tally : mapKey
 function X_instar_list_tally(xs) {
   const m = new Map();
@@ -270,7 +275,7 @@ const X_instar_text_builder_finish = parts => parts.join("");
 const X_instar_text_builder_len = parts => size(parts.join(""));
 // @ X_instar_text_builder_clear
 const X_instar_text_builder_clear = parts => { parts.length = 0; };
-// @ X_instar_vec_with_capacity X_instar_vec_from_list X_instar_vec_push X_instar_vec_pop X_instar_vec_get X_instar_vec_at X_instar_vec_set X_instar_vec_len X_instar_vec_truncate X_instar_vec_swap X_instar_vec_reverse X_instar_vec_extend X_instar_vec_to_list X_instar_vec_clone : at_index lm_list_at B_List_get lm_fail some none
+// @ X_instar_vec_with_capacity X_instar_vec_from_list X_instar_vec_push X_instar_vec_pop X_instar_vec_get X_instar_vec_at X_instar_vec_set X_instar_vec_len X_instar_vec_truncate X_instar_vec_swap X_instar_vec_reverse X_instar_vec_extend X_instar_vec_to_list X_instar_vec_clone lm_vec_at lm_vec_to_list : at_index B_List_get lm_fail some none
 function X_instar_vec_with_capacity(n) {
   if (n < 0n || n > 4194304n) lm_fail("vector capacity out of bounds");
   return [];
@@ -279,7 +284,11 @@ const X_instar_vec_from_list = xs => [...xs];
 const X_instar_vec_push = (v, x) => { v.buf.push(x); };
 const X_instar_vec_pop = v => v.buf.length ? some(v.buf.pop()) : none;
 const X_instar_vec_get = (v, i) => B_List_get(v.buf, i);
-const X_instar_vec_at = (v, i) => lm_list_at(v.buf, i);
+function lm_vec_at(v, i) {
+  if (i < 0n || i >= v.buf.length) lm_fail("vector index out of range");
+  return v.buf[i];
+}
+const X_instar_vec_at = lm_vec_at;
 const X_instar_vec_set = (v, i, x) => { v.buf[at_index(v.buf, i)] = x; };
 const X_instar_vec_len = v => BigInt(v.buf.length);
 function X_instar_vec_truncate(v, n) {
@@ -292,7 +301,8 @@ function X_instar_vec_swap(v, i, j) {
 }
 const X_instar_vec_reverse = v => { v.buf.reverse(); };
 const X_instar_vec_extend = (v, xs) => { for (const x of xs) v.buf.push(x); };
-const X_instar_vec_to_list = v => [...v.buf], X_instar_vec_clone = X_instar_vec_to_list;
+const lm_vec_to_list = v => [...v.buf];
+const X_instar_vec_to_list = lm_vec_to_list, X_instar_vec_clone = lm_vec_to_list;
 // @ js_float_text
 function js_float_text(x) {
   if (Object.is(x, -0)) return "-0";

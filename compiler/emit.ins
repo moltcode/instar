@@ -267,7 +267,13 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   let id="lambda_"+fresh(s);
   let saved=lookup(s,"lambda");
   let scoped=lookup(s,"scoped");
+  let alloc=lookup(s,"alloc_scope");
+  let in_loop=lookup(s,"in_loop");
+  let statement_loop=lookup(s,"statement_loop");
   put(s,"scoped","");
+  put(s,"alloc_scope","");
+  put(s,"in_loop","");
+  put(s,"statement_loop","");
   put(s,"lambda",id);
   put(s,"enclosing:"+id,saved);
   open_scope(s);
@@ -292,6 +298,9 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   if js_target() {header="function "+id+"(env,a){\n";};
   emit_body(s,header+frame(s,true,false)+"\n");
   put(s,"scoped",scoped);
+  put(s,"alloc_scope",alloc);
+  put(s,"in_loop",in_loop);
+  put(s,"statement_loop",statement_loop);
   emit_scalars(s,scalars);
   let captures=buffer();
   i=0;
@@ -372,6 +381,9 @@ fn compile_body(s: Buffer, n: String) -> Unit {
   put(s,"scope","");
   put(s,"busy","");
   put(s,"scoped","");
+  put(s,"alloc_scope","");
+  put(s,"in_loop","");
+  put(s,"statement_loop","");
   put(s,"polls","");
   put(s,"repeats","");
   put(s,"cost","0");

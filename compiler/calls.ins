@@ -46,6 +46,7 @@ fn request(s: Buffer, o: Buffer) -> String {
   return temp(s,o,"Result<"+result+",CallError>","rt_call("+target+","+m+","+scalar_expr(s,d,"Duration")+")");
 }
 fn answer(s: Buffer, o: Buffer) -> String {
+  if lookup(s,"statement_loop")!="" {problem(s,pos(s)-1,"L102","reply may not be spent in a loop");};
   let r=local(s,ident(s,false));
   if r=="" || lookup(s,"live")!=r || lookup(s,"lambda")!="" {
     problem(s,pos(s)-1,"L102","expected a live reply token, reply exactly once");
@@ -56,6 +57,18 @@ fn answer(s: Buffer, o: Buffer) -> String {
   put(s,"live","");
   eat(s,",");need(s,")");
   return temp(s,o,"Unit","rt_reply("+r+","+payload+")");
+}
+fn indirect_call(s: Buffer, o: Buffer, x: String) -> String {
+  let t=ty(s,x);
+  if outer(t)!="fn" || lookup(s,"guard")!="" {bad(s,"expected a callable value");};
+  require_preemptible(s,"indirect calls");
+  need(s,"(");
+  let params=split(inner(t));
+  let ret=item(params,len(params)-1);
+  truncate(params,len(params)-1);
+  let a=buffer();
+  parse_args(s,o,params,a,buffer());
+  return temp(s,o,ret,"invoke("+x+","+text(len(a))+","+values(a)+")");
 }
 fn method(s: Buffer, n: String, t: String, at: Int) -> String {
   let k=outer(t);
@@ -98,6 +111,51 @@ fn method(s: Buffer, n: String, t: String, at: Int) -> String {
     if at>=0 && own!=k && !named(lookup(s,"vars:"+n),own) && library_home(ns+"::"+n)!="" {unknown_call(s,n,t,at);};
   };
   return namespace_name(s,"value",n,at);
+}
+fn has_method(s: Buffer, n: String, t: String, at: Int) -> Bool {
+  let key=method(s,n,t,at);
+  let receiver=item(split(lookup(s,"params:"+key)),0);
+  return receiver!="" && receiver_matches(receiver,t,lookup(s,"vars:"+key),buffer());
+}
+// Free functions can be called as methods too. Probe their receiver without
+// constraining inference or reporting a mismatch when a callable field exists.
+fn receiver_matches(expected: String, actual: String, vars: String, inferred: Buffer) -> Bool {
+  if char_at(actual,0)=="?" {return true;};
+  if named(vars,expected) {
+    let prior=lookup(inferred,expected);
+    if prior!="" {return receiver_matches(prior,actual,"",inferred);};
+    put(inferred,expected,actual);
+    return true;
+  };
+  if outer(expected)!=outer(actual) {return false;};
+  let want=split(inner(expected));
+  let got=split(inner(actual));
+  if len(want)!=len(got) {return false;};
+  var i=0;
+  while i<len(want) {
+    if !receiver_matches(item(want,i),item(got,i),vars,inferred) {return false;};
+    i=i+1;
+  };
+  return true;
+}
+fn index_expr(s: Buffer, o: Buffer, x: String) -> String {
+  if lookup(s,"guard")!="" {bad(s,"indexing is not allowed in a receive guard");};
+  let t=ty(s,x);
+  let kind=outer(t);
+  if kind=="Map" {
+    require_preemptible(s,"map indexing");
+    let key=expression(s,o,arg(t,0),false);
+    need(s,"]");
+    comparable(s,arg(t,0),"hash",buffer());
+    return temp(s,o,combine("Option",arg(t,1)),"B_Map_get("+x+","+key+")");
+  };
+  if !has("List Vec Bytes",kind) {bad(s,"cannot index "+t);};
+  let index=scalar_expr(s,expression(s,o,"Int",false),"Int");
+  need(s,"]");
+  let args="("+x+","+index+")";
+  if kind=="Vec" {return load(s,o,arg(t,0),"lm_vec_at"+args);};
+  if kind=="Bytes" {return load(s,o,"Int","lm_bytes_at"+args);};
+  return load(s,o,arg(t,0),"lm_list_at"+args);
 }
 fn unknown_call(s: Buffer, n: String, receiver: String, at: Int) -> Unit {
   var full=n;
@@ -344,8 +402,16 @@ fn record_expr(s: Buffer, o: Buffer, name: String) -> String {
       missing_name(s,pos(s)-1,msg,"",closest(k,unused_fields(s,n,names)));
     };
     put(names,k,text(len(a)));push(names,k);
-    need(s,":");
-    let member=expression(s,o,subst(s,field,vars),false);
+    let wanted=subst(s,field,vars);
+    var member="";
+    if eat(s,":") {
+      member=expression(s,o,wanted,false);
+    } else {
+      let v=local(s,k);
+      if v=="" {bad(s,"field shorthand needs a local binding named "+k);};
+      member=read_local(s,o,v);
+      fit(s,wanted,ty(s,member));
+    };
     if n=="SpawnOpts" && k=="overflow" {put(names,"policy",lookup(s,"overflow:"+member));};
     push(a,member);
     if peek(s)!="}" {need(s,",");};

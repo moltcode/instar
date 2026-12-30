@@ -474,6 +474,11 @@ V B_slice(V data, V from, V len) {
     return optional(ok, ok ? v_bytes(v_bytes_ptr(data) + from.i, len.i) : VUNIT);
 }
 V B_Bytes_get(V data, V i) { return B_List_get(data, i); }
+V lm_bytes_at(V data, int64_t i) {
+    if (i < 0 || i >= size(data))
+        lm_fail("index out of bounds");
+    return at(data, (int)i);
+}
 
 enum { INSTAR_MAX_BYTES_ALLOC = 64 * 1024 * 1024 };
 
@@ -573,8 +578,12 @@ V instar_vec_get(int n, V *args) {
 
 V instar_vec_at(int n, V *args) {
     (void)n;
-    V buf = vec_buffer(args[0]);
-    return at(buf, vec_index(buf, args[1].i));
+    return lm_vec_at(args[0], args[1].i);
+}
+
+V lm_vec_at(V vec, int64_t index) {
+    V buf = vec_buffer(vec);
+    return at(buf, vec_index(buf, index));
 }
 
 V instar_vec_set(int n, V *args) {
@@ -631,7 +640,11 @@ V instar_vec_extend(int n, V *args) {
 
 V instar_vec_to_list(int n, V *args) {
     (void)n;
-    V roots[] = {vec_buffer(args[0])};
+    return lm_vec_to_list(args[0]);
+}
+
+V lm_vec_to_list(V vec) {
+    V roots[] = {vec_buffer(vec)};
     LmFrame f = {lm_top, roots, 1};
     lm_top = &f;
     V list = sequence(size(roots[0]), NULL);

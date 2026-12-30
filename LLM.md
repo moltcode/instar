@@ -29,15 +29,15 @@ Use `import std::text`, `import lib` or `import lib::sub`. Imports are transitiv
 - `Int` (checked i64), `Float` (f64), `Bool` (`true`/`false`), `Unit` (`()`). Literals: `42`, `1_000`, `2.5`, `250ms`, `1s`. Convert with `n.to_float()` or `x.to_int()` (truncates; panics on NaN/Inf/overflow). Integer `/` truncates toward zero; `**` panics on overflow or negative exponent.
 - `String` is UTF-8, double-quoted, with escapes (`\n`) and interpolation (`"count {n}"`; `{{` escapes `{`). `text(n)` formats `Int`; `bytes(s)` / `utf8(b)` convert to/from `Bytes`.
 - `Option<T>` (`Some(v)`, `None`) and `Result<T, E>` (`Ok(v)`, `Err(e)`). Postfix `?` propagates `None`/`Err` in a matching wrapper; `user?.name` short-circuits `None` before field access.
-- `List<T>` and `Map<K, V>` are homogeneous immutable collections; tuples `(A, B)` (2–8 items) support `.0`/`.1` indexing, `let (a, b) = t` and `match` destructuring, map keys, sorting and JSON arrays. Annotate ambiguous `[]`, `{}` or `None`. Lists concat with `+`; `get` returns `Option`; map `insert`/`remove` return a new map. Floats, functions and builders cannot be map keys. `Set<T>` is in `std::set`; actor-local mutable `Vec<T>` (`std::vec`) and `TextBuilder` (`std::text`) deep-copy on actor send.
-- `struct Name` has indented `field: Type` lines; construct `Name { field: v }`, read `r.field`, update `{ ..r, field: v2 }` (optional fields may be omitted). `type Name` declares tagged unions (`Missing`, `Found(Int)`). Define methods and associated fns with `fn Name::method(self, ...)` (generic `fn Box<T>::map<U>(self, ...)`), called as `x.method(...)` or `Name::method(...)`.
+- `List<T>` and `Map<K, V>` are homogeneous immutable collections. `xs[i]` on List, Vec and Bytes panics out of bounds. Use `xs.get(i)` for `Option`. `map[k]` returns `Option<V>`. Lists concat with `+`. Map `insert`/`remove` return a new map. Floats, functions and builders cannot be keys. Annotate ambiguous `[]`, `{}` and `None`. Tuples (2–8 items) support `.0`/`.1` and `let (a, b) = t`. Actor-local Vec (`std::vec`) and TextBuilder (`std::text`) deep-copy on send. Set lives in `std::set`.
+- `struct Name` has indented `field: Type` lines. Construct `Name { field: v }` or use a same-named local in `Name { field }` and `{ ..r, field }`. Read `r.field` or call an fn field as `r.field(args)`. `type Name` declares tagged unions (`Missing`, `Found(Int)`). Define methods and associated fns with `fn Name::method(self, ...)` (generic `fn Box<T>::map<U>(self, ...)`), called as `x.method(...)` or `Name::method(...)`.
 
 ## Control flow
 
-- `if cond` with indented body and optional `else if`/`else` (both branches required for values). Boolean ops: `and`, `or`, `not`.
+- `if cond` or `if let Some(x) = value` with an indented body and optional `else if`/`else`. Both branches are required for a value. Pattern bindings are scoped to the success branch. Boolean ops `and`, `or`, `not`.
 - `match v` uses indented `pattern => expr` arms, optional `if guard`, and `_` fallback. Patterns include `Some(x)`, `(a, b)`, `[]`, `[head, ..rest]` and `"--" + rest`.
 - Collection verbs: `each`, `map`, `keep`, `find`, `any`, `all`, `count`, `sum`, `sort` (stable). Implicit item is `it`, or name it `{ |x| ... }`. Counted verbs (`n.times { ... }`, `n.map { ... }`) iterate `0..n-1`.
-- Use verbs instead of `for` and direct self-tail recursion instead of `while` (tail calls reuse the frame). Verb blocks are inline, so `return` and `?` exit the enclosing function.
+- `while cond` and `for item in items` support `break` and `continue`. Iterate a List, a Vec snapshot, Map entries as `for (key, value) in m` in insertion order, or integers in `start..end` with an exclusive end. `return` and `?` exit the enclosing function from loops and verbs. Native loops yield on a scheduler budget. Consume actor replies outside loops.
 
 ## Actors, supervision and tasks
 

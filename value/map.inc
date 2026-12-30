@@ -234,6 +234,14 @@ V lm_map_pairs(V map) {
     return out;
 }
 
+V lm_map_pair_at(V pairs, int64_t index) {
+    if (index < 0 || index >= size(pairs) / 2)
+        lm_fail("index out of bounds");
+    int offset = 2 * (int)index;
+    V pair[] = {at(pairs, offset), at(pairs, offset + 1)};
+    return lm_tuple(2, pair);
+}
+
 #ifndef INSTAR_TOOL
 // Removals leave gaps in the order. Renumbering once most of it is gaps keeps reads linear in
 // the number of entries, at a cost already paid for by the changes that made the gaps.

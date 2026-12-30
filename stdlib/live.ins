@@ -2,7 +2,6 @@
 import std::html
 import std::http
 import std::json
-import std::list
 import std::net
 import std::pubsub
 import std::text
@@ -136,9 +135,7 @@ pub fn live::client_js() -> String
 "
 
 pub fn live::page<S>(view: LiveView<S>, req: HttpReq) -> web::WebResponse
-  let mount = view.mount
-  let render = view.render
-  let root = html::div([html::attr("id", "instar-live"), html::attr("data-ws", view.ws_path)], [render(mount(req))])
+  let root = html::div([html::attr("id", "instar-live"), html::attr("data-ws", view.ws_path)], [view.render(view.mount(req))])
   let document = html::document(view.title, [html::meta([html::attr("charset", "utf-8")])], [
     root, html::script([], [html::raw(live::client_js())]),
   ])
@@ -154,18 +151,15 @@ struct LiveTurn
   update: fn(LiveInput) -> LiveTurn
 
 fn live_turn<S>(view: LiveView<S>, state: S) -> LiveTurn
-  let render = view.render
   LiveTurn {
-    markup: html::render(render(state)),
+    markup: html::render(view.render(state)),
     update: |input| live_turn(view, live_next(view, state, input)),
   }
 
 fn live_next<S>(view: LiveView<S>, state: S, input: LiveInput) -> S
-  let event_handler = view.handle_event
-  let info_handler = view.handle_info
   match input
-    LiveBrowser(event, payload) => event_handler(state, event, payload)
-    LiveBroadcast(topic, event, payload) => info_handler(state, topic, (event, payload))
+    LiveBrowser(event, payload) => view.handle_event(state, event, payload)
+    LiveBroadcast(topic, event, payload) => view.handle_info(state, topic, (event, payload))
 
 type LiveSessionMsg
   LiveUpdate(LiveInput, Reply<Result<Unit, String>>)
@@ -181,17 +175,15 @@ actor live_bridge(tab: Pid<LiveSessionMsg>) receives PubSubEvent
           stop
         _ => stop
 
-fn live_subscribe(bus: PubSub, bridge: Pid<PubSubEvent>, topics: List<String>, index: Int) -> Result<Unit, String>
-  if index == topics.len() { return Ok(()) }
-  let _ = pubsub::subscribe(bus, list::at(topics, index), bridge)?
-  live_subscribe(bus, bridge, topics, index + 1)
+fn live_subscribe(bus: PubSub, bridge: Pid<PubSubEvent>, topics: List<String>) -> Result<Unit, String>
+  for topic in topics
+    let _ = pubsub::subscribe(bus, topic, bridge)?
+  Ok(())
 
 fn live_cleanup(conn: WsConn, bridge: Option<Pid<PubSubEvent>>) -> Unit
-  match bridge
-    Some(pid) =>
-      unlink(pid)
-      kill(pid)
-    None => ()
+  if let Some(pid) = bridge
+    unlink(pid)
+    kill(pid)
   let _ = ws::close(conn)
 
 fn live_snapshot(conn: WsConn, markup: String) -> Result<Unit, String>
@@ -200,8 +192,7 @@ fn live_snapshot(conn: WsConn, markup: String) -> Result<Unit, String>
 actor live_tab(conn: WsConn, turn: LiveTurn, bridge: Option<Pid<PubSubEvent>>) receives LiveSessionMsg
   receive
     LiveUpdate(input, result) =>
-      let update = turn.update
-      let next = update(input)
+      let next = turn.update(input)
       let sent = if next.markup == turn.markup { Ok(()) } else { live_snapshot(conn, next.markup) }
       reply(result, sent)
       match sent
@@ -219,7 +210,7 @@ actor live_start(
 ) receives LiveSessionMsg
   let bridge = if topics.len() == 0 { None } else { Some(spawn_link live_bridge(self())) }
   let ready = match bridge
-    Some(pid) => live_subscribe(bus, pid, topics, 0)
+    Some(pid) => live_subscribe(bus, pid, topics)
     None => Ok(())
   match ready
     Ok(_) =>
@@ -289,8 +280,7 @@ pub fn live::attach<S>(conn: TcpConn, req: HttpReq, view: LiveView<S>, bus: PubS
     return ()
   match ws::accept(conn, req)
     Ok(socket) =>
-      let mount = view.mount
-      let tab = spawn_link live_start(socket, || live_turn(view, mount(req)), bus, view.topics.unwrap_or([]))
+      let tab = spawn_link live_start(socket, || live_turn(view, view.mount(req)), bus, view.topics.unwrap_or([]))
       live_read(socket, tab)
       // Let the tab send the close frame before HTTP reclaims the socket.
       match call(tab, |r| LiveStop(r), 30s)

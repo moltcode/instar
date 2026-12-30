@@ -87,6 +87,27 @@ fi
 "$work/native" > "$work/native.json"
 cmp "$work/js.json" "$work/native.json"
 
+./instar fmt tests/wave41.ins > "$work/wave41.ins"
+cmp tests/wave41.ins "$work/wave41.ins"
+./instar fmt --check "$work/wave41.ins"
+printf '\nfn main() -> Unit { exercise() }\n' >> "$work/wave41.ins"
+./instar build --target js "$work/wave41.ins" -o "$work/wave41.mjs"
+./instar build "$work/wave41.ins" -o "$work/wave41"
+[ "$("$NODE_BIN" "$work/wave41.mjs")" = 'wave 4.1' ]
+[ "$("$work/wave41")" = 'wave 4.1' ]
+
+for index in '[1][-1]' 'vec::from_list([1])[1]' 'bytes("x")[2147483648]'; do
+    printf 'import std::vec\nfn main() -> Unit { print(%s); }\n' "$index" > "$work/bounds.ins"
+    ./instar build --target js "$work/bounds.ins" -o "$work/bounds.mjs"
+    ./instar build "$work/bounds.ins" -o "$work/bounds"
+    if "$NODE_BIN" "$work/bounds.mjs" > "$work/js.out" 2> "$work/js.err"; then exit 1; fi
+    if "$work/bounds" > "$work/native.out" 2> "$work/native.err"; then exit 1; fi
+    test ! -s "$work/js.out"
+    test ! -s "$work/native.out"
+    grep -Eq 'index out of (bounds|range)' "$work/js.err"
+    grep -Eq 'index out of (bounds|range)' "$work/native.err"
+done
+
 cat > "$work/collections.ins" <<'INSTAR'
 import std::list
 import std::map

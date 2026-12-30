@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 enum Kind { PUNCT, WORD, NUMBER, STRING, COMMENT };
-enum Style { NORMAL, PREFIX, ANGLE_OPEN, ANGLE_CLOSE, ANGLE_ASSIGN, BAR_OPEN, BAR_CLOSE, BAR_EMPTY };
+enum Style { NORMAL, PREFIX, RANGE, INDEX, ANGLE_OPEN, ANGLE_CLOSE, ANGLE_ASSIGN, BAR_OPEN, BAR_CLOSE, BAR_EMPTY };
 
 struct Token {
     const char *text;
@@ -256,8 +256,13 @@ static bool starts_operand(const struct Token *prev) {
     return !prev->len || prev->style == PREFIX || prev->style == BAR_CLOSE ||
            prev->style == BAR_EMPTY || prev->style == ANGLE_ASSIGN ||
            (prev->style == NORMAL &&
-            one_of(prev, "return if else while match after with not and or ( [ { , ; : = => "
+            one_of(prev, "return if else while in match after with not and or ( [ { , ; : = => .. "
                          "+ - * / % ** & | ^ << >> < <= > >= == != && ||"));
+}
+
+static bool ends_operand(const struct Token *tok) {
+    return (tok->kind == WORD || tok->kind == NUMBER || tok->kind == STRING ||
+            one_of(tok, ") ] } ?")) && !starts_operand(tok) && !is(tok, "let");
 }
 
 static bool verb(const struct Token *tok) {
@@ -288,7 +293,9 @@ static void mark_styles(struct Token *tokens, size_t count) {
                 }
             }
         }
-        if (one_of(t, "! ~ ..") || (is(t, "-") && (t->layout_start || starts_operand(prev))))
+        if (is(t, "..")) t->style = ends_operand(prev) ? RANGE : PREFIX;
+        if (is(t, "[") && !t->breaks && ends_operand(prev)) t->style = INDEX;
+        if (one_of(t, "! ~") || (is(t, "-") && (t->layout_start || starts_operand(prev))))
             t->style = PREFIX;
         prev = t;
     }
@@ -300,8 +307,8 @@ static bool closes(const struct Token *tok) { return one_of(tok, ") ] }"); }
 // Keep these two sets in step with continues() in scan.ins. The compiler
 // uses the raw tokens here, even when an angle or bar has a different role.
 static bool continues(const struct Token *prev, const struct Token *next) {
-    return one_of(prev, "( [ { , . + - * ** / % & ^ << ~ == != < <= >= && || |> and or not :: -> :") ||
-           one_of(next, ". :: |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>");
+    return one_of(prev, "( [ { , . .. + - * ** / % & ^ << ~ == != < <= >= && || |> and or not :: -> :") ||
+           one_of(next, ". .. :: |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>");
 }
 
 static void indent_tokens(struct Token *tokens, size_t count) {
@@ -366,15 +373,16 @@ static bool space_between(const struct Token *left, const struct Token *right) {
         if (pair(chars)) return true; // Do not fuse distinct scanner tokens.
     }
     if (one_of(right, ") ] , ; : . :: ?") || right->style == ANGLE_OPEN ||
-        right->style == ANGLE_CLOSE || right->style == ANGLE_ASSIGN || right->style == BAR_CLOSE)
+        right->style == ANGLE_CLOSE || right->style == ANGLE_ASSIGN || right->style == BAR_CLOSE ||
+        right->style == RANGE || right->style == INDEX)
         return false;
     if (is(right, "}") && is(left, "{")) return false;
-    if (one_of(left, "( [ . ::") || left->style == PREFIX ||
+    if (one_of(left, "( [ . ::") || left->style == PREFIX || left->style == RANGE ||
         left->style == ANGLE_OPEN || left->style == BAR_OPEN)
         return false;
     if (is(right, "(") && (left->style == ANGLE_CLOSE || one_of(left, ") ] ?"))) return false;
     if (is(right, "(") && left->kind == WORD)
-        return starts_operand(left) || one_of(left, "let receives defer");
+        return starts_operand(left) || one_of(left, "let for receives defer");
     return true;
 }
 

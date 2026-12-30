@@ -47,11 +47,19 @@ fn numeric(s: Buffer, o: Buffer, t: String) -> String {
   return int_literal(s,o,num(x));
 }
 fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
-  let c=expression(s,o,"Bool",false);
   let yes=buffer();
   let no=buffer();
+  var condition="";
+  let patterned=eat(s,"let");
+  if patterned {
+    open_scope(s);
+    condition=if_pattern(s,o,yes);
+  } else {
+    condition=scalar_expr(s,expression(s,o,"Bool",false),"Bool");
+  };
   let live=lookup(s,"live");
   let a=block(s,yes,want,tail);
+  if patterned {close_scope(s);};
   let spent=lookup(s,"live");
   put(s,"live",live);
   var b="VUNIT";
@@ -67,7 +75,7 @@ fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     put(s,"live",spent);
   };
   let v=value_slot(s,typ);
-  line(o,"if("+scalar_expr(s,c,"Bool")+"){"+join(yes,""));
+  line(o,"if("+condition+"){"+join(yes,""));
   if x!="Never" {line(o,assign(s,v,a));};
   line(o,"}else{"+join(no,""));
   if y!="Never" {line(o,assign(s,v,b));};
@@ -81,10 +89,15 @@ fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   js_unsupported(s,"allocator_scope");
   let cut=num(lookup(s,"slots"));
   let id=fresh(s);
+  let enclosing=lookup(s,"alloc_scope");
   put(s,"scoped","yes");
   put(s,"busy","yes");
   line(o,"int m_"+id+"=lm_alloc_enter(&fr,"+a+","+text(cut)+");");
+  put(s,"alloc_scope",id);
+  put(s,"alloc_parent:"+id,enclosing);
+  put(s,"alloc_cut:"+id,text(cut));
   let res=block(s,o,want,tail);
+  put(s,"alloc_scope",enclosing);
   if ty(s,res)=="Never" {
     line(o,"(void)m_"+id+";");
     return res;
@@ -248,6 +261,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     line(o,return_code(s,value));
     return slot(s,"Never");
   };
+  if item(s,pos(s)-1)=="=>" && (eat(s,"break") || eat(s,"continue")) {return loop_jump(s,o,t);};
   if t=="{" {
     if item(s,pos(s)+1)==".." {take(s);return record_expr(s,o,"");};
     // A block that does nothing has no methods and equals only (), so {}.len() and {} == seen are about a map.
@@ -318,13 +332,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   let at=pos(s);
   let name=path(s);
   let v=local(s,name);
-  if v!="" {
-    if v=="__error" {poison();};
-    capture_local(s,v);
-    if lookup(s,"selector")!="" {return selector_operand(s,v);};
-    if lookup(s,"var:"+v)!="" {return load(s,o,ty(s,v),v);};
-    return v;
-  };
+  if v!="" {return read_local(s,o,v);};
   if upper(bare(name)) {
     if peek(s)=="{" {
       let r=struct_name(s,name,at);
@@ -362,6 +370,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
 }
 fn postfix(s: Buffer, o: Buffer, x: String) -> String {
   let t=ty(s,x);
+  if eat(s,"[") {return index_expr(s,o,x);};
   if eat(s,"?") {
     if lookup(s,"guard")!="" {bad(s,"? is not a guard");};
     let ret=resolve(s,lookup(s,"result"));
@@ -386,7 +395,14 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
     };
     let at=pos(s);
     let n=read_name(s,false,true);
-    if eat(s,"(") {return call_expr(s,o,n,x,"",false,at);};
+    if peek(s)=="(" {
+      let field=lookup(s,"field:"+outer(t)+"."+n);
+      if field!="" && !has_method(s,n,t,at) {
+        if outer(field_type(s,t,field))=="fn" {return indirect_call(s,o,field_value(s,o,x,n));};
+      };
+      take(s);
+      return call_expr(s,o,n,x,"",false,at);
+    };
     if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
       let key=method(s,n,t,pos(s)-1);
       if lookup(s,"ret:"+key)=="" {unknown_call(s,n,t,at);};
@@ -396,24 +412,16 @@ fn postfix(s: Buffer, o: Buffer, x: String) -> String {
     if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
     return field_value(s,o,x,n);
   };
-  if outer(t)!="fn" || lookup(s,"guard")!="" {bad(s,"expected a callable value");};
-  require_preemptible(s,"indirect calls");
-  need(s,"(");
-  let params=split(inner(t));
-  let ret=item(params,len(params)-1);
-  truncate(params,len(params)-1);
-  let a=buffer();
-  parse_args(s,o,params,a,buffer());
-  return temp(s,o,ret,"invoke("+x+","+text(len(a))+","+values(a)+")");
+  return indirect_call(s,o,x);
 }
 fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool) -> String {
   var x=atom(s,o,want,tail);
   if x=="__error" {poison();};
-  while has(". ? (",peek(s)) {x=postfix(s,o,x);};
+  while has(". ? ( [",peek(s)) {x=postfix(s,o,x);};
   var compared=false;
   while precedence(peek(s))>=min {
     let p=precedence(peek(s));
-    if p>=3 && p<=4 && compared {bad(s,"use && between comparisons");};
+    if p>=3 && p<=4 && compared {bad(s,"use and between comparisons");};
     let op=take(s);
     if op=="|>" {
       if lookup(s,"guard")!="" {bad(s,"pipe in guard");};
@@ -582,75 +590,46 @@ fn tail_semicolon(s: Buffer) -> Unit {
   } else {problem(s,at-1,"L103",msg);};
 }
 fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
-  var result="next";
   let t=peek(s);
-  if eat(s,"let") || eat(s,"var") {binding(s,o,t=="var");} else {
-    if eat(s,"return") {
-      let x=expression(s,o,lookup(s,"result"),false);
-      end_statement(s);
-      line(o,return_code(s,x));
-      result=slot(s,"Never");
-      if peek(s)!="}" {bad(s,"unreachable statement after return");};
-    } else {
-      if eat(s,"while") {
-        // Only the compiler's own source, built by the C seed, still loops.
-        if mode()!="tool" {
-          problem(s,pos(s)-1,"L110","Instar has no loops: say what happens to each item with xs.each { }, xs.map { }, xs.keep { }, xs.find { } or n.times { }, or write a rule that calls itself on the rest");
-        };
-        let live=lookup(s,"live");
-        let parent_busy=lookup(s,"busy");
-        let parent_loop=lookup(s,"in_loop");
-        put(s,"busy","");
-        put(s,"in_loop","yes");
-        let code=buffer();
-        let c=expression(s,code,"Bool",false);
-        line(code,"if(!"+scalar_expr(s,c,"Bool")+")break;");
-        let step=block(s,code,"Unit",false);
-        put(s,"in_loop",parent_loop);
-        fit(s,"Unit",ty(s,step));
-        if lookup(s,"live")!=live {bad(s,"reply may not be spent in a loop");};
-        let busy=lookup(s,"busy")!="";
-        if !busy {put(s,"busy",parent_busy);};
-        var poll="";
-        var finish="";
-        if lookup(s,"nonpreemptive")=="" {
-          // A busy loop can produce garbage or run long on every iteration, so each one polls.
-          if busy {
-            poll="lm_poll();";
-          } else {
-            put(s,"polls","yes");
-            poll="if(--loop_budget==0)lm_loop_flush(&loop_budget);";
-            finish="lm_loop_flush(&loop_budget);";
-          };
-        };
-        line(o,"for(;;){"+poll);
-        line(o,join(code,"")+"}"+finish);
-        end_statement(s);
-      } else {
-        if identifier(t) && item(s,pos(s)+1)=="=" {
-          let at=pos(s);
-          let name=take(s);
-          let v=local(s,name);
-          if v=="__error" {poison();};
-          if lookup(s,"var:"+v)=="" || lookup(s,"lambda")!="" {assignment_error(s,at,name);};
-          need(s,"=");
-          let x=expression(s,o,ty(s,v),false);
-          line(o,assign(s,v,x));
-          end_statement(s);
-        } else {
-          let x=parse_expr(s,o,1,want,tail);
-          if peek(s)=="}" {
-            result=x;
-          } else {
-            if ty(s,x)=="Never" && lookup(s,"actor")!="" {tail_semicolon(s);};
-            if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
-            end_statement(s);
-          };
-        };
-      };
-    };
+  if eat(s,"let") || eat(s,"var") {
+    binding(s,o,t=="var");
+    return "next";
   };
-  return result;
+  if eat(s,"return") {
+    let x=expression(s,o,lookup(s,"result"),false);
+    end_statement(s);
+    line(o,return_code(s,x));
+    if peek(s)!="}" {bad(s,"unreachable statement after return");};
+    return slot(s,"Never");
+  };
+  if eat(s,"while") || eat(s,"for") {
+    loop_statement(s,o,t);
+    return "next";
+  };
+  if eat(s,"break") || eat(s,"continue") {
+    let result=loop_jump(s,o,t);
+    end_statement(s);
+    if peek(s)!="}" {bad(s,"unreachable statement after "+t);};
+    return result;
+  };
+  if identifier(t) && item(s,pos(s)+1)=="=" {
+    let at=pos(s);
+    let name=take(s);
+    let v=local(s,name);
+    if v=="__error" {poison();};
+    if lookup(s,"var:"+v)=="" || lookup(s,"lambda")!="" {assignment_error(s,at,name);};
+    need(s,"=");
+    let x=expression(s,o,ty(s,v),false);
+    line(o,assign(s,v,x));
+    end_statement(s);
+    return "next";
+  };
+  let x=parse_expr(s,o,1,want,tail);
+  if peek(s)=="}" {return x;};
+  if ty(s,x)=="Never" && lookup(s,"actor")!="" && lookup(s,"statement_loop")=="" {tail_semicolon(s);};
+  if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
+  end_statement(s);
+  return "next";
 }
 // Start from the original statement, even if the parser stopped inside nested brackets.
 fn statement_end(s: Buffer, start: Int) -> Int {
@@ -697,7 +676,7 @@ fn block_rest(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   return result;
 }
 
-// Instar has no loop statements. A verb block says what to do with every item:
+// A verb block says what to do with every item:
 // xs.each { print(it) }, xs.map { it.name }, xs.keep { it.ok }, xs.find { it.id == id },
 // xs.any { ... }, xs.all { ... }, xs.count { ... } and xs.sum { ... }. xs.sort { it.age }
 // orders the items by what the block gives, smallest first. An Int counts from 0 up to

@@ -1,6 +1,5 @@
 // Per-process Prometheus registry. Updates and snapshots are serialized by one actor.
 import std::list
-import std::map
 import std::math
 import std::result
 import std::text
@@ -154,13 +153,11 @@ fn metric_render_runtime(output: TextBuilder) -> Unit
   var live = 0
   var heap = 0
   var mailbox = 0
-  processes.each |pid|
-    match sys::info(pid)
-      Some(info) =>
-        live = live + 1
-        heap = heap + info.heap_bytes
-        mailbox = mailbox + info.mailbox_len
-      None => ()
+  for pid in processes
+    if let Some(info) = sys::info(pid)
+      live = live + 1
+      heap = heap + info.heap_bytes
+      mailbox = mailbox + info.mailbox_len
   metric_runtime_gauge(output, "instar_actors_live", live)
   metric_runtime_gauge(output, "instar_sched_workers", sys::workers())
   metric_runtime_gauge(output, "instar_heap_bytes", heap)
@@ -175,7 +172,8 @@ fn metric_snapshot() -> Result<Map<String, Metric>, String>
 fn metric_render_all(state: Map<String, Metric>) -> String
   let output = text::builder()
   metric_render_runtime(output)
-  map::entries(state).each { metric_render(output, it.key, it.value) }
+  for (name, metric) in state
+    metric_render(output, name, metric)
   text::finish(output)
 
 pub fn metrics::render_prometheus() -> String

@@ -64,6 +64,33 @@ test a_quiet_endless_call_leaves_room_for_others
 fn tick_down(n: Int) -> Int
   if n == 0 { 0 } else { tick_down(n - 1) }
 
+fn statement_loop_sum(n: Int) -> Int
+  var total = 0
+  var i = 0
+  while i < n
+    i = i + 1
+    if i % 2 == 0 { continue }
+    total = total + 1
+  for j in 0..n
+    if j == n - 1 { break }
+    total = total + 1
+  total
+
+fn loop_scope(n: Int) -> Int
+  var total = 0
+  for i in 0..n
+    with Heap
+      with Heap
+        if i == 0 { continue }
+        if i == n - 1 { break }
+        total = total + [i][0]
+  total
+
+test statement_loops_take_turns
+  assert(statement_loop_sum(10) == 14)
+  assert(turns(|| statement_loop_sum(3_000_000)) > 300)
+  assert(loop_scope(100) == 4851)
+
 fn grid(side: Int) -> Int
   side.sum { |y| side.sum { |x| (x + y) % 2 } }
 

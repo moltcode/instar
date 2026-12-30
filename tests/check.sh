@@ -386,7 +386,22 @@ reject L105 'import std::json; fn main() -> Unit { let _ = json::from([]); }'
 reject L105 'struct Maybe<T> { x: Option<T> } fn main() -> Unit { let _ = Json::params(Maybe { x: None }); }'
 reject L106 "$protocol fn f(p: Pid<Msg>) -> Unit { call(p, Read, 1s); }"
 reject L107 "$start { reply(r, 1); a() } $end fn main() -> Unit { let opts = SpawnOpts { mailbox_limit: Some(32), overflow: DropOldest, max_heap_bytes: None }; let _ = spawn_with(opts, a()); }"
-reject L110 'fn main() -> Unit { var i = 0; while i < 3 { i = i + 1; }; }'
+reject L003 'fn main() -> Unit { break; }'
+reject L003 'fn main() -> Unit { continue; }'
+reject L003 'fn main() -> Unit { while true { let f: fn() -> Unit = || { break }; break; } }'
+reject L003 'fn main() -> Unit { nonpreemptive { while true { continue } } }'
+reject L003 'fn main() -> Unit { for x in true { print(x); } }'
+reject L003 'fn main() -> Unit { for (x, y) in [1] { print(x + y); } }'
+reject L100 'fn main() -> Unit { for i in 0..false { print(i); } }'
+reject L100 'fn main() -> Unit { print([1]["x"]); }'
+reject L100 'fn main() -> Unit { print({"x": 1}[0]); }'
+reject L003 'fn main() -> Unit { print("x"[0]); }'
+reject L003 'struct User { name: String } fn main() -> Unit { let _ = User { name }; }'
+reject L100 'struct User { name: String } fn main() -> Unit { let name = 42; let _ = User { name }; }'
+reject L100 'fn main() -> Unit { if let Some(x) = Some(1) { x } }'
+reject L003 'fn main() -> Unit { if let Some(x) = Some(1) { print(x); }; print(x); }'
+reject L102 "$start { while true { reply(r, 1); break; }; reply(r, 2); a() } $end"
+reject L102 "$start { for i in 0..2 { if i == 0 { reply(r, 1); break; }; }; reply(r, 2); a() } $end"
 # Negating the smallest Int panics, and a receive guard runs in the middle of the mailbox.
 reject L003 'type Msg { Neg(Int) } actor a() receives Msg { receive { Neg(x) if -x > 0 => stop, _ => a() } } fn main() -> Unit { let _ = spawn a(); () }'
 # Generic code may compare or hash a type only if every use supplies one that allows it.

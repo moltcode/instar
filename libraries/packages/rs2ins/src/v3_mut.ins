@@ -56,7 +56,7 @@ fn r3_scan_expr_mut(ex: Json, owner: String, st: R2State) -> R2State
     let mname = r2_j_str(ex, "name")
     cur = match r2_j_get(ex, "receiver")
       Some(rv) =>
-        let c0 = if r3_is_mut_vec_method(mname) or mname == "to_back" or mname == "pop_front" or mname == "swap_remove" or mname == "append"
+        let c0 = if r3_is_mut_vec_method(mname) or mname == "to_back" or mname == "pop_front" or mname == "swap_remove" or mname == "append" or (mname == "take" and r2_j_arr(ex, "args").len() == 0)
           match r3_expr_is_self_field(rv)
             Some(fname) => r3_record_mut_field(owner, fname, cur)
             None => cur
@@ -180,9 +180,18 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
   if r2_j_str(t_ex, "kind") == "field"
     let fv_key = r64b_field_key(t_ex, owner, s_t)
     if fv_key != ""
-      match cur.map_val_types.get(fv_key)
+      match r64e_lookup_map_val(fv_key, cur)
         Some(vt) => return vt
         None => ()
+    match r2_j_get(t_ex, "receiver")
+      Some(frv) =>
+        let frk = r3_base_type_name(r3_infer_expr_kind(frv, owner, s_t))
+        if frk != ""
+          let ffn = r2_safe_field(r2_j_str(t_ex, "name"))
+          match r64e_lookup_map_val(frk + "::" + ffn, cur)
+            Some(vt) => return vt
+            None => ()
+      None => ()
   r3_infer_expr_kind(t_ex, owner, s_t)
 
 fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st: R2State) -> R2State
@@ -256,7 +265,7 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st:
       Some(fb) => r3_scan_local_mut_block(fb, owner, f_lvt, cur)
       None => cur
     return cur
-  if k == "method_call" and (r3_is_mut_vec_method(r2_j_str(ex, "name")) or r2_j_str(ex, "name") == "to_back" or r2_j_str(ex, "name") == "pop_front")
+  if k == "method_call" and (r3_is_mut_vec_method(r2_j_str(ex, "name")) or r2_j_str(ex, "name") == "to_back" or r2_j_str(ex, "name") == "pop_front" or (r2_j_str(ex, "name") == "take" and r2_j_arr(ex, "args").len() == 0))
     cur = match r2_j_get(ex, "receiver")
       Some(rv) =>
         if r2_j_str(rv, "kind") == "field"

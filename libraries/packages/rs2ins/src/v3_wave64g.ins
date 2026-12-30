@@ -329,11 +329,15 @@ fn r64g_drop_win_closure_param(clos_ex: Json, drop_idx: Int, expected_len: Int, 
         let p0n = List::at(pnames, 0)
         if p0n != "" and p0n != "_" and not starts_with(p0n, "_arg")
           let b_chk = text::join(bo.prelude + [bo.code], "\n")
-          let uses_member = b_chk.contains(p0n + ".") and not b_chk.contains(p0n + ".read(") and not b_chk.contains(p0n + ".update(") and not b_chk.contains(p0n + ".downgrade(")
+          let uses_member = (b_chk.contains(p0n + ".") or b_chk.contains("(" + p0n + ",") or b_chk.contains(", " + p0n + ",") or b_chk.contains("(" + p0n + ")")) and not b_chk.contains(p0n + ".read(") and not b_chk.contains(p0n + ".update(") and not b_chk.contains(p0n + ".downgrade(")
           if uses_member
             eff_pnames = [p0n + "_e", List::at(pnames, 1), List::at(pnames, 2)]
             this_bind = ["let " + p0n + " = " + p0n + "_e.read()"]
-      let lines = this_bind + win_bind + extras + bo.prelude + [bo.code]
+      let raw_body = if this_bind.len() > 0 and expected_len == 4 and pnames.len() == 3
+        r64h_coerce_listener_tcx(bo.prelude + [bo.code], List::at(pnames, 0), cx_name, s_r)
+      else
+        bo.prelude + [bo.code]
+      let lines = this_bind + win_bind + extras + raw_body
       if lines.len() == 1 and not bo.code.contains("\n") and not starts_with(text::trim(bo.code), "let ") and not starts_with(text::trim(bo.code), "var ")
         return Some(("|" + text::join(eff_pnames, ", ") + "| " + bo.code, [], s_r))
       let braced = r64_braced_closure_lines(lines)
@@ -489,7 +493,7 @@ fn r64g_kind_to_instar_ty(tag: String, st: R2State) -> String
   if tag == "int" or tag == "Int" { return "Int" }
   if tag == "float" or tag == "Float" { return "Float" }
   if tag == "bool" or tag == "Bool" { return "Bool" }
-  if tag == "string" or tag == "String" { return "String" }
+  if tag == "string" or tag == "String" or tag == "RsString" { return "String" }
   if tag == "bytes" or tag == "Bytes" { return "Bytes" }
   if tag == "Duration" { return "Duration" }
   if ["", "option", "result", "list", "map", "set", "lru", "range", "ref"].contains(tag)

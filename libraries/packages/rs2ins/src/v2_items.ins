@@ -368,11 +368,13 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                 None =>
                   let lt = r2_lower_type(t, self_full, cur)
                   cur = lt.state
-                  if lt.code == "Int" or lt.code == "Float" or lt.code == "Bool"
+                  if lt.code != "" and not lt.code.contains("_")
                     cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
                   let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
                   let p_kind = if r2_j_str(t, "name") == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
                   cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, p_kind) }
+                  if r64h_extract_range_elem_tag(lt.code) == "range"
+                    cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, "range") }
                   if starts_with(lt.code, "Option<") and ends_with(lt.code, ">")
                     let po_in = r3_base_type_name(text::slice(lt.code, 7, lt.code.len() - 8))
                     if po_in != ""
@@ -488,10 +490,19 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
         (tup_pi + mut_param_inits + bl, s_b)
     None => (["()"], cur)
   let body_lines_lifted = r64f_lift_assigned_locals(r64f_param_names_from_sig(sig), body_lines)
-  let body_lines_eff = if ret_code != "Unit" and r64d_block_ends_with_infinite_loop(body_lines_lifted)
-    body_lines_lifted + ["panic(\"loop exited\")"]
+  let body_lines_ae = if (ret_code == "gpui::AnyElement" or ret_code == "AnyElement" or ret_code == "Option<gpui::AnyElement>" or ret_code == "Option<AnyElement>") and body_lines_lifted.len() > 0
+    let li = body_lines_lifted.len() - 1
+    let (lw, _) = r64h_wrap_any_element_ret(List::at(body_lines_lifted, li), st2)
+    if lw != List::at(body_lines_lifted, li)
+      list::take(body_lines_lifted, li) + [lw]
+    else
+      body_lines_lifted
   else
     body_lines_lifted
+  let body_lines_eff = if ret_code != "Unit" and r64d_block_ends_with_infinite_loop(body_lines_ae)
+    body_lines_ae + ["panic(\"loop exited\")"]
+  else
+    body_lines_ae
   let body_text = if body_lines_eff.len() == 0 { "()" } else { text::join(body_lines_eff, "\n") }
   var fn_out: List<String> = st2.hoisted_items
   if is_async
@@ -774,7 +785,7 @@ fn r2_helpers(st: R2State) -> List<String>
   if not st.crate_mode and st.needs_split_any_helper
     out = out + [r64e_split_any_helper_source()]
   if not st.crate_mode and st.needs_position_helper
-    out = out + [r64f_position_helper_source() + r64g_str_any_helper_source()]
+    out = out + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source()]
   for k in map::keys(st.dyn_stubs)
     out = out + ["// Wave 4 opaque stub for dyn Trait\nstruct " + k + " {}"]
   out

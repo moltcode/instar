@@ -381,7 +381,10 @@ fn r2_lower_let_chain(conds: List<Json>, tbody: String, ebody_opt: Option<String
             else
               vbody = hp_txt + hj + "\n" + r2_indent(hl_txt + vbody, 2)
             j = j - 1
-          let val_res = "var " + res_v + " = " + eb + "\n" + vbody + "\n" + res_v
+          let val_res = if eb.contains(" = ") and not starts_with(eb, "let ") and not starts_with(eb, "if ") and not starts_with(eb, "match ")
+            eb + "\n" + vbody + "\n()"
+          else
+            "var " + res_v + " = " + eb + "\n" + vbody + "\n" + res_v
           (val_res, pre, s_r)
         else if tb_val != "" and eb_val != "" and not tbody.contains("return ") and not eb.contains("return ")
           var vbody = r64d_assign_branch_tail(tbody, res_v, flag)

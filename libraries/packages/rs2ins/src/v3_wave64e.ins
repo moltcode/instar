@@ -587,6 +587,31 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
   match r64g_lower_gpui_listener_or_event(r_code, r_pre, mname, margs, self_ty, st)
     Some(out) => return Some(out)
     None => ()
+  match r64h_lower_button_listener(r_code, r_pre, mname, margs, self_ty, st)
+    Some(out) => return Some(out)
+    None => ()
+  match r64h_lower_hover_active_closure(r_code, r_pre, mname, margs, self_ty, st)
+    Some(out) => return Some(out)
+    None => ()
+  match r64h_lower_str_pred_method(recv, r_eff_kind, r_code, r_pre, mname, margs, self_ty, st)
+    Some(out) => return Some(out)
+    None => ()
+  if st.needs_gpui_import and (mname == "try_global" or mname == "has_global") and margs.len() == 0
+    return Some(r2_expr_ok_pre(r2_add_import(st, "gpui"), r_code + "." + mname + "(gpui::global_key())", r_pre))
+  if mname == "collect" and margs.len() == 0
+    let tf = r2_j_str(ex, "turbofish")
+    if tf.contains("Option<")
+      let s_co = r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text")
+      return Some(r2_expr_ok_pre(s_co, "rs_collect_opt(" + r_code + ")", r_pre))
+    if tf.contains("Result<")
+      let s_cr = r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text")
+      return Some(r2_expr_ok_pre(s_cr, "rs_collect_res(" + r_code + ")", r_pre))
+  match r64h_lower_option_take(r_eff_kind, r_code, r_pre, mname, margs, st)
+    Some(out) => return Some(out)
+    None => ()
+  match r64h_lower_ascii_pred(recv, r_eff_kind, r_code, r_pre, mname, margs, st)
+    Some(out) => return Some(out)
+    None => ()
   if mname == "children"
     match r64g_lower_children_opt(r_code, r_pre, margs, self_ty, st)
       Some(out) => return Some(out)
@@ -602,14 +627,14 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let (ac_fl, ap_fl, s_fl) = r2_lower_args(margs, self_ty, st)
     if r2_j_str(a0_fl, "kind") == "closure"
       return Some(r2_expr_ok_pre(s_fl, "(" + List::at(ac_fl, 0) + ")(" + r_code + ")", r_pre + ap_fl))
-  if (mname == "get" or mname == "borrow") and margs.len() == 0 and (r_eff_kind == "gpui::UniformListScrollHandle" or r_eff_kind == "UniformListScrollHandle")
+  if (mname == "get" or mname == "borrow") and margs.len() == 0 and r64h_is_scroll_handle_field(recv, r_eff_kind, r_code, self_ty, st)
     return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "to_string_lossy" and margs.len() == 0
     return Some(r2_expr_ok_pre(st, r_code, r_pre))
   if mname == "dedup" and margs.len() == 0
     let s_dd = r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text")
     return Some(r64e_assign_recv_ast(recv, r_code, "rs_dedup(" + r_code + ")", self_ty, s_dd, r_pre))
-  if mname == "get" and margs.len() == 0 and r2_j_str(recv, "kind") == "field" and r2_j_str(recv, "name") == "0"
+  if (mname == "get" or mname == "borrow") and margs.len() == 0 and r2_j_str(recv, "kind") == "field" and r2_j_str(recv, "name") == "0"
     match r2_j_get(recv, "receiver")
       Some(sr) =>
         let srk = r3_infer_expr_kind(sr, self_ty, st)

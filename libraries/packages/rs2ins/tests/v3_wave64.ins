@@ -531,3 +531,54 @@ test v3_w64g_gpui_arity_children_pixels_and_clipboard
   assert(src.contains("gpui::ClipboardItem::new_string(s)"))
   assert(src.contains("(p.y).add(d)"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64h_str_trim_pred_cast_and_range_match
+  let lib_rs = "use serde_json::Value;\npub use std::collections::BTreeMap as StdMap;\npub fn trim_lines(s: &str) -> Vec<&str> \u007b s.lines().map(str::trim).collect() \u007d\npub fn split_ws(s: &str) -> Vec<&str> \u007b s.split(|c: char| c == ' ' || c == '-').collect() \u007d\npub fn find_ws(s: &str) -> Option<usize> \u007b s.find(|c: char| c == ' ') \u007d\npub fn find_num(xs: &[i64]) -> Option<&i64> \u007b xs.iter().find(|x| **x > 0) \u007d\npub fn trim_opt(o: Option<&str>) -> Option<&str> \u007b o.map(str::trim) \u007d\npub fn clamp_ix(x: i64, n: usize) -> usize \u007b x.clamp(0, n as i64) as usize \u007d\npub fn size_label(b: i64) -> String \u007b match b \u007b 0..1000 => format!(\"\u007bb\u007d B\"), 1000..=9999 => \"K\".to_string(), _ => \"M\".to_string() \u007d \u007d\npub fn byte_alpha(b: u8) -> bool \u007b b.is_ascii_alphabetic() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64h-core-", "w64h_core", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("text::lines(s).map(|_s| text::trim(_s))"))
+  assert(src.contains("rs_split_pred("))
+  assert(src.contains("rs_find_pred("))
+  assert(not src.contains("rs_find_pred(xs"))
+  assert(src.contains("Some(_ov) => Some(text::trim(_ov))"))
+  assert(not src.contains(").to_int()"))
+  assert(src.contains("(b >= 0) and (b < 1000)"))
+  assert(src.contains("(b >= 1000) and (b <= 9999)"))
+  assert(src.contains("65") and src.contains("97"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64h_gpui_hover_canvas_any_element_and_scroll_strategy
+  let lib_rs = "use gpui::\u007bAnyElement, Div, Hsla, ScrollStrategy, canvas, div, hsla\u007d;\npub fn card(c: Hsla) -> AnyElement \u007b div().hover(|s| s.bg(c)).child(canvas(|_| vec![]).absolute().top_0()) \u007d\npub fn strat() -> ScrollStrategy \u007b ScrollStrategy::Center \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64h-gpui-", "w64h_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".hover((c).to_rgba())"))
+  assert(src.contains("gpui::div().child(gpui::canvas("))
+  assert(src.contains(".into_any_element()"))
+  assert(src.contains("gpui::ScrollStrategy::ScrollCenter"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64h_option_take_match_mut_and_local_closure
+  let lib_rs = "pub struct Boxed \u007b pub item: Option<String> \u007d\nimpl Boxed \u007b pub fn pop_item(&mut self) -> Option<String> \u007b self.item.take() \u007d \u007d\npub struct Holder \u007b pub items: Vec<i64> \u007d\npub fn prune(opt: Option<Holder>) \u007b match opt \u007b Some(mut h) => \u007b h.items.retain(|x| *x > 0); \u007d None => () \u007d \u007d\npub fn use_clos() -> i64 \u007b let add = |a, b| a + b; add(2, 3) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64h-clos-", "w64h_clos", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".set(None)"))
+  assert(src.contains("var h = h"))
+  assert(src.contains(": fn(Int, Int) -> Int"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64h_rsmap_default_and_tuple_range_meta
+  let lib_rs = "use serde_json::\u007bMap, Value\u007d;\n#[derive(Default)]\npub struct Opts \u007b pub a: i64, pub b: bool \u007d\npub fn empty_map(m: Map<String, Value>) -> Map<String, Value> \u007b let _ = Map::new(); m \u007d\npub fn make_opts() -> Opts \u007b Opts \u007b a: 7, ..Default::default() \u007d \u007d\npub fn span_end(xs: Vec<std::ops::Range<usize>>) -> usize \u007b xs.last().map(|r| r.end).unwrap_or(0) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64h-map-", "w64h_map", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains("RsMap"))
+  assert(src.contains("Map<String, Json>"))
+  assert(not src.contains("..Default::default()"))
+  let _ = os::capture("rm", ["-rf", root])

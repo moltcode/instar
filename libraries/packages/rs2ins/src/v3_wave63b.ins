@@ -191,6 +191,8 @@ fn r3b_has_const_pat_arms(arms: List<Json>, st: R2State) -> Bool
           if pk == "path"
             if r3b_const_lookup_segs(r2_join_path(p, "path"), st) != None
               return true
+          else if r64h_pat_is_range(p)
+            return true
           else if pk == "ident" and not r2_j_is_some(p, "subpat")
             if r3b_const_lookup_segs([r2_j_str(p, "name")], st) != None
               return true
@@ -242,6 +244,12 @@ fn r3b_lower_const_match_to_if(target_code: String, target_pre: List<String>, ar
                 let pc = r2_lower_pat(p, self_ty, cur)
                 let cond = if g_code != "" { "(" + target_code + " == " + pc + " and " + g_code + ")" } else { "(" + target_code + " == " + pc + ")" }
                 branches = branches + [(cond, b_text)]
+          else if r64h_pat_is_range(p)
+            let (rc, rbind, s_rp) = r64h_range_pat_cond(target_code, p, self_ty, cur)
+            cur = s_rp
+            let cond = if g_code != "" { "(" + rc + " and " + g_code + ")" } else { rc }
+            let eff_b = if rbind != "" and rbind != "_" { "let " + rbind + " = " + target_code + "\n" + b_text } else { b_text }
+            branches = branches + [(cond, eff_b)]
           else if pk == "lit"
             match r2_j_get(p, "lit")
               Some(l) =>
@@ -295,6 +303,13 @@ fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<Strin
         let rv = if r2_j_str(rv0, "kind") == "deref" or r2_j_str(rv0, "kind") == "ref" { match r2_j_get(rv0, "expr") { Some(x) => x, None => rv0 } } else { rv0 }
         if r2_j_str(rv, "kind") == "path" and r2_join_path(rv, "path").len() == 1
           cur = cur.insert(r2_safe_ident(List::at(r2_join_path(rv, "path"), 0)), true)
+        else if r2_j_str(rv, "kind") == "field"
+          match r2_j_get(rv, "receiver")
+            Some(fr0) =>
+              let fr = if r2_j_str(fr0, "kind") == "deref" or r2_j_str(fr0, "kind") == "ref" { match r2_j_get(fr0, "expr") { Some(x) => x, None => fr0 } } else { fr0 }
+              if r2_j_str(fr, "kind") == "path" and r2_join_path(fr, "path").len() == 1
+                cur = cur.insert(r2_safe_ident(List::at(r2_join_path(fr, "path"), 0)), true)
+            None => ()
       None => ()
   if k == "assign" or (k == "binary" and ends_with(r2_j_str(ex, "op"), "=") and r2_j_str(ex, "op") != "==" and r2_j_str(ex, "op") != "!=" and r2_j_str(ex, "op") != "<=" and r2_j_str(ex, "op") != ">=")
     match r2_j_get(ex, "left")

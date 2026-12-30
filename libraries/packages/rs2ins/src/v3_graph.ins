@@ -1091,7 +1091,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
       helper_imports = helper_imports + ["import std::list"]
     if not need_hex and not need_split_any
       helper_imports = helper_imports + ["import std::text"]
-    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source()]
+    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source()]
   if helper_parts.len() > 0
     let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
     match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)

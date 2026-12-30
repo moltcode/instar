@@ -606,7 +606,7 @@ fn r64f_lift_assigned_locals(params: List<String>, body_lines: List<String>) -> 
     let tr = text::trim(ln)
     if starts_with(tr, "let ")
       let lnm = r64f_let_binding_name(tr)
-      if lnm != "" and assigned.get(lnm) == Some(true) and promoted.get(lnm) != Some(true) and not tr.contains("Ref::new(")
+      if lnm != "" and assigned.get(lnm) == Some(true) and not tr.contains("Ref::new(")
         let ind_n = r64_leading_spaces(ln)
         let pad = if ind_n > 0 { text::slice(ln, 0, ind_n) } else { "" }
         out = out + [pad + "var " + r64f_drop_prefix(tr, 4)]

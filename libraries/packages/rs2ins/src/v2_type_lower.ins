@@ -203,6 +203,9 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   let is_std_path = path.len() >= 2 and (List::at(path, 0) == "std" or List::at(path, 0) == "core" or List::at(path, 0) == "serde_json" or List::at(path, 0) == "tokio")
   if name == "Map" and path.len() >= 2 and List::at(path, 0) == "serde_json"
     return R2TypeOut { code: "Map<String, Json>", state: r2_add_import(st, "std::json") }
+  if name == "Map" and args.len() == 2 and r64h_is_rs_map_unowned(st)
+    let (ts, s1) = r2_lower_type_list(args, self_ty, st)
+    return R2TypeOut { code: "Map<" + List::at(ts, 0) + ", " + List::at(ts, 1) + ">", state: s1 }
   let is_local_type = not is_std_path and (st.known_types.get(name) != None or st.type_renames.get(name) != None)
   if not is_local_type
     match r2_prim_type(name)

@@ -1076,7 +1076,7 @@ fn r64_braced_closure_lines(lines: List<String>) -> List<String>
       let trimmed = text::trim(ln)
       if trimmed != "" and not r64_is_comment_line(trimmed)
         flat = flat + [ln]
-  flat
+  r64h_rewrite_closure_vars_to_ref(flat)
 
 fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if margs.len() != 1

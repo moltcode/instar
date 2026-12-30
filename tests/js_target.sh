@@ -29,6 +29,48 @@ printf '\nfn main() -> Unit { exercise_wave64n_closures(); }\n' >> "$work/wave64
 "${CC:-cc}" -std=c11 -I. -O0 -Werror -Wframe-larger-than=49151 -c "$work/wave64n.c" -o "$work/wave64n.o"
 echo 'PASS nested local closure inference on native and JS with C frames below 48 KiB'
 
+./instar test tests/wave64o.ins
+cat tests/wave64o.ins > "$work/wave64o.ins"
+printf '\nfn main() -> Unit { exercise_local_containers(); exercise_ordering(); }\n' >> "$work/wave64o.ins"
+./instar build --target js "$work/wave64o.ins" -o "$work/wave64o.mjs"
+"$NODE_BIN" "$work/wave64o.mjs"
+./instar emit "$work/wave64o.ins" > "$work/wave64o.c"
+"${CC:-cc}" -std=c11 -I. -O0 -Werror -Wframe-larger-than=49151 -c "$work/wave64o.c" -o "$work/wave64o.o"
+echo 'PASS local container inference and tuple ordering on native and JS with C frames below 48 KiB'
+
+cat > "$work/wave64o-unordered.ins" <<'INSTAR'
+fn main() -> Unit
+  assert((0, {"key": 1}) < (1, {"key": 2}))
+INSTAR
+cat > "$work/wave64o-unconstrained.ins" <<'INSTAR'
+fn main() -> Unit
+  let _ = None
+  ()
+INSTAR
+cat > "$work/wave64o-shadowed.ins" <<'INSTAR'
+fn main() -> Unit
+  let entry = Ref::new([])
+  let entry = Ref::new([1])
+  assert(entry.get() == [1])
+INSTAR
+for name in unordered unconstrained shadowed; do
+  source="$work/wave64o-$name.ins"
+  case "$name" in
+    unordered) diagnostic='cannot order Map' ;;
+    unconstrained|shadowed) diagnostic='cannot infer' ;;
+  esac
+  if ./instar check "$source" > "$work/error" 2>&1; then
+    echo "expected native compilation to reject $name" >&2
+    exit 1
+  fi
+  grep -F "$diagnostic" "$work/error"
+  if ./instar build --target js "$source" -o "$work/invalid.mjs" > "$work/error" 2>&1; then
+    echo "expected JS compilation to reject $name" >&2
+    exit 1
+  fi
+  grep -F "$diagnostic" "$work/error"
+done
+
 cat > "$work/wave64g-invalid.ins" <<'INSTAR'
 fn main() -> Unit
   let unused = |value| value

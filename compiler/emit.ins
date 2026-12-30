@@ -511,6 +511,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     };
   };
   close_scope(s);
+  if !is_actor && lookup(s,"missing_result:"+n)=="" {fit(s,ret,ty(s,result));};
   close_types(s);
   let cost=quiet_cost(s);
   let repeats=lookup(s,"repeats")!="";
@@ -537,7 +538,6 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     emit_body(s,body+"(void)"+leave("VUNIT")+"}\n");
     emit_body(s,"LM_PRIVATE V "+id+"(V *env,V *a){(void)env;return launch(S_"+symbol(n)+","+text(len(params))+",a);}\n");
   } else {
-    if lookup(s,"missing_result:"+n)=="" {fit(s,ret,ty(s,result));};
     if cost>0 {
       put(s,"quiet:"+n,text(cost));
       put(s,"polls:"+n,lookup(s,"polls"));

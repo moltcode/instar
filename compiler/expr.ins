@@ -288,7 +288,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     let empty=item(s,pos(s)+1)=="}";
     let next=item(s,pos(s)+2);
     let compared=has("== !=",next) && !(item(s,pos(s)+3)=="(" && item(s,pos(s)+4)==")");
-    if map_ahead(s) || empty && (outer(want)=="Map" || next=="." || compared) {return map_expr(s,o);};
+    if map_ahead(s) || empty && (outer(resolve(s,want))=="Map" || next=="." || compared) {return map_expr(s,o);};
     return block(s,o,delimited_context(s,want,statement,pos(s)+1),tail);
   };
   if eat(s,"if") {return if_expr(s,o,want,tail,statement);};
@@ -524,8 +524,10 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statemen
         var typ=resolve(s,left);
         if p<=4 {
           compared=true;
-          if p==4 && !has("Int Float Duration String",typ) {bad(s,"cannot order "+typ);};
-          comparable(s,typ,"eq",buffer());
+          if p==4 {
+            if !has("Int Float Duration String Bool",typ) && outer(typ)!="Tuple" {bad(s,"cannot order "+typ);};
+            comparable(s,typ,"order",buffer());
+          } else {comparable(s,typ,"eq",buffer());};
           typ="Bool";
         } else {
           if lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};

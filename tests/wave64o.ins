@@ -1,0 +1,88 @@
+import std::set
+
+fn accept_map(value: Map<String, Int>) -> Int
+  value.len()
+
+fn returned_option() -> Option<Int>
+  var result = None
+  result
+
+fn exercise_local_containers() -> Unit
+  var optional = None
+  optional = Some(3)
+  assert(optional == Some(3))
+
+  var items = []
+  items = items + [4]
+  assert(items == [4])
+
+  var table = {}
+  assert(accept_map(table) == 0)
+  table = table.insert("key", 5)
+  assert(table["key"] == Some(5))
+
+  var unique = set::empty()
+  unique = set::add(unique, 6)
+  assert(set::has(unique, 6))
+
+  let option_ref = Ref::new(None)
+  option_ref.set(Some("ready"))
+  assert(option_ref.get() == Some("ready"))
+
+  let list_ref = Ref::new([])
+  list_ref.update(|old| old + [7])
+  assert(list_ref.get() == [7])
+
+  let map_ref = Ref::new(({}))
+  map_ref.set({"key": 8})
+  assert(map_ref.get()["key"] == Some(8))
+
+  let unit_ref: Ref<Unit> = Ref::new({})
+  assert(unit_ref.get() == ())
+
+  let set_ref = Ref::new(set::empty())
+  let next = set::add(set_ref.get(), 9)
+  assert(set::has(next, 9))
+
+  assert(returned_option() == None)
+
+  var shadow = []
+  if true {
+    let shadow = "inner"
+    assert(shadow == "inner")
+  }
+  shadow = [10]
+  let saved = shadow
+  let shadow = None
+  let typed: Option<String> = shadow
+  assert(saved == [10] and typed == None)
+
+fn mark_pair(log: Ref<List<Int>>, id: Int) -> (Int, Int)
+  log.set(log.get() + [id])
+  (id, 0)
+
+fn exercise_ordering() -> Unit
+  assert((1, 9) < (2, 0))
+  assert((1, 9) <= (1, 9))
+  assert((1, 9) > (1, 8))
+  assert((1, 9) >= (1, 9))
+  assert(not ((1, 9) < (1, 8)))
+  assert(("a", 9) < ("b", 0))
+  assert(("same", 0) < ("same", 1))
+  assert(("", 9) < ("𐀀", 0))
+  let nan = 0.0 / 0.0
+  assert((1.0, 9) < (nan, 0))
+  assert((nan, 0) < (nan, 1))
+  assert(((false, 9), 1) < ((true, 0), 0))
+  assert(false < true and true > false)
+  assert(false <= false and true >= true)
+  assert(not (true < false))
+  let log = Ref::new([])
+  assert(mark_pair(log, 1) < mark_pair(log, 2))
+  assert(log.get() == [1, 2])
+
+test later_local_container_constraints
+  exercise_local_containers()
+
+test lexicographic_tuple_and_bool_ordering
+  exercise_ordering()

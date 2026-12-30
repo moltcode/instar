@@ -89,6 +89,8 @@ const equal = lm_same;
 // @ compare : tag B_bytes
 function compare(a, b) {
   if (a === b) return 0;
+  // Match native nested ordering, where NaN sorts after every number.
+  if (Number.isNaN(a) || Number.isNaN(b)) return Number(Number.isNaN(a)) - Number(Number.isNaN(b));
   if (typeof a === "string") return compare(B_bytes(a), B_bytes(b));
   if (a instanceof Sum) return compare(a.label, b.label) || compare(a.fields, b.fields);
   if (a && typeof a === "object") {

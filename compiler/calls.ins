@@ -1,3 +1,15 @@
+fn empty_ref_map(s: Buffer) -> Bool {
+  var start=pos(s);
+  while item(s,start)=="(" {start=start+1;};
+  if item(s,start)!="{" || item(s,start+1)!="}" {return false;};
+  var end=start+2;
+  while start>pos(s) {
+    if item(s,end)!=")" {return false;};
+    end=end+1;
+    start=start-1;
+  };
+  return item(s,end)==")" || item(s,end)=="," && item(s,end+1)==")";
+}
 fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit {
   let delayed=buffer();
   while !eat(s,")") {
@@ -338,6 +350,11 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if want!="" && k!="actor" && lookup(s,"vars:"+key)!="" {
     let result=resolve(s,subst(s,ret,vars));
     if index_of(result,"?")>=0 {infer_context(s,delimited_context(s,want,statement,pos(s)),result);};
+  };
+  // An empty brace initializer for an untyped Ref stands for an empty map.
+  // A concrete argument type still distinguishes a map from a Unit block.
+  if key=="Ref::new" && char_at(resolve(s,lookup(vars,"T")),0)=="?" && empty_ref_map(s) {
+    fit(s,lookup(vars,"T"),combine("Map",hole(s)+","+hole(s)));
   };
   parse_args(s,o,ps,a,vars);
   if n=="len" {

@@ -179,7 +179,7 @@ fn r3_gpui_fn_list() -> List<String>
     "px", "rems", "relative", "point", "size", "bounds", "rgba", "rgb", "hsla",
     "hsla_to_rgba", "bound_rect", "focus_handle", "keystroke", "keymap",
     "entity", "any_view", "app", "window", "run", "style", "div", "svg",
-    "img", "canvas", "id", "label", "scroll", "any_element", "layout_text",
+    "img", "canvas", "label", "scroll", "any_element", "layout_text",
     "font", "fill", "outline", "quad", "anchored", "deferred", "uniform_list",
     "text_style", "highlight_style", "global_key",
     "linear_gradient", "linear_color_stop", "white", "black",
@@ -489,8 +489,18 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           return r3_infer_expr_kind(rv, self_ty, st)
         let fkey = r64b_field_key(rv, self_ty, st)
         if fkey != ""
-          match st.list_elem_types.get(fkey)
+          match r64e_lookup_list_elem(fkey, st)
             Some(et) => return et
+            None => ()
+        if r2_j_str(rv, "kind") == "path" and r2_join_path(rv, "path").len() == 1
+          let rvn = r2_safe_ident(List::at(r2_join_path(rv, "path"), 0))
+          match r64e_lookup_list_elem("__local_list__::" + rvn, st)
+            Some(et) => return et
+            None => ()
+          match st.var_types.get(rvn)
+            Some(vt) =>
+              if starts_with(vt, "List<") and ends_with(vt, ">")
+                return r3_base_type_name(text::slice(vt, 5, vt.len() - 6))
             None => ()
         if r3_infer_expr_kind(rv, self_ty, st) == "string"
           return "string"

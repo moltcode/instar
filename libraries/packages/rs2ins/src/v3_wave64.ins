@@ -1099,9 +1099,18 @@ fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, s
           let rclean = r64c_strip_ref_call_target(recv_code)
           let rfield = if rclean != "" { rclean } else { recv_code }
           let fp_parts = text::split(rfield, ".")
-          let f_base = if fp_parts.len() == 2 and List::at(fp_parts, 0) == "self" { r3_base_type_name(self_ty) + "::" + List::at(fp_parts, 1) } else { "" }
+          let f_base = if fp_parts.len() == 2
+            let r0 = List::at(fp_parts, 0)
+            let r0_ty = if r0 == "self" { r3_base_type_name(self_ty) } else { match st.var_kinds.get(r0) { Some(vk) => r3_base_type_name(vk), None => "" } }
+            if r0_ty != "" { r0_ty + "::" + List::at(fp_parts, 1) } else { "" }
+          else
+            ""
           if f_base != ""
-            match st.list_elem_types.get(f_base)
+            match r64e_lookup_list_elem(f_base, st)
+              Some(et) => R2State { ..st, var_kinds: st.var_kinds.insert(List::at(pnames, 0), et) }
+              None => st
+          else if rfield != "" and not rfield.contains("(") and not rfield.contains(" ")
+            match r64e_lookup_list_elem("__local_list__::" + rfield, st)
               Some(et) => R2State { ..st, var_kinds: st.var_kinds.insert(List::at(pnames, 0), et) }
               None => st
           else
@@ -1134,7 +1143,14 @@ fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, s
         let bo = r2_lower_expr(bex, self_ty, s_k, false)
         let lines = r64_braced_closure_lines(cpre + bo.prelude + [bo.code])
         let head = if pnames.len() == 0 { "" } else { "|" + text::join(pnames, ", ") + "| " }
-        return Some(r2_expr_ok(R2State { ..bo.state, var_kinds: saved_vk }, recv_code + ".keep \u007b " + head + text::join(lines, "; ") + " \u007d"))
+        let body_j = text::join(lines, "; ")
+        let clos_in = if head != "" { head + "\u007b " + body_j + " \u007d" } else { body_j }
+        let clos_c = r64_rewrite_pair_closure(recv_code, "keep", clos_in)
+        let clos_final = if starts_with(clos_c, "|_p0| \u007b ") and clos_c != clos_in
+          if ends_with(clos_c, " \u007d") { clos_c } else { clos_c + " \u007d" }
+        else
+          head + body_j
+        return Some(r2_expr_ok(R2State { ..bo.state, var_kinds: saved_vk }, recv_code + ".keep \u007b " + clos_final + " \u007d"))
       None => ()
   let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
   Some(r2_expr_ok_pre(s1, recv_code + ".keep \u007b (" + List::at(ac, 0) + ")(it) \u007d", ap))
@@ -1224,7 +1240,7 @@ fn r64_unwrap_gpui_px_arg(mname: String, arg_code: String, st: R2State) -> Strin
   arg_code
 
 fn r64_rewrite_pair_closure(recv_code: String, mname: String, ac0: String) -> String
-  if not ["map", "filter", "keep", "any", "all", "find"].contains(mname)
+  if not ["map", "filter", "keep", "any", "all", "find", "flat_map", "filter_map", "find_map"].contains(mname)
     return ac0
   let is_idx = starts_with(recv_code, "list::indexed(")
   let is_zip = starts_with(recv_code, "list::zip(")

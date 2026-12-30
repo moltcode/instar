@@ -74,6 +74,10 @@ fn r64b_struct_field_default(ft: Json, st: R2State) -> Option<String>
           parts = parts + [d]
         None => return None
     return Some("(" + text::join(parts, ", ") + ")")
+  if fk == "ref"
+    return match r2_j_get(ft, "elem")
+      Some(el) => r64b_struct_field_default(el, st)
+      None => None
   if fk != "path" { return None }
   let smart = r2_j_str(ft, "smart_ptr")
   if smart == "option" { return Some("None") }
@@ -101,6 +105,11 @@ fn r64b_struct_field_default(ft: Json, st: R2State) -> Option<String>
   if tn == "AtomicBool" { return Some("Ref::new(false)") }
   if starts_with(tn, "Atomic") { return Some("Ref::new(0)") }
   if tn == "OnceLock" or tn == "LazyLock" { return Some("Ref::new(None)") }
+  match st.type_aliases.get(tn)
+    Some(al) =>
+      if al == "String" or al == "Int" or al == "Float" or al == "Bool" or starts_with(al, "List<") or starts_with(al, "Option<") or starts_with(al, "Map<") or starts_with(al, "Set<")
+        return r64h_default_for_ty(al, st)
+    None => ()
   let res = r3_resolve_type_name(tn, st)
   match st.type_default_exprs.get(res)
     Some(de) => Some(de)

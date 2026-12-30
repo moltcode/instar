@@ -886,9 +886,11 @@ fn r3_lower_nested_item(item: Json, st: R2State) -> (List<String>, R2State)
       }
       if r2_j_str(v, "fields_kind") == "named"
         let comp = uniq_en + vn_raw
+        let enc0 = s_e.enum_named_companions.insert(uniq_en + "::" + vn_raw, comp).insert(raw_en + "::" + vn_raw, comp)
+        let enc1 = if s_e.known_types.get(vn_raw) == None { enc0.insert(vn_raw, comp) } else { enc0 }
         s_e = R2State {
           ..s_e,
-          enum_named_companions: s_e.enum_named_companions.insert(uniq_en + "::" + vn_raw, comp).insert(raw_en + "::" + vn_raw, comp).insert(vn_raw, comp)
+          enum_named_companions: enc1
         }
     let (bs, s1) = r2_lower_enum(item, s_e)
     return (bs, R2State { ..s1, type_renames: saved_tr })

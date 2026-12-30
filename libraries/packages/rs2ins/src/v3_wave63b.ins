@@ -731,9 +731,18 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
   if mname == "remove" and margs.len() == 1 and is_bytes_recv
     return Some(r2_expr_ok_pre(R2State { ..st, needs_bytes_helper: true }, r3b_assign_bytes_expr(r_code, "rs_bytes_drop_first(" + rv + ")", st), r_pre))
   if mname == "take_while" and margs.len() == 1
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    let (tw_recv, s2) = r64f_wrap_bytes_list_arg(r_code, R2State { ..s1, needs_bytes_helper: true })
-    return Some(r2_expr_ok_pre(s2, "rs_list_take_while(" + tw_recv + ", " + List::at(ac, 0) + ")", r_pre + ap))
+    let (tw_recv, s2) = r64f_wrap_bytes_list_arg(r_code, R2State { ..st, needs_bytes_helper: true })
+    let s_tw = if starts_with(tw_recv, "rs_bytes_to_list(") and r2_j_str(List::at(margs, 0), "kind") == "closure" and r2_j_arr(List::at(margs, 0), "params").len() == 1
+      let (cpn_tw, _) = r2_closure_param(List::at(r2_j_arr(List::at(margs, 0), "params"), 0), 0)
+      if cpn_tw != "" and cpn_tw != "_" and not cpn_tw.contains("(")
+        R2State { ..s2, var_kinds: s2.var_kinds.insert(cpn_tw, "int"), var_types: s2.var_types.insert(cpn_tw, "Int") }
+      else
+        s2
+    else
+      s2
+    let (ac, ap, s1_raw) = r2_lower_args(margs, self_ty, s_tw)
+    let s1 = R2State { ..s1_raw, var_kinds: st.var_kinds, var_types: st.var_types }
+    return Some(r2_expr_ok_pre(s1, "rs_list_take_while(" + tw_recv + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "map" and margs.len() == 1 and is_bytes_recv
     let a0 = List::at(margs, 0)
     if r2_j_str(a0, "kind") == "closure"
@@ -767,8 +776,17 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, "rs_bytes_get(" + rv + ", " + List::at(ac, 0) + ")", r_pre + ap))
   if mname == "push" and margs.len() == 1 and rkind == "string"
+    let a0_s = List::at(margs, 0)
+    let a0_su = if r2_j_str(a0_s, "kind") == "cast"
+      match r2_j_get(a0_s, "expr") { Some(x) => x, None => a0_s }
+    else
+      a0_s
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    return Some(r2_expr_ok_pre(s1, r64e_assign_recv_code(r_code, r_code + " + " + List::at(ac, 0)), r_pre + ap))
+    let ac0_s = List::at(ac, 0)
+    if r3_infer_expr_kind(a0_su, self_ty, s1) == "int" or s1.var_kinds.get(ac0_s) == Some("int") or s1.var_types.get(ac0_s) == Some("Int")
+      let sb_s = r2_add_import(R2State { ..s1, needs_bytes_helper: true }, "std::option")
+      return Some(r2_expr_ok_pre(sb_s, r64e_assign_recv_code(r_code, r_code + " + utf8(rs_bytes_from_list([" + ac0_s + "])).unwrap_or(\"\")"), r_pre + ap))
+    return Some(r2_expr_ok_pre(s1, r64e_assign_recv_code(r_code, r_code + " + " + ac0_s), r_pre + ap))
   if mname == "push" and margs.len() == 1 and is_bytes_recv
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, r3b_assign_bytes_expr(r_code, "rs_bytes_push_u8(" + rv + ", " + List::at(ac, 0) + ")", s1), r_pre + ap))

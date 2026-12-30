@@ -582,3 +582,49 @@ test v3_w64h_rsmap_default_and_tuple_range_meta
   assert(src.contains("Map<String, Json>"))
   assert(not src.contains("..Default::default()"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64i_collections_splice_str_get_and_indexed
+  let lib_rs = "use std::collections::\u007bBTreeMap, HashSet\u007d;\npub fn make_map() -> BTreeMap<&'static str, i64> \u007b BTreeMap::from([(\"a\", 1)]) \u007d\npub fn make_set() -> HashSet<&'static str> \u007b HashSet::from([\"x\"]) \u007d\npub fn seen_push(seen: &mut HashSet<String>, k: String) -> bool \u007b if seen.insert(k) \u007b true \u007d else \u007b false \u007d \u007d\npub fn slice_s(s: &str) -> Option<&str> \u007b s.get(0..2) \u007d\npub fn splice_v(v: &mut Vec<i64>) -> Vec<i64> \u007b v.splice(0..1, vec![9]).collect() \u007d\npub fn idx_keep(xs: &[i64]) -> Vec<(usize, i64)> \u007b xs.iter().enumerate().filter(|(_, x)| **x > 0).filter_map(|(i, x)| Some((i, *x))).collect() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64i-col-", "w64i_col", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("rs_map_from_pairs("))
+  assert(src.contains("set::from_list("))
+  assert(src.contains("not set::has("))
+  assert(src.contains("rs_str_get("))
+  assert(src.contains("rs_list_splice("))
+  assert(src.contains(".value"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64i_turbofish_collect_try_global_and_gpui_bottom
+  let lib_rs = "use gpui::\u007bApp, Div, div, px\u007d;\npub struct Hooks(pub i64);\npub fn read_h(cx: &App) -> Option<i64> \u007b cx.try_global::<Hooks>().map(|h| h.0) \u007d\npub fn collect_o(xs: Vec<Option<i64>>) -> Option<Vec<i64>> \u007b xs.into_iter().collect::<Option<Vec<_>>>() \u007d\npub fn bot() -> Div \u007b div().bottom(px(4.0)) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64i-tf-", "w64i_tf", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(": Option<Hooks> = cx.try_global(gpui::global_key())"))
+  assert(src.contains(".f0"))
+  assert(src.contains("rs_collect_opt("))
+  assert(src.contains(".bottom(4.0)"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64i_bytes_for_push_bool_cast_and_flat_map
+  let lib_rs = "pub fn enc(s: &str) -> String \u007b let mut out = String::with_capacity(s.len()); for b in s.bytes() \u007b if b.is_ascii_alphanumeric() \u007b out.push(b as char); \u007d \u007d out \u007d\npub fn b2i(m: i64) -> i64 \u007b (m <= 2) as i64 \u007d\npub fn fm(xs: Vec<Vec<i64>>) -> Vec<i64> \u007b xs.into_iter().flat_map(|v| v).collect() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64i-bytes-", "w64i_bytes", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("65") and src.contains("97") and src.contains("utf8(rs_bytes_from_list([b]))"))
+  assert(src.contains("if (m <= 2) \u007b 1 \u007d else \u007b 0 \u007d"))
+  assert(src.contains("rs_flat_map("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64i_enum_collision_and_mut_closure_param
+  let lib_rs = "pub struct S \u007b pub on: bool \u007d\npub fn flip(f: fn(S)) \u007b let _ = |s: S| \u007b s = S \u007b on: !s.on \u007d; \u007d; let _ = f; \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64i-enum-", "w64i_enum", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("var _cp_s = s") or src.contains("s.set(S"))
+  let _ = os::capture("rm", ["-rf", root])

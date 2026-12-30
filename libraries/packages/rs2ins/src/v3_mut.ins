@@ -135,6 +135,10 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
   let s_t = R2State { ..cur, var_kinds: lvt }
   if r2_j_str(t_ex, "kind") == "method_call"
     let mn = r2_j_str(t_ex, "name")
+    if mn == "try_global" and r2_j_arr(t_ex, "turbofish").len() >= 1
+      let lt_tg = r2_lower_type(List::at(r2_j_arr(t_ex, "turbofish"), 0), owner, cur)
+      if lt_tg.code != "" and lt_tg.code != "_"
+        return r3_base_type_name(lt_tg.code)
     if ["filter", "cloned", "copied", "as_ref", "as_mut", "ok", "unwrap_or", "borrow", "borrow_mut", "get", "lock"].contains(mn) and (mn != "get" or r2_j_arr(t_ex, "args").len() == 0)
       match r2_j_get(t_ex, "receiver")
         Some(rv) =>

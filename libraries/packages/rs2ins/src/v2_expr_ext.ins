@@ -81,10 +81,10 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + ap + [stmt]))
   if mname == "find_map"
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"))
-    return Some(r2_expr_ok_pre(s1, "rs_find_map(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+    return Some(r2_expr_ok_pre(s1, "rs_find_map(" + r_code + ", " + r64_rewrite_pair_closure(r_code, "find_map", List::at(ac, 0)) + ")", r_pre + ap))
   if mname == "filter_map"
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"))
-    return Some(r2_expr_ok_pre(s1, "rs_filter_map(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+    return Some(r2_expr_ok_pre(s1, "rs_filter_map(" + r_code + ", " + r64_rewrite_pair_closure(r_code, "filter_map", List::at(ac, 0)) + ")", r_pre + ap))
   if mname == "position"
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"))
     return Some(r2_expr_ok_pre(s1, "rs_position(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
@@ -168,7 +168,7 @@ fn r2_pat_extract_let_else(pat: Json) -> (String, String, String)
     let segs = r2_join_path(pat, "path")
     let tag = r2_last_seg(segs)
     let elems = r2_j_arr(pat, "elems")
-    if (tag == "Some" or tag == "Ok" or tag == "Err") and elems.len() == 1
+    if elems.len() == 1
       let inner = List::at(elems, 0)
       if r2_j_str(inner, "kind") == "ident"
         let v = r2_safe_ident(r2_j_str(inner, "name"))
@@ -554,6 +554,10 @@ fn r2_lower_method_opt_ext(recv_code: String, method: String, acodes: List<Strin
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_v) => Some(_v)\n  None => " + arg_str
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
   if method == "flatten" and acodes.len() == 0
+    if starts_with(recv_code, "[") or starts_with(recv_code, "list::") or starts_with(recv_code, "rs_filter_map(") or starts_with(recv_code, "rs_flat_map(") or recv_code.contains(".map(")
+      if recv_code.contains("Some(") or recv_code.contains("_opt") or recv_code.contains("_ts_")
+        return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_filter_map(" + recv_code + ", |_x| _x)", apre))
+      return Some(r2_expr_ok_pre(r2_add_import(st1, "std::list"), "list::flatten(" + recv_code + ")", apre))
     let (tmp, st2) = r2_fresh_temp(st1, "_flat")
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_inner) => _inner\n  None => None"
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
@@ -576,9 +580,11 @@ fn r2_lower_method_opt_ext(recv_code: String, method: String, acodes: List<Strin
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Ok(_v) => Ok(_v)\n  Err(_e) => Err((" + arg_str + ")(_e))"
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
   if method == "find_map" and acodes.len() == 1
-    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_find_map(" + recv_code + ", " + arg_str + ")", apre))
+    let fm_arg = r64_rewrite_pair_closure(recv_code, "find_map", arg_str)
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_find_map(" + recv_code + ", " + fm_arg + ")", apre))
   if method == "filter_map" and acodes.len() == 1
-    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_filter_map(" + recv_code + ", " + arg_str + ")", apre))
+    let fm_arg = r64_rewrite_pair_closure(recv_code, "filter_map", arg_str)
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_filter_map(" + recv_code + ", " + fm_arg + ")", apre))
   if method == "position" and acodes.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_position(" + recv_code + ", " + arg_str + ")", apre))
   if method == "rposition" and acodes.len() == 1

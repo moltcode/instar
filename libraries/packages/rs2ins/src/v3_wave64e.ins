@@ -295,9 +295,11 @@ fn r64e_is_map_keys_expr(recv_ast: Json, recv_code: String) -> Bool
   r2_j_str(recv_ast, "kind") == "method_call" and r2_j_str(recv_ast, "name") == "keys"
 
 fn r64e_infer_iter_elem_kind(recv_ast: Json, recv_code: String, self_ty: String, st: R2State) -> String
+  if starts_with(recv_code, "rs_bytes_to_list(") or (r2_j_str(recv_ast, "kind") == "method_call" and r2_j_str(recv_ast, "name") == "bytes")
+    return "int"
   if r64e_is_map_keys_expr(recv_ast, recv_code) or starts_with(recv_code, "text::chars(") or starts_with(recv_code, "text::split(") or starts_with(recv_code, "text::lines(") or starts_with(recv_code, "split_words(")
     return "string"
-  if r2_j_str(recv_ast, "kind") == "method_call" and ["iter", "into_iter", "iter_mut", "filter", "keep", "rev", "skip", "take"].contains(r2_j_str(recv_ast, "name"))
+  if r2_j_str(recv_ast, "kind") == "method_call" and ["iter", "into_iter", "iter_mut", "filter", "keep", "rev", "skip", "take", "get", "borrow", "borrow_mut", "cloned", "copied"].contains(r2_j_str(recv_ast, "name"))
     match r2_j_get(recv_ast, "receiver")
       Some(inner) =>
         let ik = r64e_infer_iter_elem_kind(inner, recv_code, self_ty, st)

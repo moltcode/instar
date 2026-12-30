@@ -726,7 +726,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
         match cat.variant_counts.get(vn)
           Some(c) if c > 1 =>
             let pv = owner + r2_safe_variant_name(owner, vn)
-            st = R2State { ..st, known_enum_variants: st.known_enum_variants.insert(owner + "::" + vn, pv).remove(vn) }
+            st = R2State { ..st, known_enum_variants: st.known_enum_variants.insert(owner + "::" + vn, pv).remove(vn), enum_named_companions: st.enum_named_companions.remove(vn) }
             if st.type_default_exprs.get(owner) == Some(vn)
               st = R2State { ..st, type_default_exprs: st.type_default_exprs.insert(owner, pv) }
           _ => ()
@@ -930,7 +930,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
 
   // Pass 1e: refresh synthesized struct defaults with final mut_fields from Pass 1d.
   var s_def = r2_new_state(opts)
-  s_def = R2State { ..s_def, crate_mode: true, crate_types: cat.type_home, mut_fields: cat.mut_fields, field_kinds: cat.field_kinds, serde_structs: cat.serde_structs, type_default_exprs: Map::new() }
+  s_def = R2State { ..s_def, crate_mode: true, crate_types: cat.type_home, mut_fields: cat.mut_fields, field_kinds: cat.field_kinds, serde_structs: cat.serde_structs, type_aliases: cat.type_aliases, type_default_exprs: Map::new() }
   for m in mods
     let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
     match fs::read_file(jf)
@@ -971,6 +971,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
   var need_hex = false
   var need_split_any = false
   var need_position = false
+  var missing_stubs: Map<String, Bool> = Map::new()
   var need_gpui = has_gpui
   var written = 0
   for m in mods
@@ -1052,6 +1053,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
             if final_st.needs_split_any_helper { need_split_any = true }
             if final_st.needs_position_helper { need_position = true }
             if final_st.needs_gpui_import { need_gpui = true }
+            missing_stubs = r64i_collect_missing_stubs(res.source, cat.known_types, cat.dep_types, missing_stubs)
             total_stats = r3_merge_stats(total_stats, res.stats)
             all_diags = all_diags + res.diagnostics
             match fs::write_file(path::join(src_dir, out_name), res.source)
@@ -1091,7 +1093,10 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
       helper_imports = helper_imports + ["import std::list"]
     if not need_hex and not need_split_any
       helper_imports = helper_imports + ["import std::text"]
-    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source()]
+    helper_parts = helper_parts + [r64f_position_helper_source() + r64g_str_any_helper_source() + r64h_str_pred_helper_source() + r64i_helper_source()]
+  let stub_src = r64i_emit_missing_stubs(missing_stubs)
+  if stub_src != ""
+    helper_parts = helper_parts + [stub_src]
   if helper_parts.len() > 0
     let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
     match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)

@@ -103,6 +103,8 @@ struct R2State
   crate_reexports: Map<String, String>
   crate_glob_reexports: Map<String, List<String>>
   map_val_types: Map<String, String>
+  list_elem_types: Map<String, String>
+  generic_type_aliases: Map<String, String>
   mod_aliases: Map<String, String>
   ref_fn_params: Map<String, Bool>
   ref_bytes_vars: Map<String, Bool>
@@ -117,6 +119,7 @@ struct R2State
   needs_lru_helper: Bool
   needs_map_helper: Bool
   needs_list_set_helper: Bool
+  needs_sort_helper: Bool
   needs_gpui_import: Bool
   dep_pkgs: Map<String, Bool>
   dep_types: Map<String, String>
@@ -124,6 +127,13 @@ struct R2State
   dep_fns: Map<String, String>
   dep_mod_fns: Map<String, String>
   dep_consts: Map<String, String>
+  dep_reexports: Map<String, String>
+  dep_glob_reexports: Map<String, List<String>>
+  dep_type_aliases: Map<String, String>
+  dep_generic_type_aliases: Map<String, String>
+  elem_id_params: Map<String, String>
+  dep_elem_id_params: Map<String, String>
+  dep_fn_ret_kinds: Map<String, String>
   native_items: List<String>
   diagnostics: List<LowerDiagnostic>
   stats: LowerStats
@@ -221,6 +231,8 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     crate_reexports: Map::new(),
     crate_glob_reexports: Map::new(),
     map_val_types: Map::new(),
+    list_elem_types: Map::new(),
+    generic_type_aliases: Map::new(),
     mod_aliases: Map::new(),
     ref_fn_params: Map::new(),
     ref_bytes_vars: Map::new(),
@@ -235,6 +247,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     needs_lru_helper: false,
     needs_map_helper: false,
     needs_list_set_helper: false,
+    needs_sort_helper: false,
     needs_gpui_import: false,
     dep_pkgs: Map::new(),
     dep_types: Map::new(),
@@ -242,6 +255,13 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     dep_fns: Map::new(),
     dep_mod_fns: Map::new(),
     dep_consts: Map::new(),
+    dep_reexports: Map::new(),
+    dep_glob_reexports: Map::new(),
+    dep_type_aliases: Map::new(),
+    dep_generic_type_aliases: Map::new(),
+    elem_id_params: Map::new(),
+    dep_elem_id_params: Map::new(),
+    dep_fn_ret_kinds: Map::new(),
     native_items: [],
     diagnostics: [],
     stats: r2_empty_stats(),

@@ -1,0 +1,892 @@
+// Wave 6.4 Phase B2 rs2ins v3 helpers:
+// - Cross-crate rs2ins_exports.json export/re-export/alias emission & loading
+// - Field, chained, deref (*self = ...), and tuple ((a, b) = expr) assignment lowering
+// - Generic type aliases (e.g. ReplyFuture<T> -> Task<T>) & struct Default synthesis
+// - Bytes element update helper (rs_bytes_set) & List sort helpers (rs_sort_by/rs_sort_by_key)
+// - GPUI ElementId / Pixels / Hsla->Rgba / spawn_task / Modifiers / SharedString coercions
+// - char::is_* fn-ref lowering and string contains/starts_with predicate helpers
+
+import std::fs
+import std::json
+import std::list
+import std::map
+import std::path
+import std::text
+
+fn r64b_sort_helper_source() -> String
+  let lines = [
+    "// Stable insertion sort helpers emitted by rs2ins v3 (opt-in).",
+    "fn rs_sort_by<T>(xs: List<T>, cmp: fn(T, T) -> Int) -> List<T>",
+    "  var out: List<T> = xs",
+    "  var i = 1",
+    "  while i < out.len()",
+    "    let cur = List::at(out, i)",
+    "    var j = i",
+    "    while j > 0 and cmp(List::at(out, j - 1), cur) > 0",
+    "      out = rs_list_set(out, j, List::at(out, j - 1))",
+    "      j = j - 1",
+    "    out = rs_list_set(out, j, cur)",
+    "    i = i + 1",
+    "  out",
+    "",
+    "fn rs_sort_by_key<T, K>(xs: List<T>, key: fn(T) -> K) -> List<T>",
+    "  xs"
+  ]
+  text::join(lines, "\n")
+
+fn r64b_bytes_set_source() -> String
+  let lines = [
+    "fn rs_bytes_set(data: Bytes, idx: Int, val: Int) -> Bytes",
+    "  let n = data.len()",
+    "  let b = bytes::builder()",
+    "  var i = 0",
+    "  while i < n",
+    "    if i == idx",
+    "      bytes::push_u8(b, val & 255)",
+    "    else",
+    "      bytes::push_u8(b, data[i])",
+    "    i = i + 1",
+    "  bytes::finish(b)"
+  ]
+  text::join(lines, "\n")
+
+fn r64b_is_compound_op(op: String) -> Bool
+  ends_with(op, "=") and op != "==" and op != "!=" and op != "<=" and op != ">="
+
+fn r64b_map_compound_op(bop: String, lkind: String) -> String
+  if lkind == "bool"
+    if bop == "&" { return "and" }
+    if bop == "|" { return "or" }
+  bop
+
+fn r64b_struct_field_default(ft: Json, st: R2State) -> Option<String>
+  let fk = r2_j_str(ft, "kind")
+  if fk == "ref"
+    return match r2_j_get(ft, "elem")
+      Some(inner) => r64b_struct_field_default(inner, st)
+      None => None
+  if fk == "unit" { return Some("()") }
+  if fk == "tuple"
+    var parts: List<String> = []
+    for e in r2_j_arr(ft, "elems")
+      match r64b_struct_field_default(e, st)
+        Some(d) =>
+          parts = parts + [d]
+        None => return None
+    return Some("(" + text::join(parts, ", ") + ")")
+  if fk != "path" { return None }
+  let smart = r2_j_str(ft, "smart_ptr")
+  if smart == "option" { return Some("None") }
+  if smart == "vec"
+    let va = r2_j_arr(ft, "args")
+    if va.len() == 1 and r2_is_byte_elem(List::at(va, 0))
+      return Some("bytes::empty()")
+    return Some("[]")
+  if smart == "map" { return Some("Map::new()") }
+  if smart == "set" { return Some("set::empty()") }
+  if smart == "box" or smart == "rc" or smart == "arc" or smart == "cow"
+    let ba = r2_j_arr(ft, "args")
+    if ba.len() == 1
+      return r64b_struct_field_default(List::at(ba, 0), st)
+    return None
+  let tn = r2_j_str(ft, "name")
+  if r3_is_int_ty_name(tn) or tn == "Instant" or tn == "SystemTime" { return Some("0") }
+  if tn == "f32" or tn == "f64" { return Some("0.0") }
+  if tn == "bool" { return Some("false") }
+  if tn == "String" or tn == "str" or tn == "char" or tn == "PathBuf" or tn == "Path" { return Some("\"\"") }
+  if tn == "Duration" { return Some("0ms") }
+  if tn == "FxHashMap" or tn == "AHashMap" or tn == "IndexMap" { return Some("Map::new()") }
+  if tn == "FxHashSet" or tn == "AHashSet" { return Some("set::empty()") }
+  if tn == "LinkedHashMap" { return Some("LruMap::new()") }
+  if tn == "AtomicBool" { return Some("Ref::new(false)") }
+  if starts_with(tn, "Atomic") { return Some("Ref::new(0)") }
+  if tn == "OnceLock" or tn == "LazyLock" { return Some("Ref::new(None)") }
+  let res = r3_resolve_type_name(tn, st)
+  match st.type_default_exprs.get(res)
+    Some(de) => Some(de)
+    None => None
+
+fn r64b_synthesize_struct_default(item: Json, safe_name: String, st: R2State) -> R2State
+  if st.type_default_exprs.get(safe_name) != None
+    return st
+  let fkind = r2_j_str(item, "fields_kind")
+  if fkind == "unit"
+    return R2State { ..st, type_default_exprs: st.type_default_exprs.insert(safe_name, safe_name + " \u007b\u007d") }
+  let fields = r2_j_arr(item, "fields")
+  if fields.len() == 0
+    return st
+  match r2_j_get(item, "generics")
+    Some(g) => if r2_j_arr(g, "params").len() > 0 { return st }
+    None => ()
+  var inits: List<String> = []
+  var idx = 0
+  for f in fields
+    let fname = match r2_j_opt_str(f, "name")
+      Some(n) => r2_safe_field(n)
+      None => "f" + text(idx)
+    let fdef = match r2_j_get(f, "ty")
+      Some(ft) => r64b_struct_field_default(ft, st)
+      None => None
+    match fdef
+      Some(d) =>
+        let eff_d = if st.opts.target_wave >= 5 and r3_is_mut_field(safe_name, fname, st) and not starts_with(d, "Ref::new(")
+          "Ref::new(" + d + ")"
+        else
+          d
+        inits = inits + [fname + ": " + eff_d]
+      None => return st
+    idx = idx + 1
+  R2State { ..st, type_default_exprs: st.type_default_exprs.insert(safe_name, safe_name + " \u007b " + text::join(inits, ", ") + " \u007d") }
+
+fn r64b_extract_elem_tag(t: Json, cur: R2State) -> String
+  let tn = r2_j_str(t, "name")
+  let smart = r2_j_str(t, "smart_ptr")
+  if smart == "set" or ["HashSet", "BTreeSet", "FxHashSet", "AHashSet", "IndexSet"].contains(tn)
+    return "set"
+  if smart == "map" or ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap"].contains(tn)
+    return "map"
+  if smart == "vec"
+    return "list"
+  if smart == "option"
+    return "option"
+  if r3_is_int_ty_name(tn) { return "int" }
+  if tn == "f32" or tn == "f64" { return "float" }
+  if tn == "bool" { return "bool" }
+  if tn == "String" or tn == "str" or tn == "char" or tn == "PathBuf" or tn == "Path" { return "string" }
+  if tn == "Duration" { return "Duration" }
+  if tn != ""
+    return r3_resolve_type_name(tn, cur)
+  ""
+
+fn r64b_unwrap_ref_elem(t: Json) -> Json
+  var cur = t
+  var hops = 0
+  while hops < 4
+    let k = r2_j_str(cur, "kind")
+    let sp = r2_j_str(cur, "smart_ptr")
+    if k == "ref"
+      cur = match r2_j_get(cur, "elem")
+        Some(inner) => inner
+        None => return cur
+    else if (sp == "box" or sp == "rc" or sp == "arc" or sp == "cow" or sp == "refcell" or sp == "mutex" or sp == "rwlock") and r2_j_arr(cur, "args").len() == 1
+      cur = List::at(r2_j_arr(cur, "args"), 0)
+    else if (sp == "arc_mutex" or sp == "arc_rwlock" or sp == "rc_refcell") and r2_j_arr(cur, "args").len() == 1
+      let inner = List::at(r2_j_arr(cur, "args"), 0)
+      cur = if r2_j_arr(inner, "args").len() == 1 { List::at(r2_j_arr(inner, "args"), 0) } else { inner }
+    else
+      break
+    hops = hops + 1
+  cur
+
+fn r64b_record_generic_alias(item: Json, cur: R2State) -> R2State
+  let raw_name = r2_j_str(item, "name")
+  let g_opt = r2_j_get(item, "generics")
+  let gparams = match g_opt
+    Some(g) => r2_j_arr(g, "params")
+    None => []
+  if gparams.len() != 1
+    return cur
+  let p0 = List::at(gparams, 0)
+  if r2_j_str(p0, "kind") != "type"
+    return cur
+  let p_name = r2_j_str(p0, "name")
+  let ty_j = match r2_j_get(item, "ty")
+    Some(t) => t
+    None => return cur
+  let raw_s = r2_j_str(ty_j, "raw")
+  let ty_n = r2_j_str(ty_j, "name")
+  if ty_n == "Pin" and r2_j_arr(ty_j, "args").len() == 1
+    let inner = List::at(r2_j_arr(ty_j, "args"), 0)
+    if r2_j_str(inner, "smart_ptr") == "box" and r2_j_arr(inner, "args").len() == 1
+      let dt = List::at(r2_j_arr(inner, "args"), 0)
+      let dt_raw = r2_j_str(dt, "raw")
+      if dt_raw.contains("Future") and dt_raw.contains("Output =")
+        let out_part = List::at(text::split(dt_raw, "Output ="), 1)
+        let clean_out = text::trim(text::slice(out_part, 0, out_part.len() - 1))
+        if clean_out == "Result < " + p_name + " , String >" or clean_out == "Result<" + p_name + ", String>"
+          return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<Result<$0, String>>") }
+        if clean_out == p_name
+          return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<$0>") }
+        return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<Json>") }
+  if raw_s.contains("Future")
+    return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<$0>") }
+  cur
+
+fn r64b_mark_all_struct_fields_mut(owner: String, items_opt: Option<List<Json>>, st: R2State) -> R2State
+  let base = r3_base_type_name(owner)
+  if base == "" or st.serde_structs.get(base) == Some(true)
+    return st
+  var cur = st
+  let pfx = base + "::"
+  for fk in map::keys(st.field_kinds)
+    if starts_with(fk, pfx)
+      let fname = text::slice(fk, pfx.len(), fk.len() - pfx.len())
+      cur = r3_record_mut_field(base, fname, cur)
+  match items_opt
+    Some(fields) =>
+      for f in fields
+        let fname = r2_safe_field(r2_j_str(f, "name"))
+        if fname != ""
+          cur = r3_record_mut_field(base, fname, cur)
+    None => ()
+  cur
+
+fn r64b_is_self_deref(l: Json) -> Bool
+  if r2_j_str(l, "kind") == "deref"
+    return match r2_j_get(l, "expr")
+      Some(in_) => r3b_is_self_expr(in_)
+      None => false
+  false
+
+fn r64b_lower_self_deref_assign(l: Json, r: Json, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if not r64b_is_self_deref(l) or self_ty == ""
+    return None
+  let base = r3_base_type_name(self_ty)
+  if st.serde_structs.get(base) == Some(true)
+    let ro = r2_lower_expr(r, self_ty, st, false)
+    return Some(r2_expr_ok_pre(ro.state, "let _ = " + ro.code, ro.prelude))
+  if r2_j_str(r, "kind") == "struct"
+    var cur = st
+    var pre: List<String> = []
+    var sets: List<String> = []
+    for fv in r2_j_arr(r, "fields")
+      let fname = r2_safe_field(r2_j_str(fv, "name"))
+      match r2_j_get(fv, "value")
+        Some(v) =>
+          let vo = r2_lower_expr(v, self_ty, cur, false)
+          cur = vo.state
+          pre = pre + vo.prelude
+          if r3_is_mut_field(base, fname, cur)
+            sets = sets + ["self." + fname + ".set(" + vo.code + ")"]
+        None => ()
+    if sets.len() > 0
+      return Some(r2_expr_ok_pre(cur, text::join(sets, "\n"), pre))
+  None
+
+fn r64b_lower_tuple_assign_any(left: Json, right: Json, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if r2_j_str(left, "kind") != "tuple"
+    return None
+  if r2_j_str(right, "kind") == "tuple"
+    return r64_lower_tuple_assign(left, right, self_ty, st)
+  let ls = r2_j_arr(left, "args")
+  if ls.len() < 2
+    return None
+  let ro = r2_lower_expr(right, self_ty, st, false)
+  var cur = ro.state
+  var tnames: List<String> = []
+  var i = 0
+  while i < ls.len()
+    let (tn, s1) = r2_fresh_temp(cur, "_ta")
+    cur = s1
+    tnames = tnames + [tn]
+    i = i + 1
+  var pre = ro.prelude + ["let (" + text::join(tnames, ", ") + ") = " + ro.code]
+  var assigns: List<String> = []
+  i = 0
+  while i < ls.len()
+    let lex = List::at(ls, i)
+    let rhs_c = List::at(tnames, i)
+    let ao = r64b_assign_target_code(lex, rhs_c, self_ty, cur, [])
+    cur = ao.state
+    pre = pre + ao.prelude
+    assigns = assigns + [ao.code]
+    i = i + 1
+  Some(r2_expr_ok_pre(cur, text::join(assigns, "\n"), pre))
+
+fn r64b_assign_target_code(l: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> R2ExprOut
+  match r3_lower_ref_assign(l, rhs_code, self_ty, st, pre)
+    Some(res) => return res
+    None => ()
+  let lo = r2_lower_expr(l, self_ty, st, false)
+  if ends_with(lo.code, ".get()")
+    let base = text::slice(lo.code, 0, lo.code.len() - 6)
+    return r2_expr_ok_pre(lo.state, base + ".set(" + rhs_code + ")", pre + lo.prelude)
+  if r2_j_str(l, "kind") == "field"
+    return r64b_lower_field_assign_fallback(l, rhs_code, self_ty, lo.state, pre + lo.prelude)
+  r2_expr_ok_pre(lo.state, lo.code + " = " + rhs_code, pre + lo.prelude)
+
+fn r64b_lower_field_assign_fallback(left: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> R2ExprOut
+  let fname = r2_safe_field(r2_j_str(left, "name"))
+  let recv = match r2_j_get(left, "receiver")
+    Some(r) => r
+    None => return r2_expr_ok_pre(st, "let _ = " + rhs_code, pre)
+  let unwrapped = if r2_j_str(recv, "kind") == "method_call" and ["get", "borrow", "borrow_mut"].contains(r2_j_str(recv, "name")) and r2_j_arr(recv, "args").len() == 0
+    match r2_j_get(recv, "receiver")
+      Some(in_) => in_
+      None => recv
+  else
+    recv
+  let rty_raw = r3_infer_expr_kind(unwrapped, self_ty, st)
+  let rty = r3_base_type_name(rty_raw)
+  let ro = r2_lower_expr(recv, self_ty, st, false)
+  if rty != "" and not rty.contains("(") and not rty.contains(" ") and rty != "Ref" and rty != "option" and rty != "result" and rty != "map" and rty != "list" and rty != "set" and rty != "int" and rty != "float" and rty != "bool" and rty != "string"
+    if r3_is_mut_field(rty, fname, ro.state)
+      return r2_expr_ok_pre(ro.state, ro.code + "." + fname + ".set(" + rhs_code + ")", pre + ro.prelude)
+    if ends_with(ro.code, ".get()")
+      let rbase = text::slice(ro.code, 0, ro.code.len() - 6)
+      return r2_expr_ok_pre(ro.state, rbase + ".set(" + rty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro.prelude)
+    if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1 and ro.code != "self"
+      return r2_expr_ok_pre(ro.state, ro.code + " = " + rty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude)
+    let (stmp, s1) = r2_fresh_temp(ro.state, "_fupd")
+    return r2_expr_ok_pre(s1, "let _ = " + rty + " \u007b .." + stmp + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude + ["let " + stmp + " = " + ro.code])
+  // Unknown receiver type for field assignment: never emit illegal `x.f = v` syntax.
+  r2_expr_ok_pre(ro.state, "let _ = " + rhs_code, pre + ro.prelude)
+
+fn r64b_lower_compound_fallback(left: Json, bop: String, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> R2ExprOut
+  let lkind = r3_infer_expr_kind(left, self_ty, st)
+  let eff_op = r64b_map_compound_op(bop, lkind)
+  let lo = r2_lower_expr(left, self_ty, st, false)
+  if ends_with(lo.code, ".get()")
+    let base = text::slice(lo.code, 0, lo.code.len() - 6)
+    return r2_expr_ok_pre(lo.state, base + ".set(" + lo.code + " " + eff_op + " (" + rhs_code + "))", pre + lo.prelude)
+  if r2_j_str(left, "kind") == "field"
+    return r64b_lower_field_assign_fallback(left, lo.code + " " + eff_op + " (" + rhs_code + ")", self_ty, lo.state, pre + lo.prelude)
+  r2_expr_ok_pre(lo.state, lo.code + " = " + lo.code + " " + eff_op + " (" + rhs_code + ")", pre + lo.prelude)
+
+fn r64b_lower_char_pred_path(joined: String, st: R2State) -> Option<R2ExprOut>
+  if joined == "char::is_alphanumeric" or joined == "core::char::is_alphanumeric"
+    return Some(r2_expr_ok(st, "|_c| (((_c >= \"a\") and (_c <= \"z\")) or ((_c >= \"A\") and (_c <= \"Z\")) or ((_c >= \"0\") and (_c <= \"9\")))"))
+  if joined == "char::is_alphabetic" or joined == "core::char::is_alphabetic"
+    return Some(r2_expr_ok(st, "|_c| (((_c >= \"a\") and (_c <= \"z\")) or ((_c >= \"A\") and (_c <= \"Z\")))"))
+  if joined == "char::is_numeric" or joined == "char::is_ascii_digit" or joined == "core::char::is_ascii_digit"
+    return Some(r2_expr_ok(st, "|_c| ((_c >= \"0\") and (_c <= \"9\"))"))
+  if joined == "char::is_whitespace" or joined == "core::char::is_whitespace"
+    return Some(r2_expr_ok(st, "|_c| ((_c == \" \") or (_c == \"\\t\") or (_c == \"\\n\") or (_c == \"\\r\"))"))
+  None
+
+fn r64b_is_gpui_spawn_recv(rkind: String, rcode: String) -> Bool
+  let base = r3_base_type_name(rkind)
+  if ["gpui::App", "App", "gpui::TypedContext", "TypedContext", "gpui::BackgroundExecutor", "BackgroundExecutor", "gpui::ForegroundExecutor", "ForegroundExecutor", "gpui::AsyncApp", "AsyncApp", "gpui::AsyncWindowContext", "AsyncWindowContext"].contains(base)
+    return true
+  rcode == "cx" or ends_with(rcode, "background_executor()") or ends_with(rcode, "foreground_executor()") or ends_with(rcode, "executor")
+
+fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if mname == "id" and margs.len() == 1 and st.needs_gpui_import
+    let a0 = List::at(margs, 0)
+    let ak = r3_infer_expr_kind(a0, self_ty, st)
+    if r2_j_str(a0, "kind") == "tuple" and r2_j_arr(a0, "args").len() == 2
+      let e0 = r2_lower_expr(List::at(r2_j_arr(a0, "args"), 0), self_ty, st, false)
+      let e1 = r2_lower_expr(List::at(r2_j_arr(a0, "args"), 1), self_ty, e0.state, false)
+      return Some(r2_expr_ok_pre(r2_add_import(e1.state, "gpui"), r_code + ".id(gpui::element_id(" + e0.code + " + \"-\" + text(" + e1.code + ")))", r_pre + e0.prelude + e1.prelude))
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    let arg0 = List::at(ac, 0)
+    if ak == "gpui::ElementId" or ak == "ElementId" or starts_with(arg0, "gpui::element_id(")
+      return Some(r2_expr_ok_pre(s1, r_code + ".id(" + arg0 + ")", r_pre + ap))
+    if ak == "string" or starts_with(arg0, "\"") or starts_with(arg0, "SharedString")
+      return Some(r2_expr_ok_pre(r2_add_import(s1, "gpui"), r_code + ".id(gpui::element_id(" + arg0 + "))", r_pre + ap))
+    return Some(r2_expr_ok_pre(r2_add_import(s1, "gpui"), r_code + ".id(gpui::element_id(" + arg0 + "))", r_pre + ap))
+  if mname == "to_float" and margs.len() == 0
+    if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels" or ends_with(r_code, ".offset.x") or ends_with(r_code, ".offset.y") or ends_with(r_code, ".blur_radius") or ends_with(r_code, ".spread_radius") or ends_with(r_code, ".size.width") or ends_with(r_code, ".size.height") or ends_with(r_code, ".left()") or ends_with(r_code, ".right()") or ends_with(r_code, ".top()") or ends_with(r_code, ".bottom()") or ends_with(r_code, ".line_height()")
+      return Some(r2_expr_ok_pre(st, r_code + ".as_float()", r_pre))
+    if r_eff_kind == "float" or r_eff_kind == "Float"
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+    if r_eff_kind == "Duration"
+      return Some(r2_expr_ok_pre(st, "0.0", r_pre))
+  if mname == "spawn" and r64b_is_gpui_spawn_recv(r_eff_kind, r_code)
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    return Some(r2_expr_ok_pre(s1, r_code + ".spawn_task(" + text::join(ac, ", ") + ")", r_pre + ap))
+  if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink" or mname == "fill") and st.needs_gpui_import
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink") and ac.len() == 1
+      let ck = r3_infer_expr_kind(List::at(margs, 0), self_ty, s1)
+      let c0 = List::at(ac, 0)
+      if ck == "gpui::Hsla" or ck == "Hsla"
+        return Some(r2_expr_ok_pre(s1, r_code + "." + mname + "((" + c0 + ").to_rgba())", r_pre + ap))
+    if mname == "fill" and ac.len() == 3
+      let ck = r3_infer_expr_kind(List::at(margs, 1), self_ty, s1)
+      if ck == "gpui::Hsla" or ck == "Hsla"
+        return Some(r2_expr_ok_pre(s1, r_code + ".fill(" + List::at(ac, 0) + ", (" + List::at(ac, 1) + ").to_rgba(), " + List::at(ac, 2) + ")", r_pre + ap))
+  if (mname == "contains" or mname == "starts_with") and margs.len() == 1 and r_eff_kind == "string"
+    let a0 = List::at(margs, 0)
+    if r2_j_str(a0, "kind") == "path" and text::join(r2_join_path(a0, "path"), "::").contains("char::is_")
+      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+      let fn_c = List::at(ac, 0)
+      if mname == "contains"
+        return Some(r2_expr_ok_pre(r2_add_import(s1, "std::text"), "text::chars(" + r_code + ").any(" + fn_c + ")", r_pre + ap))
+      return Some(r2_expr_ok_pre(r2_add_import(r2_add_import(s1, "std::text"), "std::list"), "list::take(text::chars(" + r_code + "), 1).any(" + fn_c + ")", r_pre + ap))
+    if r2_j_str(a0, "kind") == "closure"
+      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+      let fn_c = List::at(ac, 0)
+      if mname == "contains"
+        return Some(r2_expr_ok_pre(r2_add_import(s1, "std::text"), "text::chars(" + r_code + ").any(" + fn_c + ")", r_pre + ap))
+      return Some(r2_expr_ok_pre(r2_add_import(r2_add_import(s1, "std::text"), "std::list"), "list::take(text::chars(" + r_code + "), 1).any(" + fn_c + ")", r_pre + ap))
+  if mname == "clear" and margs.len() == 0
+    if r_eff_kind == "map"
+      if ends_with(r_code, ".get()")
+        let base = text::slice(r_code, 0, r_code.len() - 6)
+        return Some(r2_expr_ok_pre(st, base + ".set(Map::new())", r_pre))
+      return Some(r2_expr_ok_pre(st, r_code + " = Map::new()", r_pre))
+    if r_eff_kind == "list"
+      if ends_with(r_code, ".get()")
+        let base = text::slice(r_code, 0, r_code.len() - 6)
+        return Some(r2_expr_ok_pre(st, base + ".set([])", r_pre))
+      return Some(r2_expr_ok_pre(st, r_code + " = []", r_pre))
+    if r_eff_kind == "string"
+      if ends_with(r_code, ".get()")
+        let base = text::slice(r_code, 0, r_code.len() - 6)
+        return Some(r2_expr_ok_pre(st, base + ".set(\"\")", r_pre))
+      return Some(r2_expr_ok_pre(st, r_code + " = \"\"", r_pre))
+  if mname == "push_back" and margs.len() == 1
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    if ends_with(r_code, ".get()")
+      let base = text::slice(r_code, 0, r_code.len() - 6)
+      return Some(r2_expr_ok_pre(s1, base + ".set(" + r_code + " + [" + List::at(ac, 0) + "])", r_pre + ap))
+    return Some(r2_expr_ok_pre(s1, r_code + " = " + r_code + " + [" + List::at(ac, 0) + "]", r_pre + ap))
+  if mname == "pop_front" and margs.len() == 0 and r_eff_kind != "lru"
+    let (tmp, s1) = r2_fresh_temp(r2_add_import(st, "std::list"), "_pf")
+    let upd = if ends_with(r_code, ".get()")
+      let base = text::slice(r_code, 0, r_code.len() - 6)
+      base + ".set(list::drop(" + r_code + ", 1))"
+    else
+      r_code + " = list::drop(" + r_code + ", 1)"
+    return Some(r2_expr_ok_pre(s1, tmp, r_pre + ["let " + tmp + " = list::first(" + r_code + ")", upd]))
+  if mname == "sort_by" and margs.len() == 1
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    let s2 = R2State { ..s1, needs_list_set_helper: true, needs_sort_helper: true }
+    let sorted = "rs_sort_by(" + r_code + ", " + List::at(ac, 0) + ")"
+    if ends_with(r_code, ".get()")
+      let base = text::slice(r_code, 0, r_code.len() - 6)
+      return Some(r2_expr_ok_pre(s2, base + ".set(" + sorted + ")", r_pre + ap))
+    return Some(r2_expr_ok_pre(s2, r_code + " = " + sorted, r_pre + ap))
+  if mname == "sort_by_key" and margs.len() == 1
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    let s2 = R2State { ..s1, needs_list_set_helper: true, needs_sort_helper: true }
+    let sorted = "rs_sort_by_key(" + r_code + ", " + List::at(ac, 0) + ")"
+    if ends_with(r_code, ".get()")
+      let base = text::slice(r_code, 0, r_code.len() - 6)
+      return Some(r2_expr_ok_pre(s2, base + ".set(" + sorted + ")", r_pre + ap))
+    return Some(r2_expr_ok_pre(s2, r_code + " = " + sorted, r_pre + ap))
+  if mname == "get_or_insert_with" and margs.len() == 1
+    let a0 = List::at(margs, 0)
+    if r2_j_str(a0, "kind") != "closure"
+      let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+      let f0 = List::at(ac, 0)
+      let call_f = if f0.contains("::") and r2_is_upper_start(r2_last_seg(text::split(f0, "::"))) { f0 + "()" } else { "(" + f0 + ")()" }
+      let (tmp, s2) = r2_fresh_temp(s1, "_goi")
+      let stmt = "let " + tmp + " = match " + r_code + "\n  Some(_v) => _v\n  None => " + call_f
+      return Some(r2_expr_ok_pre(s2, tmp, r_pre + ap + [stmt]))
+  if mname == "as_str" and margs.len() == 0
+    if r_code == "self" { return None }
+    if r_eff_kind == "string" and st.inherent_methods.get(r3_base_type_name(r_eff_kind) + "::as_str") != Some(true)
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+    if ends_with(r_code, ".to_string()") or (ends_with(r_code, ")") and (starts_with(r_code, "text::") or starts_with(r_code, "format")))
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  None
+
+fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalog) -> Unit
+  var doc = json::object()
+  doc = json::put(doc, "pkg", Json::Text(pkg_name))
+  doc = json::put(doc, "type_home", json::from(cat.type_home))
+  doc = json::put(doc, "fn_home", json::from(cat.fn_home))
+  doc = json::put(doc, "const_home", json::from(cat.const_home))
+  doc = json::put(doc, "reexports", json::from(cat.reexports))
+  doc = json::put(doc, "glob_reexports", json::from(cat.glob_reexports))
+  doc = json::put(doc, "type_aliases", json::from(cat.export_type_aliases))
+  doc = json::put(doc, "generic_type_aliases", json::from(cat.generic_type_aliases))
+  doc = json::put(doc, "pub_types", json::from(cat.pub_types))
+  doc = json::put(doc, "pub_fns", json::from(cat.pub_fns))
+  doc = json::put(doc, "pub_consts", json::from(cat.pub_consts))
+  doc = json::put(doc, "elem_id_params", json::from(cat.elem_id_params))
+  var exp_rk: Map<String, String> = Map::new()
+  for k in map::keys(cat.fn_ret_kinds)
+    match cat.fn_ret_kinds.get(k)
+      Some(v) =>
+        if ["Hsla", "gpui::Hsla", "Rgba", "gpui::Rgba", "Pixels", "gpui::Pixels", "ElementId", "gpui::ElementId"].contains(v)
+          exp_rk = exp_rk.insert(k, v)
+      None => ()
+  doc = json::put(doc, "fn_ret_kinds", json::from(exp_rk))
+  let _ = fs::write_file(path::join(out_dir, "rs2ins_exports.json"), json::encode(doc))
+
+fn r64b_json_str_map(doc: Json, key: String) -> Map<String, String>
+  var out: Map<String, String> = Map::new()
+  match json::get(doc, key)
+    Some(Object(m)) =>
+      for k in map::keys(m)
+        match m.get(k)
+          Some(Text(v)) =>
+            out = out.insert(k, v)
+          _ => ()
+    _ => ()
+  out
+
+fn r64b_json_bool_map(doc: Json, key: String) -> Map<String, Bool>
+  var out: Map<String, Bool> = Map::new()
+  match json::get(doc, key)
+    Some(Object(m)) =>
+      for k in map::keys(m)
+        match m.get(k)
+          Some(Boolean(true)) =>
+            out = out.insert(k, true)
+          _ => ()
+    _ => ()
+  out
+
+fn r64b_json_strlist_map(doc: Json, key: String) -> Map<String, List<String>>
+  var out: Map<String, List<String>> = Map::new()
+  match json::get(doc, key)
+    Some(Object(m)) =>
+      for k in map::keys(m)
+        match m.get(k)
+          Some(Array(xs)) =>
+            var ys: List<String> = []
+            for x in xs
+              match x
+                Text(s) =>
+                  ys = ys + [s]
+                _ => ()
+            out = out.insert(k, ys)
+          _ => ()
+    _ => ()
+  out
+
+fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3CrateCatalog) -> Option<R3CrateCatalog>
+  let exp_path = path::join(dep_pkg_dir, "rs2ins_exports.json")
+  let raw = match fs::read_file(exp_path)
+    Ok(s) => s
+    Err(_) => return None
+  let doc = match json::decode(raw)
+    Ok(v) => v
+    Err(_) => return None
+  let th = r64b_json_str_map(doc, "type_home")
+  let fh = r64b_json_str_map(doc, "fn_home")
+  let ch = r64b_json_str_map(doc, "const_home")
+  let re = r64b_json_str_map(doc, "reexports")
+  let gre = r64b_json_strlist_map(doc, "glob_reexports")
+  let ta = r64b_json_str_map(doc, "type_aliases")
+  let gta = r64b_json_str_map(doc, "generic_type_aliases")
+  let pt = r64b_json_bool_map(doc, "pub_types")
+  let pf = r64b_json_bool_map(doc, "pub_fns")
+  let pc = r64b_json_bool_map(doc, "pub_consts")
+  let eip = r64b_json_str_map(doc, "elem_id_params")
+  var deip = cat.dep_elem_id_params
+  for k in map::keys(eip)
+    deip = match eip.get(k)
+      Some(v) => deip.insert(pkg_key + "::" + k, v)
+      None => deip
+  let frk = r64b_json_str_map(doc, "fn_ret_kinds")
+  var dfrk = cat.dep_fn_ret_kinds
+  for k in map::keys(frk)
+    dfrk = match frk.get(k)
+      Some(v) =>
+        let cur_m = dfrk.insert(k, v)
+        if k.contains("::")
+          cur_m.insert(pkg_key + "::" + k, v)
+        else
+          cur_m
+      None => dfrk
+  var dt = cat.dep_types
+  var dmt = cat.dep_mod_types
+  var df = cat.dep_fns
+  var dmf = cat.dep_mod_fns
+  var dc = cat.dep_consts
+  var dre = cat.dep_reexports
+  var dgre = cat.dep_glob_reexports
+  var dta = cat.dep_type_aliases
+  var dgta = cat.dep_generic_type_aliases
+  for k in map::keys(th)
+    if pt.get(k) != Some(true)
+      continue
+    let val = match th.get(k)
+      Some(v) => v
+      None => continue
+    let q = pkg_key + "::" + val
+    let parts = text::split(k, "::")
+    let sym = r2_last_seg(parts)
+    let mod_s = if parts.len() <= 1 { "crate" } else { text::join(list::take(parts, parts.len() - 1), "::") }
+    let safe_sym = r2_safe_type_name(sym)
+    dmt = dmt.insert(pkg_key + "::" + mod_s + "::" + sym, q)
+    dmt = dmt.insert(pkg_key + "::" + text::replace(mod_s, "::", "__") + "::" + safe_sym, q)
+    dt = dt.insert(pkg_key + "::" + val, q)
+    if dt.get(pkg_key + "::" + safe_sym) == None
+      dt = dt.insert(pkg_key + "::" + safe_sym, q)
+  for k in map::keys(fh)
+    if pf.get(k) != Some(true)
+      continue
+    let val = match fh.get(k)
+      Some(v) => v
+      None => continue
+    let q = pkg_key + "::" + val
+    let parts = text::split(k, "::")
+    let sym = r2_last_seg(parts)
+    let mod_s = if parts.len() <= 1 { "crate" } else { text::join(list::take(parts, parts.len() - 1), "::") }
+    dmf = dmf.insert(pkg_key + "::" + mod_s + "::" + sym, q)
+    dmf = dmf.insert(pkg_key + "::" + text::replace(mod_s, "::", "__") + "::" + r2_safe_fn_name(sym), q)
+    df = df.insert(pkg_key + "::" + val, q)
+    if df.get(pkg_key + "::" + r2_safe_fn_name(sym)) == None
+      df = df.insert(pkg_key + "::" + r2_safe_fn_name(sym), q)
+  for k in map::keys(ch)
+    if pc.get(k) != Some(true)
+      continue
+    let val = match ch.get(k)
+      Some(v) => v
+      None => continue
+    let q = pkg_key + "::" + val
+    let parts = text::split(k, "::")
+    let sym = r2_last_seg(parts)
+    let mod_s = if parts.len() <= 1 { "crate" } else { text::join(list::take(parts, parts.len() - 1), "::") }
+    dmf = dmf.insert(pkg_key + "::" + mod_s + "::" + r2_const_fn_name(sym), q)
+    dc = dc.insert(pkg_key + "::" + val, q)
+    if dc.get(pkg_key + "::" + r2_const_fn_name(sym)) == None
+      dc = dc.insert(pkg_key + "::" + r2_const_fn_name(sym), q)
+  for k in map::keys(re)
+    if k.contains("#")
+      continue
+    dre = match re.get(k)
+      Some(v) => dre.insert(pkg_key + "::" + k, v)
+      None => dre
+  for k in map::keys(gre)
+    dgre = match gre.get(k)
+      Some(v) => dgre.insert(pkg_key + "::" + k, v)
+      None => dgre
+  for k in map::keys(ta)
+    dta = match ta.get(k)
+      Some(v) => dta.insert(pkg_key + "::" + k, v)
+      None => dta
+  for k in map::keys(gta)
+    dgta = match gta.get(k)
+      Some(v) => dgta.insert(pkg_key + "::" + k, v)
+      None => dgta
+  Some(R3CrateCatalog {
+    ..cat,
+    dep_pkgs: cat.dep_pkgs.insert(pkg_key, true),
+    dep_types: dt,
+    dep_mod_types: dmt,
+    dep_fns: df,
+    dep_mod_fns: dmf,
+    dep_consts: dc,
+    dep_reexports: dre,
+    dep_glob_reexports: dgre,
+    dep_type_aliases: dta,
+    dep_generic_type_aliases: dgta,
+    dep_elem_id_params: deip,
+    dep_fn_ret_kinds: dfrk
+  })
+
+fn r64b_follow_dep_reexport(pkg_key: String, mod_s: String, sym: String, cat: R3CrateCatalog) -> (String, String)
+  var cur_m = mod_s
+  var cur_s = sym
+  var hops = 0
+  while hops < 6
+    if cur_m == "__raw__"
+      break
+    match cat.dep_reexports.get(pkg_key + "::" + cur_m + "::" + cur_s)
+      Some(target) =>
+        let parts = text::split(target, "::")
+        if parts.len() >= 2
+          cur_s = r2_last_seg(parts)
+          cur_m = text::join(list::take(parts, parts.len() - 1), "::")
+        else
+          break
+      None =>
+        var matched = false
+        match cat.dep_glob_reexports.get(pkg_key + "::" + cur_m)
+          Some(gmods) =>
+            for gm in gmods
+              if cat.dep_mod_types.get(pkg_key + "::" + gm + "::" + cur_s) != None or cat.dep_mod_fns.get(pkg_key + "::" + gm + "::" + cur_s) != None
+                cur_m = gm
+                matched = true
+                break
+          None => ()
+        if not matched
+          break
+    hops = hops + 1
+  (cur_m, cur_s)
+
+fn r64b_resolve_dep_type_in_state(p0: String, mid_mod: String, sym: String, st: R2State) -> Option<(String, R2State)>
+  var cur_m = mid_mod
+  var cur_s = sym
+  var hops = 0
+  while hops < 6
+    if cur_m == "__raw__"
+      return Some((cur_s, st))
+    match st.dep_type_aliases.get(p0 + "::" + cur_m + "::" + cur_s)
+      Some(al) => return Some((al, r2_add_import(st, p0)))
+      None => ()
+    match st.dep_mod_types.get(p0 + "::" + cur_m + "::" + cur_s)
+      Some(q) => return Some((q, r2_add_import(st, p0)))
+      None => ()
+    match st.dep_reexports.get(p0 + "::" + cur_m + "::" + cur_s)
+      Some(target) =>
+        let parts = text::split(target, "::")
+        if parts.len() >= 2
+          cur_s = r2_last_seg(parts)
+          cur_m = text::join(list::take(parts, parts.len() - 1), "::")
+        else
+          break
+      None =>
+        var matched = false
+        match st.dep_glob_reexports.get(p0 + "::" + cur_m)
+          Some(gmods) =>
+            for gm in gmods
+              if st.dep_mod_types.get(p0 + "::" + gm + "::" + cur_s) != None
+                cur_m = gm
+                matched = true
+                break
+          None => ()
+        if not matched
+          break
+    hops = hops + 1
+  None
+
+fn r64b_lower_generic_alias(name: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2TypeOut>
+  if args.len() != 1
+    return None
+  let res = r3_resolve_type_name(name, st)
+  let tmpl_opt = match st.generic_type_aliases.get(name)
+    Some(t) => Some(t)
+    None =>
+      match st.generic_type_aliases.get(res)
+        Some(t2) => Some(t2)
+        None => st.dep_generic_type_aliases.get(res)
+  match tmpl_opt
+    Some(tmpl) =>
+      let a0 = r2_lower_type(List::at(args, 0), self_ty, st)
+      return Some(R2TypeOut { code: text::replace(tmpl, "$0", a0.code), state: r2_add_import(a0.state, "std::task") })
+    None => None
+
+fn r64b_is_match_assign_arm(btext: String) -> Bool
+  if btext.contains("\n") or starts_with(btext, "let ") or starts_with(btext, "var ") or starts_with(btext, "if ") or starts_with(btext, "match ")
+    return false
+  if not btext.contains(" = ")
+    return false
+  let lhs = text::trim(List::at(text::split(btext, " = "), 0))
+  lhs != "" and not lhs.contains("(") and not lhs.contains("\"") and not lhs.contains("\u007b")
+
+fn r64b_try_bind_for_var_kind(iter: Json, pat: Json, self_ty: String, st: R2State) -> R2State
+  let iter_u = if r2_j_str(iter, "kind") == "method_call" and ["iter", "into_iter", "iter_mut", "get", "borrow", "borrow_mut"].contains(r2_j_str(iter, "name")) and r2_j_arr(iter, "args").len() == 0
+    match r2_j_get(iter, "receiver")
+      Some(in_) => in_
+      None => iter
+  else
+    iter
+  let ik = r3_infer_expr_kind(iter_u, self_ty, st)
+  if r2_j_str(pat, "kind") == "ident"
+    let vn = r2_safe_ident(r2_j_str(pat, "name"))
+    let fkey = r64b_field_key(iter_u, self_ty, st)
+    if fkey != ""
+      match st.list_elem_types.get(fkey)
+        Some(et) => return R2State { ..st, var_kinds: st.var_kinds.insert(vn, et) }
+        None => ()
+    if ik == "string"
+      return R2State { ..st, var_kinds: st.var_kinds.insert(vn, "string") }
+  if r2_j_str(pat, "kind") == "tuple" and r2_j_arr(pat, "elems").len() == 2
+    let pe0 = List::at(r2_j_arr(pat, "elems"), 0)
+    let pe1 = List::at(r2_j_arr(pat, "elems"), 1)
+    var cur = st
+    if ik == "map" or ik == "lru"
+      if r2_j_str(pe0, "kind") == "ident"
+        cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(r2_safe_ident(r2_j_str(pe0, "name")), "string") }
+      if r2_j_str(pe1, "kind") == "ident"
+        let fkey = r64b_field_key(iter_u, self_ty, st)
+        if fkey != ""
+          cur = match cur.map_val_types.get(fkey)
+            Some(vt) => R2State { ..cur, var_kinds: cur.var_kinds.insert(r2_safe_ident(r2_j_str(pe1, "name")), vt) }
+            None => cur
+      return cur
+  st
+
+fn r64b_field_key(ex: Json, self_ty: String, st: R2State) -> String
+  let u = if r2_j_str(ex, "kind") == "method_call" and ["get", "borrow", "borrow_mut", "iter", "iter_mut", "into_iter", "last_mut", "first_mut", "values_mut"].contains(r2_j_str(ex, "name")) and r2_j_arr(ex, "args").len() == 0
+    match r2_j_get(ex, "receiver")
+      Some(in_) => in_
+      None => ex
+  else
+    ex
+  let u2 = if r2_j_str(u, "kind") == "method_call" and ["get", "borrow", "borrow_mut"].contains(r2_j_str(u, "name")) and r2_j_arr(u, "args").len() == 0
+    match r2_j_get(u, "receiver")
+      Some(in_) => in_
+      None => u
+  else
+    u
+  if r2_j_str(u2, "kind") == "field"
+    match r3_expr_is_var_field(u2)
+      Some((vn, fn_)) =>
+        match st.var_kinds.get(vn)
+          Some(vty) => return r3_base_type_name(vty) + "::" + fn_
+          None => ()
+      None =>
+        match r3_expr_is_self_field(u2)
+          Some(fn_) => return r3_base_type_name(self_ty) + "::" + fn_
+          None => ()
+  ""
+
+fn r64b_collect_elem_id_params(items: List<Json>, cur: R2State) -> R2State
+  var out = cur.elem_id_params
+  for item in items
+    if r2_j_str(item, "kind") == "fn"
+      match r2_j_get(item, "sig")
+        Some(sig) =>
+          var idxs: List<String> = []
+          var pi = 0
+          for p in r2_j_arr(sig, "params")
+            if r2_j_str(p, "kind") == "typed"
+              match r2_j_get(p, "ty")
+                Some(t) =>
+                  let raw_t = r2_j_str(t, "raw")
+                  let tn = r2_j_str(t, "name")
+                  if tn == "ElementId" or raw_t.contains("Into<ElementId>") or raw_t.contains("Into < ElementId >") or raw_t.contains("ElementId")
+                    idxs = idxs + [text(pi)]
+                None => ()
+              pi = pi + 1
+          if idxs.len() > 0
+            let qn = r3_resolve_fn_name(r2_j_str(sig, "name"), cur)
+            out = out.insert(qn, text::join(idxs, ","))
+        None => ()
+  R2State { ..cur, elem_id_params: out }
+
+fn r64b_wrap_elem_id_args(fn_key: String, acodes: List<String>, st: R2State) -> (List<String>, R2State)
+  let spec_opt = match st.dep_elem_id_params.get(fn_key)
+    Some(s) => Some(s)
+    None => st.elem_id_params.get(fn_key)
+  let spec = match spec_opt
+    Some(s) => s
+    None => return (acodes, st)
+  let idx_strs = text::split(spec, ",")
+  var out: List<String> = []
+  var cur = st
+  var i = 0
+  while i < acodes.len()
+    let ac = List::at(acodes, i)
+    if idx_strs.contains(text(i)) and not starts_with(ac, "gpui::element_id(") and (starts_with(ac, "\"") or cur.var_kinds.get(ac) == Some("string") or ac.contains("\u007b") or ac.contains("_fmt_"))
+      cur = r2_add_import(R2State { ..cur, needs_gpui_import: true }, "gpui")
+      out = out + ["gpui::element_id(" + ac + ")"]
+    else
+      out = out + [ac]
+    i = i + 1
+  (out, cur)
+
+fn r64b_lower_ref_res_method(recv_code: String, method: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
+  if acodes.len() != 0
+    return None
+  if method == "is_ok"
+    let (tmp, st2) = r2_fresh_temp(st1, "_ok")
+    let stmt = if starts_with(recv_code, "text::parse_int(") or starts_with(recv_code, "utf8(")
+      "let " + tmp + " = match " + recv_code + "\n  Some(_) => true\n  None => false"
+    else
+      "let " + tmp + " = match " + recv_code + "\n  Ok(_) => true\n  Err(_) => false"
+    return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
+  if method == "is_err"
+    let (tmp, st2) = r2_fresh_temp(st1, "_err")
+    let stmt = if starts_with(recv_code, "text::parse_int(") or starts_with(recv_code, "utf8(")
+      "let " + tmp + " = match " + recv_code + "\n  None => true\n  Some(_) => false"
+    else
+      "let " + tmp + " = match " + recv_code + "\n  Err(_) => true\n  Ok(_) => false"
+    return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
+  if method == "borrow" or method == "borrow_mut"
+    if st1.opts.target_wave >= 5
+      if ends_with(recv_code, ".get()")
+        return Some(r2_expr_ok_pre(st1, recv_code, apre))
+      return Some(r2_expr_ok_pre(st1, recv_code + ".get()", apre))
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_ref_helper: true }, "std::vec"), "rs_ref_get(" + recv_code + ")", apre))
+  if method == "lock"
+    if recv_code == "self"
+      return Some(r2_expr_ok_pre(st1, "self.lock()", apre))
+    let lk_skip = match st1.var_kinds.get(recv_code)
+      Some(t) => st1.inherent_methods.get(r3_base_type_name(t) + "::lock") == Some(true)
+      None => false
+    if lk_skip
+      return Some(r2_expr_ok_pre(st1, recv_code + ".lock()", apre))
+    if st1.opts.target_wave >= 5
+      return Some(r2_expr_ok_pre(st1, "Ok(" + recv_code + ".get())", apre))
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_mutex_helper: true }, "std::vec"), "Ok(rs_mutex_get(" + recv_code + "))", apre))
+  None

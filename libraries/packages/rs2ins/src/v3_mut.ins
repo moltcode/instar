@@ -19,9 +19,19 @@ fn r3_scan_expr_mut(ex: Json, owner: String, st: R2State) -> R2State
   if k == "assign"
     cur = match r2_j_get(ex, "left")
       Some(l) =>
-        match r3_expr_is_self_field(l)
-          Some(fname) => r3_record_mut_field(owner, fname, cur)
-          None => r3_scan_expr_mut(l, owner, cur)
+        if r64b_is_self_deref(l)
+          r64b_mark_all_struct_fields_mut(owner, None, cur)
+        else if r2_j_str(l, "kind") == "tuple"
+          var c_tup = cur
+          for te in r2_j_arr(l, "args")
+            c_tup = match r3_expr_is_self_field(te)
+              Some(fname) => r3_record_mut_field(owner, fname, c_tup)
+              None => r3_scan_expr_mut(te, owner, c_tup)
+          c_tup
+        else
+          match r3_expr_is_self_field(l)
+            Some(fname) => r3_record_mut_field(owner, fname, cur)
+            None => r3_scan_expr_mut(l, owner, cur)
       None => cur
     cur = match r2_j_get(ex, "right")
       Some(r) => r3_scan_expr_mut(r, owner, cur)
@@ -123,16 +133,24 @@ fn r3_is_int_ty_name(tn: String) -> Bool
 
 fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, cur: R2State) -> String
   let s_t = R2State { ..cur, var_kinds: lvt }
+  if r2_j_str(t_ex, "kind") == "method_call"
+    let mn = r2_j_str(t_ex, "name")
+    if ["last_mut", "first_mut", "last", "first", "get_mut", "get", "to_back", "pop_front"].contains(mn)
+      match r2_j_get(t_ex, "receiver")
+        Some(rv) =>
+          let fkey = r64b_field_key(rv, owner, s_t)
+          if fkey != ""
+            if ["last_mut", "first_mut", "last", "first"].contains(mn)
+              match cur.list_elem_types.get(fkey)
+                Some(et) => return et
+                None => ()
+            else
+              match cur.map_val_types.get(fkey)
+                Some(vt) => return vt
+                None => ()
+        None => ()
   if r2_j_str(t_ex, "kind") == "field"
-    let fv_key = match r3_expr_is_var_field(t_ex)
-      Some((vn, fn_)) =>
-        match lvt.get(vn)
-          Some(vty) => r3_base_type_name(vty) + "::" + fn_
-          None => ""
-      None =>
-        match r3_expr_is_self_field(t_ex)
-          Some(fn_) => r3_base_type_name(owner) + "::" + fn_
-          None => ""
+    let fv_key = r64b_field_key(t_ex, owner, s_t)
     if fv_key != ""
       match cur.map_val_types.get(fv_key)
         Some(vt) => return vt
@@ -142,10 +160,24 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
 fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st: R2State) -> R2State
   let k = r2_j_str(ex, "kind")
   var cur = st
-  if k == "assign" or (k == "binary" and ends_with(r2_j_str(ex, "op"), "=") and r2_j_str(ex, "op") != "==" and r2_j_str(ex, "op") != "!=" and r2_j_str(ex, "op") != "<=" and r2_j_str(ex, "op") != ">=")
+  if k == "assign" or (k == "binary" and r64b_is_compound_op(r2_j_str(ex, "op")))
     cur = match r2_j_get(ex, "left")
       Some(l) =>
-        if r2_j_str(l, "kind") == "field"
+        if r2_j_str(l, "kind") == "tuple"
+          var c_t = cur
+          for te in r2_j_arr(l, "args")
+            if r2_j_str(te, "kind") == "field"
+              let tfn = r2_safe_field(r2_j_str(te, "name"))
+              c_t = match r2_j_get(te, "receiver")
+                Some(rv) =>
+                  let rty = r3_infer_expr_kind(rv, owner, R2State { ..c_t, var_kinds: lvt })
+                  if rty != "" and rty != "option" and rty != "result" and rty != "map" and rty != "list"
+                    r3_record_mut_field(rty, tfn, c_t)
+                  else
+                    c_t
+                None => c_t
+          c_t
+        else if r2_j_str(l, "kind") == "field"
           let fname = r2_safe_field(r2_j_str(l, "name"))
           match r2_j_get(l, "receiver")
             Some(rv) =>
@@ -171,6 +203,31 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st:
         else
           cur
       None => cur
+  if k == "for"
+    var f_lvt = lvt
+    match r2_j_get(ex, "expr")
+      Some(iter_ex) =>
+        let s_f = R2State { ..cur, var_kinds: lvt }
+        let fkey = r64b_field_key(iter_ex, owner, s_f)
+        match r2_j_get(ex, "pat")
+          Some(fpat) =>
+            if r2_j_str(fpat, "kind") == "ident" and fkey != ""
+              f_lvt = match cur.list_elem_types.get(fkey)
+                Some(et) => f_lvt.insert(r2_safe_ident(r2_j_str(fpat, "name")), et)
+                None => f_lvt
+            else if r2_j_str(fpat, "kind") == "tuple" and r2_j_arr(fpat, "elems").len() == 2 and fkey != ""
+              let pe1 = List::at(r2_j_arr(fpat, "elems"), 1)
+              if r2_j_str(pe1, "kind") == "ident"
+                f_lvt = match cur.map_val_types.get(fkey)
+                  Some(vt) => f_lvt.insert(r2_safe_ident(r2_j_str(pe1, "name")), vt)
+                  None => f_lvt
+          None => ()
+        cur = r3_scan_local_mut_expr(iter_ex, owner, lvt, cur)
+      None => ()
+    cur = match r2_j_get(ex, "block")
+      Some(fb) => r3_scan_local_mut_block(fb, owner, f_lvt, cur)
+      None => cur
+    return cur
   if k == "method_call" and (r3_is_mut_vec_method(r2_j_str(ex, "name")) or r2_j_str(ex, "name") == "to_back" or r2_j_str(ex, "name") == "pop_front")
     cur = match r2_j_get(ex, "receiver")
       Some(rv) =>
@@ -254,13 +311,29 @@ fn r3_scan_local_mut_block(blk: Json, owner: String, lvt_in: Map<String, String>
     if sk == "let"
       match r2_j_get(stmt, "init")
         Some(ie) =>
-          let ik = r3_infer_expr_kind(ie, owner, R2State { ..cur, var_kinds: lvt })
-          if ik != ""
-            match r2_j_get(stmt, "pat")
-              Some(p) =>
-                if r2_j_str(p, "kind") == "ident"
-                  lvt = lvt.insert(r2_safe_ident(r2_j_str(p, "name")), ik)
-              None => ()
+          let s_l = R2State { ..cur, var_kinds: lvt }
+          let ik = r3_infer_expr_kind(ie, owner, s_l)
+          match r2_j_get(stmt, "pat")
+            Some(p) =>
+              let pk = r2_j_str(p, "kind")
+              if pk == "ident" and ik != ""
+                lvt = lvt.insert(r2_safe_ident(r2_j_str(p, "name")), ik)
+              else if pk == "struct"
+                let src_ty = if r2_j_str(ie, "kind") == "path" and List::at(r2_join_path(ie, "path"), 0) == "self"
+                  r3_base_type_name(owner)
+                else
+                  r3_base_type_name(ik)
+                if src_ty != ""
+                  for fi in r2_j_arr(p, "fields")
+                    let fn_ = r2_safe_field(r2_j_str(fi, "name"))
+                    let bn = match r2_j_get(fi, "pat")
+                      Some(fp) => if r2_j_str(fp, "kind") == "ident" { r2_safe_ident(r2_j_str(fp, "name")) } else { "" }
+                      None => r2_safe_ident(fn_)
+                    if bn != "" and bn != "_"
+                      lvt = match cur.field_kinds.get(src_ty + "::" + fn_)
+                        Some(ftag) => lvt.insert(bn, ftag)
+                        None => lvt
+            None => ()
           cur = r3_scan_local_mut_expr(ie, owner, lvt, cur)
         None => ()
       cur = match r2_j_get(stmt, "diverge")
@@ -395,6 +468,11 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                 if vargs.len() == 1 and r2_is_byte_elem(List::at(vargs, 0))
                   "bytes"
                 else
+                  if vargs.len() == 1
+                    let ve = r64b_unwrap_ref_elem(List::at(vargs, 0))
+                    let etag = r64b_extract_elem_tag(ve, cur)
+                    if etag != ""
+                      cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert(safe_name + "::" + fname, etag) }
                   "list"
               else if smart == "set" or r2_j_str(t, "name") == "HashSet" or r2_j_str(t, "name") == "BTreeSet" or r2_j_str(t, "name") == "FxHashSet" or r2_j_str(t, "name") == "AHashSet"
                 "set"
@@ -498,6 +576,9 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                         if (rn == "Self" or rn == owner) and cur.type_default_exprs.get(owner) == None
                           cur = R2State { ..cur, type_default_exprs: cur.type_default_exprs.insert(owner, owner + "::" + mname + "()") }
                       None => ()
+                else if trait_name == "Default"
+                  if cur.type_default_exprs.get(owner) == None
+                    cur = R2State { ..cur, type_default_exprs: cur.type_default_exprs.insert(owner, owner + "::default_default()") }
                 else if trait_name == "From"
                   match r2_j_get(item, "trait_path")
                     Some(tp) =>
@@ -534,6 +615,10 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
               let tag = r3_type_kind_tag(inner_t)
               cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(cfn, tag) }
             None => ()
+  for item in items
+    if r2_j_str(item, "kind") == "struct"
+      let safe_name = r3_resolve_decl_type(r2_j_str(item, "name"), cur)
+      cur = r64b_synthesize_struct_default(item, safe_name, cur)
   cur
 
 // Detect local `var` bindings mutated inside closures inside a function body

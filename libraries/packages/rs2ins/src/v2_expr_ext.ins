@@ -14,6 +14,8 @@ fn r2_byte_list_lit(csv: String) -> String
   "[" + text::replace(csv, ",", ", ") + "]"
 
 fn r2_is_path_expr(code: String) -> Bool
+  if code.contains("_DIR") or code.contains("_PATH")
+    return true
   for p in ["home", "config(", "cache(", "state(", "data(", "dir", "path", "root", "base_with(", "home_with(", "web"]
     if code == p or starts_with(code, p) or ends_with(code, "_" + p) or ends_with(code, "." + p)
       return true
@@ -65,7 +67,7 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
         let stmt = "let " + tmp + " = if " + r_code + "\n" + r2_indent(text::join(bo.prelude + ["Some(" + bo.code + ")"], "\n"), 2) + "\nelse\n  None"
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
       None => return None
-  if mname == "filter" and not r2_is_iter_expr(recv)
+  if mname == "filter" and (r3_infer_expr_kind(recv, self_ty, st) == "option" or not r2_is_iter_expr(recv))
     let (tmp, s1) = r2_fresh_temp(st, "_optf")
     match r2_inline_closure1(a0, "_ov", self_ty, s1)
       Some((cpre, ccode, s2)) =>
@@ -81,7 +83,7 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
     match r2_inline_closure1(a0, "_fm_it", self_ty, s1)
       Some((cpre, ccode, s2)) =>
         let clean_pre = r2_rewrite_loop_try(cpre)
-        let body = text::join(clean_pre + ["if let Some(_fm_v) = " + ccode + "\n  " + tmp + " = Some(_fm_v)\n  break"], "\n")
+        let body = text::join(clean_pre + ["match " + ccode + "\n  Some(_fm_v) =>\n    " + tmp + " = Some(_fm_v)\n    break\n  None => ()"], "\n")
         let stmt = "var " + tmp + " = None\nfor _fm_it in " + r_code + "\n" + r2_indent(body, 2)
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
       None => return None
@@ -90,7 +92,7 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
     match r2_inline_closure1(a0, "_flt_it", self_ty, s1)
       Some((cpre, ccode, s2)) =>
         let clean_pre = r2_rewrite_loop_try(cpre)
-        let body = text::join(clean_pre + ["if let Some(_flt_v) = " + ccode + "\n  " + tmp + " = " + tmp + " + [_flt_v]"], "\n")
+        let body = text::join(clean_pre + ["match " + ccode + "\n  Some(_flt_v) =>\n    " + tmp + " = " + tmp + " + [_flt_v]\n  None => ()"], "\n")
         let stmt = "var " + tmp + " = []\nfor _flt_it in " + r_code + "\n" + r2_indent(body, 2)
         return Some(r2_expr_ok_pre(s2, tmp, r_pre + [stmt]))
       None => return None
@@ -300,7 +302,7 @@ fn r2_lower_let_chain(conds: List<Json>, tbody: String, ebody_opt: Option<String
               else
                 head_pres = head_pres + [to.prelude]
               head_lets = head_lets + [elets]
-              heads = heads + ["if let " + pcode + " = " + to.code]
+              heads = heads + ["__LET_MATCH__\t" + to.code + "\t" + pcode]
             None => ()
         None => ()
     else
@@ -318,20 +320,34 @@ fn r2_lower_let_chain(conds: List<Json>, tbody: String, ebody_opt: Option<String
   match ebody_opt
     Some(eb) =>
       if heads.len() == 1
+        let h0 = List::at(heads, 0)
         let el0 = List::at(head_lets, 0)
         let tb1 = if el0.len() > 0 { text::join(el0, "\n") + "\n" + tbody } else { tbody }
-        (List::at(heads, 0) + "\n" + r2_indent(tb1, 2) + "\nelse\n" + r2_indent(eb, 2), pre, cur)
+        if starts_with(h0, "__LET_MATCH__\t")
+          let hps = text::split(h0, "\t")
+          let tgt = List::at(hps, 1)
+          let pc = text::join(list::drop(hps, 2), "\t")
+          ("match " + tgt + "\n  " + pc + " =>\n" + r2_indent(tb1, 4) + "\n  _ =>\n" + r2_indent(eb, 4), pre, cur)
+        else
+          (h0 + "\n" + r2_indent(tb1, 2) + "\nelse\n" + r2_indent(eb, 2), pre, cur)
       else
         let (flag, s_f) = r2_fresh_temp(cur, "_lc")
         let (res_v, s_r) = r2_fresh_temp(s_f, "_lcv")
         var body = tbody + "\n" + flag + " = true"
         var i = heads.len() - 1
         while i >= 0
+          let hi = List::at(heads, i)
           let hp = List::at(head_pres, i)
           let hl = List::at(head_lets, i)
           let hl_txt = if hl.len() > 0 { text::join(hl, "\n") + "\n" } else { "" }
           let hp_txt = if hp.len() > 0 { text::join(hp, "\n") + "\n" } else { "" }
-          body = hp_txt + List::at(heads, i) + "\n" + r2_indent(hl_txt + body, 2)
+          if starts_with(hi, "__LET_MATCH__\t")
+            let hps = text::split(hi, "\t")
+            let tgt = List::at(hps, 1)
+            let pc = text::join(list::drop(hps, 2), "\t")
+            body = hp_txt + "match " + tgt + "\n  " + pc + " =>\n" + r2_indent(hl_txt + body, 4) + "\n  _ => ()"
+          else
+            body = hp_txt + hi + "\n" + r2_indent(hl_txt + body, 2)
           i = i - 1
         let stmt_res = "var " + flag + " = false\n" + body + "\nif not " + flag + "\n" + r2_indent(eb, 2)
         // If `tbody` is a simple value expression, bind it directly into `_lcv`.
@@ -339,11 +355,18 @@ fn r2_lower_let_chain(conds: List<Json>, tbody: String, ebody_opt: Option<String
           var vbody = res_v + " = " + tbody
           var j = heads.len() - 1
           while j >= 0
+            let hj = List::at(heads, j)
             let hp = List::at(head_pres, j)
             let hl = List::at(head_lets, j)
             let hl_txt = if hl.len() > 0 { text::join(hl, "\n") + "\n" } else { "" }
             let hp_txt = if hp.len() > 0 { text::join(hp, "\n") + "\n" } else { "" }
-            vbody = hp_txt + List::at(heads, j) + "\n" + r2_indent(hl_txt + vbody, 2)
+            if starts_with(hj, "__LET_MATCH__\t")
+              let hps = text::split(hj, "\t")
+              let tgt = List::at(hps, 1)
+              let pc = text::join(list::drop(hps, 2), "\t")
+              vbody = hp_txt + "match " + tgt + "\n  " + pc + " =>\n" + r2_indent(hl_txt + vbody, 4) + "\n  _ => ()"
+            else
+              vbody = hp_txt + hj + "\n" + r2_indent(hl_txt + vbody, 2)
             j = j - 1
           let val_res = "var " + res_v + " = " + eb + "\n" + vbody + "\n" + res_v
           (val_res, pre, s_r)
@@ -353,11 +376,18 @@ fn r2_lower_let_chain(conds: List<Json>, tbody: String, ebody_opt: Option<String
       var body = tbody
       var i = heads.len() - 1
       while i >= 0
+        let hi = List::at(heads, i)
         let hp = List::at(head_pres, i)
         let hl = List::at(head_lets, i)
         let hl_txt = if hl.len() > 0 { text::join(hl, "\n") + "\n" } else { "" }
         let hp_txt = if hp.len() > 0 { text::join(hp, "\n") + "\n" } else { "" }
-        body = hp_txt + List::at(heads, i) + "\n" + r2_indent(hl_txt + body, 2)
+        if starts_with(hi, "__LET_MATCH__\t")
+          let hps = text::split(hi, "\t")
+          let tgt = List::at(hps, 1)
+          let pc = text::join(list::drop(hps, 2), "\t")
+          body = hp_txt + "match " + tgt + "\n  " + pc + " =>\n" + r2_indent(hl_txt + body, 4) + "\n  _ => ()"
+        else
+          body = hp_txt + hi + "\n" + r2_indent(hl_txt + body, 2)
         i = i - 1
       (body, pre, cur)
 
@@ -509,11 +539,11 @@ fn r2_lower_method_opt_ext(recv_code: String, method: String, acodes: List<Strin
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
   if method == "find_map" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_fm")
-    let stmt = "var " + tmp + " = None\nfor _fm_it in " + recv_code + "\n  if let Some(_fm_v) = (" + arg_str + ")(_fm_it)\n    " + tmp + " = Some(_fm_v)\n    break"
+    let stmt = "var " + tmp + " = None\nfor _fm_it in " + recv_code + "\n  match (" + arg_str + ")(_fm_it)\n    Some(_fm_v) =>\n      " + tmp + " = Some(_fm_v)\n      break\n    None => ()"
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
   if method == "filter_map" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_flt")
-    let stmt = "var " + tmp + " = []\nfor _flt_it in " + recv_code + "\n  if let Some(_flt_v) = (" + arg_str + ")(_flt_it)\n    " + tmp + " = " + tmp + " + [_flt_v]"
+    let stmt = "var " + tmp + " = []\nfor _flt_it in " + recv_code + "\n  match (" + arg_str + ")(_flt_it)\n    Some(_flt_v) =>\n      " + tmp + " = " + tmp + " + [_flt_v]\n    None => ()"
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
   if method == "position" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_pos")
@@ -781,7 +811,8 @@ fn r3_lower_typed_method(recv: Json, rkind: String, r_code: String, r_pre: List<
       if starts_with(st.expected_ret_ty, "Result<Map<")
         return Some(r2_expr_ok_pre(R2State { ..s1, needs_map_helper: true, needs_bytes_helper: true }, "rs_collect_map_results(rs_map_entries(" + r_code + ").map(" + fcode + "))", r_pre + ap))
       return Some(r2_expr_ok_pre(R2State { ..s1, needs_map_helper: true }, "rs_map_from_pairs(rs_map_entries(" + r_code + ").map(" + fcode + "))", r_pre + ap))
-  if rkind == "option" and mname == "map" and margs.len() == 1
+  let is_opt_recv = rkind == "option" or (rkind != "list" and rkind != "map" and rkind != "lru" and rkind != "set" and rkind != "bytes" and r2_j_str(recv, "kind") == "method_call" and ((r2_j_arr(recv, "args").len() > 0 and ["get", "find", "and_then", "filter"].contains(r2_j_str(recv, "name"))) or ["first", "last", "ok"].contains(r2_j_str(recv, "name"))))
+  if is_opt_recv and mname == "map" and margs.len() == 1
     let a0 = List::at(margs, 0)
     let (tmp, s1) = r2_fresh_temp(st, "_optm")
     let elem_k = r3_infer_expr_kind(recv, self_ty, s1)

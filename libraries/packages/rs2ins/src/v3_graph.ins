@@ -43,6 +43,12 @@ struct R3CrateCatalog
   inherent_methods: Map<String, Bool>
   fn_ret_kinds: Map<String, String>
   map_val_types: Map<String, String>
+  list_elem_types: Map<String, String>
+  export_type_aliases: Map<String, String>
+  generic_type_aliases: Map<String, String>
+  pub_types: Map<String, Bool>
+  pub_fns: Map<String, Bool>
+  pub_consts: Map<String, Bool>
   ref_fn_params: Map<String, Bool>
   mod_uses: Map<String, List<Json>>    // base_path -> merged UseEntryAst list
   reexports: Map<String, String>       // "mod::Name" -> "target_mod::TargetName"
@@ -53,6 +59,13 @@ struct R3CrateCatalog
   dep_fns: Map<String, String>
   dep_mod_fns: Map<String, String>
   dep_consts: Map<String, String>
+  dep_reexports: Map<String, String>
+  dep_glob_reexports: Map<String, List<String>>
+  dep_type_aliases: Map<String, String>
+  dep_generic_type_aliases: Map<String, String>
+  elem_id_params: Map<String, String>
+  dep_elem_id_params: Map<String, String>
+  dep_fn_ret_kinds: Map<String, String>
   renamed_collisions: Int
 
 fn r3_empty_catalog() -> R3CrateCatalog
@@ -79,6 +92,12 @@ fn r3_empty_catalog() -> R3CrateCatalog
     inherent_methods: Map::new(),
     fn_ret_kinds: Map::new(),
     map_val_types: Map::new(),
+    list_elem_types: Map::new(),
+    export_type_aliases: Map::new(),
+    generic_type_aliases: Map::new(),
+    pub_types: Map::new(),
+    pub_fns: Map::new(),
+    pub_consts: Map::new(),
     ref_fn_params: Map::new(),
     mod_uses: Map::new(),
     reexports: Map::new(),
@@ -89,6 +108,13 @@ fn r3_empty_catalog() -> R3CrateCatalog
     dep_fns: Map::new(),
     dep_mod_fns: Map::new(),
     dep_consts: Map::new(),
+    dep_reexports: Map::new(),
+    dep_glob_reexports: Map::new(),
+    dep_type_aliases: Map::new(),
+    dep_generic_type_aliases: Map::new(),
+    elem_id_params: Map::new(),
+    dep_elem_id_params: Map::new(),
+    dep_fn_ret_kinds: Map::new(),
     renamed_collisions: 0
   }
 
@@ -303,6 +329,9 @@ fn r3_assign_crate_names(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
       else
         safe
       cur = R3CrateCatalog { ..cur, type_home: cur.type_home.insert(base + "::" + raw, final_name) }
+      let iv = r2_j_str(item, "vis")
+      if iv == "pub" or iv == "pub(crate)" or iv == "pub(super)"
+        cur = R3CrateCatalog { ..cur, pub_types: cur.pub_types.insert(base + "::" + raw, true) }
     else if kind == "fn"
       match r2_j_get(item, "sig")
         Some(sig) =>
@@ -317,6 +346,9 @@ fn r3_assign_crate_names(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
           else
             safe
           cur = R3CrateCatalog { ..cur, fn_home: cur.fn_home.insert(base + "::" + raw, final_fn) }
+          let iv = r2_j_str(item, "vis")
+          if iv == "pub" or iv == "pub(crate)" or iv == "pub(super)"
+            cur = R3CrateCatalog { ..cur, pub_fns: cur.pub_fns.insert(base + "::" + raw, true) }
         None => ()
     else if kind == "const"
       let raw = r2_j_str(item, "name")
@@ -330,6 +362,9 @@ fn r3_assign_crate_names(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
       else
         cfn
       cur = R3CrateCatalog { ..cur, const_home: cur.const_home.insert(base + "::" + raw, final_c) }
+      let iv = r2_j_str(item, "vis")
+      if iv == "pub" or iv == "pub(crate)" or iv == "pub(super)"
+        cur = R3CrateCatalog { ..cur, pub_consts: cur.pub_consts.insert(base + "::" + raw, true) }
     else if kind == "macro_call"
       for pi in r2_j_arr(item, "parsed_items")
         let pk = r2_j_str(pi, "kind")
@@ -416,7 +451,15 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
           Some(a) => a
           None => dsym
         if r2_is_lower_start(dsym) and fr2.get(dloc) == None and cr2.get(dloc) == None
-          mod_aliases = mod_aliases.insert(dloc, text::join(segs, "::"))
+          if dsym == "self" and segs.len() >= 2
+            let parent_segs = list::take(segs, segs.len() - 1)
+            let ploc = match r2_j_opt_str(u, "alias")
+              Some(a) => if a == "_" { "" } else { a }
+              None => List::at(parent_segs, parent_segs.len() - 1)
+            if ploc != "" and ploc != "self" and ploc != "crate"
+              mod_aliases = mod_aliases.insert(ploc, text::join(parent_segs, "::"))
+          else
+            mod_aliases = mod_aliases.insert(dloc, text::join(segs, "::"))
     else if segs.len() >= 2
       let first = List::at(segs, 0)
       if first == "serde_json" and not r2_j_bool(u, "is_glob")
@@ -443,7 +486,15 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
         let found_f = cat.fn_home.get(rmod + "::" + rsym)
         let found_c = cat.const_home.get(rmod + "::" + rsym)
         if found_t == None and found_f == None and found_c == None and r2_is_lower_start(sym)
-          mod_aliases = mod_aliases.insert(local_name, full_resolved)
+          if sym == "self" and resolved.len() >= 2
+            let parent_res = list::take(resolved, resolved.len() - 1)
+            let ploc = match r2_j_opt_str(u, "alias")
+              Some(a) => if a == "_" { "" } else { a }
+              None => List::at(parent_res, parent_res.len() - 1)
+            if ploc != "" and ploc != "self" and ploc != "crate"
+              mod_aliases = mod_aliases.insert(ploc, text::join(parent_res, "::"))
+          else
+            mod_aliases = mod_aliases.insert(local_name, full_resolved)
         t_ren = match found_t
           Some(v) => t_ren.insert(local_name, v)
           None => t_ren
@@ -517,8 +568,14 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
           match cat.mod_uses.get(tmod)
             Some(tuses) =>
               for tu in tuses
-                if r2_j_bool(tu, "is_glob")
-                  let tr = r3_resolve_use_mod_path(tmod, r2_join_path(tu, "path"))
+                let tsegs = r2_join_path(tu, "path")
+                if tsegs.len() >= 2 and cat.dep_pkgs.get(text::replace(List::at(tsegs, 0), "-", "_")) == Some(true)
+                  let (tr_d, fr_d, cr_d) = r64_apply_dep_use(tsegs, r2_j_bool(tu, "is_glob"), r2_j_opt_str(tu, "alias"), cat, t_ren, f_ren, c_ren)
+                  t_ren = tr_d
+                  f_ren = fr_d
+                  c_ren = cr_d
+                else if r2_j_bool(tu, "is_glob")
+                  let tr = r3_resolve_use_mod_path(tmod, tsegs)
                   let tm2 = if tr.len() == 0 { "crate" } else { text::join(tr, "::") }
                   if tm2 != "gpui" and seen_g.get(tm2) != Some(true)
                     frontier = frontier + [tm2]
@@ -555,7 +612,7 @@ fn r3_follow_reexports(mod_path: String, sym: String, reexports: Map<String, Str
     hops = hops + 1
   (cur_m, cur_s)
 
-fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOptions) -> R3CrateCatalog
+fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOptions, has_gpui: Bool) -> R3CrateCatalog
   let base = r3_base_mod_path(r2_j_str(mod_json, "path"))
   let (t_ren, f_ren, c_ren, gpui_syms, mod_aliases) = r3_build_mod_renames(base, cat)
   var st = r2_new_state(opts)
@@ -572,6 +629,8 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     crate_reexports: cat.reexports,
     crate_glob_reexports: cat.glob_reexports,
     map_val_types: cat.map_val_types,
+    list_elem_types: cat.list_elem_types,
+    generic_type_aliases: cat.generic_type_aliases,
     mod_aliases: mod_aliases,
     ref_fn_params: cat.ref_fn_params,
     dep_pkgs: cat.dep_pkgs,
@@ -580,7 +639,15 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     dep_fns: cat.dep_fns,
     dep_mod_fns: cat.dep_mod_fns,
     dep_consts: cat.dep_consts,
+    dep_reexports: cat.dep_reexports,
+    dep_glob_reexports: cat.dep_glob_reexports,
+    dep_type_aliases: cat.dep_type_aliases,
+    dep_generic_type_aliases: cat.dep_generic_type_aliases,
+    elem_id_params: cat.elem_id_params,
+    dep_elem_id_params: cat.dep_elem_id_params,
+    dep_fn_ret_kinds: cat.dep_fn_ret_kinds,
     gpui_symbols: gpui_syms,
+    needs_gpui_import: has_gpui,
     trait_info: cat.trait_info,
     trait_assoc_rets: cat.trait_assoc_rets,
     type_default_exprs: cat.type_default_exprs,
@@ -614,12 +681,23 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
           _ => ()
   st = r3_collect_struct_meta(items, st)
   st = r3b_collect_ref_params(items, st)
+  st = r64b_collect_elem_id_params(items, st)
+  var eta = cat.export_type_aliases
+  for item in items
+    if r2_j_str(item, "kind") == "type_alias"
+      let raw_ta = r2_j_str(item, "name")
+      match st.type_aliases.get(raw_ta)
+        Some(al_code) =>
+          eta = eta.insert(base + "::" + raw_ta, al_code)
+        None => ()
   R3CrateCatalog {
     ..cat,
     trait_info: st.trait_info,
     trait_assoc_rets: st.trait_assoc_rets,
     type_default_exprs: st.type_default_exprs,
     type_aliases: st.type_aliases,
+    export_type_aliases: eta,
+    generic_type_aliases: st.generic_type_aliases,
     known_types: st.known_types,
     known_enums: st.known_enums,
     enum_variants: st.known_enum_variants,
@@ -630,7 +708,9 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     inherent_methods: st.inherent_methods,
     fn_ret_kinds: st.fn_ret_kinds,
     map_val_types: st.map_val_types,
+    list_elem_types: st.list_elem_types,
     ref_fn_params: st.ref_fn_params,
+    elem_id_params: st.elem_id_params,
     consts: st.consts
   }
 
@@ -752,7 +832,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
     match fs::read_file(jf)
       Ok(raw) =>
         cat = match json::decode(raw)
-          Ok(mj) => r3_populate_catalog_meta(mj, cat, opts)
+          Ok(mj) => r3_populate_catalog_meta(mj, cat, opts, has_gpui)
           Err(_) => cat
       Err(_) => ()
 
@@ -779,6 +859,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               crate_reexports: cat.reexports,
               crate_glob_reexports: cat.glob_reexports,
               map_val_types: cat.map_val_types,
+              list_elem_types: cat.list_elem_types,
               mod_aliases: ma,
               mut_fields: cat.mut_fields,
               serde_structs: cat.serde_structs,
@@ -791,6 +872,8 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
           Err(_) => cat
       Err(_) => ()
 
+  r64b_write_exports_json(out_dir, text::replace(crate_name, "-", "_"), cat)
+
   // Pass 2: lower each module into src/<slug>.ins and emit shared helpers once.
   var total_stats = r2_empty_stats()
   var all_diags: List<LowerDiagnostic> = []
@@ -798,6 +881,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
   var need_map = false
   var need_bytes = false
   var need_list_set = false
+  var need_sort = false
   var need_gpui = has_gpui
   var written = 0
   for m in mods
@@ -824,6 +908,8 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               crate_reexports: cat.reexports,
               crate_glob_reexports: cat.glob_reexports,
               map_val_types: cat.map_val_types,
+              list_elem_types: cat.list_elem_types,
+              generic_type_aliases: cat.generic_type_aliases,
               mod_aliases: mod_aliases,
               ref_fn_params: cat.ref_fn_params,
               dep_pkgs: cat.dep_pkgs,
@@ -832,6 +918,13 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               dep_fns: cat.dep_fns,
               dep_mod_fns: cat.dep_mod_fns,
               dep_consts: cat.dep_consts,
+              dep_reexports: cat.dep_reexports,
+              dep_glob_reexports: cat.dep_glob_reexports,
+              dep_type_aliases: cat.dep_type_aliases,
+              dep_generic_type_aliases: cat.dep_generic_type_aliases,
+              elem_id_params: cat.elem_id_params,
+              dep_elem_id_params: cat.dep_elem_id_params,
+              dep_fn_ret_kinds: cat.dep_fn_ret_kinds,
               gpui_symbols: gpui_syms,
               needs_gpui_import: has_gpui,
               trait_info: cat.trait_info,
@@ -854,6 +947,9 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
             if final_st.needs_map_helper { need_map = true }
             if final_st.needs_bytes_helper { need_bytes = true }
             if final_st.needs_list_set_helper { need_list_set = true }
+            if final_st.needs_sort_helper
+              need_sort = true
+              need_list_set = true
             if final_st.needs_gpui_import { need_gpui = true }
             total_stats = r3_merge_stats(total_stats, res.stats)
             all_diags = all_diags + res.diagnostics
@@ -880,6 +976,8 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
     helper_parts = helper_parts + [r3b_bytes_helper_source()]
   if need_list_set
     helper_parts = helper_parts + [r64_list_set_helper_source()]
+  if need_sort
+    helper_parts = helper_parts + [r64b_sort_helper_source()]
   if helper_parts.len() > 0
     let hsrc = text::join(helper_imports, "\n") + "\n\n" + text::join(helper_parts, "\n\n") + "\n"
     match fs::write_file(path::join(src_dir, "rs2ins_helpers.ins"), hsrc)

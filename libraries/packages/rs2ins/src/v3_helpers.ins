@@ -166,7 +166,10 @@ fn r3_gpui_type_list() -> List<String>
     "UniformListScrollHandle", "UniformList", "AsyncApp",
     "AsyncWindowContext", "GlobalKey", "PaintQuad", "PathBuilder",
     "AssetSource", "SharedUri", "TextStyle", "HighlightStyle",
-    "TextHighlight", "AnyWindowHandle", "WindowHandle"
+    "TextHighlight", "AnyWindowHandle", "WindowHandle",
+    "Task", "Hitbox", "TextSystem", "ListOffset", "ClipboardString",
+    "ClipboardEntry", "EventKey", "LineHeightValue", "ShapedLine",
+    "WrappedLine"
   ]
 
 fn r3_gpui_fn_list() -> List<String>
@@ -303,11 +306,16 @@ fn r3_expr_is_var_field(ex: Json) -> Option<(String, String)>
   None
 
 fn r3_base_type_name(ty_code: String) -> String
+  if ty_code == "" or starts_with(ty_code, "fn(") or starts_with(ty_code, "dyn ") or starts_with(ty_code, "(")
+    return ""
   let no_ref = if starts_with(ty_code, "Ref<") and ends_with(ty_code, ">")
     text::slice(ty_code, 4, ty_code.len() - 5)
   else
     ty_code
-  List::at(text::split(no_ref, "<"), 0)
+  let head = List::at(text::split(no_ref, "<"), 0)
+  if head.contains("(") or head.contains(" ")
+    return ""
+  head
 
 fn r3_type_kind_tag(ty_code: String) -> String
   let base = r3_base_type_name(ty_code)
@@ -322,6 +330,7 @@ fn r3_type_kind_tag(ty_code: String) -> String
   if base == "Int" { return "int" }
   if base == "Float" { return "float" }
   if base == "Bool" { return "bool" }
+  if base == "gpui::Task" { return "gpui::Task" }
   base
 
 fn r3_is_mut_field(owner: String, field: String, st: R2State) -> Bool
@@ -383,7 +392,15 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     let mn = r2_j_str(ex, "macro_name")
     if mn == "format" or mn == "format_args" or mn == "concat"
       return "string"
-    if mn == "vec" or mn == "vec_repeat"
+    if mn == "vec"
+      return "list"
+    if mn == "vec_repeat"
+      let vargs = r2_j_arr(ex, "args")
+      if vargs.len() == 2
+        let is_u8 = match r2_j_get(List::at(vargs, 0), "lit")
+          Some(l) => r2_j_str(l, "suffix") == "u8"
+          None => false
+        if is_u8 { return "bytes" }
       return "list"
     return ""
   if k == "array" or k == "repeat" { return "list" }
@@ -415,22 +432,46 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           None => ()
       None => ()
     return ""
+  if k == "index"
+    match r2_j_get(ex, "receiver")
+      Some(rv) =>
+        let is_range = match r2_j_get(ex, "expr")
+          Some(ie) => r2_j_str(ie, "kind") == "range"
+          None => false
+        if is_range
+          return r3_infer_expr_kind(rv, self_ty, st)
+        let fkey = r64b_field_key(rv, self_ty, st)
+        if fkey != ""
+          match st.list_elem_types.get(fkey)
+            Some(et) => return et
+            None => ()
+        if r3_infer_expr_kind(rv, self_ty, st) == "string"
+          return "string"
+      None => ()
+    return ""
   if k == "call"
     match r2_j_get(ex, "receiver")
       Some(r) =>
         if r2_j_str(r, "kind") == "path"
-          let last = r2_last_seg(r2_join_path(r, "path"))
+          let segs = r2_join_path(r, "path")
+          let last = r2_last_seg(segs)
           if last == "Some" { return "option" }
           if last == "Ok" or last == "Err" { return "result" }
+          if last == "px" or last == "rems" { return "gpui::Pixels" }
+          if last == "hsla" { return "gpui::Hsla" }
+          if last == "rgb" or last == "rgba"
+            return if st.expected_ret_ty == "gpui::Hsla" or st.expected_ret_ty == "Hsla" { "gpui::Hsla" } else { "gpui::Rgba" }
+          if last == "element_id" { return "gpui::ElementId" }
+          if (segs.len() >= 2 and List::at(segs, segs.len() - 2) == "SharedString") or last == "lower_ascii" or last == "trim" or last == "upper" or last == "to_string"
+            return "string"
           if last == "new" or last == "with_capacity"
-            let segs = r2_join_path(r, "path")
             if segs.len() >= 2
               let p = List::at(segs, segs.len() - 2)
               if p == "LinkedHashMap" { return "lru" }
               if p == "HashMap" or p == "BTreeMap" or p == "FxHashMap" or p == "IndexMap" { return "map" }
               if p == "HashSet" or p == "BTreeSet" or p == "FxHashSet" or p == "AHashSet" or p == "IndexSet" { return "set" }
               if p == "Vec" { return "list" }
-              if p == "String" { return "string" }
+              if p == "String" or p == "SharedString" { return "string" }
           if r2_j_str(r, "raw") == ""
             match st.fn_ret_kinds.get(r2_safe_fn_name(last))
               Some(tag) => return tag
@@ -460,8 +501,40 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       return "map"
     if m == "as_bytes"
       return "bytes"
-    if m == "to_string" or m == "to_owned" or m == "as_str" or m == "trim" or m == "to_ascii_lowercase" or m == "to_ascii_uppercase"
+    if ["to_string", "to_owned", "as_str", "trim", "trim_start", "trim_end", "trim_matches", "trim_start_matches", "trim_end_matches", "to_lowercase", "to_uppercase", "to_ascii_lowercase", "to_ascii_uppercase", "replace", "replacen", "repeat", "join"].contains(m)
       return "string"
+    if m == "to_hsla" { return "gpui::Hsla" }
+    if m == "to_rgba" { return "gpui::Rgba" }
+    if m == "as_float" { return "float" }
+    if m == "opacity"
+      let ok = match r2_j_get(ex, "receiver")
+        Some(orv) => r3_infer_expr_kind(orv, self_ty, st)
+        None => ""
+      if ok == "gpui::Hsla" or ok == "Hsla" { return "gpui::Hsla" }
+      if ok == "gpui::Rgba" or ok == "Rgba" { return "gpui::Rgba" }
+      return ""
+    if m == "unwrap_or" and r2_j_arr(ex, "args").len() == 1
+      let dk = r3_infer_expr_kind(List::at(r2_j_arr(ex, "args"), 0), self_ty, st)
+      if dk != "" { return dk }
+    if m == "or_insert" or m == "or_insert_with" or m == "or_default"
+      match r2_j_get(ex, "receiver")
+        Some(rv) =>
+          if r2_j_str(rv, "kind") == "method_call" and r2_j_str(rv, "name") == "entry"
+            let fkey = r64b_field_key(rv, self_ty, st)
+            if fkey == ""
+              match r2_j_get(rv, "receiver")
+                Some(mr) =>
+                  let mfk = r64b_field_key(mr, self_ty, st)
+                  if mfk != ""
+                    match st.map_val_types.get(mfk)
+                      Some(vt) => return vt
+                      None => ()
+                None => ()
+            else
+              match st.map_val_types.get(fkey)
+                Some(vt) => return vt
+                None => ()
+        None => ()
     if m == "take"
       match r2_j_get(ex, "receiver")
         Some(rv) =>
@@ -485,7 +558,15 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           if r2_is_iter_expr(rv)
             return "list"
         None => ()
-    if ["get", "get_mut", "or_default", "first", "last", "pop", "pop_front", "to_back", "remove", "find", "find_map", "position", "rposition", "strip_prefix", "strip_suffix", "ok", "err", "and_then", "or_else", "flatten", "filter"].contains(m)
+    if (m == "last_mut" or m == "first_mut") and r2_j_arr(ex, "args").len() == 0
+      match r2_j_get(ex, "receiver")
+        Some(rv) =>
+          let fkey = r64b_field_key(rv, self_ty, st)
+          if fkey != ""
+            match st.list_elem_types.get(fkey)
+              Some(et) => return et
+              None => ()
+        None => ()
       if m == "filter"
         match r2_j_get(ex, "receiver")
           Some(rv) =>
@@ -498,35 +579,25 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
             if r3_infer_expr_kind(rv, self_ty, st) == "lru"
               return "option"
           None => ()
-      if m == "get_mut" or m == "or_default" or m == "get" or m == "to_back"
+      if m == "get_mut" or m == "or_default" or m == "get" or m == "to_back" or m == "last_mut" or m == "first_mut"
         match r2_j_get(ex, "receiver")
           Some(raw_rv) =>
-            let rv = if r2_j_str(raw_rv, "kind") == "method_call" and r2_j_str(raw_rv, "name") == "get" and r2_j_arr(raw_rv, "args").len() == 0
-              match r2_j_get(raw_rv, "receiver")
-                Some(in_) => in_
-                None => raw_rv
-            else if r2_j_str(raw_rv, "kind") == "method_call" and r2_j_str(raw_rv, "name") == "borrow_mut"
+            let rv = if r2_j_str(raw_rv, "kind") == "method_call" and ["get", "borrow", "borrow_mut"].contains(r2_j_str(raw_rv, "name")) and r2_j_arr(raw_rv, "args").len() == 0
               match r2_j_get(raw_rv, "receiver")
                 Some(in_) => in_
                 None => raw_rv
             else
               raw_rv
-            let mkey = if r2_j_str(rv, "kind") == "field"
-              match r3_expr_is_var_field(rv)
-                Some((v, fn_)) =>
-                  match st.var_kinds.get(v)
-                    Some(vty) => r3_base_type_name(vty) + "::" + fn_
-                    None => ""
-                None =>
-                  match r3_expr_is_self_field(rv)
-                    Some(fn_) => r3_base_type_name(self_ty) + "::" + fn_
-                    None => ""
-            else
-              ""
+            let mkey = r64b_field_key(rv, self_ty, st)
             if mkey != ""
-              match st.map_val_types.get(mkey)
-                Some(vt) => return vt
-                None => ()
+              if m == "last_mut" or m == "first_mut"
+                match st.list_elem_types.get(mkey)
+                  Some(et) => return et
+                  None => ()
+              else
+                match st.map_val_types.get(mkey)
+                  Some(vt) => return vt
+                  None => ()
           None => ()
       match r2_j_get(ex, "receiver")
         Some(rv) =>
@@ -549,9 +620,16 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       Some(rv) =>
         let rvk = r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st))
         if rvk != ""
-          match st.fn_ret_kinds.get(rvk + "::" + r2_safe_member_name(m))
+          let mk = rvk + "::" + r2_safe_member_name(m)
+          match st.fn_ret_kinds.get(mk)
             Some(rt) => return rt
             None => ()
+          match st.dep_fn_ret_kinds.get(mk)
+            Some(rt) => return rt
+            None => ()
+      None => ()
+    match st.dep_fn_ret_kinds.get(r2_safe_member_name(m))
+      Some(rt) => return rt
       None => ()
     match st.fn_ret_kinds.get(r2_safe_member_name(m))
       Some(rt) => return rt

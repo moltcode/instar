@@ -74,11 +74,11 @@ fn r64_lower_tuple_assign(left: Json, right: Json, self_ty: String, st: R2State)
   var assigns: List<String> = []
   var i = 0
   while i < ls.len()
-    let lo = r2_lower_expr(List::at(ls, i), self_ty, cur, false)
-    let ro = r2_lower_expr(List::at(rs, i), self_ty, lo.state, false)
-    cur = ro.state
-    pre = pre + lo.prelude + ro.prelude
-    assigns = assigns + [lo.code + " = " + ro.code]
+    let ro = r2_lower_expr(List::at(rs, i), self_ty, cur, false)
+    let ao = r64b_assign_target_code(List::at(ls, i), ro.code, self_ty, ro.state, [])
+    cur = ao.state
+    pre = pre + ro.prelude + ao.prelude
+    assigns = assigns + [ao.code]
     i = i + 1
   if assigns.len() == 1
     return Some(r2_expr_ok_pre(cur, List::at(assigns, 0), pre))
@@ -146,6 +146,9 @@ fn r64_strip_pub_name(rest: String) -> String
 
 fn r64_scan_dep_exports(dep_name: String, dep_pkg_dir: String, cat: R3CrateCatalog) -> R3CrateCatalog
   let pkg_key = text::replace(dep_name, "-", "_")
+  match r64b_load_dep_exports_json(pkg_key, dep_pkg_dir, cat)
+    Some(loaded) => return loaded
+    None => ()
   let src_dir = path::join(dep_pkg_dir, "src")
   var cur = R3CrateCatalog { ..cat, dep_pkgs: cat.dep_pkgs.insert(pkg_key, true) }
   let files = match fs::list_dir(src_dir)
@@ -223,22 +226,27 @@ fn r64_resolve_dep_type_segs(segs: List<String>, st: R2State) -> Option<(String,
     return None
   let last = r2_last_seg(segs)
   let safe_last = r2_safe_type_name(last)
-  let direct = p0 + "::" + safe_last
-  match st.dep_types.get(direct)
-    Some(q) => return Some((q, r2_add_import(st, p0)))
-    None => ()
   if segs.len() >= 3
+    let mid_mod = text::join(list::take(list::drop(segs, 1), segs.len() - 2), "::")
+    match r64b_resolve_dep_type_in_state(p0, mid_mod, last, st)
+      Some(res) => return Some(res)
+      None => ()
     let mid = text::join(list::take(list::drop(segs, 1), segs.len() - 2), "__")
     match st.dep_mod_types.get(p0 + "::" + mid + "::" + safe_last)
       Some(q) => return Some((q, r2_add_import(st, p0)))
       None => ()
-    let pref = r3_mod_pascal_prefix(text::join(list::take(list::drop(segs, 1), segs.len() - 2), "::"))
+    let pref = r3_mod_pascal_prefix(mid_mod)
     match st.dep_types.get(p0 + "::" + pref + "_" + safe_last)
       Some(q) => return Some((q, r2_add_import(st, p0)))
       None => ()
-  // Also match unique prefix-suffixed names when a dep renamed a collision?
-  // Leave explicit direct match first; fall back to p0::SafeLast only if dep has no collision.
-  Some((direct, r2_add_import(st, p0)))
+  match r64b_resolve_dep_type_in_state(p0, "crate", last, st)
+    Some(res) => return Some(res)
+    None => ()
+  let direct = p0 + "::" + safe_last
+  match st.dep_types.get(direct)
+    Some(q) => return Some((q, r2_add_import(st, p0)))
+    None => ()
+  None
 
 fn r64_resolve_dep_fn_segs(raw_segs: List<String>, st: R2State) -> Option<(String, R2State)>
   if raw_segs.len() < 2
@@ -284,6 +292,13 @@ fn r64_resolve_dep_fn_segs(raw_segs: List<String>, st: R2State) -> Option<(Strin
     None => ()
   match st.dep_fns.get(p0 + "::" + sfn)
     Some(q) => return Some((q, r2_add_import(st, p0)))
+    None => ()
+  let cfn = r2_const_fn_name(last)
+  match st.dep_mod_fns.get(p0 + "::" + mid + "::" + cfn)
+    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+    None => ()
+  match st.dep_consts.get(p0 + "::" + cfn)
+    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
     None => ()
   Some((p0 + "::" + sfn, r2_add_import(st, p0)))
 
@@ -337,16 +352,59 @@ fn r64_apply_dep_use(e_segs: List<String>, is_glob: Bool, alias_opt: Option<Stri
     let safe_f = r2_safe_fn_name(last)
     let cfn = r2_const_fn_name(last)
     if e_segs.len() >= 3
+      let mid_mod = text::join(list::take(list::drop(e_segs, 1), e_segs.len() - 2), "::")
+      let (fm, fs) = r64b_follow_dep_reexport(p0, mid_mod, last, cat)
+      if fm == "__raw__"
+        tr = tr.insert(local_name, fs)
+      else
+        tr = match cat.dep_type_aliases.get(p0 + "::" + fm + "::" + fs)
+          Some(al) => tr.insert(local_name, al)
+          None => tr
+        tr = if tr.get(local_name) == None
+          match cat.dep_mod_types.get(p0 + "::" + fm + "::" + fs)
+            Some(q) => tr.insert(local_name, q)
+            None => tr
+        else
+          tr
+        fr = match cat.dep_mod_fns.get(p0 + "::" + fm + "::" + fs)
+          Some(q) => fr.insert(local_name, q)
+          None => fr
+        cr = match cat.dep_mod_fns.get(p0 + "::" + fm + "::" + r2_const_fn_name(fs))
+          Some(q) => cr.insert(local_name, q)
+          None => cr
       let mid = text::join(list::take(list::drop(e_segs, 1), e_segs.len() - 2), "__")
-      tr = match cat.dep_mod_types.get(p0 + "::" + mid + "::" + safe_t)
-        Some(q) => tr.insert(local_name, q)
-        None => tr
-      fr = match cat.dep_mod_fns.get(p0 + "::" + mid + "::" + safe_f)
-        Some(q) => fr.insert(local_name, q)
-        None => fr
-      cr = match cat.dep_mod_fns.get(p0 + "::" + mid + "::" + cfn)
-        Some(q) => cr.insert(local_name, q)
-        None => cr
+      if tr.get(local_name) == None
+        tr = match cat.dep_mod_types.get(p0 + "::" + mid + "::" + safe_t)
+          Some(q) => tr.insert(local_name, q)
+          None => tr
+      if fr.get(local_name) == None
+        fr = match cat.dep_mod_fns.get(p0 + "::" + mid + "::" + safe_f)
+          Some(q) => fr.insert(local_name, q)
+          None => fr
+      if cr.get(local_name) == None
+        cr = match cat.dep_mod_fns.get(p0 + "::" + mid + "::" + cfn)
+          Some(q) => cr.insert(local_name, q)
+          None => cr
+    if tr.get(local_name) == None
+      let (fm0, fs0) = r64b_follow_dep_reexport(p0, "crate", last, cat)
+      if fm0 == "__raw__"
+        tr = tr.insert(local_name, fs0)
+      else
+        tr = match cat.dep_type_aliases.get(p0 + "::" + fm0 + "::" + fs0)
+          Some(al) => tr.insert(local_name, al)
+          None => tr
+        if tr.get(local_name) == None
+          tr = match cat.dep_mod_types.get(p0 + "::" + fm0 + "::" + fs0)
+            Some(q) => tr.insert(local_name, q)
+            None => tr
+        if fr.get(local_name) == None
+          fr = match cat.dep_mod_fns.get(p0 + "::" + fm0 + "::" + fs0)
+            Some(q) => fr.insert(local_name, q)
+            None => fr
+        if cr.get(local_name) == None
+          cr = match cat.dep_mod_fns.get(p0 + "::" + fm0 + "::" + r2_const_fn_name(fs0))
+            Some(q) => cr.insert(local_name, q)
+            None => cr
     if tr.get(local_name) == None
       tr = match cat.dep_types.get(p0 + "::" + safe_t)
         Some(q) => tr.insert(local_name, q)
@@ -462,11 +520,28 @@ fn r64_lower_qualified_ctor(segs: List<String>, last: String, acodes: List<Strin
     return Some(r2_expr_ok_pre(st1, List::at(acodes, 0) + ".display_fmt(" + List::at(acodes, 1) + ")", apre))
   if prev == "Debug" and last == "fmt" and acodes.len() == 2
     return Some(r2_expr_ok_pre(st1, List::at(acodes, 0) + ".debug_fmt(" + List::at(acodes, 1) + ")", apre))
+  if prev == "SharedString" and (last == "from" or last == "new" or last == "new_static") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, List::at(acodes, 0), apre))
+  if prev == "Default" and last == "default" and acodes.len() == 0
+    if st1.expected_ret_ty == "gpui::Modifiers" or st1.expected_ret_ty == "Modifiers"
+      return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui"), "gpui::modifiers(0)", apre))
+    let ret_b = r3_base_type_name(st1.expected_ret_ty)
+    match st1.type_default_exprs.get(ret_b)
+      Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
+      None => ()
   if last == "default" and acodes.len() == 0
     let bty = r3_base_type_name(prev)
+    let rty = r3_resolve_type_name(prev, st1)
+    match st1.type_default_exprs.get(rty)
+      Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
+      None => ()
     match st1.type_default_exprs.get(bty)
       Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
       None => ()
+    if st1.inherent_methods.get(rty + "::default_default") == Some(true)
+      return Some(r2_expr_ok_pre(st1, rty + "::default_default()", apre))
+    if st1.inherent_methods.get(bty + "::default_default") == Some(true)
+      return Some(r2_expr_ok_pre(st1, bty + "::default_default()", apre))
   if prev == "File" and last == "create" and acodes.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::fs"), "fs::open_rw(" + List::at(acodes, 0) + ", true, false, 420)", apre))
   if (prev == "BufWriter" or prev == "LineWriter" or prev == "BufReader") and last == "new" and acodes.len() == 1
@@ -547,10 +622,14 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
         else
           let r_pre = bo.prelude.map { text::replace(text::replace(text::replace(text::replace(text::replace(it, pname + ".get()", ref_tmp + ".get()"), pname + ".set(", ref_tmp + ".set("), "(" + pname + ".", "(" + ref_tmp + "."), " " + pname + ".", " " + ref_tmp + "."), "match " + pname, "match " + ref_tmp) }
           ["let " + ref_tmp + " = " + unwrap_val] + r_pre
-        let final_expr = if b_has_shadow
+        let final_expr0 = if b_has_shadow
           bo.code
         else
           text::replace(text::replace(text::replace(text::replace(text::replace(bo.code, pname + ".get()", ref_tmp + ".get()"), pname + ".set(", ref_tmp + ".set("), "(" + pname + ".", "(" + ref_tmp + "."), " " + pname + ".", " " + ref_tmp + "."), "match " + pname, "match " + ref_tmp)
+        let final_expr = if starts_with(final_expr0, ref_tmp + ".get() = ")
+          ref_tmp + ".set(" + text::slice(final_expr0, ref_tmp.len() + 9, final_expr0.len() - ref_tmp.len() - 9) + ")"
+        else
+          final_expr0
         let lines = bind_pre + [final_expr]
         let last_l = List::at(lines, lines.len() - 1)
         let init_l = list::take(lines, lines.len() - 1)
@@ -681,6 +760,14 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
     None => return None
   let ro = r2_lower_expr(recv, self_ty, st, false)
   let io = r2_lower_expr(idx_ex, self_ty, ro.state, false)
+  let is_bytes_idx = r3_infer_expr_kind(recv, self_ty, io.state) == "bytes" or starts_with(ro.code, "bytes::zeroes(")
+  if is_bytes_idx
+    let sb = R2State { ..io.state, needs_bytes_helper: true }
+    let all_pre_b = pre + ro.prelude + io.prelude
+    if ends_with(ro.code, ".get()")
+      let base_b = text::slice(ro.code, 0, ro.code.len() - 6)
+      return Some(r2_expr_ok_pre(sb, base_b + ".set(rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre_b))
+    return Some(r2_expr_ok_pre(sb, ro.code + " = rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre_b))
   let s1 = R2State { ..io.state, needs_list_set_helper: true }
   let all_pre = pre + ro.prelude + io.prelude
   if ends_with(ro.code, ".get()")
@@ -1028,7 +1115,7 @@ fn r64_lower_vec_repeat(args: List<Json>, self_ty: String, st: R2State) -> R2Exp
   if is_u8 and vo.code == "0"
     return r2_expr_ok_pre(r2_add_import(no.state, "std::bytes"), "bytes::zeroes(" + no.code + ")", vo.prelude + no.prelude)
   let list_expr = "List::build(" + no.code + ", |_i| " + vo.code + ")"
-  if no.state.expected_ret_ty == "Bytes" or is_u8
+  if is_u8
     return r2_expr_ok_pre(R2State { ..no.state, needs_bytes_helper: true }, "rs_bytes_from_list(" + list_expr + ")", vo.prelude + no.prelude)
   r2_expr_ok_pre(no.state, list_expr, vo.prelude + no.prelude)
 

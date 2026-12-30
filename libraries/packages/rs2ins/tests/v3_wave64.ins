@@ -124,3 +124,76 @@ test v3_w64_vec_repeat_format_interp_px_and_pair_closure
   assert(not r.source.contains("\\u007b_fmt_"))
   assert(r.source.contains("text::split("))
   assert(not r.source.contains(".w(gpui::px("))
+
+test v3_w64b_field_tuple_deref_assign_and_match_arms
+  let lib_rs = "pub struct Point \u007b pub x: f64, pub y: f64 \u007d\nimpl Point \u007b\n  pub fn reset(&mut self, x: f64, y: f64) \u007b\n    *self = Point \u007b x, y \u007d;\n  \u007d\n  pub fn swap_pair(&mut self, next: (f64, f64)) \u007b\n    (self.x, self.y) = next;\n  \u007d\n\u007d\npub struct Sim \u007b pub pts: Vec<Point> \u007d\nimpl Sim \u007b\n  pub fn step(&mut self, dx: f64) \u007b\n    for p in self.pts.iter_mut() \u007b\n      p.x += dx;\n    \u007d\n    if let Some(last) = self.pts.last_mut() \u007b\n      last.y = last.y + 1.0;\n    \u007d\n  \u007d\n\u007d\npub fn quote_escape(s: &str) -> String \u007b\n  let mut out = String::new();\n  for ch in s.chars() \u007b\n    match ch \u007b\n      '\"' => out.push_str(\"\\\\\\\"\"),\n      _ => out.push(ch),\n    \u007d\n  \u007d\n  out\n\u007d\npub fn has_alnum(s: &str) -> bool \u007b\n  s.contains(char::is_alphanumeric)\n\u007d\npub fn filter_opt(x: Option<i64>) -> Option<i64> \u007b\n  x.map(|n| n + 1).filter(|n| *n > 1)\n\u007d\npub fn set_byte(n: usize) -> Vec<u8> \u007b\n  let mut b = vec![0u8; n];\n  b[0] = 7;\n  b\n\u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64b-assign-", "w64b_assign", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("Ref<Float>"))
+  assert(src.contains("rs_bytes_set("))
+  assert(not src.contains("if let Some("))
+  assert(not src.contains(".keep {"))
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  var sim = Sim \u007b pts: [Point \u007b x: Ref::new(1.0), y: Ref::new(2.0) \u007d] \u007d\n  sim.step(3.0)\n  assert(sim.pts[0].x.get() == 4.0)\n  assert(sim.pts[0].y.get() == 3.0)\n  assert(filter_opt(Some(1)) == Some(2))\n  assert(filter_opt(Some(0)) == None)\n  assert(has_alnum(\"!a!\"))\n  let b = set_byte(4)\n  assert(b[0] == 7)\n")
+  match os::capture(v2_root() + "/instar", ["check", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64B ASSIGN CHECK FAIL: " + m)
+      assert(false)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(m) =>
+      eprint("W64B ASSIGN RUN FAIL: " + m)
+      assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64b_exports_reexports_self_alias_and_generic_alias
+  let root = match fs::temp_dir("rs2ins-w64b-exp-")
+    Ok(d) => d
+    Err(_) =>
+      assert(false)
+      return ()
+  let lib_dir = path::join(root, "dep_core")
+  let app_dir = path::join(root, "dep_use")
+  v3b_mkdir_p(path::join(lib_dir, "src/sub"))
+  v3b_mkdir_p(path::join(app_dir, "src"))
+  let _ = fs::write_file(path::join(lib_dir, "Cargo.toml"), "[package]\nname = \"dep_core\"\nversion = \"0.1.0\"\n")
+  let _ = fs::write_file(path::join(lib_dir, "src/lib.rs"), "pub mod sub;\npub use sub::Item;\npub trait Source \u007b fn score(&self) -> i64; \u007d\npub type PairAlias = (i64, i64);\npub type ReplyFut<T> = std::pin::Pin<Box<dyn std::future::Future<Output = Result<T, String>>>>;\n")
+  let _ = fs::write_file(path::join(lib_dir, "src/sub/mod.rs"), "pub struct Item \u007b pub v: i64 \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "Cargo.toml"), "[package]\nname = \"dep_use\"\nversion = \"0.1.0\"\n[dependencies]\ndep_core = \u007b path = \"../dep_core\" \u007d\n")
+  let _ = fs::write_file(path::join(app_dir, "src/lib.rs"), "use dep_core::\u007bSource, PairAlias, ReplyFut\u007d;\nuse dep_core::sub::\u007bself\u007d;\npub fn make_item(v: i64) -> sub::Item \u007b sub::Item \u007b v \u007d \u007d\npub fn eval_src(s: &dyn Source) -> i64 \u007b s.score() \u007d\npub fn add_pair(p: PairAlias) -> i64 \u007b p.0 + p.1 \u007d\npub fn mk_fut(_x: Option<ReplyFut<i64>>) -> i64 \u007b 1 \u007d\n")
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let l_ast = path::join(root, "l_ast")
+  let a_ast = path::join(root, "a_ast")
+  let l_pkg = path::join(root, "l_pkg")
+  let a_pkg = path::join(root, "a_pkg")
+  assert(match os::capture(bin, [lib_dir, "--split-modules", l_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match os::capture(bin, [app_dir, "--split-modules", a_ast]) { Ok(_) => true, Err(_) => false })
+  assert(match rs2ins::lower_crate_dir(l_ast, l_pkg, rs2ins::wave5_options()) { Ok(_) => true, Err(_) => false })
+  assert(match fs::read_file(path::join(l_pkg, "rs2ins_exports.json")) { Ok(s) => s.contains("ReplyFut"), Err(_) => false })
+  let deps = Map::new().insert("dep_core", l_pkg)
+  assert(match rs2ins::lower_crate_dir_with_deps(a_ast, a_pkg, rs2ins::wave5_options(), "", deps) { Ok(_) => true, Err(_) => false })
+  let asrc = match fs::read_file(path::join(a_pkg, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(asrc.contains("dyn dep_core::Source"))
+  assert(asrc.contains("dep_core::Item"))
+  assert(asrc.contains("Task<Result<Int, String>>"))
+  assert(asrc.contains("(Int, Int)"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64b_gpui_coercions_spawn_and_default_synth
+  let lib_rs = "use gpui::\u007bApp, Div, ElementId, Hsla, Modifiers, Pixels, Task, div, px\u007d;\n#[derive(Default)]\npub struct Counters \u007b pub hits: i64, pub active: bool \u007d\npub fn row(id: &str, c: Hsla, w: Pixels) -> Div \u007b div().id(id).bg(c).w(w) \u007d\npub fn px_f(w: Pixels) -> f32 \u007b w.to_float() \u007d\npub fn px_lt(a: Pixels, b: Pixels) -> bool \u007b a < b \u007d\npub fn mk_mod() -> Modifiers \u007b Modifiers \u007b ..Default::default() \u007d \u007d\npub fn launch(cx: &App) -> Task<i64> \u007b cx.spawn(|_c| 7) \u007d\npub fn mk_def() -> Counters \u007b Counters::default() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64b-gpui-", "w64b_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("gpui::element_id(id)"))
+  assert(src.contains(".to_rgba()"))
+  assert(src.contains(".as_float()"))
+  assert(src.contains("gpui::modifiers(0)"))
+  assert(src.contains(".spawn_task("))
+  assert(src.contains("gpui::Task<Int>"))
+  assert(src.contains("Counters \u007b hits: 0, active: false \u007d"))
+  let _ = os::capture("rm", ["-rf", root])

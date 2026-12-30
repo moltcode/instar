@@ -132,6 +132,8 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
               let lt = r2_lower_type(t, "", cur)
               cur = R2State { ..lt.state, type_aliases: lt.state.type_aliases.insert(raw_name, lt.code) }
           None => ()
+      else
+        cur = r64b_record_generic_alias(item, cur)
   cur
 
 fn r2_serde_note(serde_opt: Option<Json>, owner: String, st: R2State) -> (List<String>, R2State)
@@ -354,7 +356,8 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
               if lt.code == "Int" or lt.code == "Float" or lt.code == "Bool"
                 cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
               let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
-              cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, r3_type_kind_tag(lt.code)) }
+              let p_kind = if r2_j_str(t, "name") == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
+              cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, p_kind) }
               if is_bytes_ref
                 cur = R2State { ..cur, ref_bytes_vars: cur.ref_bytes_vars.insert(pname, true) }
                 "Ref<" + lt.code + ">"
@@ -395,6 +398,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   let saved_hoist = st.hoisted_items
   let saved_consts = st.consts
   let saved_lfns = st.local_fns
+  let saved_ta = st.type_aliases
   var gab: Map<String, String> = Map::new()
   match r2_j_get(sig, "generics")
     Some(g) =>
@@ -486,7 +490,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
     fn_out = fn_out + [header + "\n  task::async(|| " + call_expr + ")"]
   else
     fn_out = fn_out + [header + "\n" + r2_indent(body_text, 2)]
-  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_bytes_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, local_fns: saved_lfns, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
+  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_bytes_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
   let out = if st.opts.emit_comments { notes + fn_out } else { fn_out }
   return (out, st3)
 
@@ -717,6 +721,8 @@ fn r2_helpers(st: R2State) -> List<String>
     out = out + [r3b_bytes_helper_source()]
   if not st.crate_mode and st.needs_list_set_helper
     out = out + [r64_list_set_helper_source()]
+  if not st.crate_mode and st.needs_sort_helper
+    out = out + [r64b_sort_helper_source()]
   for k in map::keys(st.dyn_stubs)
     out = out + ["// Wave 4 opaque stub for dyn Trait\nstruct " + k + " {}"]
   out
@@ -807,8 +813,26 @@ fn r3_lower_nested_item(item: Json, st: R2State) -> (List<String>, R2State)
     let raw_en = r2_j_str(item, "name")
     let uniq_en = r2_pascal_case(scope) + r2_safe_type_name(raw_en)
     let saved_tr = st.type_renames
-    let (bs, s1) = r2_lower_enum(item, R2State { ..st, type_renames: st.type_renames.insert(raw_en, uniq_en) })
+    var s_e = R2State { ..st, type_renames: st.type_renames.insert(raw_en, uniq_en) }
+    for v in r2_j_arr(item, "variants")
+      if r2_j_str(v, "fields_kind") == "named"
+        let vn_raw = r2_j_str(v, "name")
+        let comp = uniq_en + vn_raw
+        let safe_v = r2_safe_variant_name(uniq_en, vn_raw)
+        s_e = R2State {
+          ..s_e,
+          enum_named_companions: s_e.enum_named_companions.insert(uniq_en + "::" + vn_raw, comp).insert(raw_en + "::" + vn_raw, comp).insert(vn_raw, comp),
+          known_enum_variants: s_e.known_enum_variants.insert(uniq_en + "::" + vn_raw, safe_v).insert(raw_en + "::" + vn_raw, safe_v)
+        }
+    let (bs, s1) = r2_lower_enum(item, s_e)
     return (bs, R2State { ..s1, type_renames: saved_tr })
+  if k == "type_alias"
+    let raw_ta = r2_j_str(item, "name")
+    match r2_j_get(item, "ty")
+      Some(t) =>
+        let lt = r2_lower_type(t, "", st)
+        return ([], R2State { ..lt.state, type_aliases: lt.state.type_aliases.insert(raw_ta, lt.code) })
+      None => return ([], st)
   if k == "fn"
     match r2_j_get(item, "sig")
       Some(sig) =>
@@ -836,6 +860,14 @@ fn r2_lower_module_with_state(mod_json: Json, init_st: R2State) -> (LowerResult,
     let s0 = r2_collect_catalog(items, init_st)
     let s1 = r3_collect_struct_meta(items, s0)
     r3b_collect_ref_params(items, s1)
+  // Pre-register inline submodule consts so sibling inline modules (e.g. radius -> menu) resolve.
+  for mi in items
+    if r2_j_str(mi, "kind") == "mod" and r2_j_bool(mi, "is_inline") and not (r2_j_bool(mi, "cfg_test") and not opts.include_tests)
+      let mn = r2_j_str(mi, "name")
+      for si in r2_j_arr(mi, "items")
+        if r2_j_str(si, "kind") == "const"
+          let cn = r2_j_str(si, "name")
+          st = R2State { ..st, consts: st.consts.insert(mn + "::" + cn, mn + "::" + r2_const_fn_name(cn)) }
   var blocks: List<String> = []
   for item in items
     let kind = r2_j_str(item, "kind")

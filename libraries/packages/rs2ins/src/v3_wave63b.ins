@@ -114,7 +114,9 @@ fn r3b_bytes_helper_source() -> String
     "      Ok((k, v)) =>",
     "        out = out.insert(k, v)",
     "      Err(e) => return Err(e)",
-    "  Ok(out)"
+    "  Ok(out)",
+    "",
+    r64b_bytes_set_source()
   ]
   text::join(lines, "\n")
 

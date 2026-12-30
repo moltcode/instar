@@ -331,7 +331,7 @@ int main(int argc, char **argv) {
             workspace_of(".");
             char *sub = strstr(arg, "::");
             if (sub) { *sub = 0; sub += 2; }
-            source_path(target, arg, sub ? sub : "", ".", 1);
+            source_path(target, arg, sub ? sub : "", ".", 1, NULL);
             snprintf(tool_module, sizeof tool_module, "%s%s%s", arg, sub ? "::" : "", sub ? sub : "");
         }
         discover(target);
@@ -403,6 +403,7 @@ int main(int argc, char **argv) {
     if (!strcmp(target_spec, "js")) {
         if (link_count) die("--link requires a native target");
         discover(file);
+        if (native_packages) die("native manifest entries require a native target");
         lm_mode = "js";
         javascript(file, build);
         free_targets(targets_n);

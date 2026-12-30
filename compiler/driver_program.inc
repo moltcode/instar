@@ -85,9 +85,30 @@ static void copy_build(const char *exe) {
     tmp[0] = 0;
 }
 
+static void protect_native_output(const struct stat *prior) {
+    for (const struct NativePackage *p = native_packages; p; p = p->next) {
+        struct stat input;
+        char manifest[PATH_MAX];
+        path(manifest, p->root, "instar.toml");
+        if (stat(manifest, &input)) ioerr(manifest);
+        if (input.st_dev == prior->st_dev && input.st_ino == prior->st_ino)
+            die("refusing to replace native manifest");
+        for (int section = 0; section < NATIVE_SECTIONS; section++) {
+            const struct NativeList *sources = &p->fields[section][NATIVE_SOURCES];
+            for (size_t i = 0; i < sources->count; i++) {
+                const char *source = sources->items[i];
+                if (stat(source, &input)) ioerr(source);
+                if (input.st_dev == prior->st_dev && input.st_ino == prior->st_ino)
+                    die("refusing to replace native source");
+            }
+        }
+    }
+}
+
 static void protect_output(const char *dest, int links) {
     struct stat input, prior;
     if (stat(dest, &prior)) return;
+    protect_native_output(&prior);
     for (int i = 0; i < file_count + links; i++) {
         const char *source = i < file_count ? files[i].file : link_inputs[i - file_count];
         if (stat(source, &input)) ioerr(source);
@@ -100,7 +121,10 @@ static void program(const char *file) {
     char dir[PATH_MAX], exe[PATH_MAX], src[PATH_MAX], flags[PATH_MAX];
     bool build = !strcmp(lm_mode, "build");
     bool check = !strcmp(lm_mode, "check");
-    bool cached_build = build && package_mode && !link_count && !*target_spec;
+    // Native objects have their own header-aware cache. Relink each time to
+    // pick up changes to external libraries and pkg-config metadata.
+    bool cacheable = !link_count && !native_packages;
+    bool cached_build = build && package_mode && cacheable && !*target_spec;
     bool need_sql = uses_sql(file);
     cache_dir(dir, file);
     if (mkdir(dir, 0700) && errno != EEXIST)
@@ -150,7 +174,7 @@ static void program(const char *file) {
             bool matches = fread(buf, 1, n, f) == (size_t)n && !memcmp(key, buf, n) &&
                            cache_origins(f, false);
             fclose(f);
-            if (!link_count && matches &&
+            if (cacheable && matches &&
                 (check || !access(exe, X_OK)) && same(input_stream, src)) {
                 fclose(input_stream);
                 cleanup();
@@ -184,12 +208,13 @@ static void program(const char *file) {
             .root = root,
             .target = target_spec,
             .release = release,
+            .packages = native_packages,
             .link_count = link_count,
             .link_inputs = link_inputs,
         };
         instar_driver_native(&native, tmp, build && !cached_build ? output : exe, need_sql, need_crypto, need_tls, need_zlib, need_pg);
     }
-    if (!link_count && (!build || cached_build)) {
+    if (cacheable && (!build || cached_build)) {
         FILE *f = fopen(flags, "wb");
         if (!f || fwrite(key, 1, n, f) != (size_t)n || !cache_origins(f, true) || fclose(f))
             ioerr(flags);

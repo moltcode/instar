@@ -122,6 +122,7 @@ void rt_uncharge_pid_bytes(uint64_t packed_pid, int64_t bytes);
 
 // Direct C API for runtime primitives.
 V rt_send(V pid, V msg);
+bool instar_ffi_send_raw(uint64_t pid, V message);
 V rt_call(V pid, V msg_or_builder, int64_t timeout_ms);
 V rt_reply(V tok, V val);
 V rt_self(void);

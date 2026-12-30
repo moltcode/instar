@@ -26,10 +26,13 @@ static inline bool ends(const char *s, const char *suffix) {
     return n >= z && !strcmp(s + n - z, suffix);
 }
 
+struct NativePackage;
+
 struct NativeBuild {
     const char *root;
     const char *target;
     bool release;
+    const struct NativePackage *packages;
     int link_count;
     char (*link_inputs)[PATH_MAX];
 };

@@ -274,7 +274,61 @@ and dependency manifests inside fetched packages are outside this resolver.
 Declare the workspace’s transitive external packages in its root manifest.
 Builds and checks read cached sources, and sync handles network access.
 
-**Native adapters.** Declare `extern fn external::add(a: Int, b: Int) -> Int` and provide `V external_add(int argc, V *args)` using [value.h](value.h). Run `./instar run app.ins --link adapter.c`. Repeated `--link` options accept up to 16 explicit C, object or archive files and disable binary reuse. For modules that use `pub`, package and submodule qualifiers also form part of the C symbol, so `pub extern fn add` in `store::cache` uses `store_cache_add`. The compiler checks callers. Native code is trusted to implement its signature, respect value lifetimes and avoid blocking the scheduler. See the [linkage test](tests/workspace.sh).
+### Native package adapters
+
+Add these sections to the manifest beside a package's source directory. The
+common section combines with the section for the build target.
+
+```toml
+[native]
+sources = ["native/adapter.c"]
+include_dirs = ["native/include"]
+libs = ["z"]
+
+[native.darwin]
+sources = ["native/apple.m"]
+frameworks = ["Foundation"]
+
+[native.linux]
+pkg_config = ["libudev"]
+```
+
+Sources and include directories are relative to that manifest. They must
+stay inside the package after resolving symlinks. The driver accepts C sources
+on both platforms, and Objective-C sources and frameworks on Darwin.
+`libs` takes bare linker names such as `z` for `-lz`. `pkg_config` takes installed
+package names and accepts include and library search paths, preprocessor
+definitions, libraries, `-pthread`, and Darwin framework flags. For a cross
+build using pkg-config, set `PKG_CONFIG` to an executable configured for the
+target sysroot.
+
+For `pub extern fn add(a: Int, b: Int) -> Int` in `store::cache`, implement the
+qualified symbol in C or Objective-C. The import name supplies the package
+prefix, so use the dependency key that matches the adapter's symbols.
+
+```c
+#include <instar_ffi.h>
+
+V store_cache_add(int argc, V *args) {
+    (void)argc;
+    return instar_ffi_int(instar_ffi_as_int(args[0]) + instar_ffi_as_int(args[1]));
+}
+```
+
+`instar build`, `instar run`, and `instar test` compile adapters from the entry
+manifest and all imported workspace and resolved manifest packages. Objects
+are reused from `bin/native` when their preprocessed sources and compiler
+arguments match. Native builds relink on each invocation. Cross-package
+dependency resolution still uses the workspace's root manifest and lock.
+Single-file adapters can also use `--link` with up to 16 C, object, or archive
+files.
+
+Native code is trusted to honor the declared signature, keep live values
+rooted across allocation, and avoid blocking the scheduler. The public
+bridge documents borrowed views and `instar_ffi_send_raw`, which copies a
+message into a local actor's mailbox. External event sources must quiesce
+before runtime shutdown and send values matching the receiving actor's
+message type. [C bridge](include/instar_ffi.h) · [Native package fixture](tests/native_ffi.sh)
 
 **Bounds.** Each target admits up to 4,096 source files, 32 MiB combined, 64 KiB per line, one million tokens, 512 modules and 64 import levels. The file table holds 4,096 entries with source paths, snapshot positions and module keys. The graph uses a 32 KiB edge bitmap and 512 names of up to 132 bytes. Token positions use three 32-bit integers each, up to 12 MiB at the allocation ceiling. The compiler limits managed heap objects to 256 MiB. Auxiliary buffers and the native stack are separate. Generated functions have at most 2,048 value slots of 16 bytes each and a stack frame of 48 KiB, which the C compiler checks during a build. Split a function that goes over. A list literal has at most 2,048 items.
 

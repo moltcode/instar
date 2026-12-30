@@ -36,7 +36,7 @@ bin/driver_pkg.o: compiler/driver_pkg.c compiler/driver_pkg.h compiler/driver_in
 	$(TOOL) $(CFLAGS) -c $< -o $@
 bin/driver_lsp.o: compiler/driver_lsp.c compiler/driver_lsp.h compiler/driver_fmt.h compiler/driver_internal.h compiler/diagnostic.h value.h Makefile | bin
 	$(TOOL) $(CFLAGS) -c $< -o $@
-bin/driver_native.o: compiler/driver_native.c compiler/driver_internal.h Makefile | bin
+bin/driver_native.o: compiler/driver_native.c compiler/driver_native_pkg.inc compiler/driver_pkg.h compiler/driver_internal.h Makefile | bin
 	$(TOOL) $(CFLAGS) $(if $(SDK),-DINSTAR_SDK='"$(SDK)"') -c $< -o $@
 bin/stage1: bin/seed.c $(DRIVER_OBJS) bin/tool.o
 	$(TOOL) -O0 $^ -o $@
@@ -64,6 +64,7 @@ test: all selfhost $(BENCH_RUNNER)
 	python3 tests/https_fixture.py sh tests/check.sh
 	python3 -B tests/pg_mock.py ./instar test tests/pg.ins
 	sh tests/native_link.sh
+	sh tests/native_ffi.sh
 	sh tests/workspace.sh
 	python3 tests/world.py
 	./instar check examples/workspace_gateway
@@ -97,4 +98,4 @@ versus: all $(BENCH_RUNNER)
 clean:
 	$(MAKE) -C runtime clean
 	rm -f bin/test-search bin/bench bin/bench-program bin/versus-run bin/seed bin/seed.c bin/compiler.ins bin/tool.o $(DRIVER_OBJS) bin/stage1 bin/stage2.c bin/instarc bin/stage3.c
-	rm -rf bin/cache-run bin/cache-test bin/cache-ws-* bin/target-* bin/zig-cache bin/zig-local
+	rm -rf bin/cache-run bin/cache-test bin/cache-ws-* bin/target-* bin/zig-cache bin/zig-local bin/native

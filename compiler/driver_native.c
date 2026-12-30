@@ -2,6 +2,9 @@
 #define _DARWIN_C_SOURCE
 #define _DEFAULT_SOURCE
 #include "driver_internal.h"
+#include "driver_pkg.h"
+#include <ctype.h>
+#include <inttypes.h>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -34,6 +37,14 @@ static bool have_prog(const char *prog) {
     }
     return false;
 }
+static void wait_cmd(pid_t pid) {
+    int status;
+    while (waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR) ioerr("waitpid");
+    if (!WIFEXITED(status) || WEXITSTATUS(status))
+        exit(1);
+}
+
 static void run_cmd(const char *root, char **args) {
     char zglobal[PATH_MAX], zlocal[PATH_MAX];
     path(zglobal, root, "bin/zig-cache");
@@ -46,11 +57,7 @@ static void run_cmd(const char *root, char **args) {
         errno = rc;
         ioerr(args[0]);
     }
-    int status;
-    while (waitpid(pid, &status, 0) < 0)
-        if (errno != EINTR) ioerr("waitpid");
-    if (!WIFEXITED(status) || WEXITSTATUS(status))
-        exit(1);
+    wait_cmd(pid);
 }
 
 static bool host_target(const char *t) {
@@ -267,6 +274,8 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
     return obj_n;
 }
 
+#include "driver_native_pkg.inc"
+
 void instar_driver_native(const struct NativeBuild *build, const char *cfile, const char *exe,
                           bool need_sql, bool need_crypto, bool need_tls, bool need_zlib, bool need_pg) {
     const char *root = build->root;
@@ -291,6 +300,7 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
     if (host_link && need_zlib)
         i += dependency_prefix(root, "zlib-cc.sh", zlib_cc, "--link", args + i);
     bool is_darwin = false;
+    int cc_start = i;
     if (*build->target) {
         bool zig_ar = false;
         target_obj_n = collect_target_runtime(root, build->target, need_sql, need_crypto, need_tls, need_zlib,
@@ -309,6 +319,8 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         args[i++] = INSTAR_SDK;
 #endif
     }
+    struct NativeArgs objects = {0}, libs = {0};
+    int native_lock = native_objects(build, is_darwin, host_link, args + cc_start, i - cc_start, &objects, &libs);
     args[i++] = "-std=c11";
     args[i++] = build->release ? "-O2" : "-O0";
     args[i++] = "-Wframe-larger-than=49152"; // entry.h promotes this diagnostic to an error
@@ -320,12 +332,19 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
     args[i++] = (char *)root;
     args[i++] = (char *)cfile;
     for (int j = 0; j < build->link_count; j++) args[i++] = build->link_inputs[j];
+    struct NativeArgs link = {0};
+    for (int j = 0; j < i; j++) push_arg(&link, args[j]);
+    append_args(&link, &objects);
+    i = 0;
     args[i++] = value;
     if (*build->target) {
         for (int j = 0; j < target_obj_n; j++) args[i++] = target_objs[j];
     } else {
         args[i++] = rt;
     }
+    for (int j = 0; j < i; j++) push_arg(&link, args[j]);
+    append_args(&link, &libs);
+    i = 0;
     if (build->release) {
         if (is_darwin) {
             args[i++] = "-Wl,-dead_strip";
@@ -355,8 +374,12 @@ void instar_driver_native(const struct NativeBuild *build, const char *cfile, co
         if (host_link)
             args[i++] = "-lutil";
     }
-    args[i++] = "-o";
-    args[i++] = (char *)exe;
-    args[i] = NULL;
-    run_cmd(root, args);
+    for (int j = 0; j < i; j++) push_arg(&link, args[j]);
+    push_arg(&link, "-o");
+    push_arg(&link, exe);
+    run_cmd(root, link.items);
+    free_args(&link);
+    free_args(&objects);
+    free_args(&libs);
+    if (native_lock >= 0) close(native_lock);
 }

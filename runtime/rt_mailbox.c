@@ -818,6 +818,11 @@ V rt_send(V pid, V msg) {
     return rt_ok(VUNIT);
 }
 
+bool instar_ffi_send_raw(uint64_t pid, V message) {
+    if (rt_in_actor()) return is_tag(rt_send(v_pid_make(pid), message), "Ok");
+    return rt_engine && rt_send_to_pid_internal(pid, message, NULL, VUNIT, NULL, NULL);
+}
+
 // ---------------------------------------------------------------------------
 // Selective & Fast-Path Receive (100% Worker-Local, Zero Locks)
 // ---------------------------------------------------------------------------

@@ -19,6 +19,15 @@ Needs Make, C11, pthreads, SQLite, libsodium, OpenSSL, zlib, and ICU (for Postgr
 
 A file compiles itself plus imports. A directory loads `src/*.ins` (or top-level `*.ins`), and `check`/`test` also load `tests/*.ins`. Workspaces need no manifest: put apps in `apps/app/src/main.ins` and libraries in `packages/lib/[src/]*.ins` (optional `instar.toml` + `instar.lock` pins path/git dependencies). Run/build an app directory; check/test the workspace root.
 
+Native C/Objective-C adapters go in the package's `instar.toml`. Add
+`sources = ["native/adapter.c"]` under `[native]` and optional `include_dirs`,
+`libs`, or `pkg_config` arrays. Add Darwin `.m` sources and `frameworks` under
+`[native.darwin]`, or Linux-specific settings under `[native.linux]`.
+Paths stay inside the package. In `store::cache`, `pub extern fn add(...)`
+calls `V store_cache_add(int argc, V *args)`. Include `<instar_ffi.h>` for
+value helpers and the actor callback hook. Build, run, and test link
+native objects from imported packages automatically. [C bridge](include/instar_ffi.h)
+
 Use `import std::text`, `import lib` or `import lib::sub`. Imports are transitive and reject cycles/ambiguity. Prefix declarations with `pub` to export `lib::name` (and `instar api`); modules using `pub` keep non-`pub` items private (`L201` on cross-module access). Non-`pub` modules export all declarations. Call qualifiers never load modules.
 
 ## Syntax and values

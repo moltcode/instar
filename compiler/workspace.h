@@ -10,7 +10,7 @@ typedef struct {
 } Module;
 static Module modules[MAX_MODULES];
 static int modules_n;
-static char workspace[PATH_MAX], manifest_root[PATH_MAX];
+static char workspace[PATH_MAX], manifest_root[PATH_MAX], shared_manifest[PATH_MAX];
 static bool package_mode, has_tests;
 
 static const char *leaf(const char *path) {
@@ -30,6 +30,7 @@ static void workspace_of(const char *input) {
     if (!directory(workspace)) parent(workspace);
     if (!strcmp(leaf(workspace), "src") || !strcmp(leaf(workspace), "tests")) parent(workspace);
     instar_manifest_root(workspace, manifest_root);
+    shared_manifest[0] = 0;
     char ancestor[PATH_MAX];
     strcpy(ancestor, workspace);
     package_mode = false;
@@ -37,6 +38,7 @@ static void workspace_of(const char *input) {
         if (!strcmp(leaf(ancestor), "apps") || !strcmp(leaf(ancestor), "packages")) {
             parent(ancestor);
             strcpy(workspace, ancestor);
+            instar_manifest_root(workspace, shared_manifest);
             package_mode = true;
             break;
         }
@@ -123,7 +125,8 @@ static bool package_path(char *dest, const char *base, const char *name) {
     return got;
 }
 
-static void source_path(char *dst, const char *name, const char *sub, const char *file, int line) {
+static void source_path(char *dst, const char *name, const char *sub, const char *file, int line,
+                        char *package) {
     char base[PATH_MAX], dir[PATH_MAX];
     if (!part_name(name) || (*sub && !part_name(sub)))
         import_error(file, line, "invalid import", name);
@@ -136,13 +139,17 @@ static void source_path(char *dst, const char *name, const char *sub, const char
             char up[PATH_MAX];
             strcpy(up, workspace);
             parent(up);
-            if (!instar_manifest_dependency(manifest_root, name, base)) {
+            bool resolved = instar_manifest_dependency(manifest_root, name, base);
+            if (!resolved && strcmp(shared_manifest, manifest_root))
+                resolved = instar_manifest_dependency(shared_manifest, name, base);
+            if (!resolved) {
                 if (package_mode || !package_path(base, up, name))
                     import_error(file, line, "missing package", name);
                 strcpy(workspace, up);
             }
         }
         package_mode = true;
+        if (package) strcpy(package, base);
         path(dir, base, "src");
         if (!directory(dir)) strcpy(dir, base);
         if (!*sub) {
@@ -230,6 +237,10 @@ static void edge(int owner, const char *key) {
     if (!(*bits & bit)) printf("%s -> %s\n", modules[owner].name, key);
     *bits |= bit;
 }
+static bool collect_native(void) {
+    return !strcmp(lm_mode, "run") || !strcmp(lm_mode, "test") || !strcmp(lm_mode, "build");
+}
+
 static void dependency(int owner, const char *file, int line, const char *name, const char *sub,
                        int depth) {
     char key[MODULE_CAP];
@@ -245,8 +256,8 @@ static void dependency(int owner, const char *file, int line, const char *name, 
     int id = modules_n++;
     edge(owner, key);
     strcpy(modules[id].name, key);
-    char source[PATH_MAX];
-    source_path(source, name, sub, file, line);
+    char source[PATH_MAX], package[PATH_MAX] = "";
+    source_path(source, name, sub, file, line, package);
     int first = file_count;
     if (directory(source)) {
         if (!collect(source)) import_error(file, line, "empty package", key);
@@ -261,6 +272,7 @@ static void dependency(int owner, const char *file, int line, const char *name, 
     qsort(files + first, file_count - first, sizeof *files, by_name);
     for (int i = first; i < file_count; i++) files[i].module = modules[id].name;
     visit_module(id, first, file_count, depth + 1);
+    if (collect_native()) instar_native_add(&native_packages, package);
 }
 static void visit_module(int id, int begin, int end, int depth) {
     modules[id].active = true;
@@ -347,6 +359,10 @@ static void discover(const char *input) {
     snprintf(modules[0].name, sizeof modules[0].name, "%.*s", name_max, leaf(dir));
     if (strcmp(lm_mode, "tool") && strcmp(lm_mode, "api"))
         visit_module(0, 0, file_count, 0);
+    if (collect_native()) {
+        instar_native_add(&native_packages, shared_manifest);
+        instar_native_add(&native_packages, manifest_root);
+    }
 }
 // A root command visits packages separately so that two apps can both own
 // main(). Sort package paths before compiling to keep diagnostics reproducible.

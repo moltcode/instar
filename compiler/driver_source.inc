@@ -10,6 +10,7 @@ static struct Origin {
     ino_t inode;
 } files[MAX_FILES];
 static int file_count;
+static struct NativePackage *native_packages;
 static off_t source_bytes;
 static const struct Origin *source_origin(int line) {
     int lo = 0, hi = file_count;
@@ -84,6 +85,7 @@ static void cleanup(void) {
     tmp[0] = 0;
     file_count = 0;
     source_bytes = 0;
+    instar_native_free(&native_packages);
 }
 
 static int by_name(const void *a, const void *b) {

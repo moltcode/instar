@@ -26,7 +26,28 @@ struct Dependency {
 struct Manifest {
     struct Dependency *deps;
     size_t count;
+    struct NativePackage native;
 };
+
+static void free_native(struct NativePackage *native) {
+    for (int section = 0; section < NATIVE_SECTIONS; section++) {
+        for (int field = 0; field < NATIVE_FIELDS; field++) {
+            struct NativeList *list = &native->fields[section][field];
+            for (size_t i = 0; i < list->count; i++) free(list->items[i]);
+            free(list->items);
+        }
+    }
+    free(native->root);
+}
+
+void instar_native_free(struct NativePackage **packages) {
+    while (*packages) {
+        struct NativePackage *node = *packages;
+        *packages = node->next;
+        free_native(node);
+        free(node);
+    }
+}
 
 static void free_manifest(struct Manifest manifest) {
     for (size_t i = 0; i < manifest.count; i++) {
@@ -37,6 +58,7 @@ static void free_manifest(struct Manifest manifest) {
         free(dep.ref);
     }
     free(manifest.deps);
+    free_native(&manifest.native);
 }
 
 static bool is_directory(const char *file) {
@@ -106,6 +128,89 @@ static char *string_value(char **cursor) {
     return result;
 }
 
+bool instar_native_name(const char *name) {
+    return *name && strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") &&
+           strspn(name, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.+-") == strlen(name);
+}
+
+static bool native_relative(const char *value) {
+    if (*value == '/' || strchr(value, '\\')) return false;
+    for (const char *p = value; p;) {
+        const char *slash = strchr(p, '/');
+        size_t n = slash ? (size_t)(slash - p) : strlen(p);
+        if (!n || (n == 2 && !strncmp(p, "..", n))) return false;
+        p = slash ? slash + 1 : NULL;
+    }
+    return true;
+}
+
+static char *native_path(const char *root, const char *value, bool source,
+                         const char *file, size_t line) {
+    char candidate[PATH_MAX], resolved[PATH_MAX];
+    if (!native_relative(value)) bad_manifest(file, line, "expected a package-relative native path without ..");
+    path(candidate, root, value);
+    struct stat st;
+    if (!realpath(candidate, resolved) || stat(resolved, &st))
+        bad_manifest(file, line, "native path does not exist");
+    size_t n = strlen(root);
+    if (strcmp(root, "/") && (strncmp(root, resolved, n) || (resolved[n] && resolved[n] != '/')))
+        bad_manifest(file, line, "native path escapes the package");
+    if (source && (!S_ISREG(st.st_mode) || (!ends(value, ".c") && !ends(value, ".m")) ||
+                   (ends(value, ".c") != ends(resolved, ".c")) ||
+                   (ends(value, ".m") != ends(resolved, ".m"))))
+        bad_manifest(file, line, "native source must be a .c or .m file");
+    if (!source && !S_ISDIR(st.st_mode)) bad_manifest(file, line, "native include path must be a directory");
+    char *full = strdup(resolved);
+    if (!full) ioerr("strdup");
+    return full;
+}
+
+static char *manifest_line(FILE *in, const char *file, char **line, size_t *cap, size_t *number) {
+    ssize_t length = getline(line, cap, in);
+    if (length < 0) return NULL;
+    (*number)++;
+    if (length > PATH_MAX * 4 || memchr(*line, 0, (size_t)length))
+        bad_manifest(file, *number, "invalid manifest line");
+    strip_comment(*line);
+    return trim(*line);
+}
+
+static char *array_token(FILE *in, const char *file, char *cursor,
+                         char **line, size_t *cap, size_t *number) {
+    while (!*cursor) {
+        cursor = manifest_line(in, file, line, cap, number);
+        if (!cursor) bad_manifest(file, *number, "unterminated native array");
+    }
+    return cursor;
+}
+
+static void native_array(struct NativeList *list, enum NativeField field, int section,
+                         const char *root, const char *file, char *cursor, FILE *in,
+                         char **line, size_t *cap, size_t *number) {
+    if (*cursor != '[') bad_manifest(file, *number, "expected a native array of strings");
+    // A non-NULL array also records an explicitly empty field.
+    list->items = malloc(128 * sizeof *list->items);
+    if (!list->items) ioerr("malloc");
+    cursor = array_token(in, file, trim(cursor + 1), line, cap, number);
+    while (*cursor != ']') {
+        char *text = string_value(&cursor);
+        if (!text || list->count == 128) bad_manifest(file, *number, "invalid native array item or more than 128 entries");
+        if (field == NATIVE_SOURCES || field == NATIVE_INCLUDES) {
+            char *resolved = native_path(root, text, field == NATIVE_SOURCES, file, *number);
+            if (section == NATIVE_LINUX && field == NATIVE_SOURCES && ends(resolved, ".m"))
+                bad_manifest(file, *number, "Objective-C sources require Darwin");
+            free(text);
+            text = resolved;
+        } else if (!instar_native_name(text)) bad_manifest(file, *number, "invalid native library, framework or pkg-config name");
+        list->items[list->count++] = text;
+        cursor = array_token(in, file, cursor, line, cap, number);
+        if (*cursor == ']') break;
+        if (*cursor != ',') bad_manifest(file, *number, "expected a comma in native array");
+        cursor = array_token(in, file, trim(cursor + 1), line, cap, number);
+    }
+    if (*trim(cursor + 1)) bad_manifest(file, *number, "unexpected text after native array");
+}
+
 static bool sha(const char *s) {
     size_t n = strlen(s);
     return (n == 40 || n == 64) && strspn(s, "0123456789abcdef") == n;
@@ -160,19 +265,18 @@ static struct Manifest read_manifest(const char *root, bool locked) {
     FILE *in = fopen(file, "r");
     if (!in && locked && errno == ENOENT) return (struct Manifest){0};
     if (!in) ioerr(file);
-    struct Manifest result = {calloc(MAX_DEPS, sizeof *result.deps), 0};
+    struct Manifest result = {.deps = calloc(MAX_DEPS, sizeof *result.deps)};
     if (!result.deps) ioerr("calloc");
     char *line = NULL;
     size_t capacity = 0, number = 0;
-    enum { NONE, PACKAGE, DEPENDENCIES } section = NONE;
+    enum { NONE, PACKAGE, DEPENDENCIES, NATIVE } section = NONE;
     bool package_seen = false, dependencies_seen = false, name_seen = false, version_seen = false;
-    ssize_t length;
-    while ((length = getline(&line, &capacity, in)) >= 0) {
-        number++;
-        if (length > PATH_MAX * 4 || memchr(line, 0, (size_t)length))
-            bad_manifest(file, number, "invalid manifest line");
-        strip_comment(line);
-        char *entry = trim(line);
+    const char *native_tables[] = {"[native]", "[native.darwin]", "[native.linux]"};
+    const char *native_keys[] = {"sources", "include_dirs", "libs", "frameworks", "pkg_config"};
+    bool native_seen[NATIVE_SECTIONS] = {false};
+    int native_section = 0;
+    char *entry;
+    while ((entry = manifest_line(in, file, &line, &capacity, &number))) {
         if (!*entry) continue;
         if (!locked && !package_seen && !strcmp(entry, "[package]")) {
             section = PACKAGE;
@@ -182,6 +286,16 @@ static struct Manifest read_manifest(const char *root, bool locked) {
         if (!dependencies_seen && !strcmp(entry, "[dependencies]")) {
             section = DEPENDENCIES;
             dependencies_seen = true;
+            continue;
+        }
+        if (!locked && *entry == '[') {
+            int i = 0;
+            while (i < NATIVE_SECTIONS && strcmp(entry, native_tables[i])) i++;
+            if (i == NATIVE_SECTIONS || native_seen[i])
+                bad_manifest(file, number, "unknown or repeated manifest section");
+            native_seen[i] = true;
+            native_section = i;
+            section = NATIVE;
             continue;
         }
         char *equals = strchr(entry, '=');
@@ -195,6 +309,19 @@ static struct Manifest read_manifest(const char *root, bool locked) {
                 bad_manifest(file, number, "expected a unique package name or version string");
             *seen = true;
             free(text);
+        } else if (section == NATIVE) {
+            int i = 0;
+            while (i < NATIVE_FIELDS && strcmp(key, native_keys[i])) i++;
+            if (i == NATIVE_FIELDS || result.native.fields[native_section][i].items)
+                bad_manifest(file, number, "unknown or repeated native field");
+            if (native_section == NATIVE_LINUX && i == NATIVE_FRAMEWORKS)
+                bad_manifest(file, number, "frameworks require Darwin");
+            if (!result.native.root) {
+                result.native.root = strdup(root);
+                if (!result.native.root) ioerr("strdup");
+            }
+            native_array(&result.native.fields[native_section][i], i, native_section,
+                         root, file, value, in, &line, &capacity, &number);
         } else {
             if (!dependency_name(key) || find(result, key) || result.count == MAX_DEPS)
                 bad_manifest(file, number, "invalid or repeated dependency name");
@@ -208,6 +335,29 @@ static struct Manifest read_manifest(const char *root, bool locked) {
     free(line);
     qsort(result.deps, result.count, sizeof *result.deps, by_dependency);
     return result;
+}
+
+void instar_native_add(struct NativePackage **packages, const char *directory) {
+    if (!*directory) return;
+    char root[PATH_MAX], file[PATH_MAX];
+    if (!realpath(directory, root)) ioerr(directory);
+    for (struct NativePackage *p = *packages; p; p = p->next)
+        if (!strcmp(p->root, root)) return;
+    path(file, root, "instar.toml");
+    if (access(file, F_OK)) {
+        if (errno == ENOENT) return;
+        ioerr(file);
+    }
+    struct Manifest manifest = read_manifest(root, false);
+    if (manifest.native.root) {
+        struct NativePackage *node = malloc(sizeof *node);
+        if (!node) ioerr("malloc");
+        *node = manifest.native;
+        node->next = *packages;
+        *packages = node;
+        manifest.native = (struct NativePackage){0};
+    }
+    free_manifest(manifest);
 }
 
 static const char *pinned(const struct Dependency *dep, const struct Dependency *lock) {

@@ -113,6 +113,7 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
   for handle in handles
     handle.limit.set(0)
     handle.position.set(0)
+    handle.axes.set((0, 0))
     handle.viewport.set(None)
   for hit in frame.hits
     if hit.scroll != ""
@@ -125,6 +126,7 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
           let use_x = handle.horizontal.get()
           handle.limit.set(if use_x { hit.horizontal_limit } else { hit.scroll_limit })
           handle.position.set(if use_x { horizontal } else { offset })
+          handle.axes.set((horizontal, offset))
           handle.viewport.set(Some((hit.bounds, hit.box)))
   Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers, mouse_window,
     controls: ui::Interaction { ..controls, offsets, horizontal_offsets } }

@@ -31,6 +31,39 @@ test colors_and_lengths
   let fixed = AbsoluteLength::pixels(px(12.0))
   assert(fixed == PixelsLength(px(12.0)) and fixed.to_pixels(px(16.0)) == px(12.0))
 
+test bounds_top_is_origin_y
+  let area = bounds(point(px(3.0), px(-7.5)), size(px(21.0), px(30.0)))
+  assert(area.top() == px(-7.5) and area.bottom() == px(22.5))
+
+struct ClickWindowView
+  key: GlobalKey<Int>
+  title: String
+  width: Int
+
+impl Render for ClickWindowView
+  fn render(self, cx: Context) -> AnyElement
+    let key = self.key
+    let title = self.title
+    let width = self.width
+    div().id(element_id("window-click")).on_click_window(|event, window, app| {
+      assert(event.button == Left and event.position == point(px(5.0), px(6.0)))
+      assert(window.title == title and window.width == width)
+      assert(app.context.window().map_or(false, |current| current.title == title and current.width == width))
+      app.set_global(key, app.global(key) + 1)
+    }).into_any_element()
+
+test stateful_click_supplies_window_and_app
+  let key = global_key<Int>()
+  let named = app(ClickWindowView { key, title: "Click", width: 100 })
+  named.context.current_window.set(Some(window("Click", 100, 40)))
+  named.set_global(key, 10)
+  named.press(named.scene(100, 40, ui::interaction()), 5, 6)
+  assert(named.global(key) == 11)
+  let headless = app(ClickWindowView { key, title: "", width: 80 })
+  headless.set_global(key, 20)
+  headless.press(headless.scene(80, 30, ui::interaction()), 5, 6)
+  assert(headless.global(key) == 21)
+
 struct InteractiveView
   count: Entity<Int>
   focus: FocusHandle
@@ -576,6 +609,7 @@ test audit_div_scroll
   assert(state.scene.frame.nodes.any(|entry| entry.text == "first"))
   let next = state.platform(3, 3, 3, 40, "")
   assert(handle.offset() == 40 and next.scene.frame.nodes.any(|entry| entry.text == "third"))
+  assert(handle.offset_point() == point(px(0.0), px(-40.0)))
   assert(not next.scene.frame.nodes.any(|entry| entry.text == "first"))
   handle.scroll_to(0, model.context)
   let reset = next.redraw()
@@ -837,14 +871,18 @@ impl Render for PointScrollView
 test scroll_handle_set_offset_applies_both_axes
   let handle = scroll_handle("point-scroll")
   let model = app(PointScrollView { handle })
+  assert(handle.offset_point() == point(px(0.0), px(0.0)))
   handle.set_offset(point(px(-15.0), px(-25.0)))
   let frame = model.scene(40, 30, ui::interaction())
   assert(frame.controls.horizontal_offsets[handle.id] == Some(15) and handle.offset() == 25)
+  assert(handle.offset_point() == point(px(-15.0), px(-25.0)))
   assert(frame.frame.hits.any(|hit| hit.element == "point-content" and hit.bounds.x == -15 and hit.bounds.y == -25))
   handle.set_offset(point(px(5.0), px(-200.0)))
   let clamped = model.scene(40, 30, frame.controls)
   assert(clamped.controls.horizontal_offsets[handle.id] == Some(0) and handle.offset() == 60)
+  assert(handle.offset_point() == point(px(0.0), px(-60.0)))
   handle.set_offset(point(px(-30.0), px(-40.0)))
   handle.scroll_to(10, model.context)
   let latest = model.scene(40, 30, clamped.controls)
   assert(latest.controls.horizontal_offsets[handle.id] == Some(0) and handle.offset() == 10)
+  assert(handle.offset_point() == point(px(0.0), px(-10.0)))

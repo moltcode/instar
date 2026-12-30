@@ -208,6 +208,7 @@ type ScrollRequest
 pub struct ScrollHandle
   id: String
   position: Ref<Int>
+  axes: Ref<(Int, Int)>
   limit: Ref<Int>
   horizontal: Ref<Bool>
   requested: Ref<Option<ScrollRequest>>
@@ -215,7 +216,7 @@ pub struct ScrollHandle
 
 pub fn scroll_handle(id: String) -> ScrollHandle
   assert(id != "")
-  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), horizontal: Ref::new(false), requested: Ref::new<Option<ScrollRequest>>(None),
+  ScrollHandle { id, position: Ref::new(0), axes: Ref::new((0, 0)), limit: Ref::new(0), horizontal: Ref::new(false), requested: Ref::new<Option<ScrollRequest>>(None),
     viewport: Ref::new<Option<(ui::Rect, ui::Rect)>>(None) }
 
 pub fn ScrollHandle::bounds(self) -> Bounds<Pixels>
@@ -225,6 +226,10 @@ pub fn ScrollHandle::bounds(self) -> Bounds<Pixels>
 
 pub fn ScrollHandle::offset(self) -> Int
   self.position.get()
+
+pub fn ScrollHandle::offset_point(self) -> Point<Pixels>
+  let (x, y) = self.axes.get()
+  point(px(0.0 - x.to_float()), px(0.0 - y.to_float()))
 
 pub fn ScrollHandle::max_offset(self) -> Int
   self.limit.get()

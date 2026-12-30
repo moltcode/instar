@@ -291,6 +291,11 @@ pub fn Stateful<T>::on_action(self, id: String, handler: fn(Context) -> Unit) ->
 pub fn Stateful<T>::on_mouse_down_for(self, button: MouseButton, handler: fn(MouseDownEvent, Window, Context) -> Unit) -> Stateful<T>
   Stateful { value: self.value.on_mouse_down(button, handler) }
 
+pub fn Stateful<T>::on_click_window(self, handler: fn(ClickEvent, Window, App) -> Unit) -> Stateful<Div>
+  self.on_click(|event, cx| {
+    cx.window().map_or((), |window| handler(event, window, cx.as_app()))
+  })
+
 pub fn Stateful<T>::into_any_element(self) -> AnyElement
   any_element(self.value)
 

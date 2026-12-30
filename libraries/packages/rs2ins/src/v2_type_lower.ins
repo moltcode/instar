@@ -170,7 +170,8 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       else
         ("", s_tr)
       let s1 = R2State { ..s_ta, stats: { ..s_ta.stats, dyn_trait_lowers: s_ta.stats.dyn_trait_lowers + 1 } }
-      return R2TypeOut { code: (if kind == "dyn_trait" { "dyn " } else { "" }) + tname + targs_s, state: s1 }
+      let eff_tname = if tname == "gpui::Action" and s_ta.opts.target_wave >= 5 { "dyn " + tname } else if kind == "dyn_trait" { "dyn " + tname } else { tname }
+      return R2TypeOut { code: eff_tname + targs_s, state: s1 }
     let wrapper = "RsDyn" + tname_safe
     let s0 = R2State { ..s_tr, dyn_stubs: s_tr.dyn_stubs.insert(wrapper, true), stats: { ..s_tr.stats, dyn_trait_lowers: s_tr.stats.dyn_trait_lowers + 1 } }
     let s1 = r2_add_diag(s0, "G_DYN_TRAIT", "gap", tname_safe, "trait object lowered to opaque stub " + wrapper + " in Wave 4 mode (use --target-wave 5 for dyn Trait)")
@@ -250,7 +251,7 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     return R2TypeOut { code: "(" + rt.code + ", " + rt.code + ")", state: rt.state }
   if name == "Range" and args.len() == 0
     return R2TypeOut { code: "(Int, Int)", state: st }
-  if (name == "Weak" or name == "Into" or name == "MutexGuard" or name == "RwLockReadGuard" or name == "RwLockWriteGuard" or name == "RefMut") and args.len() >= 1
+  if (name == "Weak" or (name == "Shared" and st.known_types.get("Shared") == None) or name == "Into" or name == "MutexGuard" or name == "RwLockReadGuard" or name == "RwLockWriteGuard" or name == "RefMut") and args.len() >= 1
     return r2_lower_type(List::at(args, 0), self_ty, st)
   if name == "Instant"
     return R2TypeOut { code: "Int", state: st }
@@ -377,6 +378,8 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     let s_gpui = r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")
     if name == "IntoElement" and args.len() == 0
       return R2TypeOut { code: "gpui::AnyElement", state: s_gpui }
+    if name == "Action" and args.len() == 0 and st.opts.target_wave >= 5
+      return R2TypeOut { code: "dyn gpui::Action", state: s_gpui }
     let gname = if name == "Context" and args.len() > 0 { "TypedContext" } else { name }
     if args.len() > 0
       let (largs, st1) = r2_lower_type_list(args, self_ty, s_gpui)
@@ -387,6 +390,8 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     Some((gty, s_gpui)) =>
       if gty == "gpui::IntoElement" and args.len() == 0
         return R2TypeOut { code: "gpui::AnyElement", state: s_gpui }
+      if gty == "gpui::Action" and args.len() == 0 and st.opts.target_wave >= 5
+        return R2TypeOut { code: "dyn gpui::Action", state: s_gpui }
       let eff_gty = if gty == "gpui::Context" and args.len() > 0 { "gpui::TypedContext" } else { gty }
       if args.len() > 0
         let (largs, st1) = r2_lower_type_list(args, self_ty, s_gpui)

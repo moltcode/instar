@@ -376,11 +376,12 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
       return Some(r2_expr_ok_pre(r2_add_import(s1, "gpui"), r_code + ".id(gpui::element_id(" + arg0 + "))", r_pre + ap))
     return Some(r2_expr_ok_pre(r2_add_import(s1, "gpui"), r_code + ".id(gpui::element_id(" + arg0 + "))", r_pre + ap))
   if mname == "to_float" and margs.len() == 0
-    if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels" or ends_with(r_code, ".offset.x") or ends_with(r_code, ".offset.y") or ends_with(r_code, ".blur_radius") or ends_with(r_code, ".spread_radius") or ends_with(r_code, ".size.width") or ends_with(r_code, ".size.height") or ends_with(r_code, ".left()") or ends_with(r_code, ".right()") or ends_with(r_code, ".top()") or ends_with(r_code, ".bottom()") or ends_with(r_code, ".line_height()")
-      return Some(r2_expr_ok_pre(st, r_code + ".as_float()", r_pre))
-    if r_eff_kind == "float" or r_eff_kind == "Float"
-      return Some(r2_expr_ok_pre(st, r_code, r_pre))
-    if r_eff_kind == "Duration"
+    let rc_s = r64c_strip_parens(r_code)
+    if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels" or r64c_is_pixels_code(rc_s)
+      return Some(r2_expr_ok_pre(st, "(" + rc_s + ").as_float()", r_pre))
+    if r_eff_kind == "float" or r_eff_kind == "Float" or r64c_is_float_literal_or_expr(rc_s, st)
+      return Some(r2_expr_ok_pre(st, rc_s, r_pre))
+    if r_eff_kind == "Duration" or rc_s.contains("dur.get()")
       return Some(r2_expr_ok_pre(st, "0.0", r_pre))
   if mname == "spawn" and r64b_is_gpui_spawn_recv(r_eff_kind, r_code)
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
@@ -467,7 +468,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
       return Some(r2_expr_ok_pre(s2, tmp, r_pre + ap + [stmt]))
   if mname == "as_str" and margs.len() == 0
     if r_code == "self" { return None }
-    if r_eff_kind == "string" and st.inherent_methods.get(r3_base_type_name(r_eff_kind) + "::as_str") != Some(true)
+    if (r_eff_kind == "string" or r_eff_kind == "String" or st.var_types.get(r_code) == Some("String")) and st.inherent_methods.get(r3_base_type_name(r_eff_kind) + "::as_str") != Some(true)
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
     if ends_with(r_code, ".to_string()") or (ends_with(r_code, ")") and (starts_with(r_code, "text::") or starts_with(r_code, "format")))
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
@@ -491,7 +492,7 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
   for k in map::keys(cat.fn_ret_kinds)
     match cat.fn_ret_kinds.get(k)
       Some(v) =>
-        if ["Hsla", "gpui::Hsla", "Rgba", "gpui::Rgba", "Pixels", "gpui::Pixels", "ElementId", "gpui::ElementId"].contains(v)
+        if r64c_is_exportable_ret_kind(v)
           exp_rk = exp_rk.insert(k, v)
       None => ()
   doc = json::put(doc, "fn_ret_kinds", json::from(exp_rk))
@@ -855,7 +856,7 @@ fn r64b_wrap_elem_id_args(fn_key: String, acodes: List<String>, st: R2State) -> 
     i = i + 1
   (out, cur)
 
-fn r64b_lower_ref_res_method(recv_code: String, method: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
+fn r64b_lower_ref_res_method(recv_code: String, self_ty: String, method: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
   if acodes.len() != 0
     return None
   if method == "is_ok"
@@ -881,9 +882,17 @@ fn r64b_lower_ref_res_method(recv_code: String, method: String, acodes: List<Str
   if method == "lock"
     if recv_code == "self"
       return Some(r2_expr_ok_pre(st1, "self.lock()", apre))
-    let lk_skip = match st1.var_kinds.get(recv_code)
-      Some(t) => st1.inherent_methods.get(r3_base_type_name(t) + "::lock") == Some(true)
-      None => false
+    let lk_ty = match st1.var_kinds.get(recv_code)
+      Some(t) => t
+      None =>
+        if starts_with(recv_code, "self.") and self_ty != ""
+          let f_nm = text::slice(recv_code, 5, recv_code.len() - 5)
+          match st1.field_kinds.get(r3_base_type_name(self_ty) + "::" + f_nm)
+            Some(ft) => ft
+            None => ""
+        else
+          ""
+    let lk_skip = lk_ty != "" and (st1.inherent_methods.get(r3_base_type_name(lk_ty) + "::lock") == Some(true) or st1.fn_ret_kinds.get(r3_base_type_name(lk_ty) + "::lock") != None)
     if lk_skip
       return Some(r2_expr_ok_pre(st1, recv_code + ".lock()", apre))
     if st1.opts.target_wave >= 5

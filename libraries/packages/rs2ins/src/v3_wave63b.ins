@@ -289,6 +289,13 @@ fn r3b_struct_pat_enum_key(pat: Json, self_ty: String, st: R2State) -> Option<(S
 fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<String, Bool>
   var cur = out
   let k = r2_j_str(ex, "kind")
+  if k == "method_call" and ["push", "extend", "clear", "insert", "remove", "pop", "retain", "append", "swap_remove", "truncate", "push_str", "push_front", "pop_front"].contains(r2_j_str(ex, "name"))
+    match r2_j_get(ex, "receiver")
+      Some(rv0) =>
+        let rv = if r2_j_str(rv0, "kind") == "deref" or r2_j_str(rv0, "kind") == "ref" { match r2_j_get(rv0, "expr") { Some(x) => x, None => rv0 } } else { rv0 }
+        if r2_j_str(rv, "kind") == "path" and r2_join_path(rv, "path").len() == 1
+          cur = cur.insert(r2_safe_ident(List::at(r2_join_path(rv, "path"), 0)), true)
+      None => ()
   if k == "assign" or (k == "binary" and ends_with(r2_j_str(ex, "op"), "=") and r2_j_str(ex, "op") != "==" and r2_j_str(ex, "op") != "!=" and r2_j_str(ex, "op") != "<=" and r2_j_str(ex, "op") != ">=")
     match r2_j_get(ex, "left")
       Some(l) =>
@@ -299,6 +306,18 @@ fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<Strin
               let segs = r2_join_path(t, "path")
               if segs.len() == 1
                 cur = cur.insert(r2_safe_ident(List::at(segs, 0)), true)
+            else if r2_j_str(t, "kind") == "index"
+              match r2_j_get(t, "receiver")
+                Some(ir0) =>
+                  let ir = if r2_j_str(ir0, "kind") == "deref" or r2_j_str(ir0, "kind") == "ref" { match r2_j_get(ir0, "expr") { Some(x) => x, None => ir0 } } else { ir0 }
+                  if r2_j_str(ir, "kind") == "field"
+                    match r2_j_get(ir, "receiver")
+                      Some(fr0) =>
+                        let fr = if r2_j_str(fr0, "kind") == "deref" or r2_j_str(fr0, "kind") == "ref" { match r2_j_get(fr0, "expr") { Some(x) => x, None => fr0 } } else { fr0 }
+                        if r2_j_str(fr, "kind") == "path" and r2_join_path(fr, "path").len() == 1
+                          cur = cur.insert(r2_safe_ident(List::at(r2_join_path(fr, "path"), 0)), true)
+                      None => ()
+                None => ()
           None => ()
       None => ()
   cur = match r2_j_get(ex, "block")
@@ -310,6 +329,10 @@ fn r3b_collect_assigned_vars_expr(ex: Json, out: Map<String, Bool>) -> Map<Strin
   cur = match r2_j_get(ex, "else_branch")
     Some(eb) => r3b_collect_assigned_vars_expr(eb, cur)
     None => cur
+  for arm in r2_j_arr(ex, "arms")
+    cur = match r2_j_get(arm, "body")
+      Some(ab) => r3b_collect_assigned_vars_expr(ab, cur)
+      None => cur
   cur
 
 fn r3b_block_assigned_vars(blk: Json, out: Map<String, Bool>) -> Map<String, Bool>
@@ -745,12 +768,12 @@ fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "min" and acodes.len() == 1
-    let is_int = (not arg_str.contains(".") and (arg_str == "0" or arg_str == "1" or arg_str == "2" or st1.var_types.get(recv_code) == Some("Int") or st1.var_kinds.get(recv_code) == Some("int") or st1.var_kinds.get(arg_str) == Some("int") or st1.var_types.get(arg_str) == Some("Int")))
+    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1)) and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "max" and acodes.len() == 1
-    let is_int = (not arg_str.contains(".") and (arg_str == "0" or arg_str == "1" or arg_str == "2" or st1.var_types.get(recv_code) == Some("Int") or st1.var_kinds.get(recv_code) == Some("int") or st1.var_kinds.get(arg_str) == Some("int") or st1.var_types.get(arg_str) == Some("Int")))
+    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1)) and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max_f(" + recv_code + ", " + arg_str + ")", apre))
@@ -795,7 +818,8 @@ fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>
   if method == "is_multiple_of" and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, "(" + recv_code + " % " + arg_str + " == 0)", apre))
   if method == "rem_euclid" and acodes.len() == 1
-    if recv_code.contains(".") or arg_str.contains(".") or st1.var_types.get(recv_code) == Some("Float") or st1.var_kinds.get(recv_code) == Some("float") or arg_str == "6.0" or arg_str == "2.0"
+    let is_flt_re = (r64c_is_float_math_expr(recv_code, st1) or r64c_is_float_math_expr(arg_str, st1) or arg_str == "6.0" or arg_str == "2.0") and not ends_with(recv_code, ".to_int()") and not ends_with(arg_str, ".len()")
+    if is_flt_re
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "((" + recv_code + ") - ((" + arg_str + ") * math::floor((" + recv_code + ") / (" + arg_str + "))))", apre))
     return Some(r2_expr_ok_pre(st1, "(((" + recv_code + " % " + arg_str + ") + " + arg_str + ") % " + arg_str + ")", apre))
   None

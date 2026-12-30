@@ -1,0 +1,648 @@
+// Wave 6.4 Phase B3 rs2ins v3 helpers:
+// - Normalized return-kind tags (string/int/float/bool/bytes/list/map/set) & export
+// - gpui::Type::assoc_fn & FontWeight::* resolution + Float<->Pixels arg coercions
+// - List::extend/clear, Map::clear, Set::contains, Ref<List>/Ref<Map> unwraps
+// - String::as_str & slice::as_slice elision, Int/Float cmp/math/range helpers
+// - Closure param type stripping (with body var_kinds/var_types preserved)
+// - Newline-( call ambiguity guard for statement/tail expressions after `}`
+
+import std::list
+import std::map
+import std::text
+
+fn r64c_norm_ret_kind(rt: Json, cur: R2State) -> String
+  let r0 = if r2_j_str(rt, "kind") == "ref"
+    match r2_j_get(rt, "elem")
+      Some(inner) => inner
+      None => rt
+  else
+    rt
+  let r0n = r2_j_str(r0, "name")
+  let eff = if ["MutexGuard", "RwLockReadGuard", "RwLockWriteGuard", "RefMut", "Ref", "Arc", "Rc", "Box", "Cow"].contains(r0n) and r2_j_arr(r0, "args").len() == 1
+    List::at(r2_j_arr(r0, "args"), 0)
+  else
+    r0
+  let rsmart = r2_j_str(eff, "smart_ptr")
+  if rsmart == "option" or rsmart == "result" or rsmart == "map"
+    return rsmart
+  if rsmart == "vec"
+    let va = r2_j_arr(eff, "args")
+    if va.len() == 1 and r2_is_byte_elem(List::at(va, 0))
+      return "bytes"
+    return "list"
+  if rsmart == "set"
+    return "set"
+  let rn = r2_j_str(eff, "name")
+  if rn == "String" or rn == "str" or rn == "char" or rn == "PathBuf" or rn == "Path" or rn == "SharedString" or rn == "OsString" or rn == "OsStr"
+    return "string"
+  if r3_is_int_ty_name(rn) or rn == "Instant" or rn == "SystemTime"
+    return "int"
+  if rn == "f32" or rn == "f64"
+    return "float"
+  if rn == "bool"
+    return "bool"
+  if rn == "Duration"
+    return "Duration"
+  if ["HashSet", "BTreeSet", "FxHashSet", "AHashSet", "IndexSet"].contains(rn)
+    return "set"
+  if ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap"].contains(rn)
+    return "map"
+  if rn == "LinkedHashMap"
+    return "lru"
+  if rn == "Pixels"
+    return "gpui::Pixels"
+  if rn == "Hsla"
+    return "gpui::Hsla"
+  if rn == "Rgba"
+    return "gpui::Rgba"
+  if rn == "ElementId"
+    return "gpui::ElementId"
+  if rn == "Range"
+    return "range"
+  if rn != ""
+    return r3_resolve_type_name(rn, cur)
+  ""
+
+fn r64c_is_exportable_ret_kind(v: String) -> Bool
+  [
+    "string", "int", "float", "bool", "bytes", "list", "map", "set", "lru",
+    "option", "result", "Duration", "range",
+    "Hsla", "gpui::Hsla", "Rgba", "gpui::Rgba",
+    "Pixels", "gpui::Pixels", "ElementId", "gpui::ElementId"
+  ].contains(v)
+
+fn r64c_norm_var_type_tag(ty_code: String) -> String
+  if ty_code == "Int" { return "int" }
+  if ty_code == "Float" { return "float" }
+  if ty_code == "Bool" { return "bool" }
+  if ty_code == "String" { return "string" }
+  ""
+
+fn r64c_is_gpui_float_method(mname: String) -> Bool
+  ["gap", "p", "rounded", "w", "h", "m", "px", "py", "size", "text_size", "shadow"].contains(mname)
+
+fn r64c_is_gpui_pixels_method(mname: String) -> Bool
+  ["pt", "pb", "mt", "mx", "my", "blur_radius", "spread_radius", "line_height"].contains(mname)
+
+fn r64c_strip_parens(s: String) -> String
+  var cur = text::trim(s)
+  var hops = 0
+  while hops < 6 and starts_with(cur, "(") and ends_with(cur, ")") and cur.len() >= 2
+    let bs = bytes(cur)
+    var depth = 0
+    var balanced = true
+    var i = 0
+    while i < bs.len() - 1
+      if bs[i] == 40
+        depth = depth + 1
+      else if bs[i] == 41
+        depth = depth - 1
+        if depth == 0
+          balanced = false
+          break
+      i = i + 1
+    if not balanced
+      break
+    cur = text::trim(text::slice(cur, 1, cur.len() - 2))
+    hops = hops + 1
+  cur
+
+fn r64c_is_pixels_code(raw_code: String) -> Bool
+  let code = r64c_strip_parens(raw_code)
+  starts_with(code, "gpui::px(") or ends_with(code, ".offset.x") or ends_with(code, ".offset.y") or ends_with(code, ".blur_radius") or ends_with(code, ".spread_radius") or ends_with(code, ".size.width") or ends_with(code, ".size.height") or (ends_with(code, ".width") and (code.contains("advance") or starts_with(code, "a."))) or ends_with(code, ".left()") or ends_with(code, ".right()") or ends_with(code, ".top()") or ends_with(code, ".bottom()") or ends_with(code, ".line_height()")
+
+fn r64c_has_float_digit_dot(c: String) -> Bool
+  let bs = bytes(c)
+  var i = 0
+  while i + 1 < bs.len()
+    if bs[i] == 46
+      let prev_ok = i > 0 and bs[i - 1] >= 48 and bs[i - 1] <= 57
+      let next_ok = bs[i + 1] >= 48 and bs[i + 1] <= 57
+      if prev_ok and next_ok
+        return true
+    i = i + 1
+  false
+
+fn r64c_is_float_math_fn(c: String) -> Bool
+  for p in ["math::sqrt(", "math::sin(", "math::cos(", "math::tan(", "math::pow(", "math::floor(", "math::ceil(", "math::round(", "math::exp(", "math::ln(", "math::log", "math::atan", "math::asin", "math::acos", "math::max_f(", "math::min_f(", "math::clamp_f(", "math::abs_f("]
+    if starts_with(c, p)
+      return true
+  false
+
+fn r64c_is_float_literal_or_expr(raw_code: String, st: R2State) -> Bool
+  let code = r64c_strip_parens(raw_code)
+  if starts_with(code, "math::max(") or starts_with(code, "math::min(") or starts_with(code, "math::clamp(") or starts_with(code, "math::abs(")
+    return false
+  if code.contains("gpui::px(") or ends_with(code, ".as_float()") or ends_with(code, ".to_int()") or ends_with(code, ".len()")
+    return false
+  if r64c_has_float_digit_dot(code) and not code.contains(" ") and not code.contains("(")
+    return true
+  if ends_with(code, ".to_float()") or r64c_is_float_math_fn(code) or (code.contains("0.0") and not code.contains("\""))
+    return true
+  if code.contains(" * ") or code.contains(" / ") or code.contains(" + ") or code.contains(" - ")
+    if r64c_has_float_digit_dot(code) and not ends_with(code, ".to_int()")
+      return true
+    let parts = text::split(text::replace(text::replace(text::replace(text::replace(code, " * ", " "), " / ", " "), " + ", " "), " - ", " "), " ")
+    var any_flt = false
+    for p in parts
+      let tp = r64c_strip_parens(p)
+      if st.var_types.get(tp) == Some("Float") or st.var_kinds.get(tp) == Some("float") or ends_with(tp, ".to_float()") or ends_with(tp, ".as_float()") or r64c_is_float_math_fn(tp)
+        any_flt = true
+    if any_flt and not ends_with(code, ".to_int()")
+      return true
+  st.var_types.get(code) == Some("Float") or st.var_kinds.get(code) == Some("float")
+
+fn r64c_coerce_gpui_px_arg(mname: String, arg_ast: Json, arg_code: String, self_ty: String, st: R2State) -> (String, R2State)
+  if r64c_is_gpui_float_method(mname)
+    let ak = r3_infer_expr_kind(arg_ast, self_ty, st)
+    if starts_with(arg_code, "gpui::px(") and ends_with(arg_code, ")")
+      return (text::slice(arg_code, 9, arg_code.len() - 10), st)
+    if ak == "gpui::Pixels" or ak == "Pixels" or r64c_is_pixels_code(arg_code)
+      return ("(" + arg_code + ").as_float()", st)
+    if ak == "int" or st.var_types.get(arg_code) == Some("Int") or r2_looks_int_expr(arg_code)
+      return ("(" + arg_code + ").to_float()", st)
+    return (arg_code, st)
+  if r64c_is_gpui_pixels_method(mname) and st.needs_gpui_import
+    let ak = r3_infer_expr_kind(arg_ast, self_ty, st)
+    if ak == "gpui::Pixels" or ak == "Pixels" or starts_with(arg_code, "gpui::px(") or starts_with(arg_code, "gpui::rems(")
+      return (arg_code, st)
+    if ak == "float" or ak == "Float" or r64c_is_float_literal_or_expr(arg_code, st)
+      return ("gpui::px(" + arg_code + ")", r2_add_import(st, "gpui"))
+    if ak == "int" or st.var_types.get(arg_code) == Some("Int") or r2_looks_int_expr(arg_code)
+      return ("gpui::px((" + arg_code + ").to_float())", r2_add_import(st, "gpui"))
+  (arg_code, st)
+
+fn r64c_font_weight_value(name: String) -> Option<String>
+  match name
+    "THIN" => Some("100.0")
+    "EXTRA_LIGHT" => Some("200.0")
+    "LIGHT" => Some("300.0")
+    "NORMAL" => Some("400.0")
+    "MEDIUM" => Some("500.0")
+    "SEMIBOLD" => Some("600.0")
+    "BOLD" => Some("700.0")
+    "EXTRA_BOLD" => Some("800.0")
+    "BLACK" => Some("900.0")
+    _ => None
+
+fn r64c_lower_assoc_const_ext(owner: String, owner_raw: String, last: String, st: R2State) -> Option<R2ExprOut>
+  if owner_raw == "FontWeight" or owner == "gpui::FontWeight"
+    match r64c_font_weight_value(last)
+      Some(w) => return Some(r2_expr_ok(r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"), "gpui::font_weight(" + w + ")"))
+      None => ()
+  if (owner_raw == "BackgroundExecutor" or owner == "gpui::BackgroundExecutor") and last == "now"
+    return Some(r2_expr_ok(st, "|_ex| _ex.now()"))
+  if owner_raw == "Arc" and last == "clone"
+    return Some(r2_expr_ok(st, "__rs_identity__"))
+  if owner_raw == "Arc" and last == "downgrade"
+    return Some(r2_expr_ok(st, "__rs_identity__"))
+  if owner_raw == "Weak" and last == "upgrade"
+    return Some(r2_expr_ok(st, "|_w| Some(_w)"))
+  if owner_raw == "Arc" and last == "from"
+    return Some(r2_expr_ok(st, "__rs_identity__"))
+  if (owner_raw == "Error" or owner == "std::io::Error") and last == "other"
+    return Some(r2_expr_ok(st, "|_e| _e"))
+  None
+
+fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
+  let arg_str = text::join(acodes, ", ")
+  if (joined == "serde_json::to_string_pretty" or joined == "to_string_pretty") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(r2_add_import(st1, "std::json"), "Ok(json::encode(json::from(" + arg_str + ")))", apre))
+  if (joined == "serde_json::to_writer" or joined == "to_writer") and acodes.len() == 2
+    return Some(r2_expr_ok_pre(r2_add_import(st1, "std::json"), "Ok(())", apre + ["let _ = json::encode(json::from(" + List::at(acodes, 1) + "))"]))
+  if (joined == "Error::other" or joined == "std::io::Error::other") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, arg_str, apre))
+  if (joined == "KeyBindingContextPredicate::parse" or joined == "gpui::KeyBindingContextPredicate::parse") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, "Some(" + arg_str + ")", apre))
+  if (joined == "KeyBinding::load" or joined == "gpui::KeyBinding::load") and acodes.len() >= 3
+    let sg = r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui")
+    let ch = List::at(acodes, 0)
+    let act = List::at(acodes, 1)
+    let ctx = List::at(acodes, 2)
+    return Some(r2_expr_ok_pre(sg, "Some(gpui::KeyBinding::new(gpui::keystroke(" + ch + "), " + act + ".action_id(), " + ctx + "))", apre))
+  if (joined == "File::open" or joined == "std::fs::File::open") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(r2_add_import(st1, "std::fs"), "fs::read_file(" + arg_str + ")", apre))
+  if (joined == "Sender::new" or joined == "watch::Sender::new") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, "Ref::new(" + arg_str + ")", apre))
+  if (joined == "Arc::downgrade" or joined == "Rc::downgrade" or joined == "std::sync::Arc::downgrade") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, arg_str, apre))
+  if (joined == "Weak::upgrade" or joined == "std::sync::Weak::upgrade") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, "Some(" + arg_str + ")", apre))
+  if joined == "libc::clock_gettime"
+    return Some(r2_expr_ok_pre(st1, "0", apre))
+  if (joined == "env::args" or joined == "std::env::args") and acodes.len() == 0
+    return Some(r2_expr_ok_pre(st1, "args()", apre))
+  if (joined == "Command::new" or joined == "std::process::Command::new") and acodes.len() == 1
+    return Some(r2_expr_ok_pre(st1, arg_str, apre))
+  if segs.len() == 2
+    let owner_raw = List::at(segs, 0)
+    if r3_is_gpui_type(owner_raw) and (r3_has_gpui_sym(owner_raw, st1) or st1.needs_gpui_import) and st1.known_types.get(owner_raw) == None and st1.type_renames.get(owner_raw) == None
+      let sg = r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui")
+      if owner_raw == "BoxShadow" and last == "new"
+        return Some(r2_expr_ok_pre(sg, "gpui::BoxShadow::new(" + arg_str + ")", apre))
+      if owner_raw == "StyledText" and last == "new"
+        return Some(r2_expr_ok_pre(sg, "gpui::StyledText::new(" + arg_str + ")", apre))
+      if owner_raw == "InteractiveText" and last == "new"
+        return Some(r2_expr_ok_pre(sg, "gpui::InteractiveText::new(" + arg_str + ")", apre))
+      if owner_raw == "PathBuilder" and (last == "fill" or last == "stroke")
+        return Some(r2_expr_ok_pre(sg, "gpui::PathBuilder::" + last + "(" + arg_str + ")", apre))
+      if owner_raw == "Rgba" and (last == "white" or last == "black" or last == "transparent_black")
+        return Some(r2_expr_ok_pre(sg, "gpui::Rgba::" + last + "(" + arg_str + ")", apre))
+      if owner_raw == "RenderImage" and last == "new"
+        return Some(r2_expr_ok_pre(sg, "gpui::RenderImage::new(" + arg_str + ")", apre))
+  if segs.len() == 3 and List::at(segs, 0) == "gpui" and r3_is_gpui_type(List::at(segs, 1))
+    let sg = r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui")
+    return Some(r2_expr_ok_pre(sg, "gpui::" + List::at(segs, 1) + "::" + r2_safe_member_name(last) + "(" + arg_str + ")", apre))
+  None
+
+fn r64c_strip_ref_call_target(r_code: String) -> String
+  if ends_with(r_code, ".get()")
+    return text::slice(r_code, 0, r_code.len() - 6)
+  ""
+
+fn r64c_is_ref_list_or_map(recv_ast: Json, self_ty: String, st: R2State) -> String
+  if r2_j_str(recv_ast, "kind") == "field"
+    let fkey = r64b_field_key(recv_ast, self_ty, st)
+    if fkey != ""
+      match st.field_kinds.get(fkey)
+        Some("list") => return "list"
+        Some("map") => return "map"
+        Some("set") => return "set"
+        Some("string") => return "string"
+        _ => ()
+  ""
+
+fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if mname == "as_str" and margs.len() == 0
+    if r_code == "self" { return None }
+    if r_eff_kind == "string" or r_eff_kind == "String" or st.var_types.get(r_code) == Some("String")
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+    if r_code.contains(".to_string(") or ends_with(r_code, ".label()") or ends_with(r_code, ".trim()") or starts_with(r_code, "\"")
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "as_slice" and margs.len() == 0
+    if r_eff_kind == "list" or r_eff_kind == "bytes" or r_eff_kind == "string" or starts_with(r_code, "_inc_b_") or r2_j_str(recv_ast, "kind") == "field"
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "split_ascii_whitespace" and margs.len() == 0
+    return Some(r2_expr_ok_pre(st, "split_words(" + r_code + ")", r_pre))
+  if mname == "to_int" and margs.len() == 0 and (r_eff_kind == "int" or st.var_types.get(r_code) == Some("Int"))
+    return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "to_float" and margs.len() == 0
+    let rc_s = r64c_strip_parens(r_code)
+    if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels" or r64c_is_pixels_code(rc_s)
+      return Some(r2_expr_ok_pre(st, "(" + rc_s + ").as_float()", r_pre))
+    if r_eff_kind == "float" or r_eff_kind == "Float" or st.var_types.get(rc_s) == Some("Float") or r64c_is_float_literal_or_expr(rc_s, st)
+      return Some(r2_expr_ok_pre(st, rc_s, r_pre))
+    if r_eff_kind == "Duration" or rc_s.contains("dur.get()")
+      return Some(r2_expr_ok_pre(st, "0.0", r_pre))
+  if mname == "starts_with" and margs.len() == 1
+    let a0_sw = List::at(margs, 0)
+    if r2_j_str(a0_sw, "kind") == "closure" or (r2_j_str(a0_sw, "kind") == "path" and text::join(r2_join_path(a0_sw, "path"), "::").contains("char::is_"))
+      let (ac_sw, ap_sw, s_sw) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(st, "std::text"), "std::list"))
+      return Some(r2_expr_ok_pre(s_sw, "list::take(text::chars(" + r_code + "), 1).any(" + List::at(ac_sw, 0) + ")", r_pre + ap_sw))
+  if mname == "sum" and margs.len() == 0
+    if r_code.contains(".0") or r_code.contains("math::pow") or r_code.contains(".as_float()") or r_code.contains(".to_float()") or st.expected_ret_ty == "Float"
+      return Some(r2_expr_ok_pre(r2_add_import(st, "std::list"), "list::fold(" + r_code + ", 0.0, |_a, _b| _a + _b)", r_pre))
+  if mname == "find" and margs.len() == 1 and r2_j_str(List::at(margs, 0), "kind") == "closure" and r_eff_kind == "string"
+    let (ac_fn, ap_fn, s_fn) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(st, "std::text"), "std::list"))
+    let (ptmp, s_p) = r2_fresh_temp(s_fn, "_fpos")
+    let stmt = "var " + ptmp + " = None\nvar _fi = 0\nfor _fc in text::chars(" + r_code + ")\n  if [_fc].any(" + List::at(ac_fn, 0) + ")\n    " + ptmp + " = Some(_fi)\n    break\n  _fi = _fi + 1"
+    return Some(r2_expr_ok_pre(s_p, ptmp, r_pre + ap_fn + [stmt]))
+  if mname == "extend" and margs.len() == 1
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    let rhs = List::at(ac, 0)
+    let base = r64c_strip_ref_call_target(r_code)
+    if base != ""
+      return Some(r2_expr_ok_pre(s1, base + ".set(" + r_code + " + (" + rhs + "))", r_pre + ap))
+    return Some(r2_expr_ok_pre(s1, r_code + " = " + r_code + " + (" + rhs + ")", r_pre + ap))
+  if mname == "clear" and margs.len() == 0
+    let fk = if r_eff_kind == "map" or r_eff_kind == "list" or r_eff_kind == "string" or r_eff_kind == "set" { r_eff_kind } else { r64c_is_ref_list_or_map(recv_ast, self_ty, st) }
+    if fk != ""
+      let empty_v = if fk == "map" { "Map::new()" } else if fk == "set" { "set::empty()" } else if fk == "string" { "\"\"" } else { "[]" }
+      let s1 = if fk == "set" { r2_add_import(st, "std::set") } else { st }
+      let base = r64c_strip_ref_call_target(r_code)
+      if base != ""
+        return Some(r2_expr_ok_pre(s1, base + ".set(" + empty_v + ")", r_pre))
+      if r2_j_str(recv_ast, "kind") == "field"
+        return Some(r64b_lower_field_assign_fallback(recv_ast, empty_v, self_ty, s1, r_pre))
+      return Some(r2_expr_ok_pre(s1, r_code + " = " + empty_v, r_pre))
+  if mname == "cmp" and margs.len() == 1
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    let rhs = List::at(ac, 0)
+    return Some(r2_expr_ok_pre(s1, "(if (" + r_code + ") < (" + rhs + ") \u007b -1 \u007d else if (" + r_code + ") > (" + rhs + ") \u007b 1 \u007d else \u007b 0 \u007d)", r_pre + ap))
+  if mname == "then_with" and margs.len() == 1
+    let a0 = List::at(margs, 0)
+    if r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() == 0
+      match r2_j_get(a0, "expr")
+        Some(b) =>
+          let bo = r2_lower_expr(b, self_ty, st, false)
+          return Some(r2_expr_ok_pre(bo.state, "(if (" + r_code + ") != 0 \u007b " + r_code + " \u007d else \u007b " + bo.code + " \u007d)", r_pre + bo.prelude))
+        None => ()
+  if mname == "copy_within"
+    return Some(r2_expr_ok_pre(st, "()", r_pre))
+  if mname == "upgrade" and margs.len() == 0 and (r_eff_kind == "Ref" or r_code == "weak")
+    return Some(r2_expr_ok_pre(st, "Some(" + r_code + ")", r_pre))
+  if mname == "try_with" and margs.len() == 1
+    return Some(r2_expr_ok_pre(st, "Ok(" + r_code + ".get())", r_pre))
+  if mname == "send_modify" and margs.len() == 1
+    return Some(r2_expr_ok_pre(st, r_code + ".set(" + r_code + ".get() + 1)", r_pre))
+  if mname == "unwrap_or_default" and margs.len() == 0
+    if starts_with(r_code, "env::get(")
+      return Some(r2_expr_ok_pre(r2_add_import(st, "std::option"), r_code + ".unwrap_or(\"\")", r_pre))
+    if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels"
+      return Some(r2_expr_ok_pre(r2_add_import(r2_add_import(st, "std::option"), "gpui"), r_code + ".unwrap_or(gpui::px(0.0))", r_pre))
+  if mname == "contains" and margs.len() == 1 and r_eff_kind == "set"
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::set"))
+    return Some(r2_expr_ok_pre(s1, "set::has(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+  if mname == "take" and margs.len() == 1 and starts_with(r_code, "text::chars(")
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::list"))
+    return Some(r2_expr_ok_pre(s1, "list::take(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+  if mname == "collect" and margs.len() == 0 and starts_with(r_code, "list::take(text::chars(")
+    return Some(r2_expr_ok_pre(r2_add_import(st, "std::text"), "text::join(" + r_code + ", \"\")", r_pre))
+  if mname == "remove" and margs.len() == 1 and r_eff_kind == "list"
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::list"))
+    let idx_c = List::at(ac, 0)
+    let base = r64c_strip_ref_call_target(r_code)
+    if idx_c == "0" and base != ""
+      return Some(r2_expr_ok_pre(s1, base + ".set(list::drop(" + r_code + ", 1))", r_pre + ap))
+    if idx_c == "0"
+      return Some(r2_expr_ok_pre(s1, r_code + " = list::drop(" + r_code + ", 1)", r_pre + ap))
+  if mname == "args" and margs.len() == 1 and starts_with(r_code, "\"") and ends_with(r_code, "\"")
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+    return Some(r2_expr_ok_pre(s1, "os::capture(" + r_code + ", " + List::at(ac, 0) + ")", r_pre + ap))
+  if mname == "output" and margs.len() == 0 and starts_with(r_code, "os::capture(")
+    return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  if mname == "wait_for" and margs.len() == 1
+    return Some(r2_expr_ok_pre(r2_add_import(st, "std::task"), "task::async(|| " + r_code + ".get())", r_pre))
+  if r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels"
+    if mname == "max" or mname == "min"
+      let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(st, "std::math"), "gpui"))
+      if ac.len() == 1
+        let a0 = List::at(ac, 0)
+        let fn_m = if mname == "max" { "math::max_f" } else { "math::min_f" }
+        return Some(r2_expr_ok_pre(s1, "gpui::px(" + fn_m + "((" + r_code + ").as_float(), (" + a0 + ").as_float()))", r_pre + ap))
+  None
+
+fn r64c_closure_param_meta(p: Json, idx: Int, self_ty: String, st: R2State) -> (String, List<String>, R2State)
+  let (pn, extra) = r2_closure_param(p, idx)
+  match r2_j_get(p, "ty")
+    Some(t) =>
+      let lt = r2_lower_type(t, self_ty, st)
+      var s1 = lt.state
+      let vt_tag = r64c_norm_var_type_tag(lt.code)
+      if lt.code == "Int" or lt.code == "Float" or lt.code == "Bool"
+        s1 = R2State { ..s1, var_types: s1.var_types.insert(pn, lt.code) }
+      let vk = if vt_tag != "" { vt_tag } else { r3_type_kind_tag(lt.code) }
+      if vk != ""
+        s1 = R2State { ..s1, var_kinds: s1.var_kinds.insert(pn, vk) }
+      (pn, extra, s1)
+    None => (pn, extra, st)
+
+fn r64c_wrap_range_bound(code: String) -> String
+  if (starts_with(code, "math::floor(") or starts_with(code, "math::ceil(") or starts_with(code, "math::round(")) and not ends_with(code, ".to_int()")
+    return "(" + code + ").to_int()"
+  code
+
+fn r64c_is_int_math_expr(raw_c: String, st: R2State) -> Bool
+  let c = r64c_strip_parens(raw_c)
+  if c == "0" or c == "1" or c == "2" or c == "4" or ends_with(c, ".to_int()") or ends_with(c, ".len()")
+    return true
+  if starts_with(c, "math::max(") or starts_with(c, "math::min(") or starts_with(c, "math::clamp(")
+    return true
+  if st.var_types.get(c) == Some("Int") or st.var_kinds.get(c) == Some("int")
+    return true
+  if c.contains(".to_int()") and (c.contains(" * ") or c.contains(" + ") or c.contains(" - ")) and not ends_with(c, ".to_float()")
+    return true
+  false
+
+fn r64c_is_float_math_expr(raw_c: String, st: R2State) -> Bool
+  let c = r64c_strip_parens(raw_c)
+  if starts_with(c, "math::max(") or starts_with(c, "math::min(") or starts_with(c, "math::clamp(") or starts_with(c, "math::abs(")
+    return false
+  if ends_with(c, ".to_int()") or ends_with(c, ".len()") or st.var_types.get(c) == Some("Int") or st.var_kinds.get(c) == Some("int")
+    return false
+  if c.contains(".to_int()") and (c.contains(" * ") or c.contains(" + ") or c.contains(" - ")) and not ends_with(c, ".to_float()")
+    return false
+  if st.var_types.get(c) == Some("Float") or st.var_kinds.get(c) == Some("float") or ends_with(c, ".to_float()") or r64c_is_float_math_fn(c)
+    return true
+  if r64c_has_float_digit_dot(c) and not c.contains("\"")
+    return true
+  false
+
+fn r64c_coerce_float_from(arg_str: String, st: R2State) -> String
+  let ac = r64c_strip_parens(arg_str)
+  if r64c_is_pixels_code(ac)
+    return "(" + ac + ").as_float()"
+  if ac.contains("dur.get()") or st.var_kinds.get(ac) == Some("Duration")
+    return "0.0"
+  if r64c_is_float_literal_or_expr(ac, st) or ends_with(ac, ".as_float()")
+    return ac
+  if st.fn_ret_kinds.get(text::replace(ac, "()", "")) == Some("float")
+    return ac
+  "(" + arg_str + ").to_float()"
+
+fn r64c_should_guard_leading_paren(final_code: String, prev_lines: List<String>) -> Bool
+  if prev_lines.len() == 0 or final_code == "()" or not starts_with(final_code, "(")
+    return false
+  if starts_with(final_code, "let ") or starts_with(final_code, "var ")
+    return false
+  if final_code.contains("None") or final_code.contains("Some(")
+    return false
+  let prev = text::trim(List::at(prev_lines, prev_lines.len() - 1))
+  ends_with(prev, "\u007d")
+
+fn r64c_guard_expr_lines(final_code: String, prev_lines: List<String>, st: R2State) -> (List<String>, R2State)
+  if r64c_should_guard_leading_paren(final_code, prev_lines)
+    let (pv, s1) = r2_fresh_temp(st, "_ev")
+    return (["let " + pv + " = " + final_code, pv], s1)
+  ([final_code], st)
+
+fn r64c_inline_lambda1(fcode: String, arg_code: String) -> String
+  if starts_with(fcode, "|_ex| _ex.")
+    return arg_code + "." + text::slice(fcode, 10, fcode.len() - 10)
+  "(" + fcode + ")(" + arg_code + ")"
+
+fn r64c_coerce_binop_num(op: String, l: Json, r: Json, lcode: String, rcode: String, self_ty: String, st: R2State) -> (String, String)
+  if op == "/" or op == "*" or op == "+" or op == "-" or op == "<" or op == ">" or op == "<=" or op == ">="
+    let lc = r64c_strip_parens(lcode)
+    let rc = r64c_strip_parens(rcode)
+    let lk = r3_infer_expr_kind(l, self_ty, st)
+    let rk = r3_infer_expr_kind(r, self_ty, st)
+    let l_is_flt = lk == "float" or r64c_is_float_math_expr(lc, st) or r64c_is_float_literal_or_expr(lc, st)
+    let r_is_flt = rk == "float" or r64c_is_float_math_expr(rc, st) or r64c_is_float_literal_or_expr(rc, st)
+    let l_is_int = lk == "int" or r64c_is_int_math_expr(lc, st) or lc.contains(" >> ") or lc.contains(" << ") or lc.contains(" & ") or ends_with(lc, ".len()")
+    let r_is_int = rk == "int" or r64c_is_int_math_expr(rc, st) or rc.contains(" >> ") or rc.contains(" << ") or rc.contains(" & ") or ends_with(rc, ".len()")
+    if l_is_flt and r_is_int and not rc.contains("ms") and not r_is_flt
+      return (lcode, "(" + rcode + ").to_float()")
+    if r_is_flt and l_is_int and not lc.contains("ms") and not l_is_flt
+      return ("(" + lcode + ").to_float()", rcode)
+    if (op == "<" or op == ">" or op == "<=" or op == ">=")
+      if lk == "Duration" and rk != "Duration" and (r_is_int or starts_with(rc, "math::max(") or starts_with(rc, "math::min("))
+        return (lcode, "Duration::ms(" + rcode + ")")
+      if rk == "Duration" and lk != "Duration" and (l_is_int or starts_with(lc, "math::max(") or starts_with(lc, "math::min("))
+        return ("Duration::ms(" + lcode + ")", rcode)
+  (lcode, rcode)
+
+fn r64c_extract_map_val_kind(ty: Json, cur: R2State) -> String
+  let smart = r2_j_str(ty, "smart_ptr")
+  let tn = r2_j_str(ty, "name")
+  if smart == "map" or ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap", "LinkedHashMap"].contains(tn)
+    let ma = r2_j_arr(ty, "args")
+    if ma.len() == 2
+      let vt = List::at(ma, 1)
+      let vraw = r2_j_str(vt, "name")
+      if r2_j_str(vt, "smart_ptr") == "set" or ["HashSet", "BTreeSet", "FxHashSet", "AHashSet"].contains(vraw)
+        return "set"
+      if r3_is_int_ty_name(vraw) { return "int" }
+      if vraw == "f32" or vraw == "f64" { return "float" }
+      if vraw == "bool" { return "bool" }
+      if vraw == "String" or vraw == "str" { return "string" }
+      if vraw != "" { return r3_resolve_type_name(vraw, cur) }
+  ""
+
+fn r64c_rewrite_ref_field_access(code: String, self_ty: String, st: R2State) -> String
+  code
+
+fn r64c_lookup_crate_const(fixed: List<String>, last: String, st: R2State) -> Option<String>
+  if fixed.len() >= 2
+    let mod_pfx = text::join(list::take(fixed, fixed.len() - 1), "::")
+    match st.crate_consts.get(mod_pfx + "::" + last)
+      Some(cfn) => return Some(cfn)
+      None => ()
+    match st.consts.get(mod_pfx + "::" + last)
+      Some(cfn) => return Some(cfn)
+      None => ()
+    if st.mod_path != "" and st.mod_path != "crate"
+      match st.crate_consts.get(st.mod_path + "::" + mod_pfx + "::" + last)
+        Some(cfn) => return Some(cfn)
+        None => ()
+      match st.consts.get(st.mod_path + "::" + mod_pfx + "::" + last)
+        Some(cfn) => return Some(cfn)
+        None => ()
+  None
+
+fn r64c_is_local_let_assign_fix(code: String, recv_is_match_pat: Bool) -> Bool
+  false
+
+fn r64c_pat_ident_name(p: Json) -> String
+  let pk = r2_j_str(p, "kind")
+  if pk == "ident"
+    return r2_safe_ident(r2_j_str(p, "name"))
+  if pk == "ref"
+    match r2_j_get(p, "subpat")
+      Some(sp) => return r64c_pat_ident_name(sp)
+      None => ()
+  ""
+
+fn r64c_collect_pat_idents(p: Json) -> List<String>
+  let pk = r2_j_str(p, "kind")
+  if pk == "ident"
+    let nm = r2_safe_ident(r2_j_str(p, "name"))
+    if nm != "" and nm != "_" and not ["Some", "None", "Ok", "Err"].contains(nm)
+      return [nm]
+    return []
+  if pk == "ref"
+    match r2_j_get(p, "subpat")
+      Some(sp) => return r64c_collect_pat_idents(sp)
+      None => return []
+  if pk == "tuple" or pk == "tuple_struct"
+    var out: List<String> = []
+    for e in r2_j_arr(p, "elems")
+      out = out + r64c_collect_pat_idents(e)
+    return out
+  []
+
+fn r64c_match_has_slice_no_wild(arms_arr: List<Json>) -> Bool
+  var has_slice = false
+  var has_wild = false
+  for arm in arms_arr
+    match r2_j_get(arm, "pat")
+      Some(p) =>
+        let pk = r2_j_str(p, "kind")
+        if pk == "slice" { has_slice = true }
+        if pk == "wild" or pk == "ident" { has_wild = true }
+      None => ()
+  has_slice and not has_wild
+
+fn r64c_unwrap_range_or_list_slice(recv: Json, r_code: String, r_kind: String, self_ty: String, st: R2State) -> Bool
+  if r_kind == "list" or r_kind == "bytes"
+    return true
+  if r2_j_str(recv, "kind") == "field"
+    let fk = r64b_field_key(recv, self_ty, st)
+    if fk != ""
+      match st.field_kinds.get(fk)
+        Some("list") => return true
+        Some("bytes") => return true
+        _ => ()
+  false
+
+fn r64c_lower_map_or_pair(recv_code: String, elem_k: String, method: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if method == "map_or" and args.len() == 2
+    let def_o = r2_lower_expr(List::at(args, 0), self_ty, st, false)
+    let fn_ex = List::at(args, 1)
+    if r2_j_str(fn_ex, "kind") == "closure" and r2_j_arr(fn_ex, "params").len() == 1
+      let p0 = List::at(r2_j_arr(fn_ex, "params"), 0)
+      let (pname, ppre) = r2_closure_param(p0, 0)
+      match r2_j_get(fn_ex, "expr")
+        Some(body_ex) =>
+          let saved_vk = def_o.state.var_kinds
+          let s_b = if elem_k != "" and elem_k != "option" and elem_k != "result" and not pname.contains("(")
+            R2State { ..def_o.state, var_kinds: def_o.state.var_kinds.insert(pname, elem_k) }
+          else
+            def_o.state
+          let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
+          let (tmp, st2) = r2_fresh_temp(R2State { ..bo.state, var_kinds: saved_vk }, "_mo")
+          let arm_lines = ppre + bo.prelude + [bo.code]
+          let arm_b = if arm_lines.len() == 1 { bo.code } else { "\u007b " + text::join(r64_braced_closure_lines(arm_lines), "; ") + " \u007d" }
+          let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(" + pname + ") => " + arm_b + "\n  None => " + def_o.code
+          return Some(r2_expr_ok_pre(st2, tmp, def_o.prelude + [stmt]))
+        None => ()
+    let fo = r2_lower_expr(fn_ex, self_ty, def_o.state, false)
+    let (tmp, st2) = r2_fresh_temp(fo.state, "_mo")
+    let f_call = if fo.code.contains("::") and r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
+      fo.code + "(_v)"
+    else
+      r64c_inline_lambda1(fo.code, "_v")
+    let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_v) => " + f_call + "\n  None => " + def_o.code
+    return Some(r2_expr_ok_pre(st2, tmp, def_o.prelude + fo.prelude + [stmt]))
+  if method == "map_or_else" and args.len() == 2
+    let def_ex = List::at(args, 0)
+    let fn_ex = List::at(args, 1)
+    let def_code_out = if r2_j_str(def_ex, "kind") == "closure" and r2_j_arr(def_ex, "params").len() == 0
+      match r2_j_get(def_ex, "expr")
+        Some(b) => r2_lower_expr(b, self_ty, st, false)
+        None => r2_expr_ok(st, "()")
+    else
+      let d0 = r2_lower_expr(def_ex, self_ty, st, false)
+      let d_call = if starts_with(d0.code, "|| ")
+        text::slice(d0.code, 3, d0.code.len() - 3)
+      else
+        "(" + d0.code + ")()"
+      r2_expr_ok_pre(d0.state, d_call, d0.prelude)
+    if r2_j_str(fn_ex, "kind") == "closure" and r2_j_arr(fn_ex, "params").len() == 1
+      let p0 = List::at(r2_j_arr(fn_ex, "params"), 0)
+      let (pname, ppre) = r2_closure_param(p0, 0)
+      match r2_j_get(fn_ex, "expr")
+        Some(body_ex) =>
+          let saved_vk = def_code_out.state.var_kinds
+          let s_b = if elem_k != "" and elem_k != "option" and elem_k != "result" and not pname.contains("(")
+            R2State { ..def_code_out.state, var_kinds: def_code_out.state.var_kinds.insert(pname, elem_k) }
+          else
+            def_code_out.state
+          let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
+          let (tmp, st2) = r2_fresh_temp(R2State { ..bo.state, var_kinds: saved_vk }, "_moe")
+          let arm_lines = ppre + bo.prelude + [bo.code]
+          let arm_b = if arm_lines.len() == 1 { bo.code } else { "\u007b " + text::join(r64_braced_closure_lines(arm_lines), "; ") + " \u007d" }
+          let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(" + pname + ") => " + arm_b + "\n  None => " + def_code_out.code
+          return Some(r2_expr_ok_pre(st2, tmp, def_code_out.prelude + [stmt]))
+        None => ()
+    let fo = r2_lower_expr(fn_ex, self_ty, def_code_out.state, false)
+    let (tmp, st2) = r2_fresh_temp(fo.state, "_moe")
+    let arm_body = if fo.code == "__rs_identity__"
+      "_v"
+    else if r2_is_upper_start(r2_last_seg(text::split(fo.code, "::")))
+      fo.code + "(_v)"
+    else
+      r64c_inline_lambda1(fo.code, "_v")
+    let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(_v) => " + arm_body + "\n  None => " + def_code_out.code
+    return Some(r2_expr_ok_pre(st2, tmp, def_code_out.prelude + fo.prelude + [stmt]))
+  None

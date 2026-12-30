@@ -135,6 +135,29 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
   let s_t = R2State { ..cur, var_kinds: lvt }
   if r2_j_str(t_ex, "kind") == "method_call"
     let mn = r2_j_str(t_ex, "name")
+    if ["filter", "cloned", "copied", "as_ref", "as_mut", "ok", "unwrap_or", "borrow", "borrow_mut"].contains(mn)
+      match r2_j_get(t_ex, "receiver")
+        Some(rv) =>
+          let rk = r3_infer_opt_inner_kind(rv, owner, lvt, cur)
+          if rk != "" { return rk }
+        None => ()
+    if mn == "map" and r2_j_arr(t_ex, "args").len() == 1
+      let a0 = List::at(r2_j_arr(t_ex, "args"), 0)
+      if r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() == 1
+        match r2_j_get(t_ex, "receiver")
+          Some(rv) =>
+            let inner_k = r3_infer_opt_inner_kind(rv, owner, lvt, cur)
+            let (pn, _) = r2_closure_param(List::at(r2_j_arr(a0, "params"), 0), 0)
+            let lvt2 = if inner_k != "" and inner_k != "option" and inner_k != "result" and not pn.contains("(")
+              lvt.insert(pn, inner_k)
+            else
+              lvt
+            match r2_j_get(a0, "expr")
+              Some(bex) =>
+                let bk = r3_infer_expr_kind(bex, owner, R2State { ..cur, var_kinds: lvt2 })
+                if bk != "" { return bk }
+              None => ()
+          None => ()
     if ["last_mut", "first_mut", "last", "first", "get_mut", "get", "to_back", "pop_front"].contains(mn)
       match r2_j_get(t_ex, "receiver")
         Some(rv) =>
@@ -448,11 +471,38 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                     cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                 "option"
               else if smart == "refcell" or smart == "mutex" or smart == "rwlock" or smart == "arc_mutex" or smart == "arc_rwlock" or smart == "rc_refcell"
-                "ref"
+                let iw = r64b_unwrap_ref_elem(t)
+                let i_sp = r2_j_str(iw, "smart_ptr")
+                let i_tn = r2_j_str(iw, "name")
+                if i_sp == "map" or ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap"].contains(i_tn)
+                  let ma = r2_j_arr(iw, "args")
+                  if ma.len() == 2
+                    let vr = r2_j_str(List::at(ma, 1), "name")
+                    if vr != ""
+                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vr, cur)) }
+                  "map"
+                else if i_sp == "vec"
+                  "list"
+                else if i_sp == "set" or ["HashSet", "BTreeSet", "FxHashSet", "AHashSet"].contains(i_tn)
+                  "set"
+                else if r3_is_lru_type(iw)
+                  "lru"
+                else if i_tn != ""
+                  r3_resolve_type_name(i_tn, cur)
+                else
+                  "ref"
               else if r2_j_str(t, "name") == "Sender" or r2_j_str(t, "name") == "Notify"
                 "ref"
               else if smart == "result"
                 "result"
+              else if r3_is_lru_type(t)
+                let largs = r2_j_arr(t, "args")
+                if largs.len() == 2
+                  let vt_j = List::at(largs, 1)
+                  let vt_raw = r2_j_str(vt_j, "name")
+                  if vt_raw != ""
+                    cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
+                "lru"
               else if smart == "map"
                 let margs = r2_j_arr(t, "args")
                 if margs.len() == 2
@@ -463,7 +513,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                   else if vt_raw != ""
                     cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                 "map"
-              else if smart == "vec"
+              else if smart == "vec" or r2_j_str(t, "kind") == "array" or r2_j_str(t, "kind") == "slice"
                 let vargs = r2_j_arr(t, "args")
                 if vargs.len() == 1 and r2_is_byte_elem(List::at(vargs, 0))
                   "bytes"
@@ -473,6 +523,14 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                     let etag = r64b_extract_elem_tag(ve, cur)
                     if etag != ""
                       cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert(safe_name + "::" + fname, etag) }
+                  else
+                    match r2_j_get(t, "elem")
+                      Some(ae) =>
+                        let ae_u = r64b_unwrap_ref_elem(ae)
+                        let aetag = r64b_extract_elem_tag(ae_u, cur)
+                        if aetag != ""
+                          cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert(safe_name + "::" + fname, aetag) }
+                      None => ()
                   "list"
               else if smart == "set" or r2_j_str(t, "name") == "HashSet" or r2_j_str(t, "name") == "BTreeSet" or r2_j_str(t, "name") == "FxHashSet" or r2_j_str(t, "name") == "AHashSet"
                 "set"
@@ -552,19 +610,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                         List::at(r2_j_arr(rt0, "args"), 0)
                       else
                         rt0
-                      let rname = r2_j_str(rt, "name")
-                      let rtag = if rname == "Self"
-                        owner
-                      else if r2_j_str(rt, "smart_ptr") == "option" or r2_j_str(rt, "smart_ptr") == "result" or r2_j_str(rt, "smart_ptr") == "map" or r2_j_str(rt, "smart_ptr") == "vec"
-                        r2_j_str(rt, "smart_ptr")
-                      else if r3_is_int_ty_name(rname)
-                        "int"
-                      else if rname == "f32" or rname == "f64"
-                        "float"
-                      else if rname != ""
-                        r3_resolve_type_name(rname, cur)
-                      else
-                        ""
+                      let rtag = r64c_norm_ret_kind(rt, cur)
                       if rtag != ""
                         cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(owner + "::" + mname, rtag).insert(mname, rtag) }
                     None => ()

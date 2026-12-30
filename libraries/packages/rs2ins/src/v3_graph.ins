@@ -864,6 +864,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               mut_fields: cat.mut_fields,
               serde_structs: cat.serde_structs,
               field_kinds: cat.field_kinds,
+              inherent_methods: cat.inherent_methods,
               fn_ret_kinds: cat.fn_ret_kinds,
               known_types: cat.known_types
             }
@@ -871,6 +872,36 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
             R3CrateCatalog { ..cat, mut_fields: s_mut.mut_fields }
           Err(_) => cat
       Err(_) => ()
+
+  // Pass 1e: refresh synthesized struct defaults with final mut_fields from Pass 1d.
+  var s_def = r2_new_state(opts)
+  s_def = R2State { ..s_def, crate_mode: true, crate_types: cat.type_home, mut_fields: cat.mut_fields, field_kinds: cat.field_kinds, serde_structs: cat.serde_structs, type_default_exprs: Map::new() }
+  for m in mods
+    let jf = path::join(ast_dir, r2_j_str(m, "json_file"))
+    match fs::read_file(jf)
+      Ok(raw) =>
+        match json::decode(raw)
+          Ok(mj) =>
+            let base = r3_base_mod_path(r2_j_str(mj, "path"))
+            let (t_ren, _f, _c, _gs, _ma) = r3_build_mod_renames(base, cat)
+            var s_m = R2State { ..s_def, mod_path: base, type_renames: t_ren }
+            for it in r2_j_arr(mj, "items")
+              if r2_j_str(it, "kind") == "struct"
+                let sn = r3_resolve_decl_type(r2_j_str(it, "name"), s_m)
+                s_m = r64b_synthesize_struct_default(it, sn, s_m)
+            s_def = R2State { ..s_def, type_default_exprs: s_m.type_default_exprs }
+          Err(_) => ()
+      Err(_) => ()
+  var merged_defs = cat.type_default_exprs
+  for dk in map::keys(s_def.type_default_exprs)
+    let cur_v = match merged_defs.get(dk)
+      Some(v) => v
+      None => ""
+    if cur_v == "" or starts_with(cur_v, dk + " {")
+      merged_defs = match s_def.type_default_exprs.get(dk)
+        Some(nv) => merged_defs.insert(dk, nv)
+        None => merged_defs
+  cat = R3CrateCatalog { ..cat, type_default_exprs: merged_defs }
 
   r64b_write_exports_json(out_dir, text::replace(crate_name, "-", "_"), cat)
 

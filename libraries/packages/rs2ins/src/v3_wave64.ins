@@ -726,15 +726,13 @@ fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R
             None => raw_m_ex
         else
           raw_m_ex
-        match r3_expr_is_var_field(m_ex)
-          Some((vn, fn_)) =>
-            match cur.var_kinds.get(vn)
-              Some(vt) => r3_base_type_name(vt) + "::" + fn_
-              None => ""
-          None =>
-            match r3_expr_is_self_field(m_ex)
-              Some(fn_) => r3_base_type_name(self_ty) + "::" + fn_
-              None => ""
+        let fk0 = r64b_field_key(m_ex, self_ty, cur)
+        if fk0 != ""
+          fk0
+        else if r2_j_str(m_ex, "kind") == "path" and r2_join_path(m_ex, "path").len() == 1
+          "__local_map__::" + r2_safe_ident(List::at(r2_join_path(m_ex, "path"), 0))
+        else
+          ""
       None => ""
     match cur.map_val_types.get(mkey)
       Some(vt) => r64_default_expr_for_type(vt, cur)
@@ -746,7 +744,7 @@ fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R
     mbase + ".set(" + mo.code + ".insert(" + ko.code + ", " + eff_def + "))"
   else
     mo.code + " = " + mo.code + ".insert(" + ko.code + ", " + eff_def + ")"
-  let stmt = "let " + ev + " = match " + mo.code + ".get(" + ko.code + ")\n  Some(_ev_v) => _ev_v\n  None =>\n    " + upd + "\n    " + eff_def
+  let stmt = "var " + ev + " = match " + mo.code + ".get(" + ko.code + ")\n  Some(_ev_v) => _ev_v\n  None =>\n    " + upd + "\n    " + eff_def
   Some(r2_expr_ok_pre(s1, ev, mo.prelude + ko.prelude + def_pre + [stmt]))
 
 fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
@@ -865,6 +863,21 @@ fn r64_infer_closure_ret(body_ex: Json, ptypes: Map<String, String>, self_ty: St
     if ["len", "count"].contains(mn) { return "Int" }
     if ["is_empty", "contains", "starts_with", "ends_with"].contains(mn) { return "Bool" }
     if ["powf", "powi", "sqrt", "sin", "cos", "floor", "ceil", "round", "abs", "clamp"].contains(mn) { return "Float" }
+  if k == "call"
+    match r2_j_get(body_ex, "receiver")
+      Some(fn_r) =>
+        if r2_j_str(fn_r, "kind") == "path"
+          let fn_n = r2_safe_fn_name(r2_last_seg(r2_join_path(fn_r, "path")))
+          match st.fn_ret_kinds.get(fn_n)
+            Some("float") => return "Float"
+            Some("int") => return "Int"
+            Some("bool") => return "Bool"
+            Some("string") => return "String"
+            Some(other) =>
+              if other != "" and other != "option" and other != "result" and other != "list" and other != "map" and other != "set" and other != "vec" and other != "bytes"
+                return other
+            None => ()
+      None => ()
   if k == "path"
     let segs = r2_join_path(body_ex, "path")
     if segs.len() == 1
@@ -1045,10 +1058,24 @@ fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, s
       pi = pi + 1
     match r2_j_get(a0, "expr")
       Some(bex) =>
-        let bo = r2_lower_expr(bex, self_ty, st, false)
+        let saved_vk = st.var_kinds
+        let s_k = if pnames.len() == 1 and r2_j_str(List::at(params, 0), "kind") != "" and not starts_with(List::at(pnames, 0), "_p")
+          let rclean = r64c_strip_ref_call_target(recv_code)
+          let rfield = if rclean != "" { rclean } else { recv_code }
+          let fp_parts = text::split(rfield, ".")
+          let f_base = if fp_parts.len() == 2 and List::at(fp_parts, 0) == "self" { r3_base_type_name(self_ty) + "::" + List::at(fp_parts, 1) } else { "" }
+          if f_base != ""
+            match st.list_elem_types.get(f_base)
+              Some(et) => R2State { ..st, var_kinds: st.var_kinds.insert(List::at(pnames, 0), et) }
+              None => st
+          else
+            st
+        else
+          st
+        let bo = r2_lower_expr(bex, self_ty, s_k, false)
         let lines = r64_braced_closure_lines(cpre + bo.prelude + [bo.code])
         let head = if pnames.len() == 0 { "" } else { "|" + text::join(pnames, ", ") + "| " }
-        return Some(r2_expr_ok(bo.state, recv_code + ".keep \u007b " + head + text::join(lines, "; ") + " \u007d"))
+        return Some(r2_expr_ok(R2State { ..bo.state, var_kinds: saved_vk }, recv_code + ".keep \u007b " + head + text::join(lines, "; ") + " \u007d"))
       None => ()
   let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
   Some(r2_expr_ok_pre(s1, recv_code + ".keep \u007b (" + List::at(ac, 0) + ")(it) \u007d", ap))
@@ -1063,8 +1090,9 @@ fn r64_default_expr_for_type(ty_code: String, st: R2State) -> String
   if starts_with(ty_code, "Set<") { return "set::empty()" }
   if starts_with(ty_code, "Option<") { return "None" }
   match st.type_default_exprs.get(r3_base_type_name(ty_code))
-    Some(de) => de
-    None => "0"
+    Some(de) => return de
+    None => ()
+  "0"
 
 fn r64_interp_format(fmt_code: String, arg_parts: List<String>) -> Option<String>
   if not starts_with(fmt_code, "\"") or not ends_with(fmt_code, "\"") or fmt_code.len() < 2

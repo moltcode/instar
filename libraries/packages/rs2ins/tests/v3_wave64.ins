@@ -197,3 +197,40 @@ test v3_w64b_gpui_coercions_spawn_and_default_synth
   assert(src.contains("gpui::Task<Int>"))
   assert(src.contains("Counters \u007b hits: 0, active: false \u007d"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64c_closure_ann_strip_math_abs_and_io_helpers
+  let lib_rs = "pub fn abs_loop(v: i64) -> i64 \u007b let mut m = i64::abs(v); let mut n = 0; while m > 0 \u007b m >>= 8; n += 1; \u007d n \u007d\npub fn map_typed(xs: Vec<i64>) -> Vec<i64> \u007b xs.into_iter().map(|x: i64| x + 1).collect() \u007d\npub fn io_map(r: Result<i64, String>) -> Result<i64, String> \u007b r.map_err(std::io::Error::other) \u007d\npub fn cli_args() -> Vec<String> \u007b std::env::args().collect() \u007d\npub fn guard_paren(flag: bool, a: i64, b: i64) -> i64 \u007b if flag \u007b let _ = 1; \u007d\n(a + b) * 2 \u007d\npub fn ok_fallback(r: Result<String, String>) -> String \u007b r.unwrap_or_else(|_| \"fallback\".to_string()) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64c-core-", "w64c_core", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains("|x: Int|"))
+  assert(src.contains("while (m > 0)") or src.contains("while m > 0"))
+  assert(not src.contains("(0).to_float()"))
+  assert(src.contains("|_e| _e"))
+  assert(src.contains("args()"))
+  assert(not src.contains("env::args()"))
+  assert(src.contains(".unwrap_or(\"fallback\")"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64c_gpui_font_weight_keybinding_and_px_coercion
+  let lib_rs = "use gpui::\u007bBoxShadow, Div, FontWeight, KeyBinding, div, px, rgba\u007d;\npub fn card() -> Div \u007b div().gap(8_i64).pt(6.0).font_weight(FontWeight::SEMIBOLD) \u007d\npub fn shadow() -> BoxShadow \u007b BoxShadow::new(px(0.0), px(2.0), rgba(0x00000044)).blur_radius(4.0) \u007d\npub fn bind_key(ctx: Option<&str>) -> Option<KeyBinding> \u007b KeyBinding::load(\"cmd-k\", \"open\", ctx) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64c-gpui-", "w64c_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("gpui::font_weight(600.0)"))
+  assert(src.contains(".pt(gpui::px(6.0))"))
+  assert(src.contains(".blur_radius(gpui::px(4.0))"))
+  assert(src.contains("gpui::KeyBinding::new(gpui::keystroke("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64c_match_for_mut_rebind_and_duration_cmp
+  let lib_rs = "use std::time::Duration;\npub enum Reason \u007b Items(Vec<String>), Other \u007d\npub fn merge(a: Reason, b: Reason) \u007b match (a, b) \u007b (Reason::Items(mut dst), Reason::Items(src)) => \u007b for s in src \u007b if !dst.contains(&s) \u007b dst.push(s); \u007d \u007d \u007d _ => \u007b\u007d \u007d \u007d\npub fn expired(elapsed: i64, ttl: Option<Duration>) -> bool \u007b ttl.is_some_and(|t| elapsed >= t.as_millis() as i64) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64c-mut-", "w64c_mut", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("var dst = dst"))
+  assert(src.contains("match ttl"))
+  let _ = os::capture("rm", ["-rf", root])

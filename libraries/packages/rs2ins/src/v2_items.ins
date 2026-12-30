@@ -38,16 +38,22 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
         Some(m) => m
         None => r2_const_fn_name(name)
       cur = R2State { ..cur, consts: cur.consts.insert(name, cfn) }
+      match r2_j_get(item, "ty")
+        Some(ct) =>
+          let ctag = r64c_norm_ret_kind(ct, cur)
+          if ctag != ""
+            cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(cfn, ctag) }
+        None => ()
     else if kind == "fn"
       match r2_j_get(item, "sig")
         Some(sig) =>
           let fn_raw = r2_j_str(sig, "name")
           match r2_j_get(sig, "ret")
             Some(rt) =>
-              let rsmart = r2_j_str(rt, "smart_ptr")
-              let rtag = if rsmart == "option" or rsmart == "result" or rsmart == "map" or rsmart == "vec" { rsmart } else { r2_j_str(rt, "name") }
+              let rtag = r64c_norm_ret_kind(rt, cur)
               let qn = r3_resolve_fn_name(fn_raw, cur)
-              cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(qn, rtag) }
+              if rtag != ""
+                cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(qn, rtag) }
             None => ()
         None => ()
     else if kind == "trait"
@@ -449,10 +455,20 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
                   mut_param_inits = mut_param_inits + ["var " + mpn + " = " + mpn]
             None => ()
       let (bl, s_b) = r2_lower_block_lines(blk, owner, R2State { ..cur, closure_mut_vars: cm, ref_bytes_vars: merged_rbv, enum_self_var: esv })
+      var tup_pi: List<String> = []
+      var tp_i = 0
+      for tp in r2_j_arr(sig, "params")
+        if r2_j_str(tp, "kind") == "typed" and r2_j_str(tp, "name") == ""
+          match r2_j_get(tp, "pat")
+            Some(pat) =>
+              if r2_j_str(pat, "kind") == "tuple"
+                tup_pi = tup_pi + ["let " + r2_lower_pat(pat, owner, s_b) + " = arg" + text(tp_i)]
+            None => ()
+        tp_i = tp_i + 1
       if use_enum_self
-        (["var _rs_self = self"] + mut_param_inits + bl, s_b)
+        (["var _rs_self = self"] + tup_pi + mut_param_inits + bl, s_b)
       else
-        (mut_param_inits + bl, s_b)
+        (tup_pi + mut_param_inits + bl, s_b)
     None => (["()"], cur)
   let body_text = if body_lines.len() == 0 { "()" } else { text::join(body_lines, "\n") }
   var fn_out: List<String> = st2.hoisted_items
@@ -815,14 +831,17 @@ fn r3_lower_nested_item(item: Json, st: R2State) -> (List<String>, R2State)
     let saved_tr = st.type_renames
     var s_e = R2State { ..st, type_renames: st.type_renames.insert(raw_en, uniq_en) }
     for v in r2_j_arr(item, "variants")
+      let vn_raw = r2_j_str(v, "name")
+      let safe_v = r2_safe_variant_name(uniq_en, vn_raw)
+      s_e = R2State {
+        ..s_e,
+        known_enum_variants: s_e.known_enum_variants.insert(uniq_en + "::" + vn_raw, safe_v).insert(raw_en + "::" + vn_raw, safe_v)
+      }
       if r2_j_str(v, "fields_kind") == "named"
-        let vn_raw = r2_j_str(v, "name")
         let comp = uniq_en + vn_raw
-        let safe_v = r2_safe_variant_name(uniq_en, vn_raw)
         s_e = R2State {
           ..s_e,
-          enum_named_companions: s_e.enum_named_companions.insert(uniq_en + "::" + vn_raw, comp).insert(raw_en + "::" + vn_raw, comp).insert(vn_raw, comp),
-          known_enum_variants: s_e.known_enum_variants.insert(uniq_en + "::" + vn_raw, safe_v).insert(raw_en + "::" + vn_raw, safe_v)
+          enum_named_companions: s_e.enum_named_companions.insert(uniq_en + "::" + vn_raw, comp).insert(raw_en + "::" + vn_raw, comp).insert(vn_raw, comp)
         }
     let (bs, s1) = r2_lower_enum(item, s_e)
     return (bs, R2State { ..s1, type_renames: saved_tr })
@@ -868,6 +887,13 @@ fn r2_lower_module_with_state(mod_json: Json, init_st: R2State) -> (LowerResult,
         if r2_j_str(si, "kind") == "const"
           let cn = r2_j_str(si, "name")
           st = R2State { ..st, consts: st.consts.insert(mn + "::" + cn, mn + "::" + r2_const_fn_name(cn)) }
+        else if r2_j_str(si, "kind") == "mod" and r2_j_bool(si, "is_inline") and not (r2_j_bool(si, "cfg_test") and not opts.include_tests)
+          let nmn = r2_j_str(si, "name")
+          for nsi in r2_j_arr(si, "items")
+            if r2_j_str(nsi, "kind") == "const"
+              let ncn = r2_j_str(nsi, "name")
+              let n_cfn = nmn + "::" + r2_const_fn_name(ncn)
+              st = R2State { ..st, consts: st.consts.insert(mn + "::" + nmn + "::" + ncn, n_cfn).insert(nmn + "::" + ncn, n_cfn) }
   var blocks: List<String> = []
   for item in items
     let kind = r2_j_str(item, "kind")
@@ -976,7 +1002,8 @@ fn r2_lower_module_with_state(mod_json: Json, init_st: R2State) -> (LowerResult,
             for nsi in n_items
               if r2_j_str(nsi, "kind") == "const"
                 let raw_ncn = r2_j_str(nsi, "name")
-                sub_st = R2State { ..sub_st, consts: sub_st.consts.insert(raw_ncn, nested_name + "::" + r2_const_fn_name(raw_ncn)) }
+                let n_cfn = nested_name + "::" + r2_const_fn_name(raw_ncn)
+                sub_st = R2State { ..sub_st, consts: sub_st.consts.insert(raw_ncn, n_cfn).insert(mname + "::" + nested_name + "::" + raw_ncn, n_cfn).insert(nested_name + "::" + raw_ncn, n_cfn) }
             blocks = blocks + ["// mod " + mname + "::" + nested_name]
             for nsi in n_items
               if r2_j_str(nsi, "kind") == "const"

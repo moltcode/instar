@@ -125,11 +125,20 @@ fn close_scope(s: Buffer) -> Unit {
   put(s,"scope",enclosing_scope(id));
 }
 fn bind(s: Buffer, n: String, v: String) -> Unit {
-  let key=lookup(s,"scope")+":"+n;
-  if lookup(s,key)!="" {bad(s,"duplicate binding "+n);};
+  if lookup(s,lookup(s,"scope")+":"+n)!="" {bad(s,"duplicate binding "+n);};
+  bind_local(s,n,v,"");
+}
+// Local declarations replace the name after their initializer has been emitted.
+// Older slots still belong to earlier references and closure captures.
+fn bind_local(s: Buffer, n: String, v: String, declaration: String) -> Unit {
+  let scope=lookup(s,"scope");
+  let key=scope+":"+n;
+  if lookup(s,key)=="" {
+    let names="bindings:"+scope;
+    put(s,names,join_names(lookup(s,names),n));
+  };
   put(s,key,v);
-  let names="bindings:"+lookup(s,"scope");
-  put(s,names,join_names(lookup(s,names),n));
+  put(s,"let:"+key,declaration);
 }
 fn find_binding(s: Buffer, n: String, want_scope: Bool) -> String {
   var id=lookup(s,"scope");
@@ -344,6 +353,7 @@ fn closure_expr(s: Buffer, o: Buffer, want: String) -> String {
   let saved_ret=lookup(s,"result");
   put(s,"result",item(params,arity));
   let result=expression(s,code,item(params,arity),false);
+  if index_of(resolve(s,t),"?")>=0 {still_open(s,t);};
   put(s,"result",saved_ret);
   close_scope(s);
   put(s,"lambda",saved);
@@ -468,11 +478,11 @@ fn compile_body(s: Buffer, n: String) -> Unit {
   line(o,"");
   var result="";
   if eat(s,"with") {
-    result=with_expr(s,o,lookup(s,"result"),true);
+    result=with_expr(s,o,lookup(s,"result"),true,false);
   } else {
     // fn name(x: T) -> R match x { rules } makes the whole body one match.
     if eat(s,"match") {
-      result=cases(s,o,lookup(s,"result"),true,false);
+      result=cases(s,o,lookup(s,"result"),true,false,false);
     } else {
       result=block(s,o,lookup(s,"result"),true);
     };
@@ -536,6 +546,7 @@ fn compile() -> Unit {
   put(s,"module","");
   put(s,"prelude_names","yes");
   prelude(s);
+  api(s,"List::sort","T,K","List<T>,fn<T,K>","List<T>");
   put(s,"prelude_names","");
   define_type(s,"Tuple","","primitive");
   declarations(s,ds);

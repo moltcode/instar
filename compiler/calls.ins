@@ -1,11 +1,65 @@
 fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit {
+  let delayed=buffer();
   while !eat(s,")") {
     if len(a)>=len(ps) {bad(s,"too many arguments");};
     let t=subst(s,item(ps,len(a)),vars);
-    push(a,expression(s,o,t,false));
+    var end=pos(s);
+    if callback_ahead(s) && open_callback_inputs(s,t) {end=argument_end(s);};
+    if end>pos(s) && item(s,end)=="," && item(s,end+1)!=")" {
+      push(delayed,text(len(a)));push(delayed,text(pos(s)));push(delayed,text(end));push(delayed,text(len(o)));
+      push(a,"");
+      line(o,"");
+      seek(s,end);
+    } else {push(a,expression(s,o,t,false));};
     if peek(s)!=")" {need(s,",");};
   };
   if len(a)!=len(ps) {bad(s,"expected "+text(len(ps))+" arguments, got "+text(len(a)));};
+  if len(delayed)>0 {check_delayed_args(s,o,ps,a,vars,delayed);};
+}
+fn callback_ahead(s: Buffer) -> Bool {
+  var i=pos(s);
+  while item(s,i)=="(" {i=i+1;};
+  return has("| ||",item(s,i));
+}
+fn open_callback_inputs(s: Buffer, typ: String) -> Bool {
+  let t=resolve(s,typ);
+  if char_at(t,0)=="?" {return true;};
+  if outer(t)!="fn" {return false;};
+  let params=split(inner(t));
+  var i=0;
+  while i<len(params)-1 {
+    if index_of(item(params,i),"?")>=0 {return true;};
+    i=i+1;
+  };
+  return false;
+}
+// Other arguments can determine the type of a callback's inputs. Keep the
+// generated callback at its original argument position for evaluation order.
+fn check_delayed_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer, delayed: Buffer) -> Unit {
+  let end=pos(s);
+  var remaining=len(delayed)/4;
+  while remaining>0 {
+    var first=0-1;
+    var ready=0-1;
+    var i=0;
+    while i<len(delayed) && ready<0 {
+      let index=num(item(delayed,i));
+      if item(a,index)=="" {
+        if first<0 {first=i;};
+        if !open_callback_inputs(s,subst(s,item(ps,index),vars)) {ready=i;};
+      };
+      i=i+4;
+    };
+    if ready>=0 {first=ready;};
+    let index=num(item(delayed,first));
+    seek(s,num(item(delayed,first+1)));
+    let code=buffer();
+    set(a,index,expression(s,code,subst(s,item(ps,index),vars),false));
+    if pos(s)!=num(item(delayed,first+2)) {bad(s,"expected the end of the callback argument");};
+    set(o,num(item(delayed,first+3)),join(code,""));
+    remaining=remaining-1;
+  };
+  seek(s,end);
 }
 fn request(s: Buffer, o: Buffer) -> String {
   let target=expression(s,o,"",false);
@@ -120,7 +174,9 @@ fn method(s: Buffer, n: String, t: String, at: Int) -> String {
     let own=outer(item(split(lookup(s,"params:"+n)),0));
     if at>=0 && own!=k && !named(lookup(s,"vars:"+n),own) && library_home(ns+"::"+n)!="" {unknown_call(s,n,t,at);};
   };
-  return namespace_name(s,"value",n,at);
+  let free=namespace_name(s,"value",n,at);
+  if k=="List" && n=="sort" && lookup(s,"ret:"+free)=="" {return "List::sort";};
+  return free;
 }
 fn has_method(s: Buffer, n: String, t: String, at: Int) -> Bool {
   let key=method(s,n,t,at);
@@ -189,10 +245,10 @@ fn unknown_call(s: Buffer, n: String, receiver: String, at: Int) -> Unit {
   };
   missing_name(s,at,msg,home,suggestion);
 }
-fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool, at: Int) -> String {
-  return invoke_call(s,o,n,receiver,spawning,tail,"",at);
+fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool, at: Int, want: String, statement: Bool) -> String {
+  return invoke_call(s,o,n,receiver,spawning,tail,"",at,want,statement);
 }
-fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inferred: Int, at: Int) -> String {
+fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inferred: Int, at: Int, want: String, statement: Bool) -> String {
   let ts=buffer();
   need(s,"<");
   while peek(s)!=">" && peek(s)!=">>" {
@@ -206,9 +262,9 @@ fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inf
   if len(ts)==0 || inferred+len(ts)!=len(split(lookup(s,"vars:"+n))) {
     bad(s,"wrong number of type arguments for "+n);
   };
-  return invoke_call(s,o,n,receiver,"",tail,join(ts,","),at);
+  return invoke_call(s,o,n,receiver,"",tail,join(ts,","),at,want,statement);
 }
-fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String, at: Int) -> String {
+fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String, at: Int, want: String, statement: Bool) -> String {
   var key=name;
   if receiver!="" && index_of(name,"::")<0 {key=method(s,name,ty(s,receiver),at);};
   if lookup(s,"broken:"+key)!="" {poison();};
@@ -256,6 +312,10 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   };
   let ps=split(lookup(s,"params:"+key));
   if receiver!="" {fit(s,subst(s,item(ps,0),vars),ty(s,receiver));};
+  if want!="" && k!="actor" && lookup(s,"vars:"+key)!="" {
+    let result=resolve(s,subst(s,ret,vars));
+    if index_of(result,"?")>=0 {infer_context(s,delimited_context(s,want,statement,pos(s)),result);};
+  };
   parse_args(s,o,ps,a,vars);
   if n=="len" {
     let v=item(a,0);
@@ -275,6 +335,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if key=="List::extreme" {comparable(s,arg(ty(s,item(a,0)),0),"order",buffer());};
   if key=="List::unique" {comparable(s,arg(ty(s,item(a,0)),0),"hash",buffer());};
   if key=="List::at" {return load(s,o,t,"lm_list_at("+item(a,0)+","+scalar_expr(s,item(a,1),"Int")+")");};
+  if key=="List::sort" && k=="" {return sort_call(s,o,item(a,0),item(a,1),t);};
   if has("kill link unlink is_alive exit monitor sys::info",n) && !has("Pid AnyPid",outer(ty(s,item(a,0)))) {bad(s,"expected a process ID");};
   if spawning!="" {
     if k!="actor" {bad(s,"spawn needs an actor");};
@@ -354,7 +415,21 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if char_at(key,0)=="@" {target=outer(item(ps,0))+"_"+n;};
   return temp(s,o,t,"B_"+target+"("+join(a,",")+")");
 }
-fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String, at: Int) -> String {
+fn sort_call(s: Buffer, o: Buffer, list: String, key: String, t: String) -> String {
+  let result=arg(ty(s,key),1);
+  comparable(s,result,"order",buffer());
+  let size=lookup(s,"raw:"+scalar_temp(s,o,"Int","size("+list+")"));
+  let index=lookup(s,"raw:"+scalar_temp(s,o,"Int",target_int("0")));
+  let keys=temp(s,o,combine("List",result),"lm_list_sized("+size+")");
+  line(o,"for(;"+index+"<"+size+";"+index+"="+index+"+"+target_int("1")+"){");
+  if !js_target() {line(o,"lm_poll();");};
+  let args=buffer();
+  push(args,load(s,o,arg(t,0),"lm_list_at("+list+","+index+")"));
+  let value=temp(s,o,result,"invoke("+key+",1,"+values(s,args)+")");
+  line(o,"lm_list_put("+keys+","+index+","+value+");}");
+  return temp(s,o,t,"lm_list_sort("+list+","+keys+")");
+}
+fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String, at: Int, statement: Bool) -> String {
   require_preemptible(s,"variant constructors");
   let key=constructor(s,n,want,at);
   if lookup(s,"reply:"+key)!="" {
@@ -363,7 +438,11 @@ fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String, at
   let vars=instantiate(s,lookup(s,"vars:"+key));
   let expected=resolve(s,want);
   let shape=subst(s,lookup(s,"ret:"+key),vars);
-  if outer(expected)==outer(shape) {fit(s,expected,shape);};
+  if outer(expected)==outer(shape) && index_of(shape,"?")>=0 {
+    var context=context_before(s,expected,statement,pos(s));
+    if peek(s)=="(" {context=delimited_context(s,expected,statement,pos(s)+1);};
+    fit(s,context,shape);
+  };
   let ps=split(lookup(s,"params:"+key));
   let a=buffer();
   if piped!="" {
@@ -382,11 +461,12 @@ fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String, at
   if t=="Overflow" {put(s,"overflow:"+output,bare(n));};
   return output;
 }
-fn record_expr(s: Buffer, o: Buffer, name: String) -> String {
+fn record_expr(s: Buffer, o: Buffer, name: String, want: String, statement: Bool) -> String {
   require_preemptible(s,"record constructors");
   var n=name;
   var vars=instantiate(s,lookup(s,"vars:"+n));
   var t=subst(s,combine(n,lookup(s,"vars:"+n)),vars);
+  if want!="" && index_of(t,"?")>=0 {infer_context(s,delimited_context(s,want,statement,pos(s)),t);};
   let names=buffer();
   let a=buffer();
   var base="VUNIT";
@@ -494,7 +574,7 @@ fn unused_fields(s: Buffer, owner: String, used: Buffer) -> Buffer {
 }
 fn method_spellings(s: Buffer, receiver: String) -> Buffer {
   let names=buffer();
-  let builtins=split("to_float,to_int,round,len,get,lookup,put,push,contains,find,filter,any,all");
+  let builtins=split("to_float,to_int,round,len,get,lookup,put,push,contains,find,filter,any,all,sort");
   var i=0;
   while i<len(builtins) {
     let name=item(builtins,i);

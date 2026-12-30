@@ -1,6 +1,6 @@
 // A pipe is a call with an already-evaluated first argument. It has the
 // precedence between arithmetic and comparisons, and can be followed by normal field access and '?'.
-fn pipe_expr(s: Buffer, o: Buffer, v: String, tail: Bool, statement: Bool) -> String {
+fn pipe_expr(s: Buffer, o: Buffer, v: String, want: String, tail: Bool, statement: Bool) -> String {
   require_preemptible(s,"pipes");
   if !identifier(peek(s)) {bad(s,"expected a pipe target");};
   let at=pos(s);
@@ -8,19 +8,19 @@ fn pipe_expr(s: Buffer, o: Buffer, v: String, tail: Bool, statement: Bool) -> St
   let spelling=pos(s)-1;
   var x="";
   if upper(bare(name)) {
-    x=variant_expr(s,o,name,"",v,at);
+    x=variant_expr(s,o,name,"",v,at,statement);
   } else {
     let n=value_name(s,name,at);
     if has("json::parse json::into",n) && eat(s,"<") {
       x=decode_as(s,o,n,v);
     } else {
-      if peek(s)=="<" {x=typed_call(s,o,n,v,tail,0,spelling);} else {
+      if peek(s)=="<" {x=typed_call(s,o,n,v,tail,0,spelling,want,statement);} else {
         need(s,"(");
-        x=call_expr(s,o,n,v,"",tail,spelling);
+        x=call_expr(s,o,n,v,"",tail,spelling,want,statement);
       };
     };
   };
-  while has(". ? (",peek(s)) && joins_expression(s,statement) {x=postfix(s,o,x,statement);};
+  while has(". ? (",peek(s)) && joins_expression(s,statement) {x=postfix(s,o,x,want,statement);};
   return x;
 }
 fn map_expr(s: Buffer, o: Buffer) -> String {

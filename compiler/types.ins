@@ -94,6 +94,25 @@ fn fit(s: Buffer, want: String, got: String) -> Unit {
   var i=0;
   while i<len(a){fit(s,item(a,i),item(b,i));i=i+1;};
 }
+// Use the expected result to fill holes before checking contextual arguments.
+// Leave concrete mismatches and implicit trait boxing to the full expression.
+fn infer_context(s: Buffer, want: String, typ: String) -> Unit {
+  let expected=resolve(s,want);
+  let actual=resolve(s,typ);
+  if expected=="" || expected=="Never" || char_at(expected,0)=="?" || index_of(actual,"?")<0 {return ();};
+  if char_at(actual,0)=="?" {
+    if outer(expected)!="dyn" {fit(s,expected,actual);};
+    return ();
+  };
+  if outer(expected)!=outer(actual) {return ();};
+  let a=split(inner(expected));
+  let b=split(inner(actual));
+  var i=0;
+  while i<len(a) && i<len(b) {
+    infer_context(s,item(a,i),item(b,i));
+    i=i+1;
+  };
+}
 // The first use of a binding such as [], {} or None may settle its type. What nothing settled by
 // the end of the function is an error at the binding.
 fn still_open(s: Buffer, t: String) -> Unit {

@@ -296,7 +296,7 @@ fn match_alternatives(s: Buffer, o: Buffer, checks: Buffer, tests: Buffer, bindi
   line(checks,"}");
   return matched;
 }
-fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String {
+fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statement: Bool) -> String {
   let uid=fresh(s);
   let selector="choose_"+uid;
   let chosen="chosen_"+uid;
@@ -323,6 +323,7 @@ fn cases(s: Buffer, o: Buffer, want: String, tail: Bool, inbox: Bool) -> String 
   var last=false;
   var only_empty=true;
   need(s,"{");
+  let want=delimited_context(s,expected,statement,pos(s));
   while !eat(s,"}") {
     put(s,"live",live);
     open_scope(s);

@@ -1,0 +1,106 @@
+import std::list
+import std::option
+import std::result
+
+struct InferenceCallback<T>
+  apply: fn(T) -> String
+
+struct InferenceState<T>
+  value: T
+
+fn InferenceState<T>::update(self, update: fn(T) -> T) -> InferenceState<T>
+  InferenceState { value: update(self.value) }
+
+fn InferenceState<T>::callback<U>(self, apply: fn(T) -> U) -> fn(T) -> U
+  apply
+
+fn use_callback(f: fn(Int, String) -> String) -> String
+  f(3, "*")
+
+fn wrap_callback<T>(f: fn(T) -> T) -> fn(T) -> T
+  f
+
+fn make_callback() -> fn(String) -> String
+  return wrap_callback(|value| value + "!")
+
+fn inference_identity<T>(value: T) -> T
+  value
+
+fn tail_callback() -> fn(String) -> String
+  inference_identity(42);
+  |value| value + "!"
+
+fn apply_later<T>(f: fn(T) -> Int, input: T) -> Int
+  f(input)
+
+fn apply_both<T, U>(use: fn(U) -> String, produce: fn(T) -> U, input: T) -> String
+  use(produce(input))
+
+fn exercise_contextual_closures() -> Unit
+  assert(use_callback(|n, suffix| text(n) + suffix) == "3*")
+  let typed: fn(Int) -> Int = (|x| x + 2)
+  assert(typed(3) == 5)
+  let wrapped: fn(String) -> String = wrap_callback(|x| x + "?")
+  assert(wrapped("yes") == "yes?")
+  assert(make_callback()("done") == "done!")
+  assert(tail_callback()("yes") == "yes!")
+  let callback: InferenceCallback<(Int, String)> = InferenceCallback { apply: |pair| text(pair.0) + pair.1 }
+  assert(callback.apply((5, " items")) == "5 items")
+  let updated = InferenceState { value: 4 }.update(|x| x * 2)
+  assert(updated.value == 8)
+  let nested: fn(Int) -> fn(String) -> String = updated.callback(|x| |suffix| text(x) + suffix)
+  assert(nested(8)("!") == "8!")
+  let explicit = updated.callback<String>(|x| text(x))
+  assert(explicit(4) == "4")
+
+  let mapped: Option<fn(Int) -> Int> = Some(2).map(|x| |y| x + y)
+  assert(mapped.unwrap_or(typed)(4) == 6)
+  let result: Result<fn(Int) -> Int, String> = Ok(3).map(|x| |y| x * y)
+  assert(result.unwrap_or(typed)(4) == 12)
+  let callbacks: List<fn(Int) -> Int> = [8, 10].map(|x| |y| x + y)
+  assert(callbacks.at(0)(3) == 11)
+  assert([3, 1, 2].filter(|x| x > 1).sort(|x| -x) == [3, 2])
+  assert(List::sort(["abc", "z", "ab", "a"], |x| x.len()) == ["z", "a", "ab", "abc"])
+  let chained: Option<String> = (Some(3).map(|x| x + 1)).map(|x| text(x))
+  assert(chained == Some("4"))
+  let conditional: List<String> = if true { inference_identity([1]) } else { [2] }.map(|x| text(x))
+  let matched: List<String> = match true { true => inference_identity([1]), false => [2] }.map(|x| text(x))
+  assert(conditional == ["1"] and matched == ["1"])
+
+  var captured = 4
+  assert(apply_later((|pair| pair.0 + captured), { captured = 100; (3, "later") }) == 7)
+  assert(captured == 100)
+  assert(apply_both(|pair| pair.1 + text(pair.0), |x| (x + 1, "#"), 6) == "#7")
+
+fn shadow_parameter(value: Int) -> String
+  let value = value + 1
+  let value = text(value)
+  value
+
+fn sum_with_shadow(n: Int, total: Int) -> Int
+  let total = total + n
+  if n == 0 { total } else { sum_with_shadow(n - 1, total) }
+
+fn exercise_local_shadowing() -> Unit
+  assert(shadow_parameter(8) == "9")
+  assert(sum_with_shadow(4, 0) == 10)
+  var value = 1
+  value = value + 1
+  let captured: fn() -> Int = || value
+  let value = text(value)
+  assert(value == "2")
+  var value = value + "!"
+  value = value + "??"
+  let value = value.len()
+  assert(value == 4 and captured() == 2)
+  let (value, (other, _)) = (text(value), (6, true))
+  let (other, value) = (text(other), value + "!")
+  assert(other == "6" and value == "4!")
+  let inner = { let value = value.len(); let value = value + 10; value }
+  assert(inner == 12 and value == "4!")
+  let callback: fn(Int) -> String = |value| { let value = text(value); value + "!" }
+  assert(callback(5) == "5!")
+
+test bidirectional_closures_and_shadowing
+  exercise_contextual_closures()
+  exercise_local_shadowing()

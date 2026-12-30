@@ -61,7 +61,7 @@ fn loop_statement(s: Buffer, o: Buffer, kind: String) -> Unit {
     seek(s,binding);
     var item_value="";
     if boxed {item_value=temp(s,code,element,value);} else {item_value=load(s,code,element,value);};
-    if peek(s)=="(" {bind_tuple(s,code,item_value,element);} else {
+    if peek(s)=="(" {bind_tuple(s,code,item_value,element,buffer());} else {
       if !eat(s,"_") {bind(s,ident(s,false),item_value);};
     };
     seek(s,end);

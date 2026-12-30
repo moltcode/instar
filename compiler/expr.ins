@@ -46,7 +46,7 @@ fn numeric(s: Buffer, o: Buffer, t: String) -> String {
   };
   return int_literal(s,o,num(x));
 }
-fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
   let yes=buffer();
   let no=buffer();
   var condition="";
@@ -57,14 +57,22 @@ fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   } else {
     condition=scalar_expr(s,expression(s,o,"Bool",false),"Bool");
   };
+  var context=want;
+  if want!="" && peek(s)=="{" {
+    let end=after_delimiter(s,pos(s)+1);
+    if item(s,end)!="else" {context=context_before(s,want,statement,end);};
+    if item(s,end)=="else" && item(s,end+1)=="{" {
+      context=delimited_context(s,want,statement,end+2);
+    };
+  };
   let live=lookup(s,"live");
-  let a=block(s,yes,want,tail);
+  let a=block(s,yes,context,tail);
   if patterned {close_scope(s);};
   let spent=lookup(s,"live");
   put(s,"live",live);
   var b="VUNIT";
   if eat(s,"else"){
-    if eat(s,"if") {b=if_expr(s,no,want,tail);} else {b=block(s,no,want,tail);};
+    if eat(s,"if") {b=if_expr(s,no,context,tail,statement);} else {b=block(s,no,context,tail);};
   };
   let x=ty(s,a);
   let y=ty(s,b);
@@ -82,7 +90,7 @@ fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   line(o,"}");
   return v;
 }
-fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
   require_preemptible(s,"allocator scopes");
   if lookup(s,"guard")!="" {bad(s,"with is not allowed in a guard");};
   let a=expression(s,o,"Allocator",false);
@@ -96,7 +104,7 @@ fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   put(s,"alloc_scope",id);
   put(s,"alloc_parent:"+id,enclosing);
   put(s,"alloc_cut:"+id,text(cut));
-  let res=block(s,o,want,tail);
+  let res=block(s,o,delimited_context(s,want,statement,pos(s)+1),tail);
   put(s,"alloc_scope",enclosing);
   if ty(s,res)=="Never" {
     line(o,"(void)m_"+id+";");
@@ -108,11 +116,11 @@ fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
 fn require_preemptible(s: Buffer, operation: String) -> Unit {
   if lookup(s,"nonpreemptive")!="" {bad(s,operation+" are not allowed in a nonpreemptive block");};
 }
-fn nonpreemptive_expr(s: Buffer, o: Buffer, want: String) -> String {
+fn nonpreemptive_expr(s: Buffer, o: Buffer, want: String, statement: Bool) -> String {
   if lookup(s,"guard")!="" {bad(s,"nonpreemptive blocks are not allowed in a guard");};
   let parent=lookup(s,"nonpreemptive");
   put(s,"nonpreemptive","yes");
-  let v=block(s,o,want,false);
+  let v=block(s,o,delimited_context(s,want,statement,pos(s)+1),false);
   put(s,"nonpreemptive",parent);
   put(s,"busy","yes");
   if !js_target() && parent=="" && ty(s,v)!="Never" {line(o,"lm_poll();");};
@@ -165,16 +173,15 @@ fn map_ahead(s: Buffer) -> Bool {
   };
   return false;
 }
-// Find the outer comma before passing a wanted type to the first element.
-// Calls, collections, blocks and typed calls can contain their own commas.
-fn tuple_ahead(s: Buffer) -> Bool {
+// Find the first outer comma or closing parenthesis, ignoring lambda
+// parameters and explicit type arguments as well as bracketed expressions.
+fn argument_end(s: Buffer) -> Int {
   var i=pos(s);
   var depth=0;
   while i<len(s) {
     let t=item(s,i);
     if depth==0 {
-      if t=="," {return true;};
-      if t==")" {return false;};
+      if t=="," || t==")" {return i;};
       if t=="|" && (i==pos(s) || precedence(item(s,i-1))>0) && identifier(item(s,i+1)) {
         var end=i+2;
         while item(s,end)=="," && identifier(item(s,end+1)) {end=end+2;};
@@ -192,7 +199,7 @@ fn tuple_ahead(s: Buffer) -> Bool {
     if has(") ] }",t) {depth=depth-1;};
     i=i+1;
   };
-  return false;
+  return i;
 }
 fn tuple_expr(s: Buffer, o: Buffer, want: String) -> String {
   require_preemptible(s,"tuple literals");
@@ -218,8 +225,9 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   if t=="" {bad(s,"expected expression");};
   if eat(s,"(") {
     if eat(s,")"){return "VUNIT";};
-    if tuple_ahead(s) {return tuple_expr(s,o,want);};
-    let v=parse_expr(s,o,1,want,tail,false);need(s,")");return v;
+    let context=delimited_context(s,want,statement,pos(s));
+    if item(s,argument_end(s))=="," {return tuple_expr(s,o,context);};
+    let v=parse_expr(s,o,1,context,tail,false);need(s,")");return v;
   };
   if eat(s,"!") || eat(s,"not") {
     let x=parse_expr(s,o,13,"Bool",false,statement);
@@ -263,18 +271,18 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   };
   if item(s,pos(s)-1)=="=>" && (eat(s,"break") || eat(s,"continue")) {return loop_jump(s,o,t);};
   if t=="{" {
-    if item(s,pos(s)+1)==".." {take(s);return record_expr(s,o,"");};
+    if item(s,pos(s)+1)==".." {take(s);return record_expr(s,o,"",want,statement);};
     // A block that does nothing has no methods and equals only (), so {}.len() and {} == seen are about a map.
     let empty=item(s,pos(s)+1)=="}";
     let next=item(s,pos(s)+2);
     let compared=has("== !=",next) && !(item(s,pos(s)+3)=="(" && item(s,pos(s)+4)==")");
     if map_ahead(s) || empty && (outer(want)=="Map" || next=="." || compared) {return map_expr(s,o);};
-    return block(s,o,want,tail);
+    return block(s,o,delimited_context(s,want,statement,pos(s)+1),tail);
   };
-  if eat(s,"if") {return if_expr(s,o,want,tail);};
-  if t=="nonpreemptive" && item(s,pos(s)+1)=="{" {take(s);return nonpreemptive_expr(s,o,want);};
-  if eat(s,"with") {return with_expr(s,o,want,tail);};
-  if eat(s,"match") || eat(s,"receive") {return cases(s,o,want,tail,t=="receive");};
+  if eat(s,"if") {return if_expr(s,o,want,tail,statement);};
+  if t=="nonpreemptive" && item(s,pos(s)+1)=="{" {take(s);return nonpreemptive_expr(s,o,want,statement);};
+  if eat(s,"with") {return with_expr(s,o,want,tail,statement);};
+  if eat(s,"match") || eat(s,"receive") {return cases(s,o,want,tail,t=="receive",statement);};
   if t=="|" || t=="||" {return closure_expr(s,o,want);};
   if eat(s,"[") {
     require_preemptible(s,"list literals");
@@ -306,7 +314,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     let at=pos(s);
     let n=value_name(s,declaration_path(s),at);
     need(s,"(");
-    return call_expr(s,o,n,"",t,false,at);
+    return call_expr(s,o,n,"",t,false,at,"",false);
   };
   if eat(s,"spawn_with") {
     need(s,"(");
@@ -315,7 +323,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     let at=pos(s);
     let target=value_name(s,declaration_path(s),at);
     need(s,"(");
-    let result=call_expr(s,o,target,"",opts,false,at);
+    let result=call_expr(s,o,target,"",opts,false,at,"",false);
     need(s,")");
     return result;
   };
@@ -337,18 +345,20 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   if upper(bare(name)) {
     if peek(s)=="{" && record_constructor(s,name,want) {
       let r=struct_name(s,name,at);
-      if lookup(s,"kind:"+r)=="struct" {take(s);return record_expr(s,o,r);};
+      if lookup(s,"kind:"+r)=="struct" {take(s);return record_expr(s,o,r,want,statement);};
     };
-    return variant_expr(s,o,name,want,"",at);
+    return variant_expr(s,o,name,want,"",at,statement);
   };
   let spelling=pos(s)-1;
   let n=value_name(s,name,at);
   if lookup(s,"broken:"+n)!="" {poison();};
   if has("json::parse json::into",n) && eat(s,"<") {return decode_as(s,o,n,"");};
   if (has("fn extern",lookup(s,"kind:"+n)) || n=="Ref::new") && peek(s)=="<" {
-    return typed_call(s,o,n,"",tail,0,spelling);
+    return typed_call(s,o,n,"",tail,0,spelling,want,statement);
   };
-  if joins_expression(s,statement) && eat(s,"(") {return call_expr(s,o,n,"","",tail,spelling);};
+  if joins_expression(s,statement) && eat(s,"(") {
+    return call_expr(s,o,n,"","",tail,spelling,want,statement);
+  };
   if has("fn extern",lookup(s,"kind:"+n)) {
     require_preemptible(s,"function values");
     if lookup(s,"end:"+n)!="" && lookup(s,"built:"+n)!="done" {put(s,"pending:"+n,"yes");};
@@ -382,7 +392,7 @@ fn record_constructor(s: Buffer, name: String, want: String) -> Bool {
   if outer(resolve(s,want))==record {return true;};
   return has("} ,",second) && lookup(s,"field:"+record+"."+first)!="";
 }
-fn postfix(s: Buffer, o: Buffer, x: String, statement: Bool) -> String {
+fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> String {
   let t=ty(s,x);
   if eat(s,"[") {return index_expr(s,o,x);};
   if eat(s,"?") {
@@ -415,14 +425,14 @@ fn postfix(s: Buffer, o: Buffer, x: String, statement: Bool) -> String {
         if outer(field_type(s,t,field))=="fn" {return indirect_call(s,o,field_value(s,o,x,n));};
       };
       take(s);
-      return call_expr(s,o,n,x,"",false,at);
+      return call_expr(s,o,n,x,"",false,at,want,statement);
     };
     if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
       let key=method(s,n,t,pos(s)-1);
       if lookup(s,"ret:"+key)=="" {unknown_call(s,n,t,at);};
       var inferred=len(split(inner(lookup(s,"member:"+key))));
       if lookup(s,"own_vars:"+key)!="" {inferred=num(lookup(s,"own_vars:"+key));};
-      return typed_call(s,o,key,x,false,inferred,at);
+      return typed_call(s,o,key,x,false,inferred,at,want,statement);
     };
     if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
     return field_value(s,o,x,n);
@@ -434,6 +444,30 @@ fn postfix(s: Buffer, o: Buffer, x: String, statement: Bool) -> String {
 fn joins_expression(s: Buffer, statement: Bool) -> Bool {
   return !statement || !has("( [ -",peek(s)) || !line_break(s,pos(s));
 }
+// The expected type belongs to the full expression. A delimited prefix may
+// be followed by a field, call, or operator that changes its type.
+fn delimited_context(s: Buffer, want: String, statement: Bool, start: Int) -> String {
+  let t=resolve(s,want);
+  if t=="" || char_at(t,0)=="?" {return "";};
+  return context_before(s,t,statement,after_delimiter(s,start));
+}
+fn after_delimiter(s: Buffer, start: Int) -> Int {
+  var depth=1;
+  var i=start;
+  while depth>0 && i<len(s) {
+    let tok=item(s,i);
+    if has("( [ {",tok) {depth=depth+1;};
+    if has(") ] }",tok) {depth=depth-1;};
+    i=i+1;
+  };
+  return i;
+}
+fn context_before(s: Buffer, want: String, statement: Bool, i: Int) -> String {
+  let next=item(s,i);
+  if statement && has("( [ -",next) && line_break(s,i) {return want;};
+  if precedence(next)>0 || has(". ? ( [ as",next) {return "";};
+  return want;
+}
 fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statement: Bool) -> String {
   var x=atom(s,o,want,tail,statement);
   if x=="__error" {poison();};
@@ -442,7 +476,7 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statemen
       let trait=read_type(s);
       validate(s,trait,lookup(s,"generics"));
       x=box_trait(s,o,trait,x);
-    } else {x=postfix(s,o,x,statement);};
+    } else {x=postfix(s,o,x,want,statement);};
   };
   var compared=false;
   while precedence(peek(s))>=min && joins_expression(s,statement) {
@@ -451,7 +485,7 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statemen
     let op=take(s);
     if op=="|>" {
       if lookup(s,"guard")!="" {bad(s,"pipe in guard");};
-      x=pipe_expr(s,o,x,tail,statement);
+      x=pipe_expr(s,o,x,want,tail,statement);
     } else {
       let left=ty(s,x);
       let live=lookup(s,"live");
@@ -515,7 +549,7 @@ fn statement_value(s: Buffer, o: Buffer, want: String) -> String {
   fit(s,want,ty(s,v));
   return v;
 }
-fn bind_tuple(s: Buffer, o: Buffer, x: String, t: String) -> Unit {
+fn bind_tuple(s: Buffer, o: Buffer, x: String, t: String, names: Buffer) -> Unit {
   need(s,"(");
   let fields=tuple_fields(s,t);
   var i=0;
@@ -524,11 +558,13 @@ fn bind_tuple(s: Buffer, o: Buffer, x: String, t: String) -> Unit {
     let field=item(fields,i);
     let code=part_code(x,i);
     if peek(s)=="(" {
-      bind_tuple(s,o,code,field);
+      bind_tuple(s,o,code,field,names);
     } else {
       if !eat(s,"_") {
         let name=ident(s,false);
-        bind(s,name,load(s,o,field,code));
+        if lookup(names,name)!="" {bad(s,"duplicate binding "+name);};
+        put(names,name,"yes");
+        bind_local(s,name,load(s,o,field,code),"");
       };
     };
     i=i+1;
@@ -555,7 +591,7 @@ fn tuple_binding(s: Buffer, o: Buffer) -> Unit {
   end_statement(s);
   let end=pos(s);
   seek(s,start);
-  bind_tuple(s,o,x,t);
+  bind_tuple(s,o,x,t,buffer());
   seek(s,end);
 }
 fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
@@ -582,12 +618,12 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   if index_of(typ,"?")>0 {still_open(s,typ);} else {typ=known(s,typ);};
   if n!="_" {
     let v=load(s,o,typ,x);
-    bind(s,n,v);
-    put(s,"var:"+v,"");
+    var declaration="";
     if mutable {put(s,"var:"+v,"yes");} else {
-      put(s,"let:"+lookup(s,"scope")+":"+n,text(binding_at));
+      declaration=text(binding_at);
       if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,lookup(s,"overflow:"+x));};
     };
+    bind_local(s,n,v,declaration);
   };
   end_statement(s);
 }
@@ -657,7 +693,12 @@ fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     end_statement(s);
     return "next";
   };
-  let x=parse_expr(s,o,1,want,tail,true);
+  var expected="";
+  if want!="" {
+    let end=statement_end(s,pos(s));
+    if item(s,end)=="}" && item(s,end-1)!=";" {expected=want;};
+  };
+  let x=parse_expr(s,o,1,expected,tail,true);
   if peek(s)=="}" {return box_trait(s,o,resolve(s,want),x);};
   if ty(s,x)=="Never" && lookup(s,"actor")!="" && lookup(s,"statement_loop")=="" {tail_semicolon(s);};
   if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
@@ -686,7 +727,7 @@ fn poison_binding(s: Buffer, start: Int) -> Unit {
   var i=start+1;
   while item(s,i)=="(" || item(s,i)=="," || item(s,i)==")" || identifier(item(s,i)) {
     let n=item(s,i);
-    if identifier(n) && n!="_" && lookup(s,lookup(s,"scope")+":"+n)=="" {bind(s,n,"__error");};
+    if identifier(n) && n!="_" {bind_local(s,n,"__error","");};
     if item(s,start+1)!="(" {return ();};
     i=i+1;
   };

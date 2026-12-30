@@ -6,6 +6,12 @@ work=$(mktemp -d bin/js-target.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
+cat tests/wave64d.ins > "$work/wave64d.ins"
+printf '\nfn main() -> Unit { exercise_contextual_closures(); exercise_local_shadowing(); }\n' >> "$work/wave64d.ins"
+./instar build --target js "$work/wave64d.ins" -o "$work/wave64d.mjs"
+"$NODE_BIN" "$work/wave64d.mjs"
+./instar test tests/wave64d.ins
+
 # Exercise the same package and DTOs on both backends, including recursive
 # descriptors, generic evidence and signed Int values above 2^53.
 mkdir -p "$work/packages/wire" "$work/apps/codec/src"

@@ -31,7 +31,6 @@ DESIGN_OUT = {
 }
 DESIGN_NOCOMPILE = {
     "float_int_mix",
-    "fn_shadow",
 }
 # Non-tail and mutually recursive depth cases: must fail cleanly with "stack too deep".
 STACK_LIMIT = {

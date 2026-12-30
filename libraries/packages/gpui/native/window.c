@@ -30,6 +30,9 @@ V gpui_shell_clipboard(int argc, V *args) { return ui_native_clipboard(argc, arg
 V gpui_shell_pasteboard(int argc, V *args) { return ui_native_pasteboard(argc, args); }
 
 V ui_native_configure(int argc, V *args);
+V ui_native_activate(int argc, V *args);
+
+V gpui_shell_activate(int argc, V *args) { return ui_native_activate(argc, args); }
 
 V gpui_shell_configure(int argc, V *args) { return ui_native_configure(argc, args); }
 

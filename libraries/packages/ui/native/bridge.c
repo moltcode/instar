@@ -238,6 +238,11 @@ char *ui_copy_path(UiDraw draw) {
     return copy;
 }
 
+V ui_native_activate(int argc, V *args) {
+    if (argc == 1) ui_activate(instar_ffi_as_bool(args[0]));
+    return instar_ffi_unit();
+}
+
 V ui_native_configure(int argc, V *args) {
     (void)argc;
     ui_configure(instar_ffi_as_bool(args[0]), (int)instar_ffi_as_int(args[1]), (int)instar_ffi_as_int(args[2]));

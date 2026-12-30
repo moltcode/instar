@@ -8,6 +8,7 @@ pub type Event
   Pointer(Int, Int)
   Press(Int, Int)
   Wheel(Int, Int, Int)
+  WheelHorizontal(Int, Int, Int)
   InsertText(String)
   DeleteBack
   Submit
@@ -33,16 +34,19 @@ fn focused(frame: Frame, id: String) -> Option<Hit>
     if target.input == id { return Some(target) }
   None
 
-fn scroll_at(frame: Frame, state: Interaction, x: Int, y: Int, dy: Int) -> Interaction
+fn scroll_at(frame: Frame, state: Interaction, x: Int, y: Int, delta: Int, horizontal: Bool) -> Interaction
+  let offsets = if horizontal { state.horizontal_offsets } else { state.offsets }
   var i = frame.hits.len()
   while i > 0
     i = i - 1
     let target = frame.hits[i]
-    if target.scroll == "" or target.scroll_limit == 0 or not target.box.contains(x, y) { continue }
-    let before = math::clamp(state.offsets[target.scroll].unwrap_or(0), 0, target.scroll_limit)
-    let offset = math::clamp(before + dy, 0, target.scroll_limit)
+    let limit = if horizontal { target.horizontal_limit } else { target.scroll_limit }
+    if target.scroll == "" or limit == 0 or not target.box.contains(x, y) { continue }
+    let before = math::clamp(offsets[target.scroll].unwrap_or(0), 0, limit)
+    let offset = math::clamp(before + delta, 0, limit)
     if offset != before
-      return Interaction { ..state, offsets: state.offsets.insert(target.scroll, offset) }
+      let updated = offsets.insert(target.scroll, offset)
+      return if horizontal { Interaction { ..state, horizontal_offsets: updated } } else { Interaction { ..state, offsets: updated } }
   state
 
 fn input_text(raw: String) -> String
@@ -62,7 +66,8 @@ pub fn interact(frame: Frame, state: Interaction, event: Event) -> Transition
           let action = if item.click == "" { None } else { Some(Clicked(item.click)) }
           return Transition { ..change, interaction: Interaction { ..pressed, focus: item.input }, action }
         None => return Transition { ..change, interaction: pressed }
-    Wheel(x, y, dy) => return Transition { ..change, interaction: scroll_at(frame, state, x, y, dy) }
+    Wheel(x, y, dy) => return Transition { ..change, interaction: scroll_at(frame, state, x, y, dy, false) }
+    WheelHorizontal(x, y, dx) => return Transition { ..change, interaction: scroll_at(frame, state, x, y, dx, true) }
     Unfocus => return Transition { ..change, interaction: Interaction { ..state, focus: "" } }
     _ => ()
   let target = focused(frame, state.focus)
@@ -191,6 +196,7 @@ fn platform(state: Desktop, kind: Int, a: Int, b: Int, c: Int, value: String) ->
     4 => apply_event(state, InsertText(value))
     5 => apply_event(state, key(value))
     6 => apply_event(state, PointerLeft)
+    9 => apply_event(state, WheelHorizontal(a, b, c))
     _ => state
 
 actor desktop(state: Desktop) receives DesktopMsg

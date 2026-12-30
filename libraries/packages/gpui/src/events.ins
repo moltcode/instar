@@ -1,10 +1,11 @@
 import ui
 
 pub type MouseButton
-  LeftButton
-  RightButton
-  MiddleButton
+  Left
+  Right
+  Middle
   OtherButton(Int)
+
 
 pub struct Modifiers
   shift: Bool
@@ -19,9 +20,9 @@ pub fn modifiers(bits: Int) -> Modifiers
 
 fn button_from_code(code: Int) -> MouseButton
   match code
-    0 => LeftButton
-    1 => RightButton
-    2 => MiddleButton
+    0 => Left
+    1 => Right
+    2 => Middle
     _ => OtherButton(code)
 
 pub struct ClickEvent
@@ -97,6 +98,14 @@ fn MouseEventListener::dispatch(self, event: WindowMouseEvent, phase: DispatchPh
     (OnScroll(handler), PointerScroll(value)) => handler(value, phase, window, cx)
     _ => ()
 
+fn WindowMouseEvent::position(self) -> Point<Pixels>
+  match self
+    PointerDown(event) => event.position
+    PointerUp(event) => event.position
+    PointerMove(event) => event.position
+    PointerExit(event) => event.position
+    PointerScroll(event) => event.position
+
 pub struct KeyDownEvent
   keystroke: Keystroke
   modifiers: Modifiers
@@ -108,9 +117,10 @@ pub struct Listeners
   down: Option<fn(MouseDownEvent, Context) -> Unit>
   move: Option<fn(MouseMoveEvent, Context) -> Unit>
   key: Option<fn(KeyDownEvent, Context) -> Unit>
+  tooltip: Option<fn(Window, App) -> AnyView>
 
 fn listeners(id: String) -> Listeners
-  Listeners { id, click: None, down: None, move: None, key: None }
+  Listeners { id, click: None, down: None, move: None, key: None, tooltip: None }
 
 fn listener_handles_key(events: Listeners) -> Bool
   match events.key
@@ -151,6 +161,51 @@ pub fn Stateful<E>::when_some<T>(self, value: Option<T>, apply: fn(Stateful<E>, 
   match value
     Some(item) => apply(self, item)
     None => self
+
+pub fn Stateful<T>::absolute(self) -> Stateful<T>
+  Stateful { value: self.value.absolute() }
+
+pub fn Stateful<T>::truncate(self) -> Stateful<T>
+  Stateful { value: self.value.truncate() }
+
+pub fn Stateful<T>::top(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.top(pixels) }
+
+pub fn Stateful<T>::max_w<W: HeightValue>(self, value: W) -> Stateful<T>
+  Stateful { value: self.value.max_w(value) }
+
+pub fn Stateful<T>::pl(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.pl(pixels) }
+
+pub fn Stateful<T>::ml(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.ml(pixels) }
+
+pub fn Stateful<T>::mb(self, pixels: Pixels) -> Stateful<T>
+  Stateful { value: self.value.mb(pixels) }
+
+pub fn Stateful<T>::border_b_1(self) -> Stateful<T>
+  Stateful { value: self.value.border_b_1() }
+
+pub fn Stateful<T>::border_t_1(self) -> Stateful<T>
+  Stateful { value: self.value.border_t_1() }
+
+pub fn Stateful<T>::opacity(self, factor: Float) -> Stateful<T>
+  Stateful { value: self.value.opacity(factor) }
+
+pub fn Stateful<T>::line_clamp(self, lines: Int) -> Stateful<T>
+  Stateful { value: self.value.line_clamp(lines) }
+
+pub fn Stateful<T>::items_baseline(self) -> Stateful<T>
+  Stateful { value: self.value.items_baseline() }
+
+pub fn Stateful<T>::overflow_x_scroll(self) -> Stateful<T>
+  Stateful { value: self.value.overflow_x_scroll() }
+
+pub fn Stateful<T>::tooltip(self, build: fn(Window, App) -> AnyView) -> Stateful<T>
+  Stateful { value: self.value.tooltip(build) }
+
+pub fn Stateful<T>::map<U>(self, apply: fn(Stateful<T>) -> U) -> U
+  apply(self)
 
 pub fn Stateful<T>::into_any_element(self) -> AnyElement
   any_element(self.value)

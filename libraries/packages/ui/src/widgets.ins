@@ -73,6 +73,7 @@ pub type Alignment
   AlignCenter
   AlignEnd
   AlignStretch
+  AlignBaseline
 
 pub type Justify
   JustifyStart
@@ -89,8 +90,12 @@ pub struct Flow
   margin: Insets
   min_height: Option<HeightLimit>
   max_height: Option<HeightLimit>
+  max_width: Option<HeightLimit>
   wrap: Bool
   scroll_y: Bool
+  scroll_x: Bool
+  absolute: Bool
+  top_offset: Int
   width_fraction: Option<Float>
   height_fraction: Option<Float>
   align: Alignment
@@ -105,7 +110,8 @@ pub struct Flow
 pub fn flow() -> Flow
   let zero = insets(0, 0, 0, 0)
   Flow { padding: zero, margin: zero, width_fraction: None, height_fraction: None,
-    min_height: None, max_height: None, wrap: false, scroll_y: false,
+    min_height: None, max_height: None, max_width: None, wrap: false, scroll_y: false, scroll_x: false,
+    absolute: false, top_offset: 0,
     align: DefaultAlign, justify: JustifyStart, clip_children: true, flex_fixed: false, flex_zero: false,
     min_width_zero: false, max_width_full: false, relative_position: false }
 
@@ -124,10 +130,15 @@ pub struct Decoration
   font_family: Option<String>
   round_full: Bool
   line_spacing: Option<LineSpacing>
+  line_limit: Option<Int>
+  opacity: Float
+  border_top: Int
+  border_bottom: Int
 
 pub fn decoration() -> Decoration
   Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
-    text_color: None, font_weight: None, font_family: None, round_full: false, line_spacing: None }
+    text_color: None, font_weight: None, font_family: None, round_full: false, line_spacing: None,
+    line_limit: None, opacity: 1.0, border_top: 0, border_bottom: 0 }
 
 pub struct TextSpan
   value: String

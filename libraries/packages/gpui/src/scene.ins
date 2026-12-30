@@ -18,36 +18,72 @@ pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> S
     None => None
   self.scene_in(width, height, controls, mask)
 
-fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
-  let current = self.context.window()
-  let mouse_window = current.map(|window| Window { ..window, mouse_listeners: Ref::new<List<MouseEventListener>>([]) })
-  self.context.current_window.set(mouse_window)
-  let root = self.root.render(self.context)
-  let handles = root.scroll_handles()
-  var offsets = controls.offsets
-  var handlers: Map<String, Listeners> = {}
+fn frame_window(window: Window, controls: ui::Interaction) -> Window
+  window.animation_requested.set(false)
+  match controls.mouse
+    Some((x, y)) => window.pointer.set(position(x, y))
+    None => ()
+  Window { ..window, mouse_listeners: Ref::new<List<MouseEventListener>>([]), quads: vec::new() }
+
+fn tooltip_paint(frame: ui::Frame, scene_window: Option<Window>, app: App, handlers: Map<String, Listeners>,
+    input: ui::Interaction, viewport: ui::Rect, mask: ui::Rect) -> List<ui::Paint>
+  if input.pressed { return [] }
+  let at = match input.mouse
+    Some(value) => value
+    None => return []
+  let window = match scene_window
+    Some(value) => value
+    None => return []
+  for hit in list::reverse(frame.hits)
+    if not hit.box.contains(at.0, at.1) { continue }
+    match handlers[hit.element]
+      Some(listener) =>
+        match listener.tooltip
+          Some(build) =>
+            let tip = build(window, app).render(app.context).as_node()
+            let anchor = ui::AnchorLayout { position: Some((at.0 + 12, at.1 + 16)), right: false, bottom: false, margin: Some(4) }
+            let node = ui::Node { ..tip, anchor: Some(anchor) }
+            return ui::frame_with_mask(node, viewport.w, viewport.h, ui::interaction(), mask).paint
+          None => ()
+      None => ()
+  []
+
+fn apply_scroll_requests(handles: List<ScrollHandle>, input: ui::Interaction) -> ui::Interaction
+  var next = input
   for handle in handles
     match handle.requested.get()
       Some(offset) =>
-        offsets = offsets.insert(handle.id, offset)
+        if handle.horizontal.get()
+          next = ui::Interaction { ..next, horizontal_offsets: next.horizontal_offsets.insert(handle.id, offset) }
+        else
+          next = ui::Interaction { ..next, offsets: next.offsets.insert(handle.id, offset) }
         handle.requested.set(None)
       None => ()
-  let input = ui::Interaction { ..controls, offsets }
+  next
+
+fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
+  let current = self.context.window()
+  let mouse_window = current.map(|window| frame_window(window, controls))
+  self.context.current_window.set(mouse_window)
+  let root = self.context.app_state.root.render(self.context)
+  let handles = root.scroll_handles()
+  let input = apply_scroll_requests(handles, controls)
   root.prepare(input)
+  var handlers: Map<String, Listeners> = {}
   for listener in root.listeners()
     handlers = handlers.insert(listener.id, listener)
   // Virtual lists can resolve a row request while preparing visible content.
-  for handle in handles
-    match handle.requested.get()
-      Some(offset) =>
-        offsets = offsets.insert(handle.id, offset)
-        handle.requested.set(None)
-      None => ()
+  let input = apply_scroll_requests(handles, input)
+  var offsets = input.offsets
+  var horizontal_offsets = input.horizontal_offsets
   let viewport = ui::rect(0, 0, width, height)
   let mask = match content_mask
     Some(value) => bound_rect(value.bounds)
     None => viewport
-  let frame = ui::frame_with_mask(root.as_node(), width, height, ui::Interaction { ..input, offsets }, mask)
+  let frame = ui::frame_with_mask(root.as_node(), width, height, input, mask)
+  let tips = tooltip_paint(frame, mouse_window, self, handlers, input, viewport, mask)
+  let quads = mouse_window.map_or([], |window| window.quads.to_list())
+  let frame = ui::Frame { ..frame, paint: frame.paint + quads + tips }
   self.context.current_window.set(current)
   for handle in handles
     handle.limit.set(0)
@@ -56,14 +92,17 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
   for hit in frame.hits
     if hit.scroll != ""
       let offset = math::clamp(offsets[hit.scroll].unwrap_or(0), 0, hit.scroll_limit)
+      let horizontal = math::clamp(horizontal_offsets[hit.scroll].unwrap_or(0), 0, hit.horizontal_limit)
       offsets = offsets.insert(hit.scroll, offset)
+      horizontal_offsets = horizontal_offsets.insert(hit.scroll, horizontal)
       for handle in handles
         if handle.id == hit.scroll
-          handle.limit.set(hit.scroll_limit)
-          handle.position.set(offset)
+          let use_x = handle.horizontal.get()
+          handle.limit.set(if use_x { hit.horizontal_limit } else { hit.scroll_limit })
+          handle.position.set(if use_x { horizontal } else { offset })
           handle.viewport.set(Some((hit.bounds, hit.box)))
   Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers, mouse_window,
-    controls: ui::Interaction { ..controls, offsets } }
+    controls: ui::Interaction { ..controls, offsets, horizontal_offsets } }
 
 pub struct GlobalElementId
   path: List<ElementId>

@@ -15,6 +15,21 @@ pub struct TypedContext<T>
 pub fn Context::typed<T>(self, item: Entity<T>) -> TypedContext<T>
   TypedContext { app: self, entity: item }
 
+pub fn TypedContext<T>::as_app(self) -> App
+  self.app.as_app()
+
+pub fn TypedContext<T>::global<U>(self, key: GlobalKey<U>) -> U
+  self.as_app().global(key)
+
+pub fn TypedContext<T>::try_global<U>(self, key: GlobalKey<U>) -> Option<U>
+  self.as_app().try_global(key)
+
+pub fn TypedContext<T>::set_global<U>(self, key: GlobalKey<U>, value: U) -> Unit
+  self.as_app().set_global(key, value)
+
+pub fn TypedContext<T>::window_handles(self) -> List<AnyWindowHandle>
+  self.as_app().window_handles()
+
 pub fn TypedContext<T>::entity(self) -> Entity<T>
   self.entity
 
@@ -155,6 +170,13 @@ pub fn WeakEntity<T>::upgrade(self) -> Option<Entity<T>>
     Some(_) => Some(Entity { cell: self.cell, event_observers: self.event_observers })
     None => None
 
+pub fn WeakEntity<T>::update(self, cx: Context, apply: fn(T) -> T) -> Result<Unit, String>
+  match self.upgrade()
+    Some(item) =>
+      item.update(cx, apply)
+      Ok(())
+    None => Err("entity was released")
+
 // Ref is actor-local and has no GC weak reference primitive. Releasing the
 // entity clears the value and invalidates all handles, including upgrades.
 pub fn Entity<T>::release(self, cx: AppContext) -> Unit
@@ -171,12 +193,13 @@ pub struct ScrollHandle
   id: String
   position: Ref<Int>
   limit: Ref<Int>
+  horizontal: Ref<Bool>
   requested: Ref<Option<Int>>
   viewport: Ref<Option<(ui::Rect, ui::Rect)>>
 
 pub fn scroll_handle(id: String) -> ScrollHandle
   assert(id != "")
-  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), requested: Ref::new<Option<Int>>(None),
+  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), horizontal: Ref::new(false), requested: Ref::new<Option<Int>>(None),
     viewport: Ref::new<Option<(ui::Rect, ui::Rect)>>(None) }
 
 pub fn ScrollHandle::bounds(self) -> Bounds<Pixels>

@@ -59,6 +59,7 @@ fn Keymap::resolve_in(self, focus: Option<FocusHandle>, contexts: List<String>, 
   if contextual == None { fallback } else { contextual }
 
 pub struct Context
+  app_state: AppState
   active: Ref<Option<FocusHandle>>
   current_window: Ref<Option<Window>>
   revision: Ref<Int>
@@ -142,6 +143,8 @@ pub fn AnyView::render(self, cx: Context) -> AnyElement
 
 pub struct App
   context: Context
+
+struct AppState
   root: AnyView
   keymap: Ref<Keymap>
   quitting: Ref<Bool>
@@ -150,26 +153,43 @@ pub struct App
   global_revision: Ref<Int>
   foreground: ForegroundExecutor
   pending_windows: Ref<List<OpenWindow>>
-  windows: Ref<List<AnyWindowHandle>>
+  window_registry: Ref<List<AnyWindowHandle>>
+  activation: Ref<Option<Bool>>
 
-fn context(window: Ref<Option<Window>>) -> Context
-  Context { active: Ref::new<Option<FocusHandle>>(None), current_window: window,
+fn context(window: Ref<Option<Window>>, app_state: AppState) -> Context
+  Context { app_state, active: Ref::new<Option<FocusHandle>>(None), current_window: window,
     revision: Ref::new(0), observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false), propagating: Ref::new(true),
     clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) }
 
 pub fn app<R: Render>(root: R) -> App
-  App { root: any_view(root), keymap: Ref::new(keymap()), quitting: Ref::new(false), actions: {}, context: context(Ref::new<Option<Window>>(None)),
+  let app_state = AppState { root: any_view(root), keymap: Ref::new(keymap()), quitting: Ref::new(false), actions: {},
     globals: Ref::new<Map<Int, GlobalValue>>({}), global_revision: Ref::new(0), foreground: foreground_executor(),
-    pending_windows: Ref::new<List<OpenWindow>>([]), windows: Ref::new<List<AnyWindowHandle>>([]) }
+    pending_windows: Ref::new<List<OpenWindow>>([]), window_registry: Ref::new<List<AnyWindowHandle>>([]),
+    activation: Ref::new<Option<Bool>>(None) }
+  context(Ref::new<Option<Window>>(None), app_state).as_app()
+
+pub fn Context::as_app(self) -> App
+  App { context: self }
+
+pub fn App::new<T>(self, build: fn(TypedContext<T>) -> T) -> Entity<T>
+  let item = Entity { cell: Ref::new<Option<T>>(None), event_observers: Ref::new<List<EventObserver>>([]) }
+  item.cell.set(Some(build(self.context.typed(item))))
+  item
+
+pub fn App::activate(self, ignoring_other_apps: Bool) -> Unit
+  self.context.app_state.activation.set(Some(ignoring_other_apps))
 
 pub fn App::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> App
-  App { ..self, keymap: Ref::new(self.keymap.get().bind(scope, stroke, action)) }
+  let cx = self.context
+  let state = cx.app_state
+  let keymap = Ref::new(state.keymap.get().bind(scope, stroke, action))
+  Context { ..cx, app_state: AppState { ..state, keymap } }.as_app()
 
 pub fn App::bind_keys(self, bindings: List<KeyBinding>) -> Unit
-  self.keymap.update(|keymap| Keymap { bindings: list::reverse(bindings) + keymap.bindings })
+  self.context.app_state.keymap.update(|keymap| Keymap { bindings: list::reverse(bindings) + keymap.bindings })
 
 pub fn App::quit(self) -> Unit
-  self.quitting.set(true)
+  self.context.app_state.quitting.set(true)
   for handle in self.window_handles()
     handle.close()
 
@@ -180,10 +200,12 @@ pub fn App::read_from_clipboard(self) -> Option<ClipboardItem>
   self.context.read_from_clipboard()
 
 pub fn App::on_action(self, id: String, handler: fn(Context) -> Unit) -> App
-  App { ..self, actions: self.actions.insert(id, handler) }
+  let cx = self.context
+  let state = cx.app_state
+  Context { ..cx, app_state: AppState { ..state, actions: state.actions.insert(id, handler) } }.as_app()
 
 pub fn App::dispatch(self, id: String) -> Bool
-  match self.actions[id]
+  match self.context.app_state.actions[id]
     Some(handler) =>
       handler(self.context)
       true
@@ -193,6 +215,6 @@ pub fn App::key_down(self, stroke: Keystroke) -> Bool
   self.key_down_in([], stroke)
 
 fn App::key_down_in(self, contexts: List<String>, stroke: Keystroke) -> Bool
-  match self.keymap.get().resolve_in(self.context.active.get(), contexts, stroke)
+  match self.context.app_state.keymap.get().resolve_in(self.context.active.get(), contexts, stroke)
     Some(action) => self.dispatch(action)
     None => false

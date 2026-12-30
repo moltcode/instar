@@ -1,3 +1,4 @@
+import std::text
 import std::encoding
 import std::fs
 import std::list
@@ -35,7 +36,7 @@ impl Render for InteractiveView
       .on_click(|event, cx| count.update(cx, |n| n + 2))
       .on_mouse_move(|event, cx| {
         assert(event.pressed_button() == event.pressed_button)
-        if event.pressed_button == Some(RightButton) { count.update(cx, |n| n + 3) }
+        if event.pressed_button == Some(Right) { count.update(cx, |n| n + 3) }
       })
       .on_key_down(|event, cx| count.update(cx, |n| n + (if event.modifiers.shift { 10 } else { 1 })))
       .child(label("{count.read()}")).into_any_element()
@@ -490,10 +491,10 @@ impl Render for PointerPolishView
         window.on_mouse_event(OnMouseDown(|event, phase, window, cx|
           log.update(|items| items + [if phase == Capture { "capture B" } else { "bubble B" }])))
         window.on_mouse_event(OnMouseMove(|event, phase, window, cx| {
-          if phase == Bubble and event.pressed_button == Some(RightButton) { log.update(|items| items + ["drag"]) }
+          if phase == Bubble and event.pressed_button == Some(Right) { log.update(|items| items + ["drag"]) }
         }))
         window.on_mouse_event(OnMouseUp(|event, phase, window, cx| {
-          if phase == Bubble and event.button == RightButton { log.update(|items| items + ["up"]) }
+          if phase == Bubble and event.button == Right { log.update(|items| items + ["up"]) }
         }))
       _ => ()
     div().id(element_id("target")).on_mouse_down(|event, cx| log.update(|items| items + ["target"])).into_any_element()
@@ -516,3 +517,71 @@ test audit_window_mouse_dispatch
   listen.set(false)
   let _ = swallowed.redraw().platform(2, 5, 5, 8193, "")
   assert(log.get().len() == 9 and log.get()[8] == "target")
+
+
+test style_layout_parity
+  let overlay = div().absolute().top(px(7.0)).max_w(px(14.0)).w(30.0).h(9.0)
+    .ml(px(2.0)).mb(px(3.0)).pl(px(2.0)).bg(Rgba::white()).opacity(0.5)
+    .border_t_1().border_b_1().border_color(rgb(10, 20, 30)).child("long text").truncate()
+    .map(|node| node.id(element_id("overlay")))
+  let root = div().child(overlay.into_any_element())
+    .child(div().id(element_id("flow")).h(14.0).map(|node| node.into_any_element()))
+  let frame = ui::layout(root.as_node(), 80, 40, ui::interaction(), |value, font| text::chars(value).len() * 4)
+  assert(frame.nodes.any(|node| node.id == "overlay" and node.x == 2 and node.y == 7 and node.w == 14))
+  assert(frame.nodes.any(|node| node.id == "flow" and node.y == 0))
+  assert(frame.paint.any(|ink| ink.kind == 2 and ink.label == "lo…" and ink.fill % 256 == 128))
+  assert(frame.paint.any(|ink| ink.kind == 0 and ink.box.y == 7 and ink.box.h == 1 and ink.fill % 256 == 128))
+  assert(frame.paint.any(|ink| ink.kind == 0 and ink.box.y == 15 and ink.box.h == 1 and ink.fill % 256 == 128))
+
+  let scroll = div().id(element_id("horizontal")).flex().items_baseline().overflow_x_scroll()
+    .child(div().id(element_id("first")).flex_none().w(34.0).child("small").text_size(10.0))
+    .child(div().id(element_id("last")).flex_none().w(40.0).child("large").text_size(20.0))
+  let font: fn(String, Int) -> Int = |value, size| text::chars(value).len() * 4
+  let input = ui::interaction()
+  let start = ui::layout(scroll.as_node(), 60, 50, input, font)
+  let labels = start.paint.filter(|ink| ink.kind == 2)
+  assert(labels[0].box.y == labels[1].box.y)
+  let moved = ui::interact(start, input, WheelHorizontal(10, 10, 12)).interaction
+  assert(moved.horizontal_offsets["horizontal"] == Some(12))
+  let scrolled = ui::layout(scroll.as_node(), 60, 50, moved, font)
+  assert(scrolled.nodes.any(|node| node.id == "last" and node.x == 22))
+
+  let clamped = div().id(element_id("clamped")).line_clamp(2).child("one two three four five")
+  let layout = ui::layout(clamped.as_node(), 24, 64, input, font)
+  let lines = layout.paint.filter(|ink| ink.kind == 2)
+  assert(lines.len() == 2 and lines[0].label == "one" and lines[1].label == "two t…")
+
+struct HoverPreview {}
+
+impl Render for HoverPreview
+  fn render(self, cx: Context) -> AnyElement
+    label("tooltip").into_any_element()
+
+struct WindowParityView {}
+
+impl Render for WindowParityView
+  fn render(self, cx: Context) -> AnyElement
+    match cx.window()
+      Some(window) =>
+        let area = bounds(point(px(1.0), px(1.0)), size(px(3.0), px(4.0)))
+        assert(area.right() == px(4.0))
+        assert(area.contains(point(px(4.0), px(5.0))) and not area.contains(point(px(4.1), px(5.0))))
+        let _ = window.with_content_mask(Some(ContentMask { bounds: area }), |masked| {
+          masked.paint_quad(fill(area, rgb(100, 140, 180).to_hsla()))
+        })
+      None => ()
+    div().tooltip(|window, app| {
+      assert(window.mouse_position() == point(px(3.0), px(5.0)))
+      any_view(HoverPreview {})
+    }).into_any_element()
+
+test window_frame_paints_quads_and_hover_tooltips
+  let model = app(WindowParityView {})
+  let window = window("Frame", 150, 80)
+  let idle = window.scene(model, ui::interaction())
+  assert(idle.frame.paint.len() == 1 and idle.frame.paint[0].clip == ui::rect(1, 1, 3, 4))
+  let input = ui::Interaction { ..ui::interaction(), mouse: Some((3, 5)) }
+  let hover = window.scene(model, input)
+  assert(hover.frame.paint.any(|command| command.kind == 2 and command.label == "tooltip"))
+  let pressed = window.scene(model, ui::Interaction { ..input, pressed: true })
+  assert(pressed.frame.paint.len() == 1)

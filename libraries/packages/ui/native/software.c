@@ -398,6 +398,7 @@ static void asset(Surface s, UiDraw d) {
             cairo_surface_flush(layer);
             unsigned char *pixels = cairo_image_surface_get_data(layer);
             int stride = cairo_image_surface_get_stride(layer);
+            float opacity = ui_asset_opacity(d);
             for (int y = y0; y < y1; y++) {
                 const uint32_t *row = (const uint32_t *)(pixels + (y - y0) * stride);
                 for (int x = x0; x < x1; x++) {
@@ -405,7 +406,7 @@ static void asset(Surface s, UiDraw d) {
                     unsigned alpha = p >> 24;
                     if (alpha) {
                         UiColor c = {(float)((p >> 16) & 255) / alpha, (float)((p >> 8) & 255) / alpha,
-                                     (float)(p & 255) / alpha, alpha / 255.f};
+                                     (float)(p & 255) / alpha, alpha / 255.f * opacity};
                         over(s.rgba + ((size_t)y * s.width + x) * 4, c, 1);
                     }
                 }

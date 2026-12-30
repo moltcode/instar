@@ -29,6 +29,13 @@ fn rect_bounds(rect: ui::Rect) -> Bounds<Pixels>
 pub fn Bounds::left(self: Bounds<Pixels>) -> Pixels
   self.origin.x
 
+pub fn Bounds::right(self: Bounds<Pixels>) -> Pixels
+  px(self.origin.x.f0 + self.size.width.f0)
+
+pub fn Bounds::contains(self: Bounds<Pixels>, position: Point<Pixels>) -> Bool
+  position.x.f0 >= self.origin.x.f0 and position.x.f0 <= self.right().f0 and
+    position.y.f0 >= self.origin.y.f0 and position.y.f0 <= self.bottom().f0
+
 pub fn Bounds::bottom(self: Bounds<Pixels>) -> Pixels
   px(self.origin.y.f0 + self.size.height.f0)
 

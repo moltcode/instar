@@ -81,6 +81,10 @@ static void pointer_button(XButtonEvent *event, bool down) {
         if (down) post(UI_WHEEL, event->x, event->y, button == Button4 ? -36 : 36);
         return;
     }
+    if (button == 6 || button == 7) {
+        if (down) post(UI_WHEEL_X, event->x, event->y, button == 6 ? -36 : 36);
+        return;
+    }
     int id = button == Button1 ? 0 : button == Button3 ? 1 : button == Button2 ? 2 : (int)(button & 15);
     if (down) {
         long dx = event->x - shell.last_x, dy = event->y - shell.last_y;
@@ -258,6 +262,20 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id)
     XMapWindow(shell.display, shell.window);
     XFlush(shell.display);
     return true;
+}
+
+void ui_activate(bool force) {
+    if (!selected || !shell.display || shell.closed) return;
+    if (force) XRaiseWindow(shell.display, shell.window);
+    XEvent request = {0};
+    request.xclient.type = ClientMessage;
+    request.xclient.window = shell.window;
+    request.xclient.message_type = XInternAtom(shell.display, "_NET_ACTIVE_WINDOW", False);
+    request.xclient.format = 32;
+    request.xclient.data.l[0] = 1;
+    XSendEvent(shell.display, DefaultRootWindow(shell.display), False,
+               SubstructureRedirectMask | SubstructureNotifyMask, &request);
+    XFlush(shell.display);
 }
 
 void ui_configure(bool resizable, int min_width, int min_height) {

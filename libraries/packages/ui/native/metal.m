@@ -338,7 +338,7 @@ static void paint_asset_image(CGContextRef ctx, UiDraw d, float scale, size_t wi
     [NSGraphicsContext saveGraphicsState];
     [NSGraphicsContext setCurrentContext:graphics];
     [image drawInRect:NSMakeRect(fit.x, fit.y, fit.w, fit.h)
-             fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1.0];
+             fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:ui_asset_opacity(d)];
     [NSGraphicsContext restoreGraphicsState];
 }
 
@@ -399,8 +399,8 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
                 NSString *key = d.kind == UI_PATH
                     ? [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%@", d.kind, d.box.w, d.box.h,
                          d.box.x, d.box.y, d.border, d.fill, source]
-                    : [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%@", d.kind, d.box.w, d.box.h,
-                         d.size, d.border, d.radius, source];
+                    : [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%@", d.kind, d.box.w, d.box.h,
+                         d.size, d.border, d.radius, d.fill, source];
                 id<MTLTexture> texture = textures[key];
                 if (!texture) {
                     texture = asset_texture(r.device, d, scale);
@@ -584,6 +584,9 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
     double delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 24);
     int movement = (int)lround(-delta);
     if (movement) [self postMouse:event kind:UI_WHEEL delta:movement];
+    double horizontal = event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 24);
+    int movementX = (int)lround(-horizontal);
+    if (movementX) [self postMouse:event kind:UI_WHEEL_X delta:movementX];
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
@@ -726,6 +729,15 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id)
         if (update_viewport()) return true;
         ui_close();
         return false;
+    }
+}
+
+void ui_activate(bool force) {
+    NSApplication *app = [NSApplication sharedApplication];
+    if (@available(macOS 14.0, *)) {
+        [app activate];
+    } else {
+        [app activateIgnoringOtherApps:force];
     }
 }
 

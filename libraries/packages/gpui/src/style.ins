@@ -181,7 +181,7 @@ pub trait Styled
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, min_width_zero: true } })
   fn relative(self) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, relative_position: true } })
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, relative_position: true, absolute: false } })
   fn flex_row(self) -> Self
     self.flex()
   fn flex_grow(self, weight: Int) -> Self
@@ -296,13 +296,13 @@ pub trait Styled
     self.with_style(Style { ..self.get_style(), shadows })
   fn overflow_hidden(self) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: true, scroll_y: false } })
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: true, scroll_y: false, scroll_x: false } })
   fn overflow_y_scroll(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, scroll_y: true, clip_children: true } })
   fn overflow_visible(self) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: false, scroll_y: false } })
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: false, scroll_y: false, scroll_x: false } })
   fn text_size(self, pixels: Float) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_size: Some(pixel_int(pixels)) } })
@@ -403,6 +403,70 @@ pub fn Div::when_some<T>(self, value: Option<T>, apply: fn(Div, T) -> Div) -> Di
     Some(item) => apply(self, item)
     None => self
 
+pub fn Div::absolute(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, absolute: true, relative_position: false } })
+
+pub fn Div::truncate(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, clip_children: true },
+    decoration: ui::Decoration { ..style.decoration, line_limit: Some(1) } })
+
+pub fn Div::top(self, pixels: Pixels) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, top_offset: pixel_int(pixels.f0) } })
+
+pub fn Div::max_w<W: HeightValue>(self, value: W) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, max_width: value.height_limit(), max_width_full: false } })
+
+pub fn Div::pl(self, pixels: Pixels) -> Div
+  let pads = padding_edges(self.style)
+  let style = self.style
+  let padding = ui::Insets { ..pads, left: math::max(0, pixel_int(pixels.f0)) }
+  self.with_style(Style { ..style, padding_px: 0.0, flow: ui::Flow { ..style.flow, padding } })
+
+pub fn Div::ml(self, pixels: Pixels) -> Div
+  let style = self.style
+  let margin = ui::Insets { ..style.flow.margin, left: pixel_int(pixels.f0) }
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, margin } })
+
+pub fn Div::mb(self, pixels: Pixels) -> Div
+  let style = self.style
+  let margin = ui::Insets { ..style.flow.margin, bottom: pixel_int(pixels.f0) }
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, margin } })
+
+pub fn Div::border_b_1(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, border_bottom: 1 } })
+
+pub fn Div::border_t_1(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, border_top: 1 } })
+
+pub fn Div::opacity(self, factor: Float) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, opacity: math::clamp_f(factor, 0.0, 1.0) } })
+
+pub fn Div::line_clamp(self, lines: Int) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, line_limit: Some(math::max(0, lines)) } })
+
+pub fn Div::items_baseline(self) -> Div
+  self.items(AlignBaseline)
+
+pub fn Div::overflow_x_scroll(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, scroll_x: true, clip_children: true } })
+
+pub fn Div::tooltip(self, build: fn(Window, App) -> AnyView) -> Div
+  let events = self.events
+  let id = if events.id == "" { "$tooltip:{gpui::next_id()}" } else { events.id }
+  Div { ..self, events: Listeners { ..events, id, tooltip: Some(build) } }
+
+pub fn Div::map<T>(self, apply: fn(Div) -> T) -> T
+  apply(self)
+
 pub fn Div::into_any_element(self) -> AnyElement
   any_element(self)
 
@@ -440,7 +504,7 @@ impl Element for Div
       width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
       height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) },
       flow: ui::Flow { ..style.flow, wrap: style.display == Flex and style.flow.wrap },
-      decoration: style.decoration, scroll_id: if style.flow.scroll_y { scroll_id } else { "" }, element_id: self.events.id, clickable: listener_clickable(self.events) }
+      decoration: style.decoration, scroll_id: if style.flow.scroll_y or style.flow.scroll_x { scroll_id } else { "" }, element_id: self.events.id, clickable: listener_clickable(self.events) }
     sized.gap(pixel_int(style.gap_px)).p(pixel_int(style.padding_px))
       .bg(style.background.packed()).radius(pixel_int(style.radius_px))
       .border(style.border_width, style.border_color.packed()).grow(style.grow_weight)
@@ -456,7 +520,9 @@ impl Element for Div
     list::fold(self.children, own, |all, child| all + child.listeners())
   fn scroll_handles(self) -> List<ScrollHandle>
     let own = match self.scroll_handle
-      Some(handle) if self.style.flow.scroll_y => [handle]
+      Some(handle) if self.style.flow.scroll_y or self.style.flow.scroll_x =>
+        handle.horizontal.set(not self.style.flow.scroll_y)
+        [handle]
       _ => []
     list::fold(self.children, own, |all, child| all + child.scroll_handles())
 
@@ -502,7 +568,9 @@ impl Element for ScrollView
   fn scroll_handles(self) -> List<ScrollHandle>
     let handles = self.child.scroll_handles()
     match self.handle
-      Some(handle) => [handle] + handles
+      Some(handle) =>
+        handle.horizontal.set(false)
+        [handle] + handles
       None => handles
 
 pub fn tracked_scroll<E: Element>(handle: ScrollHandle, height: Int, child: E) -> ScrollView

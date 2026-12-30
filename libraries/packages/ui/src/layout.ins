@@ -125,13 +125,18 @@ fn limited_lines(node: Node, width: Int, limit: Int, font: fn(String, Int, Int, 
     var rest = paragraphs[index]
     while true
       let fits = text_width_for(rest, node, font) <= width
-      if lines.len() + 1 == limit and (not fits or index + 1 < paragraphs.len())
+      let last_line = lines.len() + 1 == limit
+      let more_text = index + 1 < paragraphs.len() or (not fits and not node.decoration.text_nowrap)
+      let truncate_width = not fits and node.decoration.text_nowrap and node.decoration.ellipsis
+      if (last_line and more_text) or truncate_width
         let suffix = "…"
         let cutoff = fitting_prefix(rest, suffix, width, node, font)
         lines.push(text::slice(rest, 0, cutoff) + suffix)
-        return lines.to_list()
-      if fits
+        if last_line { return lines.to_list() }
+        break
+      if fits or node.decoration.text_nowrap
         lines.push(rest)
+        if last_line { return lines.to_list() }
         break
       let end = math::max(1, fitting_prefix(rest, "", width, node, font))
       let prefix = text::slice(rest, 0, end)
@@ -154,7 +159,8 @@ fn measure(raw: Node, font: fn(String, Int, Int, String, Int) -> Int, inherited:
   let spacing = if local.line_spacing == None { inherited.line_spacing } else { local.line_spacing }
   let line_limit = if local.line_limit == None { inherited.line_limit } else { local.line_limit }
   let text_style = Decoration { ..local, text_color: ink, text_size: size, font_weight: weight, font_family: Some(family), line_spacing: spacing,
-    line_limit, ellipsis: local.ellipsis or inherited.ellipsis }
+    line_limit, ellipsis: local.ellipsis or inherited.ellipsis,
+    text_nowrap: local.text_nowrap or inherited.text_nowrap, text_centered: local.text_centered or inherited.text_centered }
   let node = Node { ..raw, font_px: math::clamp(size.unwrap_or(raw.font_px), 1, 256),
     ink: ink.unwrap_or(raw.ink), font_weight: weight.unwrap_or(raw.font_weight), decoration: text_style,
     scroll_id: if (raw.flow.scroll_y or raw.flow.scroll_x) and raw.scroll_id == "" { "$scroll:" + path } else { raw.scroll_id } }
@@ -381,9 +387,11 @@ fn draw_label(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
   let label = if placeholder { node.placeholder } else { node.label }
   let color = if placeholder { node.hint } else { node.ink }
   let width = if placeholder { 0 } else { item.text_w }
+  let center = node.decoration.text_centered and not focused
   let shift = if focused { math::max(0, width + 2 - inner.w) } else { 0 }
+  let x = if center { inner.x + (inner.w - item.text_w) / 2 } else { inner.x - shift }
   let baseline = inner.y + (inner.h - node_line_height(node)) / 2 + node.font_px
-  let text_box = Rect { ..inner, x: inner.x - shift, y: baseline }
+  let text_box = Rect { ..inner, x, y: baseline }
   let text_clip = inner.clip(clip)
   let limit = node.decoration.line_limit.unwrap_or(if node.decoration.ellipsis { 1 } else { 0 })
   if limit > 0 and node.kind == Label
@@ -391,7 +399,8 @@ fn draw_label(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
     if node.spans.len() == 0 or lines != [label]
       let line_height = node_line_height(node)
       for index in 0..lines.len()
-        let box = Rect { ..text_box, y: inner.y + node.font_px + index * line_height }
+        let x = if center { inner.x + (inner.w - text_width_for(lines[index], node, layout.font)) / 2 } else { text_box.x }
+        let box = Rect { ..text_box, x, y: inner.y + node.font_px + index * line_height }
         draw_line(node, lines[index], color, box, text_clip, layout)
       return ()
   if node.spans.len() > 0

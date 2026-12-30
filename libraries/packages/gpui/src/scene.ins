@@ -58,11 +58,15 @@ fn apply_scroll_requests(handles: List<ScrollHandle>, input: ui::Interaction) ->
   var next = input
   for handle in handles
     match handle.requested.get()
-      Some(offset) =>
+      Some(AxisOffset(offset)) =>
         if handle.horizontal.get()
           next = ui::Interaction { ..next, horizontal_offsets: next.horizontal_offsets.insert(handle.id, offset) }
         else
           next = ui::Interaction { ..next, offsets: next.offsets.insert(handle.id, offset) }
+        handle.requested.set(None)
+      Some(PointOffset(x, y)) =>
+        next = ui::Interaction { ..next, horizontal_offsets: next.horizontal_offsets.insert(handle.id, x),
+          offsets: next.offsets.insert(handle.id, y) }
         handle.requested.set(None)
       None => ()
   next

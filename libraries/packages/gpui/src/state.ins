@@ -198,17 +198,21 @@ pub fn Entity<T>::release(self, cx: AppContext) -> Unit
       cx.notify()
     None => ()
 
+type ScrollRequest
+  AxisOffset(Int)
+  PointOffset(Int, Int)
+
 pub struct ScrollHandle
   id: String
   position: Ref<Int>
   limit: Ref<Int>
   horizontal: Ref<Bool>
-  requested: Ref<Option<Int>>
+  requested: Ref<Option<ScrollRequest>>
   viewport: Ref<Option<(ui::Rect, ui::Rect)>>
 
 pub fn scroll_handle(id: String) -> ScrollHandle
   assert(id != "")
-  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), horizontal: Ref::new(false), requested: Ref::new<Option<Int>>(None),
+  ScrollHandle { id, position: Ref::new(0), limit: Ref::new(0), horizontal: Ref::new(false), requested: Ref::new<Option<ScrollRequest>>(None),
     viewport: Ref::new<Option<(ui::Rect, ui::Rect)>>(None) }
 
 pub fn ScrollHandle::bounds(self) -> Bounds<Pixels>
@@ -222,8 +226,14 @@ pub fn ScrollHandle::offset(self) -> Int
 pub fn ScrollHandle::max_offset(self) -> Int
   self.limit.get()
 
+// GPUI offsets describe content translation, so scrolling forward uses negative coordinates.
+pub fn ScrollHandle::set_offset(self, offset: Point<Pixels>) -> Unit
+  let x = math::max(0, pixel_int(0.0 - offset.x.f0))
+  let y = math::max(0, pixel_int(0.0 - offset.y.f0))
+  self.requested.set(Some(PointOffset(x, y)))
+
 pub fn ScrollHandle::scroll_to(self, offset: Int, cx: AppContext) -> Unit
-  self.requested.set(Some(math::max(0, offset)))
+  self.requested.set(Some(AxisOffset(math::max(0, offset))))
   cx.notify()
 
 pub struct ListState

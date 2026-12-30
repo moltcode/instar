@@ -407,7 +407,9 @@ test audit_layout_probes_and_key_context
 test audit_shadows_and_scoped_masks
   let layers = [BoxShadow::new(px(2.0), px(3.0), black()).blur_radius(px(4.0)).spread_radius(px(1.0)),
     BoxShadow::new(px(-1.0), px(0.0), white())]
-  let node = div().w(12.0).h(10.0).box_shadows(layers).as_node()
+  assert(div().box_shadows(layers).style.shadows == layers)
+  assert(div().shadow(4.0, Rgba::black()).style.shadow_size == 4)
+  let node = div().w(12.0).h(10.0).shadow_list(layers).as_node()
   let frame = ui::frame(node, 32, 20, ui::interaction())
   assert(frame.paint.len() == 2 and frame.paint[1].blur == 4)
   assert(frame.paint[1].box == ui::rect(1, 2, 34, 22))
@@ -753,3 +755,47 @@ test remaining_value_helpers
   let model = app(RequestView { saved: Ref::new<Option<LayoutId>>(None) })
   let task = model.to_async().background_executor().spawn_task(|| 42)
   assert(asset_ok(task.result(2s)) == 42)
+
+
+test bottom_offsets_use_the_parent_edge
+  let plain = div().absolute().bottom(5.0).size(8.0).id(element_id("plain-bottom"))
+  let stateful = div().id(element_id("stateful-bottom")).absolute().bottom(9.0).size(8.0)
+  let frame = ui::frame(div().child(plain).child(stateful).as_node(), 60, 40, ui::interaction())
+  assert(frame.nodes.any(|node| node.id == "plain-bottom" and node.y == 27))
+  assert(frame.nodes.any(|node| node.id == "stateful-bottom" and node.y == 23))
+
+test text_center_and_nowrap_inherit
+  let centered = div().text_center().whitespace_nowrap().child("short")
+  assert(centered.style.decoration.text_nowrap)
+  let nowrap = div().id(element_id("nowrap")).text_center().whitespace_nowrap()
+    .child(div().line_clamp(2).child("one two three four"))
+  let root = div().child(centered).child(nowrap)
+  let frame = ui::layout(root.as_node(), 40, 70, ui::interaction(), |value, font| text::chars(value).len() * 4)
+  let glyphs = frame.paint.filter(|ink| ink.kind == 2)
+  assert(glyphs.len() == 2)
+  assert(glyphs[0].label == "short" and glyphs[0].box.x == 10)
+  assert(glyphs[1].label == "one two three four" and glyphs[1].box.x == -16)
+
+struct PointScrollView
+  handle: ScrollHandle
+
+impl Render for PointScrollView
+  fn render(self, cx: Context) -> AnyElement
+    div().id(element_id("point-scroll")).flex().overflow_x_scroll().overflow_y_scroll().track_scroll(self.handle)
+      .child(div().id(element_id("point-content")).flex_none().w(100.0).h(90.0))
+      .into_any_element()
+
+test scroll_handle_set_offset_applies_both_axes
+  let handle = scroll_handle("point-scroll")
+  let model = app(PointScrollView { handle })
+  handle.set_offset(point(px(-15.0), px(-25.0)))
+  let frame = model.scene(40, 30, ui::interaction())
+  assert(frame.controls.horizontal_offsets[handle.id] == Some(15) and handle.offset() == 25)
+  assert(frame.frame.hits.any(|hit| hit.element == "point-content" and hit.bounds.x == -15 and hit.bounds.y == -25))
+  handle.set_offset(point(px(5.0), px(-200.0)))
+  let clamped = model.scene(40, 30, frame.controls)
+  assert(clamped.controls.horizontal_offsets[handle.id] == Some(0) and handle.offset() == 60)
+  handle.set_offset(point(px(-30.0), px(-40.0)))
+  handle.scroll_to(10, model.context)
+  let latest = model.scene(40, 30, clamped.controls)
+  assert(latest.controls.horizontal_offsets[handle.id] == Some(0) and handle.offset() == 10)

@@ -204,6 +204,9 @@ pub fn Stateful<T>::right_0(self) -> Stateful<T>
 pub fn Stateful<T>::top_0(self) -> Stateful<T>
   Stateful { value: self.value.top_0() }
 
+pub fn Stateful<T>::bottom(self, pixels: Float) -> Stateful<T>
+  Stateful { value: self.value.bottom(pixels) }
+
 pub fn Stateful<T>::bottom_0(self) -> Stateful<T>
   Stateful { value: self.value.bottom_0() }
 

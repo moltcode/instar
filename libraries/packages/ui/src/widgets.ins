@@ -145,12 +145,14 @@ pub struct Decoration
   rounding_bottom: Option<Int>
   rounded_clip: Bool
   ellipsis: Bool
+  text_nowrap: Bool
+  text_centered: Bool
 
 pub fn decoration() -> Decoration
   Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
     text_color: None, font_weight: None, font_family: None, round_full: false, line_spacing: None,
     line_limit: None, opacity: 1.0, border_top: 0, border_bottom: 0, border_left: 0, border_right: 0, rounding_top: None, rounding_bottom: None,
-    rounded_clip: false, ellipsis: false }
+    rounded_clip: false, ellipsis: false, text_nowrap: false, text_centered: false }
 
 pub struct TextSpan
   value: String

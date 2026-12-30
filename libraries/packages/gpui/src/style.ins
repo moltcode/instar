@@ -317,6 +317,8 @@ pub trait Styled
     self.with_style(Style { ..self.get_style(), shadow_size: pixel_int(blur), shadow_color: color })
   fn box_shadows(self, shadows: List<BoxShadow>) -> Self
     self.with_style(Style { ..self.get_style(), shadows })
+  fn shadow_list(self, shadows: List<BoxShadow>) -> Self
+    self.box_shadows(shadows)
   fn overflow_hidden(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: true, scroll_y: false, scroll_x: false } })
@@ -326,6 +328,12 @@ pub trait Styled
   fn overflow_visible(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: false, scroll_y: false, scroll_x: false } })
+  fn whitespace_nowrap(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_nowrap: true } })
+  fn text_center(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_centered: true } })
   fn text_size(self, pixels: Float) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_size: Some(pixel_int(pixels)) } })
@@ -433,7 +441,7 @@ pub fn Div::absolute(self) -> Div
 pub fn Div::truncate(self) -> Div
   let style = self.style
   self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, clip_children: true },
-    decoration: ui::Decoration { ..style.decoration, line_limit: Some(1) } })
+    decoration: ui::Decoration { ..style.decoration, line_limit: Some(1), ellipsis: true } })
 
 pub fn Div::top(self, pixels: Pixels) -> Div
   let style = self.style
@@ -456,9 +464,12 @@ pub fn Div::right_0(self) -> Div
 pub fn Div::top_0(self) -> Div
   self.top(px(0.0))
 
-pub fn Div::bottom_0(self) -> Div
+pub fn Div::bottom(self, pixels: Float) -> Div
   let style = self.style
-  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, bottom_offset: Some(0) } })
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, bottom_offset: Some(pixel_int(pixels)) } })
+
+pub fn Div::bottom_0(self) -> Div
+  self.bottom(0.0)
 
 pub fn Div::inset_0(self) -> Div
   self.top_0().bottom_0().left_0().right_0()
@@ -710,7 +721,7 @@ pub fn gpui::list(state: ListState, height: Pixels, row: fn(Int) -> AnyElement) 
     rows.push(div().h(state.row_height.to_float()).role(ListItemRole).children([item]).into_any_element())
   let viewport = math::max(0, pixel_int(height.f0))
   if state.following_tail.get()
-    state.scroll.requested.set(Some(math::max(0, count * state.row_height - viewport)))
+    state.scroll.requested.set(Some(AxisOffset(math::max(0, count * state.row_height - viewport))))
   tracked_scroll(state.scroll, viewport, div().role(ListRole).children(rows.to_list()))
 
 pub fn TextElement::into_any_element(self) -> AnyElement

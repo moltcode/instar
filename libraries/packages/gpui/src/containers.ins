@@ -133,7 +133,7 @@ impl Element for UniformList
       None => old_offset
     let offset = math::clamp(requested, 0, max_offset)
     if offset != old_offset
-      scroll.requested.set(Some(offset))
+      scroll.requested.set(Some(AxisOffset(offset)))
     let first = offset / self.row_height
     let last = math::min(self.item_count, (offset + self.height + self.row_height - 1) / self.row_height)
     let render_row = self.row

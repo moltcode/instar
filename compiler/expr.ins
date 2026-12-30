@@ -47,6 +47,8 @@ fn numeric(s: Buffer, o: Buffer, t: String) -> String {
   return int_literal(s,o,num(x));
 }
 fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
+  let out=slot(s,"");
+  let mark=slot_mark(s);
   let yes=buffer();
   let no=buffer();
   var condition="";
@@ -67,32 +69,34 @@ fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> S
   };
   let live=lookup(s,"live");
   let a=block(s,yes,context,tail);
+  let x=ty(s,a);
+  if x!="Never" {line(yes,store_result(s,out,a));};
   if patterned {close_scope(s);};
+  restore_slots(s,mark);
   let spent=lookup(s,"live");
   put(s,"live",live);
   var b="VUNIT";
   if eat(s,"else"){
     if eat(s,"if") {b=if_expr(s,no,context,tail,statement);} else {b=block(s,no,context,tail);};
   };
-  let x=ty(s,a);
   let y=ty(s,b);
   fit(s,x,y);
-  var typ=ty(s,a);
-  if x=="Never" {typ=ty(s,b);} else {
+  var typ=x;
+  if x=="Never" {typ=y;} else {
     if y!="Never" && spent!=lookup(s,"live") {problem(s,pos(s)-1,"L102","reply must be consumed consistently on both branches");};
     put(s,"live",spent);
   };
-  let v=value_slot(s,typ);
-  line(o,"if("+condition+"){"+join(yes,""));
-  if x!="Never" {line(o,assign(s,v,a));};
-  line(o,"}else{"+join(no,""));
-  if y!="Never" {line(o,assign(s,v,b));};
-  line(o,"}");
-  return v;
+  if y!="Never" {line(no,store_result(s,out,b));};
+  restore_slots(s,mark);
+  put(s,out,typ);
+  line(o,"if("+condition+"){"+join(yes,"")+"}else{"+join(no,"")+"}");
+  return out;
 }
 fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
   require_preemptible(s,"allocator scopes");
   if lookup(s,"guard")!="" {bad(s,"with is not allowed in a guard");};
+  let out=slot(s,"");
+  let mark=slot_mark(s);
   let a=expression(s,o,"Allocator",false);
   js_unsupported(s,"allocator_scope");
   let cut=num(lookup(s,"slots"));
@@ -106,12 +110,17 @@ fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) ->
   put(s,"alloc_cut:"+id,text(cut));
   let res=block(s,o,delimited_context(s,want,statement,pos(s)+1),tail);
   put(s,"alloc_scope",enclosing);
-  if ty(s,res)=="Never" {
+  let typ=ty(s,res);
+  if typ=="Never" {
     line(o,"(void)m_"+id+";");
-    return res;
+  } else {
+    // A branch may have used slots beyond the current watermark. Clear
+    // the entire tail before freeing the region they could still point into.
+    line(o,out+"=lm_alloc_leave(&fr,m_"+id+","+text(cut)+",0,"+res+");");
   };
-  let end=num(lookup(s,"slots"));
-  return temp(s,o,ty(s,res),"lm_alloc_leave(&fr,m_"+id+","+text(cut)+","+text(end)+","+res+")");
+  restore_slots(s,mark);
+  put(s,out,typ);
+  return out;
 }
 fn require_preemptible(s: Buffer, operation: String) -> Unit {
   if lookup(s,"nonpreemptive")!="" {bad(s,operation+" are not allowed in a nonpreemptive block");};
@@ -120,7 +129,7 @@ fn nonpreemptive_expr(s: Buffer, o: Buffer, want: String, statement: Bool) -> St
   if lookup(s,"guard")!="" {bad(s,"nonpreemptive blocks are not allowed in a guard");};
   let parent=lookup(s,"nonpreemptive");
   put(s,"nonpreemptive","yes");
-  let v=block(s,o,delimited_context(s,want,statement,pos(s)+1),false);
+  let v=block_value(s,o,delimited_context(s,want,statement,pos(s)+1),false);
   put(s,"nonpreemptive",parent);
   put(s,"busy","yes");
   if !js_target() && parent=="" && ty(s,v)!="Never" {line(o,"lm_poll();");};
@@ -289,7 +298,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     let next=item(s,pos(s)+2);
     let compared=has("== !=",next) && !(item(s,pos(s)+3)=="(" && item(s,pos(s)+4)==")");
     if map_ahead(s) || empty && (outer(resolve(s,want))=="Map" || next=="." || compared) {return map_expr(s,o);};
-    return block(s,o,delimited_context(s,want,statement,pos(s)+1),tail);
+    return block_value(s,o,delimited_context(s,want,statement,pos(s)+1),tail);
   };
   if eat(s,"if") {return if_expr(s,o,want,tail,statement);};
   if t=="nonpreemptive" && item(s,pos(s)+1)=="{" {take(s);return nonpreemptive_expr(s,o,want,statement);};
@@ -635,6 +644,7 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   // come after it, as in {} == seen, so that is only the type of the first part.
   var first=t;
   if t=="" && peek(s)=="{" && item(s,pos(s)+1)=="}" {first=combine("Map",hole(s)+","+hole(s));};
+  let mark=slot_mark(s);
   let x=box_trait(s,o,resolve(s,t),parse_expr(s,o,1,first,false,true));
   fit(s,t,ty(s,x));
   var typ=resolve(s,ty(s,x));
@@ -649,7 +659,7 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
       if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,lookup(s,"overflow:"+x));};
     };
     bind_local(s,n,v,declaration);
-  };
+  } else {restore_slots(s,mark);};
   end_statement(s);
 }
 // Explicit blocks accept the same line breaks as indented blocks.
@@ -661,6 +671,19 @@ fn end_statement(s: Buffer) -> Unit {
 fn block(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   need(s,"{");
   return block_rest(s,o,want,tail);
+}
+fn block_value(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
+  let out=slot(s,"");
+  let mark=slot_mark(s);
+  let v=block(s,o,want,tail);
+  if v=="__error" {poison();};
+  let typ=ty(s,v);
+  if typ!="Never" {line(o,store_result(s,out,v));};
+  put(s,out,typ);
+  put(s,"int_literal:"+out,lookup(s,"int_literal:"+v));
+  if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+out,lookup(s,"overflow:"+v));};
+  restore_slots(s,mark);
+  return out;
 }
 fn assignment_error(s: Buffer, at: Int, name: String) -> Unit {
   let msg="assignment requires a local var";
@@ -713,8 +736,10 @@ fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     if v=="__error" {poison();};
     if lookup(s,"var:"+v)=="" || lookup(s,"lambda")!="" {assignment_error(s,at,name);};
     need(s,"=");
+    let mark=slot_mark(s);
     let x=statement_value(s,o,ty(s,v));
     line(o,assign(s,v,x));
+    restore_slots(s,mark);
     end_statement(s);
     return "next";
   };
@@ -723,10 +748,12 @@ fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     let end=statement_end(s,pos(s));
     if item(s,end)=="}" && item(s,end-1)!=";" {expected=want;};
   };
+  let mark=slot_mark(s);
   let x=parse_expr(s,o,1,expected,tail,true);
   if peek(s)=="}" {return box_trait(s,o,resolve(s,want),x);};
   if ty(s,x)=="Never" && lookup(s,"actor")!="" && lookup(s,"statement_loop")=="" {tail_semicolon(s);};
   if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
+  restore_slots(s,mark);
   end_statement(s);
   return "next";
 }
@@ -827,6 +854,7 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   let parent_busy=lookup(s,"busy");
   put(s,"busy","");
   let code=buffer();
+  let mark=slot_mark(s);
   open_scope(s);
   var name="it";
   if eat(s,"|") {name=ident(s,false);need(s,"|");need(s,"{");} else {
@@ -860,6 +888,7 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
     if n=="count" {line(code,"if("+cond+")"+rout+"="+rout+"+"+one+";");};
     if n=="sum" {line(code,rout+"=lm_int_add("+rout+","+scalar_expr(s,body,"Int")+");");};
   };
+  restore_slots(s,mark);
   line(code,ri+"="+ri+"+"+one+";");
   put(s,"in_loop",parent_loop);
   if lookup(s,"live")!=live {bad(s,"reply may not be spent in a "+n+" block");};

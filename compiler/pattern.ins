@@ -261,13 +261,13 @@ fn pattern_condition(tests: Buffer) -> String {
 }
 // The first successful alternative supplies the bindings. Test the arm guard
 // once, after assigning those bindings and before entering the shared body.
-fn match_alternatives(s: Buffer, o: Buffer, checks: Buffer, tests: Buffer, bindings: Buffer, x: String, t: String, chosen: String, coverage: Buffer, labels: Buffer) -> String {
+fn match_alternatives(s: Buffer, o: Buffer, checks: Buffer, tests: Buffer, bindings: Buffer, x: String, t: String, coverage: Buffer, labels: Buffer) -> String {
   let parent=lookup(s,"scope");
   let names=split(lookup(s,"bindings:"+parent));
   let matched="matched_"+fresh(s);
   var decl="bool ";
   if js_target() {decl="let ";};
-  line(checks,decl+matched+"=false;if("+chosen+"<0){");
+  line(checks,decl+matched+"=false;");
   line(checks,"if("+pattern_condition(tests)+"){"+join(bindings,"")+matched+"=true;}");
   truncate(bindings,0);
   while eat(s,"|") {
@@ -293,13 +293,14 @@ fn match_alternatives(s: Buffer, o: Buffer, checks: Buffer, tests: Buffer, bindi
     close_scope(s);
     line(checks,"else if("+pattern_condition(tests)+"){"+join(loads,"")+matched+"=true;}");
   };
-  line(checks,"}");
   return matched;
 }
 fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statement: Bool) -> String {
   let uid=fresh(s);
   let selector="choose_"+uid;
   let chosen="chosen_"+uid;
+  let out=slot(s,"");
+  let outer_mark=slot_mark(s);
   let checks=buffer();
   let arms=buffer();
   let results=buffer();
@@ -314,7 +315,7 @@ fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statem
     spend(s);
     x=slot(s,lookup(s,"actor"));
   } else {x=expression(s,o,"",false);};
-  let scalar_count=num(lookup(s,"scalars"));
+  let selector_mark=slot_mark(s);
   let t=ty(s,x);
   var common="Never";
   var final_live=live;
@@ -327,6 +328,10 @@ fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statem
   while !eat(s,"}") {
     put(s,"live",live);
     open_scope(s);
+    let mark=slot_mark(s);
+    var constants=o;
+    let check=buffer();
+    if !inbox {constants=check;};
     let tests=buffer();
     let bindings=buffer();
     var rests=bindings;
@@ -347,12 +352,14 @@ fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statem
       if last {bad(s,"place defer last");};
       put(s,"guard","pattern");
       let at=text(pos(s));
-      let label=pattern(s,o,tests,bindings,rests,x,t,inbox,coverage);
+      let label=pattern(s,constants,tests,bindings,rests,x,t,inbox,coverage);
       let labels=buffer();
       push(labels,label);push(labels,at);
       var condition=pattern_condition(tests);
       if !inbox && peek(s)=="|" {
-        condition=match_alternatives(s,o,checks,tests,bindings,x,t,chosen,coverage,labels);
+        let alternatives=buffer();
+        condition=match_alternatives(s,constants,alternatives,tests,bindings,x,t,coverage,labels);
+        push(check,join(alternatives,""));
       };
       put(s,"guard","");
       let guarded=eat(s,"if");
@@ -390,8 +397,12 @@ fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statem
           };
         };
         var select=chosen+"="+index+";";
-        if inbox {select="return "+index+";";} else {condition=chosen+"<0&&("+condition+")";};
-        line(checks,"if("+condition+"){"+join(bindings,"")+join(guard,"")+"if("+accept+"){"+select+"}}");
+        if inbox {select="return "+index+";";};
+        line(check,"if("+condition+"){"+join(bindings,"")+join(guard,"")+"if("+accept+"){"+select+"}}");
+        // Once an arm is selected, its bindings belong to the switch body.
+        // Later pattern constants and guards must not overwrite those slots.
+        if inbox {push(checks,join(check,""));} else {line(checks,"if("+chosen+"<0){"+join(check,"")+"}");};
+        let body_mark=slot_mark(s);
         line(arms,"case "+index+":{");
         if inbox {push(arms,join(rests,""));};
         // {} is an empty map or a block that does nothing. `want` can come from the block
@@ -406,7 +417,7 @@ fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statem
         if branch=="Unit" && only_empty {
           common="Never";
           var j=0;
-          while j<len(results) {set(results,j,"VUNIT");j=j+1;};
+          while j<len(results) {set(results,j,out+"=VUNIT;");j=j+1;};
         };
         only_empty=only_empty && (empty || branch=="Never");
         if inbox && branch!="Never" {problem(s,pos(s)-1,"L103","receive arm needs a tail transition or stop");};
@@ -416,14 +427,18 @@ fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statem
           final_live=lookup(s,"live");
           common=branch;
           put(results,text(len(results)),text(len(arms)));
-          push(results,v);
+          push(results,store_result(s,out,v));
           line(arms,"");
         };
         line(arms,"break;}");
+        // Receive constants and scalar aliases are initialized before the
+        // scan. Keep them across arms while reclaiming handler temporaries.
+        if inbox {restore_slots(s,body_mark);};
         i=i+1;
       };
     };
     close_scope(s);
+    if !inbox {restore_slots(s,mark);};
     if inbox && peek(s)==";" && item(s,pos(s)+1)=="}" {tail_semicolon(s);};
     if peek(s)!="}" {need(s,",");};
   };
@@ -440,28 +455,34 @@ fn cases(s: Buffer, o: Buffer, expected: String, tail: Bool, inbox: Bool, statem
     if missing!="" {problem(s,pos(s)-1,"L104","missing "+missing+" arm, handle it explicitly");};
   };
   put(s,"live",final_live);
-  let out=value_slot(s,common);
+  put(s,out,common);
   i=0;
   while i<len(results) {
-    set(arms,num(lookup(results,text(i))),assign(s,out,item(results,i))+"\n");
+    set(arms,num(lookup(results,text(i))),item(results,i)+"\n");
     i=i+1;
   };
   var declaration="int ";
   if js_target() {declaration="let ";};
-  line(o,declaration+chosen+"=-1;");
+  line(o,"{"+declaration+chosen+"=-1;");
   if inbox {
     emit_body(s,"static int "+selector+"(V msg,V *v){"+x+"=msg;\n"+join(checks,"")+"return -1;}\n");
-    i=0;
-    while i<scalar_count {
-      let index=text(i);
-      let source=scalar_box(lookup(s,"scalar:"+index))+"(s_"+index+")";
-      let alias=lookup(s,selector+":"+source);
-      if alias!="" {line(o,alias+"="+source+";");};
-      i=i+1;
+    let banks=scalar_banks();
+    var b=0;
+    while b<len(banks) {
+      let bank=item(banks,b);
+      i=0;
+      while i<num(item(selector_mark,b+1)) {
+        let source=scalar_operand(s,scalar_id(bank,i));
+        let alias=lookup(s,selector+":"+source);
+        if alias!="" {line(o,alias+"="+source+";");};
+        i=i+1;
+      };
+      b=b+1;
     };
     line(o,x+"=rt_receive("+timer+","+selector+",v,&"+chosen+");");
   } else {line(o,join(checks,""));};
-  line(o,"switch("+chosen+"){\n"+join(arms,"")+"default:lm_fail(\"no matching arm\");}");
+  line(o,"switch("+chosen+"){\n"+join(arms,"")+"default:lm_fail(\"no matching arm\");}}");
+  restore_slots(s,outer_mark);
   return out;
 }
 fn requests_bound(s: Buffer, seen: Buffer, t: String, coverage: Buffer, rows: Buffer) -> Bool {

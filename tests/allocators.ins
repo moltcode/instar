@@ -1744,3 +1744,26 @@ test table_delete_stays_linear_and_closed_tables_free
     let p = spawn del_speed_worker()
     made = made + match call(p, |r| MakeAndExit(200, r), 10s) { Ok(v) => v, Err(_) => 0 }
   assert(made == 10000)
+
+test reused_slots_are_safe_across_arena_exits
+  var saved = "outer"
+  for i in 0..4
+    with Arena
+      if i == 0
+        let scratch = "discarded-{saved}"
+        assert(scratch == "discarded-outer")
+        continue
+      saved = if i == 1
+        let scratch = "escaped-{saved}"
+        scratch + "!"
+      else
+        let scratch = "again-{saved}"
+        scratch + "?"
+      if i == 2
+        let scratch = "discarded-{saved}"
+        assert(scratch.starts_with("discarded-again-"))
+        break
+    Alloc::collect()
+  Alloc::collect()
+  assert(saved == "again-escaped-outer!?")
+  assert(Alloc::stats().region_bytes == 0)

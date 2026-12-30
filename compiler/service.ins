@@ -215,7 +215,7 @@ fn service_result(s: Buffer, o: Buffer, t: String) -> Unit {
   let x=expression(s,o,t,false);
   line(o,dst+"="+x+";");
   if lookup(s,"service_jump")!="" {
-    line(o,end+": "+dst+"=lm_alloc_unwind(&fr,sm_"+id+","+text(cut)+","+text(num(lookup(s,"slots")))+","+dst+");");
+    line(o,end+": "+dst+"=lm_alloc_unwind(&fr,sm_"+id+","+text(cut)+",0,"+dst+");");
   } else {
     line(o,"(void)sm_"+id+";");
   };

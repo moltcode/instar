@@ -38,6 +38,8 @@ printf '\nfn main() -> Unit { exercise_local_containers(); exercise_ordering(); 
 "${CC:-cc}" -std=c11 -I. -O0 -Werror -Wframe-larger-than=49151 -c "$work/wave64o.c" -o "$work/wave64o.o"
 echo 'PASS local container inference and tuple ordering on native and JS with C frames below 48 KiB'
 
+sh tests/wave64q.sh "$work" "$NODE_BIN"
+
 cat > "$work/wave64o-unordered.ins" <<'INSTAR'
 fn main() -> Unit
   assert((0, {"key": 1}) < (1, {"key": 2}))

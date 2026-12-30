@@ -33,6 +33,7 @@ fn immediate_closure(s: Buffer, o: Buffer, want: String, statement: Bool, start:
   let arity=len(params)-1;
   let ret=item(params,arity);
   truncate(params,arity);
+  let f=slot(s,typ);
   let init=len(o);
   line(o,"");
   seek(s,call+1);
@@ -42,7 +43,7 @@ fn immediate_closure(s: Buffer, o: Buffer, want: String, statement: Bool, start:
   infer_context(s,context_before(s,want,statement,end),ret);
   seek(s,start);
   let code=buffer();
-  let f=closure_expr(s,code,typ,"",false);
+  closure_expr(s,code,typ,f,false);
   if peek(s)!=")" {bad(s,"expected the end of the closure");};
   set(o,init,join(code,""));
   seek(s,end);

@@ -18,7 +18,11 @@ fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit
     var end=pos(s);
     if (callback_ahead(s) || outer(t)=="fn" && local_callback_ahead(s)) && open_callback_inputs(s,t) {end=argument_end(s);};
     if end>pos(s) && item(s,end)=="," && item(s,end+1)!=")" {
-      push(delayed,text(len(a)));push(delayed,text(pos(s)));push(delayed,text(end));push(delayed,text(len(o)));
+      let index=text(len(a));
+      push(delayed,index);push(delayed,text(pos(s)));push(delayed,text(end));push(delayed,text(len(o)));
+      // The initializer runs before later arguments, so its result must
+      // live below any scratch slots they use and then release.
+      put(delayed,index,slot(s,""));
       push(a,"");
       line(o,"");
       seek(s,end);
@@ -72,7 +76,13 @@ fn check_delayed_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer,
     let index=num(item(delayed,first));
     seek(s,num(item(delayed,first+1)));
     let code=buffer();
-    set(a,index,expression(s,code,subst(s,item(ps,index),vars),false));
+    let mark=slot_mark(s);
+    let v=expression(s,code,subst(s,item(ps,index),vars),false);
+    let dest=lookup(delayed,text(index));
+    put(s,dest,ty(s,v));
+    line(code,dest+"="+v+";");
+    restore_slots(s,mark);
+    set(a,index,dest);
     if pos(s)!=num(item(delayed,first+2)) {bad(s,"expected the end of the callback argument");};
     set(o,num(item(delayed,first+3)),join(code,""));
     remaining=remaining-1;

@@ -2,18 +2,24 @@
 fn part_code(x: String, i: Int) -> String {return "lm_part("+x+","+text(i)+")";}
 fn line(o: Buffer, code: String) -> Unit {push(o,code+"\n");}
 fn check_slots(s: Buffer) -> Unit {
-  if num(lookup(s,"slots"))+num(lookup(s,"scalars"))>=2048 {
+  if num(lookup(s,"max_slots"))+num(lookup(s,"max_scalars"))>2048 {
     bad(s,"split this function, more than 2048 slots");
   };
 }
 fn slot(s: Buffer, typ: String) -> String {
-  check_slots(s);
   let i=num(lookup(s,"slots"));
   let v="v["+text(i)+"]";
   put(s,"slots",text(i+1));
+  if i==num(lookup(s,"max_slots")) {
+    put(s,"max_slots",text(i+1));
+    check_slots(s);
+  };
+  put(s,"root_loads",text(num(lookup(s,"root_loads"))+1));
   put(s,v,typ);
   put(s,"var:"+v,"");
   put(s,"closure_source:"+v,"");
+  put(s,"pending_lambda:"+v,"");
+  put(s,"int_literal:"+v,"");
   put(s,"rest:"+v,"");
   if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,"");};
   return v;
@@ -52,26 +58,100 @@ fn assign(s: Buffer, v: String, code: String) -> String {
   if raw!="" {return raw+"="+scalar_expr(s,code,ty(s,v))+";";};
   return v+"="+code+";";
 }
+// Write boxed join results through the root pointer to avoid a separate C
+// aggregate temporary at every scalar-producing branch.
+fn store_result(s: Buffer, out: String, v: String) -> String {
+  let raw=lookup(s,"raw:"+v);
+  if raw!="" && !js_target() {
+    return "lm_put_"+scalar_box(ty(s,v))+"(&"+out+","+raw+");";
+  };
+  return out+"="+v+";";
+}
+// Scalar banks are keyed by C storage type. Duration shares the Int bank,
+// but its boxed representation carries a different tag.
+fn scalar_banks() -> Buffer {return split("Int,Float,Bool");}
+fn scalar_id(bank: String, i: Int) -> String {return scalar_box(bank)+"_"+text(i);}
+fn scalar_operand(s: Buffer, id: String) -> String {
+  let raw="s_"+id;
+  if js_target() {return raw;};
+  return scalar_box(lookup(s,"scalar:"+id))+"("+raw+")";
+}
 fn value_slot(s: Buffer, typ: String) -> String {
   let t=resolve(s,typ);
-  let box=scalar_box(t);
   // Receive selectors share just the root array with their actor.
-  if box!="" && lookup(s,"guard")=="" {
-    check_slots(s);
-    let i=num(lookup(s,"scalars"));
-    let id=text(i);
-    let raw="s_"+id;
-    var v=box+"("+raw+")";
-    if js_target() {v=raw;};
-    put(s,"scalars",text(i+1));
+  if scalar_box(t)!="" && lookup(s,"guard")=="" {
+    var bank=t;
+    if t=="Duration" {bank="Int";};
+    let key="scalars:"+bank;
+    let i=num(lookup(s,key));
+    let id=scalar_id(bank,i);
+    put(s,key,text(i+1));
+    if i==num(lookup(s,"max_"+key)) {
+      put(s,"max_"+key,text(i+1));
+      put(s,"max_scalars",text(num(lookup(s,"max_scalars"))+1));
+      check_slots(s);
+    };
+    put(s,"scalar_loads",text(num(lookup(s,"scalar_loads"))+1));
     put(s,"scalar:"+id,t);
-    put(s,"raw:"+v,raw);
+    let v=scalar_operand(s,id);
+    put(s,"raw:"+v,"s_"+id);
     put(s,"var:"+v,"");
-    if t=="Int" {put(s,"int_literal:"+v,"");};
+    put(s,"int_literal:"+v,"");
     put(s,v,t);
     return v;
   };
   return slot(s,typ);
+}
+// Release only after the last emitted read of every operand above the mark.
+// Lexical name scopes alone do not imply this: block results, for example,
+// must be copied out before releasing their slots.
+fn slot_mark(s: Buffer) -> Buffer {
+  let mark=buffer();
+  push(mark,lookup(s,"slots"));
+  let banks=scalar_banks();
+  var i=0;
+  while i<len(banks) {
+    push(mark,lookup(s,"scalars:"+item(banks,i)));
+    i=i+1;
+  };
+  return mark;
+}
+fn restore_slots(s: Buffer, mark: Buffer) -> Unit {
+  put(s,"slots",item(mark,0));
+  let banks=scalar_banks();
+  var i=0;
+  while i<len(banks) {
+    put(s,"scalars:"+item(banks,i),item(mark,i+1));
+    i=i+1;
+  };
+}
+// A closure has its own frame. Start its peaks at the live outer prefix
+// (which supplies its capture names) and restore the parent's peaks after.
+fn frame_peaks(s: Buffer) -> Buffer {
+  let peaks=buffer();
+  push(peaks,lookup(s,"max_slots"));
+  let banks=scalar_banks();
+  var i=0;
+  while i<len(banks) {
+    push(peaks,lookup(s,"max_scalars:"+item(banks,i)));
+    i=i+1;
+  };
+  return peaks;
+}
+fn set_frame_peaks(s: Buffer, mark: Buffer, roots: String, scalars: String) -> Unit {
+  put(s,"max_slots",item(mark,0));
+  let banks=scalar_banks();
+  var total=0;
+  var i=0;
+  while i<len(banks) {
+    let count=item(mark,i+1);
+    put(s,"max_scalars:"+item(banks,i),count);
+    total=total+num(count);
+    i=i+1;
+  };
+  put(s,"max_scalars",text(total));
+  put(s,"root_loads",roots);
+  put(s,"scalar_loads",scalars);
 }
 fn temp(s: Buffer, o: Buffer, typ: String, code: String) -> String {
   put(s,"busy","yes");
@@ -80,10 +160,10 @@ fn temp(s: Buffer, o: Buffer, typ: String, code: String) -> String {
 // Code that only reads what is already there. It allocates nothing, runs no other actor and takes
 // a short, fixed time. Everything else goes through temp, so new code is busy until shown otherwise.
 fn load(s: Buffer, o: Buffer, typ: String, code: String) -> String {
-  let before=lookup(s,"slots");
+  let before=lookup(s,"root_loads");
   let v=value_slot(s,typ);
   line(o,assign(s,v,code));
-  if before!=lookup(s,"slots") && num(lookup(s,"slots"))%64==0 && lookup(s,"guard")=="" && lookup(s,"nonpreemptive")=="" {
+  if before!=lookup(s,"root_loads") && num(lookup(s,"root_loads"))%64==0 && lookup(s,"guard")=="" && lookup(s,"nonpreemptive")=="" {
     put(s,"busy","yes");
     if !js_target() {line(o,"lm_poll();");};
   };
@@ -254,7 +334,7 @@ fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
 // that a poll could look for, or allocator scopes to end.
 fn frame(s: Buffer, polls: Bool, counted: Bool) -> String {
   if js_target() {return "const v=[];";};
-  let n=num(lookup(s,"slots"));
+  let n=num(lookup(s,"max_slots"));
   let scoped=lookup(s,"scoped")!="";
   let framed=scoped || polls && n>0;
   var how="0";
@@ -268,7 +348,9 @@ fn frame(s: Buffer, polls: Bool, counted: Bool) -> String {
   if num(args)<num(captures) {args=captures;};
   var scratch="";
   if num(args)>0 {scratch=" V call_args["+args+"];";};
-  return "V v["+text(n+1)+"]={0}; LmFrame fr={"+top+",v,"+text(n)+"};"+link+scratch+" enum{how="+how+"}; (void)a; unsigned loop_budget=LM_LOOP_BATCH; (void)loop_budget;";
+  var backing=n;
+  if backing==0 {backing=1;};
+  return "V v["+text(backing)+"]={0}; LmFrame fr={"+top+",v,"+text(n)+"};"+link+scratch+" enum{how="+how+"}; (void)a; unsigned loop_budget=LM_LOOP_BATCH; (void)loop_budget;";
 }
 fn leave(v: String) -> String {
   if js_target() {return v+";";};
@@ -282,7 +364,7 @@ fn quiet(s: Buffer, n: String) -> Bool {
 }
 fn quiet_cost(s: Buffer) -> Int {
   if lookup(s,"busy")!="" || lookup(s,"scoped")!="" || lookup(s,"actor")!="" {return 0;};
-  let cost=num(lookup(s,"cost"))+(num(lookup(s,"slots"))+num(lookup(s,"scalars")))/16+1;
+  let cost=num(lookup(s,"cost"))+(num(lookup(s,"root_loads"))+num(lookup(s,"scalar_loads")))/16+1;
   if cost>32 {return 0;};
   return cost;
 }
@@ -308,12 +390,17 @@ fn function_value(s: Buffer, n: String, arity: Int) -> String {
   };
   return id;
 }
-fn emit_scalars(s: Buffer, start: Int) -> Unit {
-  var i=start;
-  while i<num(lookup(s,"scalars")) {
-    let id=text(i);
-    emit_body(s,scalar_decl(lookup(s,"scalar:"+id),id));
-    i=i+1;
+fn emit_scalars(s: Buffer, start: Buffer) -> Unit {
+  let banks=scalar_banks();
+  var b=0;
+  while b<len(banks) {
+    let bank=item(banks,b);
+    var i=num(item(start,b+1));
+    while i<num(lookup(s,"max_scalars:"+bank)) {
+      emit_body(s,scalar_decl(bank,scalar_id(bank,i)));
+      i=i+1;
+    };
+    b=b+1;
   };
 }
 fn spend(s: Buffer) -> Unit {
@@ -330,8 +417,11 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
   if outer(t)!="fn" {bad(s,"add a function type annotation to this closure");};
   let params=split(inner(t));
   let arity=len(params)-1;
-  let n=num(lookup(s,"slots"));
-  let scalars=num(lookup(s,"scalars"));
+  let mark=slot_mark(s);
+  let peaks=frame_peaks(s);
+  let roots=lookup(s,"root_loads");
+  let scalars=lookup(s,"scalar_loads");
+  set_frame_peaks(s,mark,"0","0");
   let args=lookup(s,"arg_slots");
   put(s,"arg_slots","0");
   let code=buffer();
@@ -379,10 +469,10 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
   put(s,"alloc_scope",alloc);
   put(s,"in_loop",in_loop);
   put(s,"statement_loop",statement_loop);
-  emit_scalars(s,scalars);
+  emit_scalars(s,mark);
   let captures=buffer();
   i=0;
-  while i<n {
+  while i<num(item(mark,0)) {
     let target="v["+text(i)+"]";
     if lookup(s,id+target)!="" {
       emit_body(s,target+"=env["+text(len(captures))+"];\n");
@@ -390,22 +480,26 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
     };
     i=i+1;
   };
-  i=0;
-  while i<scalars {
-    let index=text(i);
-    let typ=lookup(s,"scalar:"+index);
-    var target=scalar_box(typ)+"(s_"+index+")";
-    if js_target() {target="s_"+index;};
-    if lookup(s,id+target)!="" {
-      emit_body(s,scalar_decl(typ,index)+assign(s,target,"env["+text(len(captures))+"]")+"\n");
-      push(captures,target);
+  let banks=scalar_banks();
+  var b=0;
+  while b<len(banks) {
+    let bank=item(banks,b);
+    i=0;
+    while i<num(item(mark,b+1)) {
+      let index=scalar_id(bank,i);
+      let target=scalar_operand(s,index);
+      if lookup(s,id+target)!="" {
+        emit_body(s,scalar_decl(bank,index)+assign(s,target,"env["+text(len(captures))+"]")+"\n");
+        push(captures,target);
+      };
+      i=i+1;
     };
-    i=i+1;
+    b=b+1;
   };
   if !js_target() {emit_body(s,"(void)env; lm_poll();\n");};
   emit_body(s,join(code,"")+"return "+leave(result)+"}\n");
-  put(s,"slots",text(n));
-  put(s,"scalars",text(scalars));
+  restore_slots(s,mark);
+  set_frame_peaks(s,peaks,roots,scalars);
   put(s,"arg_slots",args);
   // Inference can reach an initializer from a nested closure. Reserve
   // its capture array in the frame that will actually create it.
@@ -414,6 +508,7 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
   let init="closure("+id+","+text(len(captures))+","+values(s,captures)+","+text(arity)+")";
   put(s,"arg_slots",args);
   if destination=="" {return temp(s,o,t,init);};
+  put(s,"busy","yes");
   line(o,assign(s,destination,init));
   return destination;
 }
@@ -462,8 +557,9 @@ fn compile_body(s: Buffer, n: String) -> Unit {
   put(s,"generics",vars);
   put(s,"self_type",lookup(s,"self_type:"+n));
   validate(s,ret,vars);
-  put(s,"slots","0");
-  put(s,"scalars","0");
+  let empty=buffer();
+  restore_slots(s,empty);
+  set_frame_peaks(s,empty,"0","0");
   put(s,"arg_slots","0");
   put(s,"actor","");
   put(s,"result",ret);
@@ -495,7 +591,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     put(s,"dictionary:"+n+":"+index,dict);
     i=i+1;
   };
-  put(s,"param_roots",lookup(s,"slots"));
+  put(s,"param_roots",text(num(lookup(s,"slots"))));
   // What a call has to do first depends on the body.
   let entry=len(o);
   line(o,"");
@@ -534,7 +630,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     if ty(s,result)!="Never" && ty(s,result)!="#error" {problem(s,pos(s)-1,"L103","expected actor tail transition, remove the final semicolon");};
     if js_target() {emit_body(s,"X_actor;\n");return ();};
     emit_body(s,"LM_PRIVATE void S_"+symbol(n)+"(State *st,V *a){(void)st;"+header+"\n");
-    emit_scalars(s,0);
+    emit_scalars(s,empty);
     emit_body(s,body+"(void)"+leave("VUNIT")+"}\n");
     emit_body(s,"LM_PRIVATE V "+id+"(V *env,V *a){(void)env;return launch(S_"+symbol(n)+","+text(len(params))+",a);}\n");
   } else {
@@ -544,7 +640,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     };
     // Inlining adds a callee's frame to its caller's, and a frame has a limit, see entry.h.
     var apart="";
-    if num(lookup(s,"slots"))>16 {apart="LM_APART ";};
+    if num(lookup(s,"max_slots"))+num(lookup(s,"max_scalars"))>16 {apart="LM_APART ";};
     var signature=linkage(n)+apart+"V "+id+"(V *env,V *a){(void)env;";
     var end="}";
     if js_target() {
@@ -552,7 +648,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
       if repeats {end="}}";};
     };
     emit_body(s,signature+header+"\n");
-    emit_scalars(s,0);
+    emit_scalars(s,empty);
     emit_body(s,body+"return "+leave(result)+end+"\n");
   };
 }

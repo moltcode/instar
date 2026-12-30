@@ -53,6 +53,13 @@ pub fn WindowHandle<T>::close(self) -> Unit
 pub fn App::window_handles(self) -> List<AnyWindowHandle>
   self.context.app_state.window_registry.get().filter(|handle| handle.snapshot().map_or(false, |_| true))
 
+pub fn App::active_window(self) -> Option<AnyWindowHandle>
+  for handle in self.context.app_state.window_registry.get()
+    match handle.snapshot()
+      Some(_) => return Some(handle)
+      None => ()
+  None
+
 pub fn App::windows(self) -> List<AnyWindowHandle>
   self.window_handles()
 

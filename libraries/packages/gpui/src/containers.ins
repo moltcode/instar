@@ -33,6 +33,8 @@ impl Element for Anchored
     ui::Node { ..self.child.as_node(), anchor: Some(self.layout) }
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.child.prepare(controls)
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    self.child.prepare_in(controls, cx)
   fn listeners(self) -> List<Listeners>
     self.child.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -49,6 +51,8 @@ impl Element for Deferred
     ui::Node { ..self.child.as_node(), deferred: true }
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.child.prepare(controls)
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    self.child.prepare_in(controls, cx)
   fn listeners(self) -> List<Listeners>
     self.child.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -114,6 +118,9 @@ fn scroll_item_offset(strategy: ScrollStrategy, row_y: Int, row_height: Int, vie
 
 impl Element for UniformList
   fn prepare(self, controls: ui::Interaction) -> Unit
+    self.prepare_in(controls, None)
+
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.handle.row_step.set(self.row_height)
     let scroll = self.handle.base_handle
     let old_offset = controls.offsets[scroll.id].unwrap_or(0)
@@ -138,7 +145,7 @@ impl Element for UniformList
     if last < self.item_count
       rows.push(div().h(((self.item_count - last) * self.row_height).to_float()).into_any_element())
     let view = tracked_scroll(scroll, self.height, div().role(ListRole).children(rows.to_list()))
-    view.prepare(controls)
+    view.prepare_in(controls, cx)
     self.visible.set(view)
 
   fn as_node(self) -> ui::Node

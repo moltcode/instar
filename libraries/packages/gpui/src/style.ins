@@ -7,6 +7,9 @@ pub trait Element
   fn as_node(self) -> ui::Node
   fn prepare(self, controls: ui::Interaction) -> Unit
     ()
+  // Scene preparation supplies the render context to elements that need it.
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    self.prepare(controls)
   fn listeners(self) -> List<Listeners>
     []
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -24,6 +27,8 @@ impl Element for AnyElement
 
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.element.prepare(controls)
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    self.element.prepare_in(controls, cx)
 
   fn listeners(self) -> List<Listeners>
     self.element.listeners()
@@ -455,6 +460,9 @@ pub fn Div::bottom_0(self) -> Div
   let style = self.style
   self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, bottom_offset: Some(0) } })
 
+pub fn Div::inset_0(self) -> Div
+  self.top_0().bottom_0().left_0().right_0()
+
 pub fn Div::pr(self, pixels: Pixels) -> Div
   let style = self.style
   let padding = ui::Insets { ..padding_edges(style), right: math::max(0, pixel_int(pixels.f0)) }
@@ -625,8 +633,11 @@ impl Element for Div
       .on_input(self.focus_id).on_click(self.click_id)
 
   fn prepare(self, controls: ui::Interaction) -> Unit
+    self.prepare_in(controls, None)
+
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     for child in self.children
-      child.prepare(controls)
+      child.prepare_in(controls, cx)
 
   fn listeners(self) -> List<Listeners>
     let own = if self.events.id == "" { [] } else { [self.events] }
@@ -676,6 +687,8 @@ impl Element for ScrollView
 
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.child.prepare(controls)
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    self.child.prepare_in(controls, cx)
   fn listeners(self) -> List<Listeners>
     self.child.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>

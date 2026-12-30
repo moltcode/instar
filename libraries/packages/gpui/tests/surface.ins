@@ -4,6 +4,17 @@ import std::fs
 import std::list
 import ui
 
+test modifier_count_and_zero_insets
+  assert(modifiers(0).number_of_modifiers() == 0)
+  for bit in [1, 2, 4, 8, 32]
+    assert(modifiers(bit).number_of_modifiers() == 1)
+  assert(modifiers(63).number_of_modifiers() == 5)
+  let plain = div().absolute().top(px(8.0)).left(px(4.0)).inset_0().as_node().flow
+  let stateful = div().id(element_id("inset")).absolute().right(px(5.0)).inset_0().as_node().flow
+  for flow in [plain, stateful]
+    assert(flow.absolute and flow.top_set and flow.top_offset == 0)
+    assert(flow.left_offset == Some(0) and flow.right_offset == Some(0) and flow.bottom_offset == Some(0))
+
 test colors_and_lengths
   let blue = hsla(2.0 / 3.0, 1.0, 0.5, 1.0)
   assert(blue.opacity(0.5).to_rgba().packed() == ui::rgba(0, 0, 255, 128))
@@ -68,6 +79,46 @@ test stateful_dispatch_and_subscriptions
     None => ()
   model.context.write_to_clipboard(clipboard_item("copied"))
   assert(model.context.read_from_clipboard() == Some(clipboard_item("copied")))
+
+struct EntityChild
+  title: String
+  clicks: Ref<Int>
+
+impl Render for EntityChild
+  fn render(self, cx: Context) -> AnyElement
+    assert(cx.window().map_or(false, |window| window.width == 120))
+    let clicks = self.clicks
+    div().id(element_id("entity-child")).on_click(|event, context| {
+      context.stop_propagation()
+      context.typed(entity(0)).propagate()
+      assert(context.propagating.get())
+      clicks.update(|n| n + 1)
+    }).child(self.title).into_any_element()
+
+struct EntityParent
+  child: Entity<EntityChild>
+
+impl Render for EntityParent
+  fn render(self, cx: Context) -> AnyElement
+    div().id(element_id("entity-parent")).child(self.child.into_any_element()).into_any_element()
+
+test entity_children_render_and_dispatch
+  let clicks = Ref::new(0)
+  let item = entity(EntityChild { title: "First", clicks })
+  let model = app(EntityParent { child: item })
+  let notifications = Ref::new(0)
+  let _ = model.context.observe(|| notifications.update(|n| n + 1))
+  model.notify()
+  assert(notifications.get() == 1)
+  let picture = model.scene(120, 60, ui::interaction())
+  assert(picture.frame.nodes.any(|entry| entry.text == "First"))
+  model.press(picture, 5, 5)
+  assert(clicks.get() == 1)
+  item.update(model.context, |value| EntityChild { ..value, title: "Second" })
+  let next = model.scene(120, 60, picture.controls)
+  assert(notifications.get() == 2)
+  assert(next.frame.nodes.any(|entry| entry.text == "Second"))
+  assert(not next.frame.nodes.any(|entry| entry.text == "First"))
 
 test audit_pointer_button_and_click_count
   let count = entity(0)
@@ -198,6 +249,7 @@ test globals_foreground_and_window_handles
   assert(background.timer(10ms).result(2s) == Ok(()))
   assert(background.now() - start >= 5000000)
 
+  assert(model.active_window().map_or(true, |_| false))
   let options = window_options("Inspector", 180, 100)
   let child = model.open_window(options, |window, cx| {
     assert(window.viewport_size() == size(px(180.0), px(100.0)))
@@ -217,7 +269,12 @@ test globals_foreground_and_window_handles
   assert(options.window.dispatch_action(dispatch, bound) and trace.get() == 11)
   let async_child = options.window.spawn_task(model, handle, |cx| cx.update(|window, app| window.height))
   assert(asset_ok(async_child.result(2s)) == Ok(100))
+  let second = model.open_window(options, |window, cx| root)
+  assert(model.active_window().map_or(-1, |open| open.window_id()) == handle.window_id())
   child.close()
+  assert(model.active_window().map_or(-1, |open| open.window_id()) == second.into_any().window_id())
+  second.close()
+  assert(model.active_window().map_or(true, |_| false))
   assert(model.window_handles().len() == 0 and not handle.snapshot().map_or(false, |_| true))
   match child.read()
     Ok(_) => assert(false)

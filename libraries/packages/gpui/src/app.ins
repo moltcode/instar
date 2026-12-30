@@ -141,6 +141,33 @@ pub fn any_view<R: Render>(view: R) -> AnyView
 pub fn AnyView::render(self, cx: Context) -> AnyElement
   self.view.render(cx)
 
+struct EntityElement
+  draw: fn(Context) -> AnyElement
+  rendered: Ref<AnyElement>
+
+impl Element for EntityElement
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    match cx
+      Some(context) =>
+        let draw = self.draw
+        self.rendered.set(draw(context))
+      None => ()
+    self.rendered.get().prepare_in(controls, cx)
+
+  fn as_node(self) -> ui::Node
+    self.rendered.get().as_node()
+
+  fn listeners(self) -> List<Listeners>
+    self.rendered.get().listeners()
+
+  fn scroll_handles(self) -> List<ScrollHandle>
+    self.rendered.get().scroll_handles()
+
+// Render with the enclosing scene context each time the element is prepared.
+pub fn Entity::into_any_element<T: Render>(self: Entity<T>) -> AnyElement
+  let draw: fn(Context) -> AnyElement = |cx| self.read().render(cx)
+  any_element(EntityElement { draw, rendered: Ref::new(div().into_any_element()) })
+
 pub struct App
   context: Context
 
@@ -170,6 +197,9 @@ pub fn app<R: Render>(root: R) -> App
 
 pub fn Context::as_app(self) -> App
   App { context: self }
+
+pub fn App::notify(self) -> Unit
+  self.context.notify()
 
 pub fn App::new<T>(self, build: fn(TypedContext<T>) -> T) -> Entity<T>
   let item = Entity { cell: Ref::new<Option<T>>(None), event_observers: Ref::new<List<EventObserver>>([]) }

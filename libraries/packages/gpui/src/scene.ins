@@ -45,9 +45,10 @@ fn tooltip_paint(frame: ui::Frame, scene_window: Option<Window>, app: App, handl
       Some(listener) =>
         match listener.tooltip
           Some(build) =>
-            let tip = build(window, app).render(app.context).as_node()
+            let tip = build(window, app).render(app.context)
+            tip.prepare_in(ui::interaction(), Some(app.context))
             let anchor = ui::AnchorLayout { position: Some((at.0 + 12, at.1 + 16)), right: false, bottom: false, margin: Some(4) }
-            let node = ui::Node { ..tip, anchor: Some(anchor) }
+            let node = ui::Node { ..tip.as_node(), anchor: Some(anchor) }
             return ui::frame_with_mask(node, viewport.w, viewport.h, ui::interaction(), mask).paint
           None => ()
       None => ()
@@ -82,11 +83,12 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
   let root = self.context.app_state.root.render(self.context)
   let handles = root.scroll_handles()
   let input = apply_scroll_requests(handles, controls)
-  root.prepare(input)
+  root.prepare_in(input, Some(self.context))
   var handlers: Map<String, Listeners> = {}
   for listener in root.listeners()
     handlers = handlers.insert(listener.id, listener)
-  // Virtual lists can resolve a row request while preparing visible content.
+  // Preparation can render entities and resolve virtual list scroll requests.
+  let handles = root.scroll_handles()
   let input = apply_scroll_requests(handles, input)
   var offsets = input.offsets
   var horizontal_offsets = input.horizontal_offsets

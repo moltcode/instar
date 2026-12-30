@@ -57,6 +57,9 @@ pub fn TypedContext<T>::listener<E>(self, handler: fn(Entity<T>, E, Context) -> 
   let target = self.weak_entity()
   |event, cx| notify_listener(target, event, cx, handler)
 
+pub fn TypedContext<T>::propagate(self) -> Unit
+  self.app.propagating.set(true)
+
 pub fn TypedContext<T>::notify(self) -> Unit
   self.app.notify()
 

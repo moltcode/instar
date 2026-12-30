@@ -62,6 +62,8 @@ impl Element for RequestedLayout
 
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.element.prepare(controls)
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    self.element.prepare_in(controls, cx)
 
   fn listeners(self) -> List<Listeners>
     self.element.listeners()

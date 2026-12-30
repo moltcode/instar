@@ -18,6 +18,14 @@ pub fn modifiers(bits: Int) -> Modifiers
   Modifiers { shift: bits % 2 != 0, control: bits / 2 % 2 != 0,
     alt: bits / 4 % 2 != 0, platform: bits / 8 % 2 != 0, function: bits / 32 % 2 != 0 }
 
+pub fn Modifiers::number_of_modifiers(self) -> Int
+  let shift = if self.shift { 1 } else { 0 }
+  let control = if self.control { 1 } else { 0 }
+  let alt = if self.alt { 1 } else { 0 }
+  let platform = if self.platform { 1 } else { 0 }
+  let function = if self.function { 1 } else { 0 }
+  shift + control + alt + platform + function
+
 fn button_from_code(code: Int) -> MouseButton
   match code
     0 => Left
@@ -199,6 +207,9 @@ pub fn Stateful<T>::top_0(self) -> Stateful<T>
 pub fn Stateful<T>::bottom_0(self) -> Stateful<T>
   Stateful { value: self.value.bottom_0() }
 
+pub fn Stateful<T>::inset_0(self) -> Stateful<T>
+  Stateful { value: self.value.inset_0() }
+
 pub fn Stateful<T>::pr(self, pixels: Pixels) -> Stateful<T>
   Stateful { value: self.value.pr(pixels) }
 
@@ -282,6 +293,8 @@ impl<T> Element for Stateful<T>
     self.value.as_node()
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.value.prepare(controls)
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    self.value.prepare_in(controls, cx)
   fn listeners(self) -> List<Listeners>
     self.value.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>

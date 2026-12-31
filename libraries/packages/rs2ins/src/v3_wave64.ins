@@ -797,7 +797,23 @@ fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R
       None => ""
     match cur.map_val_types.get(mkey)
       Some(vt) => r64_default_expr_for_type(vt, cur)
-      None => def_code
+      None =>
+        let base_mv = if starts_with(mkey, "__local_map__::") { r64f_drop_prefix(mkey, 15) } else { "" }
+        let vt_raw = match cur.var_types.get(base_mv)
+          Some(t) => t
+          None => ""
+        let vt_un = if starts_with(vt_raw, "Ref<") and ends_with(vt_raw, ">") { r64f_drop_suffix(r64f_drop_prefix(vt_raw, 4), 1) } else { vt_raw }
+        if starts_with(vt_un, "Map<") and ends_with(vt_un, ">")
+          let mparts = r64l_split_top_commas(r64f_drop_suffix(r64f_drop_prefix(vt_un, 4), 1))
+          if mparts.len() == 2
+            let mv_ty = text::trim(List::at(mparts, 1))
+            if starts_with(mv_ty, "List<") { "[]" }
+            else if starts_with(mv_ty, "Map<") { "Map::new()" }
+            else if starts_with(mv_ty, "Set<") { "set::empty()" }
+            else { r64_default_expr_for_type(r3_type_kind_tag(mv_ty), cur) }
+          else { def_code }
+        else
+          def_code
   else
     def_code
   let upd_ao = r64e_assign_recv_ast(map_ex, mo.code, mo.code + ".insert(" + ko.code + ", " + eff_def + ")", self_ty, s1, [])
@@ -823,6 +839,14 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
       let base_b = text::slice(ro.code, 0, ro.code.len() - 6)
       return Some(r2_expr_ok_pre(sb, base_b + ".set(rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre_b))
     return Some(r2_expr_ok_pre(sb, ro.code + " = rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre_b))
+  let is_json_idx = r64m_is_json_recv(recv, r3_infer_expr_kind(recv, self_ty, io.state), ro.code, self_ty, io.state)
+  if is_json_idx
+    let all_pre_j = pre + ro.prelude + io.prelude
+    let sj = r2_add_import(io.state, "std::json")
+    if ends_with(ro.code, ".get()")
+      let base_j = text::slice(ro.code, 0, ro.code.len() - 6)
+      return Some(r2_expr_ok_pre(sj, base_j + ".set(json::put(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre_j))
+    return Some(r2_expr_ok_pre(sj, ro.code + " = json::put(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre_j))
   let is_map_idx = r3_infer_expr_kind(recv, self_ty, io.state) == "map" or (r2_j_str(idx_ex, "kind") == "lit" and r2_j_str(match r2_j_get(idx_ex, "lit") { Some(l) => l, None => idx_ex }, "kind") == "str")
   if is_map_idx
     let all_pre_m = pre + ro.prelude + io.prelude
@@ -851,6 +875,8 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
       None => ""
     if owner_ty != "" and owner_ty != "Ref" and owner_ty != "option" and owner_ty != "result"
       return Some(r2_expr_ok_pre(s1, ref_expr + ".set(" + owner_ty + " \u007b .." + ref_expr + ".get(), " + fld + ": rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + ") \u007d)", all_pre))
+  if r2_j_str(recv, "kind") == "index"
+    return r64_lower_index_assign(recv, "rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", self_ty, s1, all_pre)
   if r2_j_str(recv, "kind") == "field"
     match r2_j_get(recv, "receiver")
       Some(rr) =>
@@ -858,7 +884,10 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
         let rty = r3_base_type_name(r3_infer_expr_kind(rr, self_ty, r_out.state))
         let fld = r2_safe_field(r2_j_str(recv, "name"))
         if rty != "" and rty != "Ref" and rty != "option" and rty != "result" and rty != "list" and rty != "map"
-          return Some(r2_expr_ok_pre(r_out.state, r_out.code + " = " + rty + " \u007b .." + r_out.code + ", " + fld + ": rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + ") \u007d", all_pre + r_out.prelude))
+          let upd_struct = rty + " \u007b .." + r_out.code + ", " + fld + ": rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + ") \u007d"
+          if r2_j_str(rr, "kind") == "index"
+            return r64_lower_index_assign(rr, upd_struct, self_ty, r_out.state, all_pre + r_out.prelude)
+          return Some(r2_expr_ok_pre(r_out.state, r_out.code + " = " + upd_struct, all_pre + r_out.prelude))
       None => ()
   Some(r2_expr_ok_pre(s1, ro.code + " = rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre))
 

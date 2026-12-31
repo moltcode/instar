@@ -807,3 +807,65 @@ test v3_w64l_closure_mut_param_struct_ret_and_try_bytes
   assert(src.contains("bump: fn(Int) -> Int"))
   assert(src.contains("rs_bytes_to_list("))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64m_bounded_generic_dyn_and_trait_context
+  let lib_rs = "use gpui::Context;\npub trait Host \u007b fn ping(&mut self, cx: &mut Context<Self>); \u007d\npub fn drive<V: Host>(v: &mut V, cx: &mut Context<V>) \u007b v.ping(cx); \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64m-dyn-", "w64m_dyn", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("fn ping(self, cx: gpui::Context)"))
+  assert(src.contains("v: dyn Host"))
+  assert(src.contains("cx: gpui::Context"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64m_render_once_adapter_and_gpui_role_object_fit
+  let lib_rs = "use gpui::\u007bApp, Div, IntoElement, ObjectFit, RenderOnce, Role, Window, div, img\u007d;\npub struct Btn;\nimpl RenderOnce for Btn \u007b fn render(self, _w: &mut Window, _cx: &mut App) -> impl IntoElement \u007b div().role(Role::Button).border_2().aria_label(\"ok\").on_hover(|_h, _w, _cx| ()) \u007d \u007d\npub fn button() -> Btn \u007b Btn \u007d\npub fn view() -> impl IntoElement \u007b div().child(button()).child(img(\"a.png\").object_fit(ObjectFit::Cover)) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64m-ro-", "w64m_ro", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("pub fn Btn::into_any_element(self) -> gpui::AnyElement"))
+  assert(src.contains("button().into_any_element()"))
+  assert(src.contains("gpui::Role::ButtonRole"))
+  assert(src.contains("gpui::ObjectFit::Cover"))
+  assert(src.contains(".border_1()"))
+  assert(not src.contains(".aria_label("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64m_json_index_assign_map_entry_and_2d_index
+  let lib_rs = "use std::collections::HashMap;\nuse serde_json::\u007bjson, Value\u007d;\npub fn jput() -> Value \u007b let mut out = json!(\u007b\u007d); out[\"k\"] = json!(1); out \u007d\npub fn bucket(xs: Vec<(String, i64)>) -> HashMap<String, Vec<i64>> \u007b let mut m: HashMap<String, Vec<i64>> = HashMap::new(); for (k, v) in xs \u007b m.entry(k).or_default().push(v); \u007d m \u007d\npub fn grid_bump(mut g: Vec<Vec<i64>>, r: usize, c: usize) -> Vec<Vec<i64>> \u007b g[r][c] = g[r][c] + 1; g \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64m-idx-", "w64m_idx", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("json::put(out, \"k\""))
+  assert(src.contains("insert(k, [])"))
+  assert(src.contains("rs_list_set(g, r, rs_list_set("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64m_nested_let_else_guard_prelude_and_tuple_struct
+  let lib_rs = "pub fn nested(v: Option<Option<i64>>) -> i64 \u007b let Some(Some(x)) = v else \u007b return 0; \u007d; x \u007d\npub fn guard_pre(k: i64, opt: Option<i64>) -> i64 \u007b match k \u007b 1 if opt.is_some() => 10, _ => 0 \u007d \u007d\npub fn no_false_find_pred(xs: Vec<String>, a: &str) -> Option<String> \u007b xs.into_iter().find(|it| it == a) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64m-pat-", "w64m_pat", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("Some(Some(x)) => x"))
+  assert(not src.contains("let Some(Some(x)) ="))
+  assert(src.contains("let _iss_"))
+  assert(not src.contains("rs_find_pred("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64m_async_update_on_action_and_set_list_helpers
+  let lib_rs = "use std::collections::HashSet;\nuse gpui::\u007bApp, Context\u007d;\npub struct View \u007b pub n: i64 \u007d\nimpl View \u007b pub fn start(&mut self, cx: &mut Context<Self>) \u007b cx.spawn(|this, mut cx| async move \u007b let _ = this.update(&mut cx, |this, cx| \u007b this.n = 1; cx.notify(); \u007d); \u007d).detach(); \u007d \u007d\npub fn wire(cx: &mut App) \u007b cx.on_action(|_: &View, cx: &mut App| cx.hide()); \u007d\npub fn sets(xs: HashSet<String>, k: &str) -> bool \u007b for _x in xs.iter() \u007b \u007d xs.contains(k) \u007d\npub fn flat_opt(a: Option<String>, b: Option<String>) -> Vec<String> \u007b [a, b].into_iter().flatten().collect() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64m-ui-", "w64m_ui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".as_context(), |_u_self|"))
+  assert(not src.contains("|_cp_this.get()|"))
+  assert(src.contains(".on_action(\"View\", |_oa_cx|"))
+  assert(src.contains("set::to_list("))
+  assert(src.contains("set::has("))
+  assert(src.contains("rs_filter_map("))
+  let _ = os::capture("rm", ["-rf", root])

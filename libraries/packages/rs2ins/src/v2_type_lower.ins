@@ -405,6 +405,11 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       if gty == "gpui::Action" and args.len() == 0 and st.opts.target_wave >= 5
         return R2TypeOut { code: "dyn gpui::Action", state: s_gpui }
       let eff_gty = if gty == "gpui::Context" and args.len() > 0 { "gpui::TypedContext" } else { gty }
+      if gty == "gpui::Context" and args.len() == 1 and r2_j_str(List::at(args, 0), "name") == "Self" and self_ty == ""
+        return R2TypeOut { code: "gpui::Context", state: s_gpui }
+      match r64m_dyn_ctx_rewrite(ty, name, st)
+        Some(dc) => return R2TypeOut { code: dc, state: r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui") }
+        None => ()
       if args.len() > 0
         let (largs, st1) = r2_lower_type_list(args, self_ty, s_gpui)
         return R2TypeOut { code: eff_gty + "<" + text::join(largs, ", ") + ">", state: st1 }

@@ -572,6 +572,12 @@ fn r64c_extract_map_val_kind(ty: Json, cur: R2State) -> String
       let vraw = r2_j_str(vt, "name")
       if r2_j_str(vt, "smart_ptr") == "set" or ["HashSet", "BTreeSet", "FxHashSet", "AHashSet"].contains(vraw)
         return "set"
+      if r2_j_str(vt, "smart_ptr") == "vec" or vraw == "Vec"
+        return "list"
+      if r2_j_str(vt, "smart_ptr") == "map" or ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap", "LinkedHashMap"].contains(vraw)
+        return "map"
+      if r2_j_str(vt, "smart_ptr") == "option" or vraw == "Option"
+        return "option"
       if r3_is_int_ty_name(vraw) { return "int" }
       if vraw == "f32" or vraw == "f64" { return "float" }
       if vraw == "bool" { return "bool" }

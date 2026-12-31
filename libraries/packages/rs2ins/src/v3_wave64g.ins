@@ -687,6 +687,13 @@ fn r64g_lower_binop_expr(op: String, l: Json, r: Json, l_code: String, r_code: S
     let la = if l_is_px { "(" + l_code + ").as_float()" } else { l_num }
     let ra = if r_is_px { "(" + r_code + ").as_float()" } else { r_num }
     return la + " " + op + " " + ra
+  if op == "+" and r3_infer_expr_kind(l, self_ty, st) == "list" and (r3_infer_expr_kind(r, self_ty, st) == "option" or r64k_is_option_expr_deep(r, r_code, self_ty, st)) and not starts_with(l_num, "text::") and not starts_with(r_num, "text::")
+    return l_num + " + rs_opt_to_list(" + r_num + ")"
+  if op == "+" and (r64l_is_bytes_arg(l, l_code, self_ty, st) or r64l_is_bytes_arg(r, r_code, self_ty, st))
+    let l_b = r64l_is_bytes_arg(l, l_code, self_ty, st)
+    let r_b = r64l_is_bytes_arg(r, r_code, self_ty, st)
+    if l_b and r_b
+      return "rs_bytes_from_list(rs_bytes_to_list(" + l_num + ") + rs_bytes_to_list(" + r_num + "))"
   l_num + " " + r2_map_op(op) + " " + r_num
 
 fn r64g_lower_chain_method(r_code: String, r_pre: List<String>, margs: List<Json>, self_ty: String, st: R2State) -> R2ExprOut

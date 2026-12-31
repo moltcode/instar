@@ -420,7 +420,7 @@ fn r64j_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     else
       recv
     let fl_elems = if r2_j_arr(fl_recv, "args").len() > 0 { r2_j_arr(fl_recv, "args") } else { r2_j_arr(fl_recv, "elems") }
-    if r2_j_str(fl_recv, "kind") == "array" and fl_elems.any { r3_infer_expr_kind(it, self_ty, st) == "option" }
+    if r2_j_str(fl_recv, "kind") == "array" and fl_elems.any { r3_infer_expr_kind(it, self_ty, st) == "option" or r64k_is_option_expr_deep(it, "", self_ty, st) }
       return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "rs_filter_map(" + r_code + ", |_x| _x)", r_pre))
   if mname == "filter" and margs.len() == 1 and r2_j_str(recv, "kind") == "method_call" and r2_j_str(recv, "name") == "map"
     let is_opt_map = match r2_j_get(recv, "receiver")

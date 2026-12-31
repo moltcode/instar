@@ -13,7 +13,7 @@ fn r64l_is_char_pred_closure(a0: Json, r_eff_kind: String) -> Bool
   if ["list", "option", "result", "map", "set", "bytes", "Bytes", "lru"].contains(r_eff_kind)
     return false
   let enc = json::encode(a0)
-  enc.contains("\"kind\":\"char\"") or enc.contains("\"kind\": \"char\"") or enc.contains("is_ascii") or enc.contains("is_whitespace") or enc.contains("is_alphanumeric") or enc.contains("is_numeric") or enc.contains("is_alphabetic")
+  enc.contains("\"kind\":\"char\"") or enc.contains("\"kind\": \"char\"") or enc.contains("is_ascii") or enc.contains("is_whitespace") or enc.contains("is_alphanumeric") or enc.contains("is_numeric") or enc.contains("is_alphabetic") or (r64m_is_char_cmp_str_lit(a0) and (r_eff_kind == "string" or r_eff_kind == "String" or r_eff_kind == ""))
 
 fn r64l_unwrap_pat_ref(pat: Json) -> Json
   var cur = pat
@@ -43,6 +43,11 @@ fn r64l_resolve_dep_trait_path(bounds: List<Json>, raw_tname: String, st: R2Stat
   let clean_sym = List::at(text::split(sym, "<"), 0)
   if clean_sym == ""
     return None
+  if segs.len() >= 2
+    let clean_segs = list::take(segs, segs.len() - 1) + [clean_sym]
+    match r64_resolve_dep_type_segs([pkg] + list::drop(clean_segs, 1), st)
+      Some(res) => return Some(res)
+      None => ()
   if segs.len() >= 3
     let mod_stem = text::join(list::take(list::drop(segs, 1), segs.len() - 2), "__")
     match st.dep_mod_types.get(pkg + "::" + mod_stem + "::" + clean_sym)
@@ -55,7 +60,7 @@ fn r64l_wrap_ui_elem_id_args(fn_key: String, acodes: List<String>, st: R2State) 
     return (acodes, st)
   let target_idx = if fn_key == "gpui::uniform_list" or fn_key == "uniform_list"
     0
-  else if fn_key == "form_sheet" or fn_key == "molt_pages::form_sheet" or fn_key == "scroll_y" or fn_key == "molt_pages::scroll_y" or fn_key == "spinner" or fn_key == "molt_pages::spinner"
+  else if fn_key == "form_sheet" or ends_with(fn_key, "::form_sheet") or fn_key == "scroll_y" or ends_with(fn_key, "::scroll_y") or fn_key == "spinner" or ends_with(fn_key, "::spinner")
     1
   else
     -1
@@ -413,12 +418,21 @@ fn r64l_infer_elem_ty_from_list_expr(recv: Json, r_code: String, self_ty: String
     return r64f_drop_suffix(r64f_drop_prefix(lv, 5), 1)
   if starts_with(lv, "Map<") and ends_with(lv, ">")
     return "(" + r64f_drop_suffix(r64f_drop_prefix(lv, 4), 1) + ")"
-  if r2_j_str(recv, "kind") == "method_call" and ["get", "iter", "into_iter", "iter_mut", "values", "keys", "keep", "filter", "take", "skip", "rev"].contains(r2_j_str(recv, "name"))
+  if r2_j_str(recv, "kind") == "call"
+    match r2_j_get(recv, "receiver")
+      Some(cr) =>
+        if r2_j_str(cr, "kind") == "path" and r2_last_seg(r2_join_path(cr, "path")) == "indexed" and r2_j_arr(recv, "args").len() == 1
+          return r64l_infer_elem_ty_from_list_expr(List::at(r2_j_arr(recv, "args"), 0), "", self_ty, st)
+      None => ()
+  if r2_j_str(recv, "kind") == "method_call" and ["get", "iter", "into_iter", "iter_mut", "values", "keys", "keep", "filter", "take", "skip", "rev", "enumerate"].contains(r2_j_str(recv, "name"))
     match r2_j_get(recv, "receiver")
       Some(mr) =>
         let mn = r2_j_str(recv, "name")
         if mn == "keys"
           return "String"
+        if mn == "enumerate"
+          let inner_et = r64l_infer_elem_ty_from_list_expr(mr, "", self_ty, st)
+          return if inner_et != "" { "(Int, " + inner_et + ")" } else { "" }
         return r64l_infer_elem_ty_from_list_expr(mr, "", self_ty, st)
       None => ()
   let fkey = r64b_field_key(recv, self_ty, st)
@@ -665,7 +679,7 @@ fn r64l_inherit_let_value_types(pcode: String, io_code: String, st: R2State) -> 
       cur = R2State { ..cur, var_types: cur.var_types.insert(pcode, "Json") }
     if cur.var_kinds.get(pcode) == None
       cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pcode, "json") }
-  if starts_with(io_code, "split_command(") or starts_with(io_code, "text::split(") or starts_with(io_code, "text::lines(") or starts_with(io_code, "split_words(")
+  if starts_with(io_code, "split_command(") or starts_with(io_code, "text::split(") or starts_with(io_code, "text::lines(") or starts_with(io_code, "text::words(") or starts_with(io_code, "split_words(")
     cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pcode, "string") }
   if io_code.contains(".replace(") or starts_with(io_code, "text::replace(") or starts_with(io_code, "rs_replace_pred(") or starts_with(io_code, "rs_trim_matches_pred(")
     if cur.var_types.get(pcode) == None

@@ -94,13 +94,14 @@ fn r64h_lower_str_pred_method(recv: Json, r_eff_kind: String, r_code: String, r_
   if margs.len() == 0
     return None
   let a0 = List::at(margs, 0)
-  if r2_j_str(a0, "kind") != "closure"
+  let is_char_fn = r2_j_str(a0, "kind") == "path" and r64b_lower_char_pred_path(text::join(r2_join_path(a0, "path"), "::"), st) != None
+  if r2_j_str(a0, "kind") != "closure" and not is_char_fn
     return None
-  if r2_j_arr(a0, "params").len() != 1
+  if r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() != 1
     return None
   if not ["split", "rsplit", "replace", "replacen", "find", "rfind", "contains", "trim_matches", "trim_start_matches", "trim_end_matches"].contains(mname)
     return None
-  let is_str = r_eff_kind == "string" or r_eff_kind == "String" or r3b_is_string_expr(recv, self_ty, st) or r64l_is_string_for_as_str(recv, r_code, r_eff_kind, self_ty, st) or (not ["find", "rfind", "contains"].contains(mname) and r64l_is_char_pred_closure(a0, r_eff_kind))
+  let is_str = r_eff_kind == "string" or r_eff_kind == "String" or r3b_is_string_expr(recv, self_ty, st) or r64l_is_string_for_as_str(recv, r_code, r_eff_kind, self_ty, st) or is_char_fn or (not ["find", "rfind", "contains"].contains(mname) and r64l_is_char_pred_closure(a0, r_eff_kind)) or (["find", "rfind", "contains"].contains(mname) and r64m_is_char_cmp_str_lit(a0) and not ["list", "option", "result", "map", "set", "bytes", "Bytes", "lru"].contains(r_eff_kind))
   if not is_str
     return None
   if (mname == "replace" or mname == "replacen") and margs.len() < 2

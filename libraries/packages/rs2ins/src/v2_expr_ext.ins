@@ -202,6 +202,10 @@ fn r2_pat_extract_let_else(pat: Json) -> (String, String, String)
       if r2_j_str(inner, "kind") == "ident"
         let v = r2_safe_ident(r2_j_str(inner, "name"))
         return (v, tag + "(" + v + ")", v)
+      if r2_j_str(inner, "kind") == "tuple_struct" or r2_j_str(inner, "kind") == "ref"
+        let (iv, ipat, iexpr) = r2_pat_extract_let_else(inner)
+        if iv != ""
+          return (iv, tag + "(" + ipat + ")", iexpr)
       if r2_j_str(inner, "kind") == "tuple"
         var names: List<String> = []
         var bind_names: List<String> = []
@@ -554,7 +558,7 @@ fn r2_lower_macro_ext(name: String, args: List<Json>, ex: Json, self_ty: String,
 
 fn r2_lower_method_str_ext(recv_code: String, method: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>
   let arg_str = text::join(acodes, ", ")
-  if method == "trim" and acodes.len() == 0
+  if method == "trim" and acodes.len() == 0 and recv_code != "self"
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::text"), "text::trim(" + recv_code + ")", apre))
   if method == "trim_start" and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::text"), "text::trim(" + recv_code + ")", apre))

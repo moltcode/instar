@@ -13,7 +13,7 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
       let fk = r2_j_str(item, "fields_kind")
       let resolved = r3_resolve_decl_type(name, cur)
       let tag = if fk == "tuple" { "tuple:" + name } else { resolved }
-      cur = R2State { ..cur, known_types: cur.known_types.insert(name, tag) }
+      cur = R2State { ..cur, known_types: cur.known_types.insert(name, tag).insert(resolved, tag) }
     else if kind == "enum"
       let raw_e = r2_j_str(item, "name")
       let owner = r3_resolve_decl_type(raw_e, cur)
@@ -337,6 +337,21 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   var cur = st1
   let saved_fn_aliases = cur.type_aliases
   cur = r3_apply_borrow_aliases(r2_j_get(sig, "generics"), cur)
+  let dyn_bm = r64m_safe_dyn_bound_map(sig, cur)
+  var eff_gparams = gparams
+  if dyn_bm.keys().len() > 0
+    for dk in map::keys(dyn_bm)
+      match dyn_bm.get(dk)
+        Some(dv) =>
+          cur = R2State { ..cur, type_aliases: cur.type_aliases.insert(dk, dv) }
+        None => ()
+    var keep_gp: List<String> = []
+    if starts_with(gparams, "<") and ends_with(gparams, ">")
+      for gp_it in r64l_split_top_commas(r64f_drop_suffix(r64f_drop_prefix(gparams, 1), 1))
+        let gpt = text::trim(gp_it)
+        if dyn_bm.get(gpt) == None
+          keep_gp = keep_gp + [gpt]
+      eff_gparams = if keep_gp.len() == 0 { "" } else { "<" + text::join(keep_gp, ", ") + ">" }
   let self_full = if owner != "" and owner_generics != "" { owner + owner_generics } else { owner }
   var params: List<String> = []
   var has_mut_self = false
@@ -412,7 +427,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   if is_async
     cur = r2_add_import(cur, "std::task")
   let qualified = if owner != "" and not is_w5_trait_method { owner + owner_generics + "::" + base_name } else { base_name }
-  let header = vis + "fn " + qualified + gparams + "(" + text::join(params, ", ") + ") -> " + full_ret
+  let header = vis + "fn " + qualified + eff_gparams + "(" + text::join(params, ", ") + ") -> " + full_ret
   cur = R2State { ..cur, type_aliases: saved_fn_aliases }
   return (header, is_async, has_mut_self, ret_code, cur)
 
@@ -433,6 +448,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   let saved_gab = st.generic_assoc_bounds
   let saved_hoist = st.hoisted_items
   let saved_consts = st.consts
+  let saved_cr = st.const_renames
   let saved_lfns = st.local_fns
   let saved_ta = st.type_aliases
   var gab: Map<String, String> = Map::new()
@@ -558,7 +574,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       let d_hdr = "fn " + owner + owner_generics + "::display_str(self) -> String"
       let d_body = text::replace(text::replace(text::replace(body_text, "var f = f", "var f = \"\""), "Ok(())", "f"), "let _ = (f)?", "()")
       fn_out = fn_out + [d_hdr + "\n" + r2_indent(d_body, 2)]
-  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_bytes_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
+  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_bytes_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, const_renames: saved_cr, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
   let out = if st.opts.emit_comments { notes + fn_out } else { fn_out }
   return (out, st3)
 
@@ -715,6 +731,10 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
       let cvis = r64_item_vis(ii, cur)
       blocks = blocks + [cvis + "fn " + owner + og + "::" + cname + "() -> " + ct + "\n  " + val]
       cur = R2State { ..cur, stats: { ..cur.stats, consts: cur.stats.consts + 1 } }
+  if trait_name == "RenderOnce" and cur.opts.target_wave >= 5
+    let (ro_ad, s_ro) = r64m_emit_render_once_adapter(owner, og, r2_j_arr(item, "items"), self_out.code, cur)
+    cur = s_ro
+    blocks = blocks + ro_ad
   let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, impls: cur.stats.impls + 1 } }
   return (blocks, s_done)
 
@@ -877,9 +897,8 @@ fn r3_lower_nested_item(item: Json, st: R2State) -> (List<String>, R2State)
   if k == "const"
     let raw_cn = r2_j_str(item, "name")
     let uniq_cn = r2_const_fn_name(scope + raw_cn)
-    let saved_cr = st.const_renames
     let (bs, s1) = r2_lower_const(item, R2State { ..st, const_renames: st.const_renames.insert(raw_cn, uniq_cn) })
-    return (bs, R2State { ..s1, const_renames: saved_cr, consts: s1.consts.insert(raw_cn, uniq_cn) })
+    return (bs, R2State { ..s1, const_renames: s1.const_renames.insert(raw_cn, uniq_cn), consts: s1.consts.insert(raw_cn, uniq_cn) })
   if k == "struct"
     let raw_sn = r2_j_str(item, "name")
     let uniq_sn = r2_pascal_case(scope) + r2_safe_type_name(raw_sn)

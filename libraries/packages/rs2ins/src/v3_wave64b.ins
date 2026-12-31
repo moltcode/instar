@@ -445,7 +445,8 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
     if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink") and ac.len() == 1
       let a0_c = List::at(margs, 0)
       let c0 = List::at(ac, 0)
-      if r64h_is_hsla_code_or_var(a0_c, c0, r_pre + ap, self_ty, s1)
+      let c0_hsla = r64h_is_hsla_code_or_var(a0_c, c0, r_pre + ap, self_ty, s1) or ends_with(c0, ".brand()") or ends_with(c0, ".selection()") or ends_with(c0, ".ink()") or ends_with(c0, ".ink2()") or ends_with(c0, ".ink3()") or ends_with(c0, ".ok()") or ends_with(c0, ".warn()") or ends_with(c0, ".danger()") or ends_with(c0, ".hairline()") or ends_with(c0, ".canvas()") or ends_with(c0, ".control()") or ends_with(c0, ".hover()") or ends_with(c0, ".sheet()") or c0.contains(".opacity(")
+      if c0_hsla and not ends_with(c0, ".to_rgba()")
         return Some(r2_expr_ok_pre(s1, r_code + "." + mname + "((" + c0 + ").to_rgba())", r_pre + ap))
     if mname == "fill" and ac.len() == 3
       let a1_c = List::at(margs, 1)

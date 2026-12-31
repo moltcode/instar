@@ -249,9 +249,19 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
     return nk
   r3_infer_expr_kind(t_ex, owner, s_t)
 
-fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st: R2State) -> R2State
+fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, lvo: Map<String, String>, in_closure: Bool, st: R2State) -> R2State
   let k = r2_j_str(ex, "kind")
   var cur = st
+  if k == "closure"
+    var c_lvo = lvo
+    for cp in r2_j_arr(ex, "params")
+      let (cpn, _) = r2_closure_param(cp, 0)
+      if cpn != "" and not cpn.contains("(")
+        c_lvo = c_lvo.insert(cpn, "alias")
+    cur = match r2_j_get(ex, "expr")
+      Some(b) => r3_scan_local_mut_expr(b, owner, lvt, c_lvo, true, cur)
+      None => cur
+    return cur
   if k == "assign" or (k == "binary" and r64b_is_compound_op(r2_j_str(ex, "op")))
     cur = match r2_j_get(ex, "left")
       Some(l) =>
@@ -262,11 +272,18 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st:
               let tfn = r2_safe_field(r2_j_str(te, "name"))
               c_t = match r2_j_get(te, "receiver")
                 Some(rv) =>
-                  let rty = r3_infer_expr_kind(rv, owner, R2State { ..c_t, var_kinds: lvt })
-                  if rty != "" and rty != "option" and rty != "result" and rty != "map" and rty != "list"
-                    r3_record_mut_field(rty, tfn, c_t)
+                  let skip_t = if r2_j_str(rv, "kind") == "path" and r2_join_path(rv, "path").len() == 1
+                    r64q_is_owned_local_var(r2_safe_ident(List::at(r2_join_path(rv, "path"), 0)), lvo, in_closure)
                   else
+                    false
+                  if skip_t
                     c_t
+                  else
+                    let rty = r3_infer_expr_kind(rv, owner, R2State { ..c_t, var_kinds: lvt })
+                    if rty != "" and rty != "option" and rty != "result" and rty != "map" and rty != "list"
+                      r3_record_mut_field(rty, tfn, c_t)
+                    else
+                      c_t
                 None => c_t
           c_t
         else if r2_j_str(l, "kind") == "field"
@@ -277,9 +294,12 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st:
                 let segs = r2_join_path(rv, "path")
                 if segs.len() == 1
                   let vn = r2_safe_ident(List::at(segs, 0))
-                  match lvt.get(vn)
-                    Some(vty) => r3_record_mut_field(vty, fname, cur)
-                    None => cur
+                  if r64q_is_owned_local_var(vn, lvo, in_closure)
+                    cur
+                  else
+                    match lvt.get(vn)
+                      Some(vty) => r3_record_mut_field(vty, fname, cur)
+                      None => cur
                 else
                   cur
               else if r2_j_str(rv, "kind") == "method_call" or r2_j_str(rv, "kind") == "field"
@@ -297,27 +317,34 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st:
       None => cur
   if k == "for"
     var f_lvt = lvt
+    var f_lvo = lvo
     match r2_j_get(ex, "expr")
       Some(iter_ex) =>
         let s_f = R2State { ..cur, var_kinds: lvt }
         let fkey = r64b_field_key(iter_ex, owner, s_f)
         match r2_j_get(ex, "pat")
           Some(fpat) =>
-            if r2_j_str(fpat, "kind") == "ident" and fkey != ""
-              f_lvt = match cur.list_elem_types.get(fkey)
-                Some(et) => f_lvt.insert(r2_safe_ident(r2_j_str(fpat, "name")), et)
-                None => f_lvt
-            else if r2_j_str(fpat, "kind") == "tuple" and r2_j_arr(fpat, "elems").len() == 2 and fkey != ""
+            if r2_j_str(fpat, "kind") == "ident"
+              let fn_id = r2_safe_ident(r2_j_str(fpat, "name"))
+              f_lvo = f_lvo.insert(fn_id, "alias")
+              if fkey != ""
+                f_lvt = match cur.list_elem_types.get(fkey)
+                  Some(et) => f_lvt.insert(fn_id, et)
+                  None => f_lvt
+            else if r2_j_str(fpat, "kind") == "tuple" and r2_j_arr(fpat, "elems").len() == 2
               let pe1 = List::at(r2_j_arr(fpat, "elems"), 1)
               if r2_j_str(pe1, "kind") == "ident"
-                f_lvt = match cur.map_val_types.get(fkey)
-                  Some(vt) => f_lvt.insert(r2_safe_ident(r2_j_str(pe1, "name")), vt)
-                  None => f_lvt
+                let pe1_id = r2_safe_ident(r2_j_str(pe1, "name"))
+                f_lvo = f_lvo.insert(pe1_id, "alias")
+                if fkey != ""
+                  f_lvt = match cur.map_val_types.get(fkey)
+                    Some(vt) => f_lvt.insert(pe1_id, vt)
+                    None => f_lvt
           None => ()
-        cur = r3_scan_local_mut_expr(iter_ex, owner, lvt, cur)
+        cur = r3_scan_local_mut_expr(iter_ex, owner, lvt, lvo, in_closure, cur)
       None => ()
     cur = match r2_j_get(ex, "block")
-      Some(fb) => r3_scan_local_mut_block(fb, owner, f_lvt, cur)
+      Some(fb) => r3_scan_local_mut_block(fb, owner, f_lvt, f_lvo, in_closure, cur)
       None => cur
     return cur
   if k == "method_call" and (r3_is_mut_vec_method(r2_j_str(ex, "name")) or r2_j_str(ex, "name") == "to_back" or r2_j_str(ex, "name") == "pop_front" or (r2_j_str(ex, "name") == "take" and r2_j_arr(ex, "args").len() == 0))
@@ -329,9 +356,12 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st:
             Some(rr) =>
               if r2_j_str(rr, "kind") == "path" and r2_join_path(rr, "path").len() == 1
                 let vn = r2_safe_ident(List::at(r2_join_path(rr, "path"), 0))
-                match lvt.get(vn)
-                  Some(vty) => r3_record_mut_field(vty, fname, cur)
-                  None => cur
+                if r64q_is_owned_local_var(vn, lvo, in_closure)
+                  cur
+                else
+                  match lvt.get(vn)
+                    Some(vty) => r3_record_mut_field(vty, fname, cur)
+                    None => cur
               else
                 cur
             None => cur
@@ -339,65 +369,75 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, st:
           cur
       None => cur
   cur = match r2_j_get(ex, "block")
-    Some(b) => r3_scan_local_mut_block(b, owner, lvt, cur)
+    Some(b) => r3_scan_local_mut_block(b, owner, lvt, lvo, in_closure, cur)
     None => cur
   cur = match r2_j_get(ex, "then_branch")
     Some(tb) =>
       var tb_lvt = lvt
+      var tb_lvo = lvo
       if k == "if_let"
         match r2_j_get(ex, "pat")
           Some(pat) =>
             match r2_j_get(ex, "expr")
               Some(t_ex) =>
                 let tk = r3_infer_opt_inner_kind(t_ex, owner, lvt, cur)
-                if tk != "" and r2_j_str(pat, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(pat, "path")) == "Some"
+                let to = r64q_expr_origin(t_ex, lvo)
+                if r2_j_str(pat, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(pat, "path")) == "Some"
                   let elems = r2_j_arr(pat, "elems")
                   if elems.len() == 1 and r2_j_str(List::at(elems, 0), "kind") == "ident"
-                    tb_lvt = tb_lvt.insert(r2_safe_ident(r2_j_str(List::at(elems, 0), "name")), tk)
+                    let bvn = r2_safe_ident(r2_j_str(List::at(elems, 0), "name"))
+                    tb_lvo = tb_lvo.insert(bvn, to)
+                    if tk != ""
+                      tb_lvt = tb_lvt.insert(bvn, tk)
               None => ()
           None => ()
-      r3_scan_local_mut_block(tb, owner, tb_lvt, cur)
+      r3_scan_local_mut_block(tb, owner, tb_lvt, tb_lvo, in_closure, cur)
     None => cur
   cur = match r2_j_get(ex, "else_branch")
-    Some(eb) => r3_scan_local_mut_expr(eb, owner, lvt, cur)
+    Some(eb) => r3_scan_local_mut_expr(eb, owner, lvt, lvo, in_closure, cur)
     None => cur
   cur = match r2_j_get(ex, "expr")
-    Some(e) => r3_scan_local_mut_expr(e, owner, lvt, cur)
+    Some(e) => r3_scan_local_mut_expr(e, owner, lvt, lvo, in_closure, cur)
     None => cur
   cur = match r2_j_get(ex, "receiver")
-    Some(r) => r3_scan_local_mut_expr(r, owner, lvt, cur)
+    Some(r) => r3_scan_local_mut_expr(r, owner, lvt, lvo, in_closure, cur)
     None => cur
   cur = match r2_j_get(ex, "left")
-    Some(l) => r3_scan_local_mut_expr(l, owner, lvt, cur)
+    Some(l) => r3_scan_local_mut_expr(l, owner, lvt, lvo, in_closure, cur)
     None => cur
   cur = match r2_j_get(ex, "right")
-    Some(r) => r3_scan_local_mut_expr(r, owner, lvt, cur)
+    Some(r) => r3_scan_local_mut_expr(r, owner, lvt, lvo, in_closure, cur)
     None => cur
   for a in r2_j_arr(ex, "args")
-    cur = r3_scan_local_mut_expr(a, owner, lvt, cur)
+    cur = r3_scan_local_mut_expr(a, owner, lvt, lvo, in_closure, cur)
   for arm in r2_j_arr(ex, "arms")
     var arm_lvt = lvt
+    var arm_lvo = lvo
     if k == "match"
       match r2_j_get(ex, "expr")
         Some(t_ex) =>
           let tk = r3_infer_opt_inner_kind(t_ex, owner, lvt, cur)
-          if tk != ""
-            match r2_j_get(arm, "pat")
-              Some(ap) =>
-                if r2_j_str(ap, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(ap, "path")) == "Some"
-                  let elems = r2_j_arr(ap, "elems")
-                  if elems.len() == 1 and r2_j_str(List::at(elems, 0), "kind") == "ident"
-                    arm_lvt = arm_lvt.insert(r2_safe_ident(r2_j_str(List::at(elems, 0), "name")), tk)
-              None => ()
+          let to = r64q_expr_origin(t_ex, lvo)
+          match r2_j_get(arm, "pat")
+            Some(ap) =>
+              if r2_j_str(ap, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(ap, "path")) == "Some"
+                let elems = r2_j_arr(ap, "elems")
+                if elems.len() == 1 and r2_j_str(List::at(elems, 0), "kind") == "ident"
+                  let avn = r2_safe_ident(r2_j_str(List::at(elems, 0), "name"))
+                  arm_lvo = arm_lvo.insert(avn, to)
+                  if tk != ""
+                    arm_lvt = arm_lvt.insert(avn, tk)
+            None => ()
         None => ()
     cur = match r2_j_get(arm, "body")
-      Some(b) => r3_scan_local_mut_expr(b, owner, arm_lvt, cur)
+      Some(b) => r3_scan_local_mut_expr(b, owner, arm_lvt, arm_lvo, in_closure, cur)
       None => cur
   cur
 
-fn r3_scan_local_mut_block(blk: Json, owner: String, lvt_in: Map<String, String>, st: R2State) -> R2State
+fn r3_scan_local_mut_block(blk: Json, owner: String, lvt_in: Map<String, String>, lvo_in: Map<String, String>, in_closure: Bool, st: R2State) -> R2State
   var cur = st
   var lvt = lvt_in
+  var lvo = lvo_in
   for stmt in r2_j_arr(blk, "stmts")
     let sk = r2_j_str(stmt, "kind")
     if sk == "let"
@@ -405,11 +445,15 @@ fn r3_scan_local_mut_block(blk: Json, owner: String, lvt_in: Map<String, String>
         Some(ie) =>
           let s_l = R2State { ..cur, var_kinds: lvt }
           let ik = r3_infer_expr_kind(ie, owner, s_l)
+          let io_orig = r64q_expr_origin(ie, lvo)
           match r2_j_get(stmt, "pat")
             Some(p) =>
               let pk = r2_j_str(p, "kind")
-              if pk == "ident" and ik != ""
-                lvt = lvt.insert(r2_safe_ident(r2_j_str(p, "name")), ik)
+              if pk == "ident"
+                let b_id = r2_safe_ident(r2_j_str(p, "name"))
+                lvo = lvo.insert(b_id, io_orig)
+                if ik != ""
+                  lvt = lvt.insert(b_id, ik)
               else if pk == "struct"
                 let src_ty = if r2_j_str(ie, "kind") == "path" and List::at(r2_join_path(ie, "path"), 0) == "self"
                   r3_base_type_name(owner)
@@ -422,18 +466,19 @@ fn r3_scan_local_mut_block(blk: Json, owner: String, lvt_in: Map<String, String>
                       Some(fp) => if r2_j_str(fp, "kind") == "ident" { r2_safe_ident(r2_j_str(fp, "name")) } else { "" }
                       None => r2_safe_ident(fn_)
                     if bn != "" and bn != "_"
+                      lvo = lvo.insert(bn, "alias")
                       lvt = match cur.field_kinds.get(src_ty + "::" + fn_)
                         Some(ftag) => lvt.insert(bn, ftag)
                         None => lvt
             None => ()
-          cur = r3_scan_local_mut_expr(ie, owner, lvt, cur)
+          cur = r3_scan_local_mut_expr(ie, owner, lvt, lvo, in_closure, cur)
         None => ()
       cur = match r2_j_get(stmt, "diverge")
-        Some(db) => r3_scan_local_mut_block(db, owner, lvt, cur)
+        Some(db) => r3_scan_local_mut_block(db, owner, lvt, lvo, in_closure, cur)
         None => cur
     else if sk == "expr"
       cur = match r2_j_get(stmt, "expr")
-        Some(ex) => r3_scan_local_mut_expr(ex, owner, lvt, cur)
+        Some(ex) => r3_scan_local_mut_expr(ex, owner, lvt, lvo, in_closure, cur)
         None => cur
   cur
 
@@ -467,17 +512,21 @@ fn r3_scan_crate_local_muts(items: List<Json>, st: R2State) -> R2State
           match r2_j_get(ii, "body")
             Some(blk) =>
               var lvt: Map<String, String> = Map::new()
+              var lvo: Map<String, String> = Map::new()
               match r2_j_get(ii, "sig")
                 Some(sig) =>
                   for p in r2_j_arr(sig, "params")
                     if r2_j_str(p, "kind") == "typed"
                       match r2_j_get(p, "ty")
                         Some(pt) =>
-                          let unref = if r2_j_str(pt, "kind") == "ref" { r2_j_get(pt, "elem") } else { Some(pt) }
+                          let is_ref_p = r2_j_str(pt, "kind") == "ref"
+                          let is_mut_ref_p = is_ref_p and r2_j_bool(pt, "is_mut")
+                          let unref = if is_ref_p { r2_j_get(pt, "elem") } else { Some(pt) }
                           match unref
                             Some(ut) =>
                               let pn = r2_safe_ident(r2_j_str(p, "name"))
                               let tn = r2_j_str(ut, "name")
+                              lvo = lvo.insert(pn, if is_mut_ref_p or is_ref_p { "alias" } else { "owned" })
                               if r2_j_str(ut, "smart_ptr") == "map" or tn == "FxHashMap" or tn == "AHashMap"
                                 lvt = lvt.insert(pn, "map")
                               else if tn != ""
@@ -485,12 +534,12 @@ fn r3_scan_crate_local_muts(items: List<Json>, st: R2State) -> R2State
                             None => ()
                         None => ()
                 None => ()
-              cur = r3_scan_local_mut_block(blk, owner, lvt, cur)
+              cur = r3_scan_local_mut_block(blk, owner, lvt, lvo, false, cur)
             None => ()
     else if kind == "fn"
       match r2_j_get(item, "body")
         Some(blk) =>
-          cur = r3_scan_local_mut_block(blk, "", Map::new(), cur)
+          cur = r3_scan_local_mut_block(blk, "", Map::new(), Map::new(), false, cur)
         None => ()
   cur
 

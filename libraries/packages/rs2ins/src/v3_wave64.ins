@@ -214,10 +214,20 @@ fn r64_scan_dep_exports(dep_name: String, dep_pkg_dir: String, cat: R3CrateCatal
                   dep_mod_fns: dmf
                 }
             else if nm != "" and nm.contains("::")
-              cur = R3CrateCatalog {
-                ..cur,
-                dep_fns: cur.dep_fns.insert(pkg_key + "::" + nm, pkg_key + "::" + nm)
-              }
+              let nparts = text::split(nm, "::")
+              let nlast = r2_last_seg(nparts)
+              if starts_with(nlast, "const_")
+                cur = R3CrateCatalog {
+                  ..cur,
+                  dep_consts: cur.dep_consts.insert(pkg_key + "::" + nm, pkg_key + "::" + nm),
+                  dep_mod_fns: cur.dep_mod_fns.insert(pkg_key + "::" + nm, pkg_key + "::" + nm)
+                }
+              else
+                cur = R3CrateCatalog {
+                  ..cur,
+                  dep_fns: cur.dep_fns.insert(pkg_key + "::" + nm, pkg_key + "::" + nm),
+                  dep_mod_fns: cur.dep_mod_fns.insert(pkg_key + "::" + nm, pkg_key + "::" + nm)
+                }
       Err(_) => ()
   cur
 
@@ -482,6 +492,8 @@ fn r64_collect_transitive_deps(dep_lines: List<String>, workspace_map: Map<Strin
 fn r64_lower_into_inner_ty(raw: String, st: R2State) -> (String, R2State)
   let cleaned = text::replace(text::replace(text::trim(raw), " :: ", "::"), ":: ", "::")
   let no_sp = text::replace(cleaned, " ::", "::")
+  if no_sp == "SharedString" or no_sp == "gpui::SharedString"
+    return ("String", st)
   if not no_sp.contains("::")
     match r2_prim_type(no_sp)
       Some(prim) => return (prim, st)
@@ -686,9 +698,12 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
       return Some(r2_expr_ok_pre(st, "(" + unwrap_val + " == None)", recv_pre))
     if p_last == "get"
       return Some(r2_expr_ok_pre(st, unwrap_val + ".get()", recv_pre))
+    match r64q_unwrap_ref_for_clone(recv_code, mname, a0, recv_pre, st)
+      Some(cl_out) => return Some(cl_out)
+      None => ()
   None
 
-fn r64_lower_set_method(rkind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+fn r64_lower_set_method(recv: Json, rkind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if rkind != "set"
     return None
   let s0 = r2_add_import(st, "std::set")
@@ -702,17 +717,13 @@ fn r64_lower_set_method(rkind: String, r_code: String, r_pre: List<String>, mnam
   if mname == "insert" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, s0)
     let item = List::at(ac, 0)
-    if ends_with(r_code, ".get()")
-      let rbase = text::slice(r_code, 0, r_code.len() - 6)
-      return Some(r2_expr_ok_pre(s1, rbase + ".set(set::add(" + r_code + ", " + item + "))", r_pre + ap))
-    return Some(r2_expr_ok_pre(s1, r_code + " = set::add(" + r_code + ", " + item + ")", r_pre + ap))
+    let upd_i = r64e_assign_recv_ast(recv, r_code, "set::add(" + r_code + ", " + item + ")", self_ty, s1, [])
+    return Some(r2_expr_ok_pre(upd_i.state, upd_i.code, r_pre + ap + upd_i.prelude))
   if mname == "remove" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, s0)
     let item = List::at(ac, 0)
-    if ends_with(r_code, ".get()")
-      let rbase = text::slice(r_code, 0, r_code.len() - 6)
-      return Some(r2_expr_ok_pre(s1, rbase + ".set(set::remove(" + r_code + ", " + item + "))", r_pre + ap))
-    return Some(r2_expr_ok_pre(s1, r_code + " = set::remove(" + r_code + ", " + item + ")", r_pre + ap))
+    let upd_r = r64e_assign_recv_ast(recv, r_code, "set::remove(" + r_code + ", " + item + ")", self_ty, s1, [])
+    return Some(r2_expr_ok_pre(upd_r.state, upd_r.code, r_pre + ap + upd_r.prelude))
   None
 
 fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R2ExprOut>

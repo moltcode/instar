@@ -528,7 +528,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
         st_sb = R2State { ..st_sb, var_kinds: st_sb.var_kinds.insert(p0n, sb_elem).insert(p1n, sb_elem) }
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st_sb)
     let s2 = R2State { ..s1, var_kinds: saved_sb_vk, needs_list_set_helper: true, needs_sort_helper: true }
-    let sorted = "rs_sort_by(" + r_code + ", " + List::at(ac, 0) + ")"
+    let sorted = "rs_sort_by(" + r_code + ", " + r64q_strip_sort_cmp_some(List::at(ac, 0)) + ")"
     return Some(r2_expr_ok_pre(s2, r64e_assign_recv_code(r_code, sorted), r_pre + ap))
   if mname == "sort_by_key" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)

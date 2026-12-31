@@ -200,13 +200,20 @@ fn r64e_lower_gpui_asset_size(r_code: String, r_pre: List<String>, margs: List<J
 fn r64e_wrap_elem_id_arg_val(ac: String, st: R2State) -> (String, R2State)
   if starts_with(ac, "gpui::element_id(")
     return (ac, st)
+  let ac_c = r64c_strip_parens(ac)
+  let vt_e = match st.var_types.get(ac_c) { Some(t) => t, None => "" }
+  let vk_e = match st.var_kinds.get(ac_c) { Some(t) => t, None => "" }
+  if vt_e == "gpui::ElementId" or vt_e == "ElementId" or vk_e == "gpui::ElementId" or vk_e == "ElementId" or r64q_is_elem_id_field(ac, st)
+    return (ac, st)
   let sg = r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")
+  if vt_e == "Tuple<String,Int>" or vt_e == "(String, Int)" or vk_e == "Tuple<String,Int>" or vk_e == "(String, Int)"
+    return ("gpui::element_id((" + ac + ").0 + \"-\" + text((" + ac + ").1))", sg)
   if starts_with(ac, "(") and ends_with(ac, ")") and ac.contains(", ")
     let inner = r64f_drop_suffix(r64f_drop_prefix(ac, 1), 1)
     let parts = text::split(inner, ", ")
     if parts.len() == 2
       return ("gpui::element_id(" + List::at(parts, 0) + " + \"-\" + text(" + List::at(parts, 1) + "))", sg)
-  if starts_with(ac, "\"") or st.var_kinds.get(ac) == Some("string") or ac.contains("\u007b") or ac.contains("_fmt_") or ends_with(ac, ".as_str()") or ends_with(ac, ".to_string()") or ends_with(ac, ".id") or ends_with(ac, ".key") or ends_with(ac, ".name")
+  if starts_with(ac, "\"") or vk_e == "string" or vt_e == "String" or ac.contains("\u007b") or ac.contains("_fmt_") or ends_with(ac, ".as_str()") or ends_with(ac, ".to_string()") or ends_with(ac, ".id") or ends_with(ac, ".key") or ends_with(ac, ".name")
     let clean = if ends_with(ac, ".as_str()") { r64f_drop_suffix(ac, 9) } else { ac }
     return ("gpui::element_id(" + clean + ")", sg)
   (ac, st)

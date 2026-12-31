@@ -516,19 +516,15 @@ fn r64i_is_range_tuple_field_expr(r_code: String, mname: String, self_ty: String
     return Some(r_code + ".1")
   None
 
-fn r64i_lower_set_insert_bool(stmt_pos: Bool, r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+fn r64i_lower_set_insert_bool(stmt_pos: Bool, recv: Json, r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if stmt_pos or r_eff_kind != "set" or mname != "insert" or margs.len() != 1
     return None
   let s0 = r2_add_import(st, "std::set")
   let (ac, ap, s1) = r2_lower_args(margs, self_ty, s0)
   let item = List::at(ac, 0)
   let (ins_t, s2) = r2_fresh_temp(s1, "_ins")
-  let upd = if ends_with(r_code, ".get()")
-    let rbase = r64f_drop_suffix(r_code, 6)
-    rbase + ".set(set::add(" + r_code + ", " + item + "))"
-  else
-    r_code + " = set::add(" + r_code + ", " + item + ")"
-  Some(r2_expr_ok_pre(s2, ins_t, r_pre + ap + ["let " + ins_t + " = not set::has(" + r_code + ", " + item + ")", upd]))
+  let upd_o = r64e_assign_recv_ast(recv, r_code, "set::add(" + r_code + ", " + item + ")", self_ty, s2, [])
+  Some(r2_expr_ok_pre(upd_o.state, ins_t, r_pre + ap + ["let " + ins_t + " = not set::has(" + r_code + ", " + item + ")"] + upd_o.prelude + [upd_o.code]))
 
 fn r64i_lower_keep_brace_typed(recv: Json, r_code: String, r_pre: List<String>, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   let kb_st = if r2_j_str(List::at(margs, 0), "kind") == "closure" and r2_j_arr(List::at(margs, 0), "params").len() == 1

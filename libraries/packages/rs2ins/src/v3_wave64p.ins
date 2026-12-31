@@ -150,6 +150,10 @@ fn r64p_bind_callback_closure_params(mname: String, margs: List<Json>, self_ty: 
     let (p2, _) = r2_closure_param(List::at(ps, 2), 2)
     if p2 != "" and p2 != "_"
       return Some(R2State { ..st, var_types: st.var_types.insert(p2, "gpui::Context"), var_kinds: st.var_kinds.insert(p2, "gpui::Context") })
+  if mname == "on_mouse_down_out" and margs.len() == 1 and ps.len() == 3
+    let (p2, _) = r2_closure_param(List::at(ps, 2), 2)
+    if p2 != "" and p2 != "_"
+      return Some(R2State { ..st, var_types: st.var_types.insert(p2, "gpui::App"), var_kinds: st.var_kinds.insert(p2, "gpui::App") })
   if (mname == "on_mouse_move" or mname == "on_mouse_down" or mname == "on_key_down") and margs.len() == 1 and ps.len() == 2
     let (p1, _) = r2_closure_param(List::at(ps, 1), 1)
     if p1 != "" and p1 != "_"

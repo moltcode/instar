@@ -816,7 +816,7 @@ fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2Stat
         if ends_with(ro_u.code, ".get()") and upd_ty != "" and upd_ty != "Ref" and upd_ty != "option" and upd_ty != "result" and upd_ty != "map" and upd_ty != "list" and upd_ty != "set"
           let ref_base = text::slice(ro_u.code, 0, ro_u.code.len() - 6)
           return Some(r2_expr_ok_pre(ro_u.state, ref_base + ".set(" + upd_ty + " \u007b .." + ro_u.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro_u.prelude))
-        if upd_ty != "" and (st.serde_structs.get(r3_base_type_name(rty)) == Some(true) or st.serde_structs.get(upd_ty) == Some(true))
+        if upd_ty != "" and (st.serde_structs.get(r3_base_type_name(rty)) == Some(true) or st.serde_structs.get(upd_ty) == Some(true) or (r64q_is_struct_update_safe_ty(upd_ty) and r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1 and ro_u.code != "self"))
           let ro = r2_lower_expr(recv, self_ty, st, false)
           if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1
             return Some(r2_expr_ok_pre(ro.state, ro.code + " = " + upd_ty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude))
@@ -862,7 +862,7 @@ fn r3_lower_ref_compound_assign(left: Json, bop_in: String, rhs_code: String, se
           return Some(r2_expr_ok_pre(s1, tmp + "." + fname + ".set(" + tmp + "." + fname + ".get() " + bop + " (" + rhs_code + "))", pre + ro.prelude + ["let " + tmp + " = " + ro.code]))
         let ro_c = r2_lower_expr(recv, self_ty, st, false)
         let upd_ty_c = r64o_resolve_struct_update_type(ro_c.code, rty, ro_c.state)
-        if upd_ty_c != "" and (st.serde_structs.get(r3_base_type_name(rty)) == Some(true) or st.serde_structs.get(upd_ty_c) == Some(true))
+        if upd_ty_c != "" and (st.serde_structs.get(r3_base_type_name(rty)) == Some(true) or st.serde_structs.get(upd_ty_c) == Some(true) or (r64q_is_struct_update_safe_ty(upd_ty_c) and r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1 and ro_c.code != "self"))
           if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1
             return Some(r2_expr_ok_pre(ro_c.state, ro_c.code + " = " + upd_ty_c + " \u007b .." + ro_c.code + ", " + fname + ": " + ro_c.code + "." + fname + " " + bop + " (" + rhs_code + ") \u007d", pre + ro_c.prelude))
           let (stmp, s1) = r2_fresh_temp(ro_c.state, "_supd")

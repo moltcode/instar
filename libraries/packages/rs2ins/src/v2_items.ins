@@ -38,6 +38,7 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
         Some(m) => m
         None => r2_const_fn_name(name)
       cur = R2State { ..cur, consts: cur.consts.insert(name, cfn) }
+      cur = r64q_record_const_dur_ms(item, cfn, cur)
       match r2_j_get(item, "ty")
         Some(ct) =>
           let ct_nm = r2_j_str(ct, "name")

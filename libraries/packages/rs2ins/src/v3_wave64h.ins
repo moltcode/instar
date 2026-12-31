@@ -823,6 +823,14 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
       let pat2 = fn_n + "(" + p0n + ", " + cx_name + ")"
       if cur.contains(pat2)
         cur = text::replace(cur, pat2, fn_n + "(" + p0n + ", " + cx_name + ".typed(" + p0n + "_e))")
+      if cur.contains(fn_n + "(") and cur.contains(", " + cx_name + ")")
+        cur = text::replace(cur, ", " + cx_name + ")", ", " + cx_name + ".typed(" + p0n + "_e))")
+      if cur.contains(fn_n + "(") and cur.contains(", " + cx_name + ", ")
+        cur = text::replace(cur, ", " + cx_name + ", ", ", " + cx_name + ".typed(" + p0n + "_e), ")
+    if cur.contains(cx_name + ".listener(")
+      cur = text::replace(cur, cx_name + ".listener(", cx_name + ".typed(" + p0n + "_e).listener(")
+    if cur.contains(cx_name + ".spawn_task(")
+      cur = text::replace(cur, cx_name + ".spawn_task(", cx_name + ".typed(" + p0n + "_e).spawn_task(")
     for mn in tcx_methods
       let mp1 = p0n + "." + mn + "(" + cx_name + ")"
       if cur.contains(mp1)
@@ -881,7 +889,7 @@ fn r64h_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
     else
       match call_arg_map.get(text(i))
         Some(ct) => ct
-        None => ""
+        None => r64q_infer_param_ty_from_struct_body(pn, body_ex, self_ty, st)
     if found_ty == ""
       return None
     ptypes_list = ptypes_list + [found_ty]

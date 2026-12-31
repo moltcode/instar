@@ -1037,3 +1037,55 @@ test v3_w64p_lazylock_mutex_and_fn_opt_ret_export
   assert(src.contains("list::last("))
   assert(exp.contains("__fn_opt_ret__::maybe_num"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64q_origin_tracking_ref_and_let_else_struct
+  let lib_rs = "use std::collections::HashMap;\npub struct LocalBox \u007b pub n: i64 \u007d\npub struct AliasedEntry \u007b pub hits: i64 \u007d\npub struct Table \u007b pub m: HashMap<String, AliasedEntry> \u007d\npub enum Sheet \u007b Empty, Open \u007b count: i64 \u007d \u007d\npub fn bump_owned() -> LocalBox \u007b let mut b = LocalBox \u007b n: 0 \u007d; b.n = 1; b \u007d\nimpl Table \u007b pub fn bump_alias(&mut self, k: &str) \u007b if let Some(e) = self.m.get_mut(k) \u007b e.hits = e.hits + 1; \u007d \u007d \u007d\npub fn unwrap_open(s: Option<Sheet>) -> i64 \u007b let Some(Sheet::Open \u007b count, .. \u007d) = s else \u007b return 0; \u007d; count \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64q-ref-", "w64q_ref", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("pub struct LocalBox\n  n: Int"))
+  assert(src.contains("LocalBox \u007b ..b, n: 1 \u007d"))
+  assert(src.contains("hits: Ref<Int>"))
+  assert(src.contains("Some(Open(_evi)) => _evi"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64q_shared_string_gpui_types_and_render_image
+  let lib_rs = "use gpui::\u007bAnimation, EntityId, MouseUpEvent, RenderImage, ScrollEvent, SharedString, WindowId\u007d;\npub struct Meta \u007b pub label: SharedString, pub win: WindowId, pub ent: EntityId \u007d\npub fn echo(s: impl Into<SharedString>) -> SharedString \u007b s.into() \u007d\npub fn ev_ok(_a: &MouseUpEvent, _b: &ScrollEvent, _c: Animation) \u007b\u007d\npub fn img_len(img: &RenderImage) -> usize \u007b let _ = img.size(0); img.as_bytes(0).len() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64q-ss-", "w64q_ss", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains("gpui::SharedString"))
+  assert(src.contains("win: gpui::WindowId"))
+  assert(src.contains("ent: gpui::EntityId"))
+  assert(src.contains("gpui::MouseUpEvent"))
+  assert(src.contains("gpui::ScrollEvent"))
+  assert(src.contains("gpui::Animation"))
+  assert(src.contains("img.size()"))
+  assert(src.contains("img.as_bytes()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64q_mouse_down_out_elem_id_and_text_ops
+  let lib_rs = "use gpui::\u007bAnimation, Context, Div, Stateful, Window, div\u007d;\nuse std::time::Duration;\npub struct View;\npub fn bind_out(d: Stateful<Div>, cx: &mut Context<View>) -> Stateful<Div> \u007b d.on_mouse_down_out(cx.listener(|_v, _e, _w, _cx| \u007b\u007d)) \u007d\npub fn anim(d: Div) -> Div \u007b d.with_animation(\"spin\", Animation::new(Duration::from_millis(100)), |el, _t| el) \u007d\npub fn split_two(s: &str, i: usize) -> (&str, &str) \u007b s.split_at(i) \u007d\npub fn cut(x: f64) -> f64 \u007b x.trunc() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64q-ui-", "w64q_ui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".on_mouse_down_out(|_e, _w, _app|"))
+  assert(src.contains(".with_animation(gpui::element_id(\"spin\")"))
+  assert(src.contains("text::slice("))
+  assert(src.contains("math::trunc("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64q_dur_sort_with_borrow_and_closure_struct
+  let lib_rs = "use std::cell::RefCell;\nuse std::time::Duration;\npub struct Pair \u007b pub ms: i64, pub label: String \u007d\nthread_local! \u007b pub static NAME: RefCell<String> = RefCell::new(String::new()); \u007d\npub fn get_name() -> String \u007b NAME.with_borrow(Clone::clone) \u007d\npub fn dur(secs: f32) -> Duration \u007b Duration::from_secs_f32(secs) \u007d\npub fn sort_f(mut xs: Vec<f64>) -> Vec<f64> \u007b xs.sort_by(|a, b| a.partial_cmp(b).unwrap()); xs \u007d\npub fn make_pair() -> Pair \u007b let mk = |ms, label| Pair \u007b ms, label \u007d; mk(10, \"ok\".to_string()) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64q-ops-", "w64q_ops", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("const_name().get()"))
+  assert(src.contains("Duration::ms(math::round("))
+  assert(not src.contains(" else \u007b 0 \u007d)?"))
+  assert(src.contains("let mk: fn(Int, String) -> Pair"))
+  let _ = os::capture("rm", ["-rf", root])

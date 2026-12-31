@@ -17,6 +17,9 @@ pub struct Window
   handle: Option<AnyWindowHandle>
   pointer: Ref<Point<Pixels>>
   animation_requested: Ref<Bool>
+  animation_starts: Ref<Map<String, Int>>
+  previous_animations: Map<String, Int>
+  frame_time: Int
   modifier_state: Ref<Modifiers>
   active_focus: Ref<Option<FocusHandle>>
   action_routes: Ref<Option<ActionRoutes>>
@@ -30,6 +33,7 @@ pub fn window(title: String, width: Int, height: Int) -> Window
     mouse_listeners: Ref::new<List<MouseEventListener>>([]), handle: None,
     pointer: Ref::new(position(0, 0)), animation_requested: Ref::new(false), modifier_state: Ref::new(modifiers(0)),
     active_focus: Ref::new<Option<FocusHandle>>(None), action_routes: Ref::new<Option<ActionRoutes>>(None),
+    animation_starts: Ref::new<Map<String, Int>>({}), previous_animations: {}, frame_time: 0,
     layouts: new_layouts(), placed_layouts: new_placed_layouts(), element_states: Ref::new<Map<String, GlobalValue>>({}), quads: vec::new() }
 
 pub fn Window::window_handle(self) -> AnyWindowHandle
@@ -66,6 +70,10 @@ impl Element for RequestedLayout
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.element.prepare_in(controls, cx)
 
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.element.prepaint(window, cx)
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.element.paint(window, cx)
   fn listeners(self) -> List<Listeners>
     self.element.listeners()
 
@@ -73,8 +81,11 @@ impl Element for RequestedLayout
     self.element.scroll_handles()
 
 pub fn Window::request_element_layout<E: Element>(self, element: E) -> LayoutId
+  self.register_layout(any_element(element))
+
+fn Window::register_layout(self, element: AnyElement) -> LayoutId
   let index = 0 - gpui::next_id() - 1
-  let child = any_element(RequestedLayout { index, element: any_element(element) })
+  let child = any_element(RequestedLayout { index, element })
   self.layouts.update(|layouts| layouts.insert(index, child))
   LayoutId { index }
 
@@ -361,8 +372,11 @@ fn dispatch_action_at(listeners: Map<String, Listeners>, keys: ui::KeyRoute, id:
   app.dispatch(id)
 
 pub fn App::dispatch_key(self, scene: Scene, event: KeyDownEvent) -> Bool
+  let stroke = event.keystroke
+  let mods = if stroke.modifiers == Modifiers::default() { event.modifiers } else { stroke.modifiers }
+  let event = KeyDownEvent { ..event, modifiers: mods, keystroke: Keystroke { ..stroke, modifiers: mods } }
   match scene.mouse_window
-    Some(window) => window.modifier_state.set(event.modifiers)
+    Some(window) => window.modifier_state.set(mods)
     None => ()
   let cx = Context { ..self.context, current_window: Ref::new(scene.mouse_window), propagating: Ref::new(true) }
   let keys = focused_keys(scene.frame, cx.focus_cell().get())
@@ -386,10 +400,11 @@ fn focused_keys(frame: ui::Frame, focus: Option<FocusHandle>) -> ui::KeyRoute
     None => ()
   frame.root_keys
 
-fn Desktop::key(self, value: String, flags: Int) -> Desktop
+fn Desktop::key(self, value: String, flags: Int, key_char: Option<String>) -> Desktop
   let before = self.app.context.revision.get()
-  let stroke = keystroke(value)
-  let event = KeyDownEvent { keystroke: stroke, modifiers: modifiers(flags), held: flags / 16 % 2 != 0 }
+  let mods = modifiers(flags)
+  let stroke = Keystroke { ..keystroke(value), modifiers: mods, key_char }
+  let event = KeyDownEvent { keystroke: stroke, modifiers: mods, held: flags / 16 % 2 != 0 }
   let consumed = self.app.dispatch_key(self.scene, event)
   if not consumed and value == "escape"
     self.app.context.focus(None)
@@ -479,8 +494,8 @@ fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String)
     2 => self.button_down(x, y, delta)
     3 => self.wheel(x, y, delta, false)
     9 => self.wheel(x, y, delta, true)
-    4 => self.key(value, delta)
-    5 => self.key(value, delta)
+    4 => self.key(value, delta, Some(value))
+    5 => self.key(value, delta, None)
     6 =>
       let at = self.controls.mouse.unwrap_or((x, y))
       let event = PointerExit(MouseExitEvent { position: position(at.0, at.1), modifiers: modifiers(delta), pressed_button: self.pressed_button })
@@ -645,7 +660,7 @@ fn Desktop::shot_step(self, spec: String) -> Result<Desktop, String>
       for hit in self.scene.frame.hits
         if hit.input == parts[0]
           self.app.context.focus(Some(focus_handle(hit.input)))
-          return Ok(self.redraw().key(parts[1], 0))
+          return Ok(self.redraw().key(parts[1], 0, None))
       Err("ui shot: missing focus target {parts[0]}")
     _ => Err("ui shot: invalid GPUI action {spec}")
 

@@ -11,9 +11,11 @@ pub fn focus_handle(id: String) -> FocusHandle
 
 pub struct Keystroke
   key: String
+  modifiers: Modifiers
+  key_char: Option<String>
 
 pub fn keystroke(key: String) -> Keystroke
-  Keystroke { key: text::lower_ascii(key) }
+  Keystroke { key: text::lower_ascii(key), modifiers: Modifiers::default(), key_char: None }
 
 pub struct KeyBinding
   scope: Option<FocusHandle>
@@ -37,11 +39,18 @@ pub fn Keymap::resolve(self, focus: Option<FocusHandle>, stroke: Keystroke) -> O
   self.resolve_in(focus, [], stroke)
 
 fn Keymap::resolve_in(self, focus: Option<FocusHandle>, contexts: List<String>, stroke: Keystroke) -> Option<String>
+  match self.resolve_exact(focus, contexts, stroke)
+    Some(action) => Some(action)
+    None if stroke.modifiers != Modifiers::default() =>
+      self.resolve_exact(focus, contexts, Keystroke { ..stroke, modifiers: Modifiers::default() })
+    None => None
+
+fn Keymap::resolve_exact(self, focus: Option<FocusHandle>, contexts: List<String>, stroke: Keystroke) -> Option<String>
   var fallback: Option<String> = None
   var contextual: Option<String> = None
   var depth = contexts.len()
   for binding in self.bindings
-    if binding.stroke.key != stroke.key { continue }
+    if binding.stroke.key != stroke.key or binding.stroke.modifiers != stroke.modifiers { continue }
     match binding.scope
       Some(handle) if focus == Some(handle) => return Some(binding.action)
       None =>
@@ -169,6 +178,10 @@ impl Element for EntityElement
   fn as_node(self) -> ui::Node
     self.rendered.get().as_node()
 
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.rendered.get().prepaint(window, cx)
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.rendered.get().paint(window, cx)
   fn listeners(self) -> List<Listeners>
     self.rendered.get().listeners()
 

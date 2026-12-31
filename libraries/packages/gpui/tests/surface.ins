@@ -972,3 +972,116 @@ test typed_context_observes_target_notifications
   sub.drop()
   target.notify(model.context)
   assert(observed.get() == 4)
+
+struct KeystrokeView
+  received: Ref<Option<KeyDownEvent>>
+
+impl Render for KeystrokeView
+  fn render(self, cx: Context) -> AnyElement
+    let received = self.received
+    div().on_key_down(|event, _cx| received.set(Some(event))).into_any_element()
+
+test keystroke_text_and_modifiers_reach_key_listeners
+  let plain = keystroke("A")
+  assert(plain.key == "a" and plain.key_char == None and plain.modifiers == Modifiers::default())
+  let shifted = Keystroke { ..plain, modifiers: modifiers(1), key_char: Some("A") }
+  let keys = keymap().bind(None, shifted, "shifted").bind(None, plain, "plain")
+  assert(keys.resolve(None, plain) == Some("plain"))
+  assert(keys.resolve(None, shifted) == Some("shifted"))
+  assert(keys.resolve(None, Keystroke { ..shifted, modifiers: modifiers(2) }) == Some("plain"))
+  let received = Ref::new<Option<KeyDownEvent>>(None)
+  let model = app(KeystrokeView { received })
+  let desktop = desktop(model, 24, 24)
+  let _ = desktop.platform(4, 0, 0, 17, "A")
+  let event = received.get().unwrap_or_else(|| panic("missing text key"))
+  assert(event.keystroke == shifted and event.modifiers == shifted.modifiers and event.held)
+  let _ = desktop.platform(5, 0, 0, 2, "enter")
+  let event = received.get().unwrap_or_else(|| panic("missing control key"))
+  assert(event.keystroke.key_char == None and event.keystroke.modifiers.control)
+
+test zero_size_and_optional_children_on_both_builders
+  let missing: Option<TextElement> = None
+  let plain = div().size(8.0).size_0().child(label("first")).child_opt(missing).child_opt(Some(label("plain")))
+  let stateful = div().size(8.0).id(element_id("zero")).size_0().child_opt(missing).child_opt(Some(label("stateful")))
+  let plain = plain.as_node()
+  let stateful = stateful.as_node()
+  assert(plain.width == 0 and plain.height == 0 and plain.children.len() == 2)
+  assert(plain.children[0].label == "first" and plain.children[1].label == "plain")
+  assert(stateful.width == 0 and stateful.height == 0 and stateful.children.len() == 1)
+  assert(stateful.element_id == "zero" and stateful.children[0].label == "stateful")
+
+struct AnimatedView
+  shown: Ref<Bool>
+
+impl Render for AnimatedView
+  fn render(self, cx: Context) -> AnyElement
+    if not self.shown.get() { return div().into_any_element() }
+    let anim = Animation::new(Duration::ms(100)).with_easing(|t| t * t)
+    div().child(div().h(5.0).probe("animated-width")
+      .with_animation(element_id("grow"), anim, |value, t| value.w(10.0 + 20.0 * t)))
+      .child(div().id(element_id("animated-stateful"))
+        .with_animation(element_id("instant"), Animation::new(Duration::ms(0)), |value, t| value.h(4.0 * t)))
+      .into_any_element()
+
+test animation_progress_and_window_lifetime
+  let anim = Animation::new(Duration::ms(100))
+  assert(anim.progress(25000000) == (0.25, true))
+  assert(anim.progress(200000000) == (1.0, false))
+  assert(anim.repeat().progress(225000000) == (0.25, true))
+  assert(anim.with_easing(|_| -2.0).progress(0) == (0.0, true))
+  assert(anim.with_easing(|_| 2.0).progress(0) == (1.0, true))
+  let shown = Ref::new(true)
+  let model = app(AnimatedView { shown })
+  let first = window("animated", 60, 30)
+  let second = window("separate", 60, 30)
+  let start = first.scene(model, ui::interaction())
+  assert(start.frame.nodes.any(|node| node.id == "animated-width" and node.w == 10))
+  assert(start.frame.nodes.any(|node| node.id == "animated-stateful" and node.h == 4))
+  assert(first.animation_requested.get())
+  first.animation_starts.update(|starts| starts.insert("grow", starts["grow"].unwrap_or(0) - 200000000))
+  let end = first.scene(model, ui::interaction())
+  assert(end.frame.nodes.any(|node| node.id == "animated-width" and node.w == 30))
+  assert(not first.animation_requested.get())
+  let separate = second.scene(model, ui::interaction())
+  assert(separate.frame.nodes.any(|node| node.id == "animated-width" and node.w == 10))
+  shown.set(false)
+  let _ = first.scene(model, ui::interaction())
+  shown.set(true)
+  let restarted = first.scene(model, ui::interaction())
+  assert(restarted.frame.nodes.any(|node| node.id == "animated-width" and node.w == 10))
+
+struct PhaseElement
+  layout: Ref<Option<LayoutId>>
+  staged: Ref<Option<Bounds<Pixels>>>
+
+impl Element for PhaseElement
+  fn as_node(self) -> ui::Node
+    div().w(11.0).h(7.0).as_node()
+
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    let id = self.layout.get().unwrap_or_else(|| panic("missing layout id"))
+    self.staged.set(window.layout_bounds(id))
+
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    let area = self.staged.get().unwrap_or_else(|| panic("paint ran before prepaint"))
+    window.paint_quad(fill(area, rgb(8, 9, 10).to_hsla()))
+
+struct PhaseView
+  item: PhaseElement
+
+impl Render for PhaseView
+  fn render(self, cx: Context) -> AnyElement
+    let window = cx.window().unwrap_or_else(|| panic("missing window"))
+    let child = any_element(self.item).request_layout(window, cx.as_app())
+    self.item.layout.set(Some(child))
+    let parent = window.request_layout(div().p(8.0).get_style(), [child], cx)
+    window.layout_element(parent)
+
+test any_element_phases_use_window_layout_and_paint
+  let item = PhaseElement { layout: Ref::new<Option<LayoutId>>(None), staged: Ref::new<Option<Bounds<Pixels>>>(None) }
+  let model = app(PhaseView { item })
+  let window = window("phases", 80, 40)
+  let scene = window.scene(model, ui::interaction())
+  let area = item.staged.get().unwrap_or_else(|| panic("missing prepaint"))
+  assert(area.size == size(px(11.0), px(7.0)))
+  assert(scene.frame.paint.any(|command| command.box == bound_rect(area) and command.fill == rgb(8, 9, 10).packed()))

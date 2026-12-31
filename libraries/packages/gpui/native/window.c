@@ -1,5 +1,10 @@
 #include "instar_ffi.h"
 
+V gpui_duration_millis(int argc, V *args) {
+    (void)argc;
+    return instar_ffi_int(args[0].i);
+}
+
 bool ui_dark_appearance(void);
 
 V gpui_shell_dark_appearance(int argc, V *args) {

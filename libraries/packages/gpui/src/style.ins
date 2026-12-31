@@ -1,5 +1,6 @@
 import std::list
 import std::math
+import std::option
 import std::vec
 import ui
 
@@ -10,6 +11,11 @@ pub trait Element
   // Scene preparation supplies the render context to elements that need it.
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.prepare(controls)
+  // Bounds are available in prepaint. Custom paint can append window quads.
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    ()
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    ()
   fn listeners(self) -> List<Listeners>
     []
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -30,11 +36,26 @@ impl Element for AnyElement
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.element.prepare_in(controls, cx)
 
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.prepaint(window, cx)
+
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.paint(window, cx)
+
   fn listeners(self) -> List<Listeners>
     self.element.listeners()
 
   fn scroll_handles(self) -> List<ScrollHandle>
     self.element.scroll_handles()
+
+pub fn AnyElement::request_layout(self, window: Window, cx: App) -> LayoutId
+  window.register_layout(self)
+
+pub fn AnyElement::prepaint(self, window: Window, cx: App) -> Unit
+  self.element.prepaint_in(window, cx)
+
+pub fn AnyElement::paint(self, window: Window, cx: App) -> Unit
+  self.element.paint_in(window, cx)
 
 pub fn AnyElement::into_any_element(self) -> AnyElement
   self
@@ -90,9 +111,10 @@ pub struct Div
   key_scope: String
   group_name: String
   group_styles: List<(String, fn(Div) -> Div)>
+  animations: Option<DivAnimations>
 
 pub fn div() -> Div
-  Div { style: style(), children: [], scroll_handle: None, focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "", group_name: "", group_styles: [] }
+  Div { style: style(), children: [], scroll_handle: None, focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "", group_name: "", group_styles: [], animations: None }
 
 pub type CursorStyle
   CursorDefault
@@ -420,6 +442,14 @@ impl Styled for Div
 pub fn Div::child<E: Element>(self, child: E) -> Div
   self.children([any_element(child)])
 
+pub fn Div::size_0(self) -> Div
+  self.size(0.0)
+
+pub fn Div::child_opt<E: Element>(self, item: Option<E>) -> Div
+  match item
+    Some(child) => self.child(child)
+    None => self
+
 pub fn Div::child_once<R: RenderOnce>(self, child: R, cx: AppContext) -> Div
   self.children([child.render_once(cx)])
 
@@ -621,8 +651,14 @@ fn hover_styles(value: Div) -> List<(String, fn(ui::Node) -> ui::Node)>
     return (entry.0, change)
   })
 
+fn Div::prepared(self) -> Div
+  self.animations.map_or(self, |animations| animations.prepared.get().unwrap_or(self))
+
 impl Element for Div
   fn as_node(self) -> ui::Node
+    let self = match self.animations
+      Some(animations) => animations.prepared.get().unwrap_or_else(|| animate_div(self, animations.steps, None))
+      None => self
     let style = self.style
     let children = self.children.map(|child| child.as_node())
     let layout = if style.display == Flex and style.direction == Row { ui::row(children) } else { ui::col(children) }
@@ -647,13 +683,29 @@ impl Element for Div
     self.prepare_in(controls, None)
 
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
-    for child in self.children
+    let value = match self.animations
+      Some(animations) =>
+        let animated = animate_div(self, animations.steps, cx.and_then(|cx| cx.window()))
+        animations.prepared.set(Some(animated))
+        animated
+      None => self
+    for child in value.children
       child.prepare_in(controls, cx)
 
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    for child in self.prepared().children
+      child.prepaint(window, cx)
+
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    for child in self.prepared().children
+      child.paint(window, cx)
+
   fn listeners(self) -> List<Listeners>
+    let self = self.prepared()
     let own = if self.events.id == "" { [] } else { [self.events] }
     list::fold(self.children, own, |all, child| all + child.listeners())
   fn scroll_handles(self) -> List<ScrollHandle>
+    let self = self.prepared()
     let own = match self.scroll_handle
       Some(handle) if self.style.flow.scroll_y or self.style.flow.scroll_x =>
         handle.horizontal.set(not self.style.flow.scroll_y)
@@ -700,6 +752,10 @@ impl Element for ScrollView
     self.child.prepare(controls)
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.child.prepare_in(controls, cx)
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.child.prepaint(window, cx)
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.child.paint(window, cx)
   fn listeners(self) -> List<Listeners>
     self.child.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>

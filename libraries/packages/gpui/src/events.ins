@@ -160,6 +160,16 @@ pub struct Stateful<E>
 pub fn Stateful<T>::child<E: Element>(self, child: E) -> Stateful<T>
   Stateful { value: self.value.child(child) }
 
+pub fn Stateful<T>::size_0(self) -> Stateful<T>
+  Stateful { value: self.value.size_0() }
+
+pub fn Stateful<T>::child_opt<E: Element>(self, item: Option<E>) -> Stateful<T>
+  Stateful { value: self.value.child_opt(item) }
+
+pub fn Stateful<T>::with_animation(self, id: ElementId, anim: Animation, step: fn(Stateful<T>, Float) -> Stateful<T>) -> Stateful<T>
+  let apply: fn(Div, Float) -> Div = |value, progress| step(Stateful { value }, progress).value
+  Stateful { value: self.value.with_animation(id, anim, apply) }
+
 pub fn Stateful<T>::children(self, children: List<AnyElement>) -> Stateful<T>
   Stateful { value: self.value.children(children) }
 
@@ -306,6 +316,10 @@ impl<T> Element for Stateful<T>
     self.value.prepare(controls)
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.value.prepare_in(controls, cx)
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.value.prepaint_in(window, cx)
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.value.paint_in(window, cx)
   fn listeners(self) -> List<Listeners>
     self.value.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>

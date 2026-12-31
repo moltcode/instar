@@ -1,0 +1,58 @@
+import std::math
+
+extern fn gpui::duration_millis(duration: Duration) -> Int
+
+pub struct Animation
+  millis: Int
+  repeating: Bool
+  easing: fn(Float) -> Float
+
+pub fn Animation::new(duration: Duration) -> Animation
+  Animation { millis: gpui::duration_millis(duration), repeating: false, easing: |progress| progress }
+
+pub fn Animation::repeat(self) -> Animation
+  Animation { ..self, repeating: true }
+
+pub fn Animation::with_easing(self, easing: fn(Float) -> Float) -> Animation
+  Animation { ..self, easing }
+
+fn Animation::progress(self, elapsed_ns: Int) -> (Float, Bool)
+  let duration_ns = self.millis.to_float() * 1000000.0
+  let elapsed = math::max(0, elapsed_ns).to_float()
+  let running = duration_ns > 0.0 and (self.repeating or elapsed < duration_ns)
+  let linear = if duration_ns <= 0.0 { 1.0 } else { elapsed / duration_ns }
+  let phase = if self.repeating and running { linear - math::floor(linear) } else { math::clamp_f(linear, 0.0, 1.0) }
+  let ease = self.easing
+  let eased = ease(phase)
+  let progress = if math::is_nan(eased) { phase } else { math::clamp_f(eased, 0.0, 1.0) }
+  (progress, running)
+
+struct DivAnimation
+  id: ElementId
+  animation: Animation
+  step: fn(Div, Float) -> Div
+
+struct DivAnimations
+  steps: List<DivAnimation>
+  prepared: Ref<Option<Div>>
+
+// Use a stable ID unique within the window for each animation.
+pub fn Div::with_animation(self, id: ElementId, anim: Animation, step: fn(Div, Float) -> Div) -> Div
+  let steps = self.animations.map_or([], |value| value.steps)
+  Div { ..self, animations: Some(DivAnimations { steps: steps + [DivAnimation { id, animation: anim, step }],
+    prepared: Ref::new<Option<Div>>(None) }) }
+
+fn animate_div(value: Div, steps: List<DivAnimation>, window: Option<Window>) -> Div
+  var result = Div { ..value, animations: None }
+  for entry in steps
+    let elapsed = window.map_or(0, |window| window.animation_elapsed(entry.id))
+    let (progress, running) = entry.animation.progress(elapsed)
+    if running { window.map_or((), |window| window.request_animation_frame()) }
+    let apply = entry.step
+    result = apply(result, progress)
+  result
+
+fn Window::animation_elapsed(self, id: ElementId) -> Int
+  let start = self.animation_starts.get()[id.value].unwrap_or(self.previous_animations[id.value].unwrap_or(self.frame_time))
+  self.animation_starts.update(|starts| starts.insert(id.value, start))
+  self.frame_time - start

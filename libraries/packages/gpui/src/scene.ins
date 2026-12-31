@@ -2,6 +2,7 @@ import std::list
 import std::math
 import std::option
 import std::text
+import std::time
 import std::vec
 import ui
 
@@ -28,7 +29,9 @@ fn frame_window(window: Window, controls: ui::Interaction) -> Window
   match controls.mouse
     Some((x, y)) => window.pointer.set(position(x, y))
     None => ()
-  Window { ..window, mouse_listeners: Ref::new<List<MouseEventListener>>([]), layouts: new_layouts(), quads: vec::new() }
+  Window { ..window, previous_animations: window.animation_starts.get(),
+    animation_starts: Ref::new<Map<String, Int>>({}), frame_time: time::mono_ns(),
+    mouse_listeners: Ref::new<List<MouseEventListener>>([]), layouts: new_layouts(), quads: vec::new() }
 
 fn tooltip_paint(frame: ui::Frame, scene_window: Option<Window>, app: App, handlers: Map<String, Listeners>,
     input: ui::Interaction, viewport: ui::Rect, mask: ui::Rect) -> List<ui::Paint>
@@ -49,7 +52,11 @@ fn tooltip_paint(frame: ui::Frame, scene_window: Option<Window>, app: App, handl
             tip.prepare_in(ui::interaction(), Some(app.context))
             let anchor = ui::AnchorLayout { position: Some((at.0 + 12, at.1 + 16)), right: false, bottom: false, margin: Some(4) }
             let node = ui::Node { ..tip.as_node(), anchor: Some(anchor) }
-            return ui::frame_with_mask(node, viewport.w, viewport.h, ui::interaction(), mask).paint
+            let frame = ui::frame_with_mask(node, viewport.w, viewport.h, ui::interaction(), mask)
+            window.placed_layouts.set(collect_layout_bounds(frame, window.placed_layouts.get()))
+            tip.prepaint(window, app)
+            tip.paint(window, app)
+            return frame.paint
           None => ()
       None => ()
   []
@@ -71,20 +78,20 @@ fn apply_scroll_requests(handles: List<ScrollHandle>, input: ui::Interaction) ->
       None => ()
   next
 
-fn update_window_layout(window: Window, frame: ui::Frame, handlers: Map<String, Listeners>) -> Unit
-  var placed: Map<String, Bounds<Pixels>> = {}
+fn collect_layout_bounds(frame: ui::Frame, previous: Map<String, Bounds<Pixels>>) -> Map<String, Bounds<Pixels>>
+  var placed = previous
   for entry in frame.nodes
     if entry.id.starts_with("$layout:")
       placed = placed.insert(entry.id, rect_bounds(ui::rect(entry.x, entry.y, entry.w, entry.h)))
-  window.placed_layouts.set(placed)
-  window.action_routes.set(Some(ActionRoutes { frame, listeners: handlers }))
+  placed
 
 fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
   let current = self.context.window()
   let source = match current
     Some(window) => window
     None => Window { ..window("", width, height), active_focus: self.context.active }
-  let mouse_window = Some(frame_window(source, controls))
+  let window = frame_window(source, controls)
+  let mouse_window = Some(window)
   self.context.current_window.set(mouse_window)
   let root = self.context.app_state.root.render(self.context)
   let handles = root.scroll_handles()
@@ -103,12 +110,16 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
     Some(value) => bound_rect(value.bounds)
     None => viewport
   let frame = ui::frame_with_mask(root.as_node(), width, height, input, mask)
+  window.placed_layouts.set(collect_layout_bounds(frame, {}))
+  root.prepaint(window, self)
+  root.paint(window, self)
+  let quads = window.quads.to_list()
+  let before_tip = window.quads.len()
   let tips = tooltip_paint(frame, mouse_window, self, handlers, input, viewport, mask)
-  let quads = mouse_window.map_or([], |window| window.quads.to_list())
-  let frame = ui::Frame { ..frame, paint: frame.paint + quads + tips }
-  match mouse_window
-    Some(window) => update_window_layout(window, frame, handlers)
-    None => ()
+  let tip_quads = list::drop(window.quads.to_list(), before_tip)
+  let frame = ui::Frame { ..frame, paint: frame.paint + quads + tips + tip_quads }
+  window.action_routes.set(Some(ActionRoutes { frame, listeners: handlers }))
+  source.animation_starts.set(window.animation_starts.get())
   self.context.current_window.set(current)
   for handle in handles
     handle.limit.set(0)

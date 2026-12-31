@@ -35,6 +35,10 @@ impl Element for Anchored
     self.child.prepare(controls)
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.child.prepare_in(controls, cx)
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.child.prepaint(window, cx)
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.child.paint(window, cx)
   fn listeners(self) -> List<Listeners>
     self.child.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -53,6 +57,10 @@ impl Element for Deferred
     self.child.prepare(controls)
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.child.prepare_in(controls, cx)
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.child.prepaint(window, cx)
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.child.paint(window, cx)
   fn listeners(self) -> List<Listeners>
     self.child.listeners()
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -150,6 +158,10 @@ impl Element for UniformList
 
   fn as_node(self) -> ui::Node
     self.visible.get().as_node()
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    self.visible.get().prepaint_in(window, cx)
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    self.visible.get().paint_in(window, cx)
   fn listeners(self) -> List<Listeners>
     self.visible.get().listeners()
   fn scroll_handles(self) -> List<ScrollHandle>

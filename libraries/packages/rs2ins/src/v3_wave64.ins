@@ -1016,6 +1016,7 @@ fn r64_lower_closure_let_ann(init_ex: Json, self_ty: String, st: R2State) -> Opt
       Some(tv) => R2State { ..s_b, var_types: s_b.var_types.insert(pk, tv) }
       None => s_b
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
+  let ret_ty = r64p_promote_stateful_div(ret_ty, text::join(bo.prelude + [bo.code], "\n"))
   let s_done = R2State { ..bo.state, var_types: saved_vt }
   let head = if pnames_list.len() == 0 { "|| " } else { "|" + text::join(pnames_list, ", ") + "| " }
   let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames_list, r64_braced_closure_lines(cpre + bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))

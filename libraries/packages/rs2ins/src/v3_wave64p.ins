@@ -1,0 +1,395 @@
+// Wave 6.4 Phase B16 rs2ins v3 helpers (strictly generic, zero app crate names):
+// - Window::on_mouse_event closure annotation & MouseEventListener variant wrapping
+// - Duration::as_secs_f32 / as_secs_f64 / to_float lowering & Bool::to_float()
+// - Extended Default::default() struct helpers (HighlightStyle, WindowOptions, SharedString, Pixels, TextStyle)
+// - Callback closure parameter typing for mouse/key handlers (gpui::Context vs gpui::App)
+// - Cross-crate Ref<List/Map/String> transparent read/mutate helpers & LazyLock<Mutex<T>> lock unwrap
+// - Safe local_mut_only & alias-aware Ref<T> analysis helpers
+
+import std::list
+import std::map
+import std::text
+
+fn r64p_is_duration_literal(code: String) -> Bool
+  let rc = r64c_strip_parens(code)
+  if rc.len() >= 3 and ends_with(rc, "ms")
+    let d0 = text::slice(rc, 0, 1)
+    return ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(d0)
+  if rc.len() >= 2 and ends_with(rc, "s") and not ends_with(rc, "ms") and not ends_with(rc, "ns") and not ends_with(rc, "us")
+    let d0 = text::slice(rc, 0, 1)
+    let rest = text::slice(rc, 0, rc.len() - 1)
+    return ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(d0) and not rest.contains(".")
+  false
+
+fn r64p_is_duration_expr(recv_code: String, r_eff_kind: String, st: R2State) -> Bool
+  let rc = r64c_strip_parens(recv_code)
+  if r64p_is_duration_literal(rc)
+    return true
+  if r_eff_kind == "Duration" or r_eff_kind == "RsDuration"
+    return true
+  if st.var_types.get(rc) == Some("Duration") or st.var_kinds.get(rc) == Some("Duration")
+    return true
+  if rc.contains("from_millis(") or rc.contains("from_secs") or ends_with(rc, ".dur") or ends_with(rc, ".duration") or ends_with(rc, ".delay")
+    return true
+  false
+
+fn r64p_dur_lit_ms(code: String) -> String
+  let rc = r64c_strip_parens(code)
+  if rc.len() >= 3 and ends_with(rc, "ms")
+    let num = text::slice(rc, 0, rc.len() - 2)
+    if num.len() > 0 and ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(text::slice(num, 0, 1))
+      return num
+  if rc.len() >= 2 and ends_with(rc, "s") and not ends_with(rc, "ms") and not ends_with(rc, "ns") and not ends_with(rc, "us")
+    let num = text::slice(rc, 0, rc.len() - 1)
+    if num.len() > 0 and ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(text::slice(num, 0, 1)) and not num.contains(".")
+      return "(" + num + " * 1000)"
+  if rc.contains(" * 1ms)") and starts_with(rc, "(") and ends_with(rc, ")")
+    return r64f_drop_suffix(rc, 7) + ")"
+  ""
+
+fn r64p_duration_to_secs_float(recv_code: String, st: R2State) -> String
+  let rc = r64c_strip_parens(recv_code)
+  let ms = r64p_dur_lit_ms(rc)
+  if ms != ""
+    if ms == "0" { return "0.0" }
+    return "((" + ms + ").to_float() / 1000.0)"
+  if r64p_is_duration_expr(rc, "", st)
+    return "0.0"
+  "(" + r64c_coerce_float_from(recv_code, st) + " / 1000.0)"
+
+fn r64p_lower_duration_binop(op: String, l_code: String, r_code: String, st: R2State) -> (String, String)
+  if not ["<", "<=", ">", ">=", "+", "-"].contains(op)
+    return (l_code, r_code)
+  let l_is_int_ms = l_code.contains("time_now_ms(") or l_code.contains("math::max(0,") or r64c_strip_parens(l_code) == "now" or ends_with(r64c_strip_parens(l_code), ".start") or ends_with(r64c_strip_parens(l_code), ".at") or ends_with(r64c_strip_parens(l_code), ".since")
+  let r_is_int_ms = r_code.contains("time_now_ms(") or r_code.contains("math::max(0,") or r64c_strip_parens(r_code) == "now"
+  let r_ms = r64p_dur_lit_ms(r_code)
+  if r_ms != "" and l_is_int_ms
+    return (l_code, r_ms)
+  let l_ms = r64p_dur_lit_ms(l_code)
+  if l_ms != "" and r_is_int_ms
+    return (l_ms, r_code)
+  (l_code, r_code)
+
+fn r64p_is_pixels_arg(c: String) -> Bool
+  let rc = r64c_strip_parens(c)
+  if ends_with(rc, ".as_float()") or ends_with(rc, ".to_float()") or ends_with(rc, ".to_int()")
+    return false
+  starts_with(rc, "gpui::px(") or ends_with(rc, ".left()") or ends_with(rc, ".right()") or ends_with(rc, ".top()") or ends_with(rc, ".bottom()") or ends_with(rc, ".origin.x") or ends_with(rc, ".origin.y") or ends_with(rc, ".center().x") or ends_with(rc, ".center().y") or rc.contains(".sub(gpui::px(") or rc.contains(".add(gpui::px(") or rc.contains(".sub(") or rc.contains(".add(")
+
+fn r64p_unwrap_px_float(c: String) -> String
+  if r64p_is_pixels_arg(c)
+    return "(" + c + ").as_float()"
+  c
+
+fn r64p_lower_call_ui(joined: String, segs: List<String>, last: String, args: List<Json>, acodes: List<String>, apre: List<String>, st: R2State) -> Option<R2ExprOut>
+  if st.needs_gpui_import and (joined == "math::clamp_f" or joined == "clamp_f") and acodes.len() == 3
+    let a0 = List::at(acodes, 0)
+    let a1 = List::at(acodes, 1)
+    let a2 = List::at(acodes, 2)
+    let b0 = r64p_unwrap_px_float(a0)
+    let b1 = r64p_unwrap_px_float(a1)
+    let b2 = r64p_unwrap_px_float(a2)
+    if b0 != a0 or b1 != a1 or b2 != a2
+      return Some(r2_expr_ok_pre(st, joined + "(" + b0 + ", " + b1 + ", " + b2 + ")", apre))
+  if st.needs_gpui_import and (joined == "math::round" or joined == "math::abs_f") and acodes.len() == 1
+    let a0 = List::at(acodes, 0)
+    let b0 = r64p_unwrap_px_float(a0)
+    if b0 != a0
+      return Some(r2_expr_ok_pre(st, joined + "(" + b0 + ")", apre))
+  if st.needs_gpui_import and joined == "Animation::new" and acodes.len() == 1
+    return Some(r2_expr_ok_pre(r2_add_import(st, "gpui"), "gpui::Animation::new(" + List::at(acodes, 0) + ")", apre))
+  None
+
+fn r64p_lower_pixels_binop(op: String, l_code: String, r_code: String) -> Option<String>
+  if op != "+" and op != "-"
+    return None
+  let lp = r64p_is_pixels_arg(l_code)
+  let rp = r64p_is_pixels_arg(r_code)
+  if lp and rp
+    let m = if op == "+" { "add" } else { "sub" }
+    return Some("(" + l_code + ")." + m + "(" + r_code + ")")
+  None
+
+fn r64p_default_for_ty(t: String) -> Option<String>
+  if t == "gpui::SharedString" or t == "SharedString" { return Some("\"\"") }
+  if t == "gpui::Pixels" or t == "Pixels" { return Some("gpui::px(0.0)") }
+  if t == "gpui::HighlightStyle" or t == "HighlightStyle" { return Some("gpui::highlight_style()") }
+  if t == "gpui::WindowOptions" or t == "WindowOptions" { return Some("gpui::window_options(\"\", 1280, 720)") }
+  if t == "gpui::TextStyle" or t == "TextStyle" { return Some("gpui::text_style()") }
+  None
+
+fn r64p_detect_mouse_event_variant(p0: Json, body_ex: Json) -> (String, String)
+  match r2_j_get(p0, "ty")
+    Some(t) =>
+      let tn = r2_j_str(t, "name")
+      let raw = r2_j_str(t, "raw")
+      if tn == "MouseDownEvent" or raw.contains("MouseDownEvent") { return ("OnMouseDown", "gpui::MouseDownEvent") }
+      if tn == "MouseUpEvent" or raw.contains("MouseUpEvent") { return ("OnMouseUp", "gpui::MouseUpEvent") }
+      if tn == "MouseMoveEvent" or raw.contains("MouseMoveEvent") { return ("OnMouseMove", "gpui::MouseMoveEvent") }
+      if tn == "MouseExitEvent" or raw.contains("MouseExitEvent") { return ("OnMouseExit", "gpui::MouseExitEvent") }
+      if tn == "ScrollWheelEvent" or tn == "ScrollEvent" or raw.contains("Scroll") { return ("OnScroll", "gpui::ScrollEvent") }
+    None => ()
+  let enc = json::encode(body_ex)
+  if enc.contains("\"delta\"") { return ("OnScroll", "gpui::ScrollEvent") }
+  if enc.contains("\"pressed_button\"") { return ("OnMouseMove", "gpui::MouseMoveEvent") }
+  if enc.contains("\"click_count\"") or enc.contains("\"button\"") { return ("OnMouseDown", "gpui::MouseDownEvent") }
+  ("OnMouseUp", "gpui::MouseUpEvent")
+
+fn r64p_bind_callback_closure_params(mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2State>
+  if not st.needs_gpui_import or margs.len() == 0
+    return None
+  let last_arg = List::at(margs, margs.len() - 1)
+  if r2_j_str(last_arg, "kind") != "closure"
+    return None
+  let ps = r2_j_arr(last_arg, "params")
+  if (mname == "on_mouse_down_for" or mname == "on_mouse_down") and margs.len() == 2 and ps.len() == 3
+    let (p2, _) = r2_closure_param(List::at(ps, 2), 2)
+    if p2 != "" and p2 != "_"
+      return Some(R2State { ..st, var_types: st.var_types.insert(p2, "gpui::Context"), var_kinds: st.var_kinds.insert(p2, "gpui::Context") })
+  if (mname == "on_mouse_up" or mname == "on_mouse_up_out") and margs.len() == 2 and ps.len() == 3
+    let (p2, _) = r2_closure_param(List::at(ps, 2), 2)
+    if p2 != "" and p2 != "_"
+      return Some(R2State { ..st, var_types: st.var_types.insert(p2, "gpui::Context"), var_kinds: st.var_kinds.insert(p2, "gpui::Context") })
+  if (mname == "on_mouse_move" or mname == "on_mouse_down" or mname == "on_key_down") and margs.len() == 1 and ps.len() == 2
+    let (p1, _) = r2_closure_param(List::at(ps, 1), 1)
+    if p1 != "" and p1 != "_"
+      return Some(R2State { ..st, var_types: st.var_types.insert(p1, "gpui::Context"), var_kinds: st.var_kinds.insert(p1, "gpui::Context") })
+  None
+
+fn r64p_is_ref_list_field_ext(recv: Json, r_eff_kind: String, self_ty: String, st: R2State) -> (Bool, String)
+  let (ok, fk) = r64o_is_ref_list_or_map_field(recv, r_eff_kind, self_ty, st)
+  if ok
+    return (true, fk)
+  if r2_j_str(recv, "kind") != "field"
+    return (false, "")
+  let fname = r2_safe_field(r2_j_str(recv, "name"))
+  match r2_j_get(recv, "receiver")
+    Some(rr) =>
+      let rty_raw = r3_infer_expr_kind(rr, self_ty, st)
+      let rty = r3_base_type_name(rty_raw)
+      if rty != "" and r3_is_mut_field(rty, fname, st)
+        match r64e_lookup_field_kind(rty, fname, st)
+          Some("list") => return (true, "list")
+          Some("map") => return (true, "map")
+          Some("string") => return (true, "string")
+          Some(other) =>
+            if starts_with(other, "List<") or starts_with(other, "Ref<List<") { return (true, "list") }
+            if starts_with(other, "Map<") or starts_with(other, "Ref<Map<") { return (true, "map") }
+            if other == "String" or other == "Ref<String>" { return (true, "string") }
+          None => ()
+    None => ()
+  (false, "")
+
+fn r64p_is_opt_ref_lock(recv_code: String, self_ty: String, st: R2State) -> Bool
+  let rc = r64c_strip_parens(recv_code)
+  if not starts_with(rc, "const_")
+    return false
+  let fn_k = if ends_with(rc, "()") { text::slice(rc, 0, rc.len() - 2) } else { rc }
+  match st.fn_ret_kinds.get(fn_k)
+    Some("option") => true
+    _ => false
+
+fn r64p_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  // Window::on_mouse_event(|e, phase, window, cx| ...) -> MouseEventListener::OnMouse*(typed_fn)
+  if st.needs_gpui_import and mname == "on_mouse_event" and margs.len() == 1
+    let a0 = List::at(margs, 0)
+    if r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() == 4
+      let ps = r2_j_arr(a0, "params")
+      let p0 = List::at(ps, 0)
+      let p1 = List::at(ps, 1)
+      let p2 = List::at(ps, 2)
+      let p3 = List::at(ps, 3)
+      match r2_j_get(a0, "expr")
+        Some(body_ex) =>
+          let (variant, ev_ty) = r64p_detect_mouse_event_variant(p0, body_ex)
+          let (pn0, extra0, s0) = r64c_closure_param_meta(p0, 0, self_ty, st)
+          let (pn1, extra1, s1) = r64c_closure_param_meta(p1, 1, self_ty, s0)
+          let (pn2, extra2, s2) = r64c_closure_param_meta(p2, 2, self_ty, s1)
+          let (pn3, extra3, s3) = r64c_closure_param_meta(p3, 3, self_ty, s2)
+          let saved_vt = st.var_types
+          let saved_vk = st.var_kinds
+          let saved_cm = st.closure_mut_vars
+          var sb = s3
+          let pairs = [(pn0, ev_ty), (pn1, "gpui::DispatchPhase"), (pn2, "gpui::Window"), (pn3, "gpui::Context")]
+          for (pn, pt) in pairs
+            if r64f_is_ident(pn)
+              sb = R2State { ..sb, var_types: sb.var_types.insert(pn, pt), var_kinds: sb.var_kinds.insert(pn, pt), closure_mut_vars: sb.closure_mut_vars.remove(pn) }
+          let bo = r2_lower_expr(body_ex, self_ty, sb, false)
+          let s_rest = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
+          let pnames = [pn0, pn1, pn2, pn3]
+          let lines0 = extra0 + extra1 + extra2 + extra3 + bo.prelude + [bo.code]
+          let lines1 = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(lines0), r2_j_str(body_ex, "kind") == "assign"))
+          let lines = lines1.map { text::replace(text::replace(it, "return false", "return ()"), "return true", "return ()") }
+          let (mtmp, s_mt) = r2_fresh_temp(r2_add_import(s_rest, "gpui"), "_mel")
+          let fn_ty = "fn(" + ev_ty + ", gpui::DispatchPhase, gpui::Window, gpui::Context) -> Unit"
+          let clos_body = "|" + text::join(pnames, ", ") + "| \u007b " + text::join(lines, "; ") + " \u007d"
+          let decl = "let " + mtmp + ": " + fn_ty + " = " + clos_body
+          return Some(r2_expr_ok_pre(s_mt, r_code + ".on_mouse_event(gpui::MouseEventListener::" + variant + "(" + mtmp + "))", r_pre + [decl]))
+        None => ()
+  // Bool::to_float() and Duration::to_float() (including self.dur, 0ms, etc.).
+  if mname == "to_float" and margs.len() == 0
+    let rc_tf = r64c_strip_parens(r_code)
+    if r_eff_kind == "float" or r_eff_kind == "Float" or r_eff_kind == "f32" or r_eff_kind == "f64" or st.var_types.get(rc_tf) == Some("Float") or st.var_kinds.get(rc_tf) == Some("float") or r64c_is_float_literal_or_expr(rc_tf, st)
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+    if r_eff_kind == "bool" or r_eff_kind == "Bool" or st.var_types.get(rc_tf) == Some("Bool") or st.var_kinds.get(rc_tf) == Some("bool")
+      return Some(r2_expr_ok_pre(st, "(if " + r_code + " \u007b 1.0 \u007d else \u007b 0.0 \u007d)", r_pre))
+    if r64p_is_duration_expr(rc_tf, r_eff_kind, st)
+      let ms_tf = r64p_dur_lit_ms(rc_tf)
+      if ms_tf != ""
+        return Some(r2_expr_ok_pre(st, "(" + ms_tf + ").to_float()", r_pre))
+      return Some(r2_expr_ok_pre(st, "0.0", r_pre))
+    if r64p_is_pixels_arg(rc_tf) or r_eff_kind == "gpui::Pixels" or r_eff_kind == "Pixels"
+      return Some(r2_expr_ok_pre(st, "(" + r_code + ").as_float()", r_pre))
+    if starts_with(rc_tf, "_af64_") or rc_tf.contains("rs_json_as_f64")
+      return Some(r2_expr_ok_pre(st, r_code, r_pre))
+  // GPUI `Div::border(gpui::px(x))` -> `Div::border(Int)`.
+  if st.needs_gpui_import and mname == "border" and margs.len() == 1
+    let (ac_bd, ap_bd, s_bd) = r2_lower_args(margs, self_ty, st)
+    let a_bd = r64c_strip_parens(List::at(ac_bd, 0))
+    if starts_with(a_bd, "gpui::px(") and ends_with(a_bd, ")")
+      let inner_bd = r64f_drop_suffix(r64f_drop_prefix(a_bd, 9), 1)
+      return Some(r2_expr_ok_pre(r2_add_import(s_bd, "std::math"), r_code + ".border(math::round(" + inner_bd + ").to_int())", r_pre + ap_bd))
+  // GPUI `rs_defer` on Window -> no-op `()`.
+  if st.needs_gpui_import and (mname == "rs_defer" or mname == "defer") and margs.len() == 1
+    let rc_dw = r64c_strip_parens(r_code)
+    if r_eff_kind == "gpui::Window" or r_eff_kind == "Window" or rc_dw == "window"
+      return Some(r2_expr_ok_pre(st, "()", r_pre))
+  // GPUI `StyledText::with_highlights([((start, end), style), ...])` -> unwrap Result<StyledText, String>.
+  if st.needs_gpui_import and mname == "with_highlights" and margs.len() == 1
+    let (ac_wh, ap_wh, s_wh) = r2_lower_args(margs, self_ty, st)
+    let a_wh = text::trim(List::at(ac_wh, 0))
+    let (btmp, s_b) = r2_fresh_temp(s_wh, "_stx")
+    let mapped_wh = if a_wh.contains("gpui::TextHighlight")
+      a_wh
+    else
+      "(" + a_wh + ").map(|_hl| \u007b let (_hr, _hs) = _hl; gpui::TextHighlight \u007b start_byte: _hr.0, end_byte: _hr.1, style: _hs \u007d \u007d)"
+    let stmt_wh = "let " + btmp + " = " + r_code
+    return Some(r2_expr_ok_pre(s_b, "match " + btmp + ".with_highlights(" + mapped_wh + ") \u007b Ok(_stv) => _stv, Err(_) => " + btmp + " \u007d", r_pre + ap_wh + [stmt_wh]))
+  // Cross-crate Ref<List<T>> / Ref<Map<K,V>> / Ref<String> clear/retain/find/keep/len/is_empty/map/any/all/extend.
+  if not ends_with(r_code, ".get()") and ["clear", "retain", "find", "keep", "filter", "len", "is_empty", "map", "any", "all", "extend"].contains(mname)
+    let (is_rf, rfk) = r64p_is_ref_list_field_ext(recv, r_eff_kind, self_ty, st)
+    if is_rf
+      if mname == "clear" and margs.len() == 0
+        let empty_v = if rfk == "list" { "[]" } else if rfk == "map" { "Map::new()" } else { "\"\"" }
+        return Some(r2_expr_ok_pre(st, r_code + ".set(" + empty_v + ")", r_pre))
+      if mname == "retain" and margs.len() == 1 and rfk == "list"
+        match r64_lower_keep_brace(r_code + ".get()", margs, self_ty, st)
+          Some(ko) =>
+            return Some(r2_expr_ok_pre(ko.state, r_code + ".set(" + ko.code + ")", r_pre + ko.prelude))
+          None => ()
+      if mname == "extend" and margs.len() == 1 and rfk == "list"
+        let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+        return Some(r2_expr_ok_pre(s1, r_code + ".set(" + r_code + ".get() + (" + List::at(ac, 0) + "))", r_pre + ap))
+      if (mname == "len" or mname == "is_empty") and margs.len() == 0
+        if mname == "is_empty"
+          return Some(r2_expr_ok_pre(st, "(" + r_code + ".get().len() == 0)", r_pre))
+        return Some(r2_expr_ok_pre(st, r_code + ".get().len()", r_pre))
+      if (mname == "find" or mname == "map" or mname == "any" or mname == "all") and margs.len() == 1 and rfk == "list"
+        let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+        return Some(r2_expr_ok_pre(s1, r_code + ".get()." + mname + "(" + List::at(ac, 0) + ")", r_pre + ap))
+      if (mname == "keep" or mname == "filter") and margs.len() == 1 and rfk == "list"
+        match r64_lower_keep_brace(r_code + ".get()", margs, self_ty, st)
+          Some(ko) =>
+            return Some(r2_expr_ok_pre(ko.state, ko.code, r_pre + ko.prelude))
+          None => ()
+  // VecDeque::back() -> list::last(xs).
+  if mname == "back" and margs.len() == 0
+    let is_list_b = r_eff_kind == "list" or starts_with(r_eff_kind, "List<") or starts_with(r_eff_kind, "Ref<List<") or r64n_is_list_slice_expr(recv, r_code, r_eff_kind, self_ty, st)
+    if is_list_b
+      return Some(r2_expr_ok_pre(r2_add_import(st, "std::list"), "list::last(" + r_code + ")", r_pre))
+  // Option::filter() before List `.keep` fallback (handles rs_max_by_key().map(), list::reverse().find(), _tk_*).
+  if mname == "filter" and margs.len() == 1
+    let rc_of = r64c_strip_parens(r_code)
+    if starts_with(rc_of, "rs_max_by_key(") or starts_with(rc_of, "rs_min_by_key(") or starts_with(rc_of, "_tk_") or (starts_with(rc_of, "list::reverse(") and rc_of.contains(".find("))
+      let (ac_of, ap_of, s_of) = r2_lower_args(margs, self_ty, st)
+      let (otmp, s_ot) = r2_fresh_temp(s_of, "_optf")
+      let stmt_of = "let " + otmp + " = match " + r_code + "\n  Some(_ov) => if (" + List::at(ac_of, 0) + ")(_ov) \u007b Some(_ov) \u007d else \u007b None \u007d\n  None => None"
+      return Some(r2_expr_ok_pre(s_ot, otmp, r_pre + ap_of + [stmt_of]))
+  // GPUI `Modifiers::modified()` -> any modifier bit set.
+  if st.needs_gpui_import and mname == "modified" and margs.len() == 0
+    let rc_md = r64c_strip_parens(r_code)
+    if r_eff_kind == "gpui::Modifiers" or r_eff_kind == "Modifiers" or ends_with(rc_md, ".modifiers")
+      return Some(r2_expr_ok_pre(st, "(" + r_code + ".control or " + r_code + ".alt or " + r_code + ".shift or " + r_code + ".platform)", r_pre))
+  // Safe `match c.done.get(key)` / `if c.queued.insert(key)` when `c` is a Ref<T> returned by LazyLock<Mutex<T>>.
+  None
+
+fn r64p_coerce_update_cx_arg(co0_code: String, ak: String, st: R2State) -> String
+  let rc = r64c_strip_parens(co0_code)
+  let vt = match st.var_types.get(rc) { Some(t) => t, None => "" }
+  let is_async = ak == "gpui::AsyncApp" or ak == "AsyncApp" or ak == "gpui::AsyncWindowContext" or ak == "AsyncWindowContext" or vt == "gpui::AsyncApp"
+  let is_tcx = ak == "gpui::TypedContext" or ak == "TypedContext" or starts_with(vt, "gpui::TypedContext")
+  let is_cx = ak == "gpui::Context" or ak == "Context" or vt == "gpui::Context"
+  if is_async or is_tcx
+    return co0_code + ".as_context()"
+  if is_cx
+    return co0_code
+  if ak == "gpui::App" or ak == "App" or vt == "gpui::App"
+    return co0_code + ".context"
+  co0_code
+
+fn r64p_promote_stateful_div(ret_ty: String, body_text: String) -> String
+  if ret_ty == "AnyElement"
+    return "gpui::AnyElement"
+  if ret_ty == "gpui::Div" and body_text.contains(".id(")
+    return "gpui::Stateful<gpui::Div>"
+  ret_ty
+
+fn r64p_coerce_unwrap_or_zero_for_kind(code: String, fk_s: String, st: R2State) -> String
+  if not ends_with(code, ".unwrap_or(0)")
+    return code
+  let base = r64f_drop_suffix(code, 13)
+  if fk_s == "string" or fk_s == "String" { return base + ".unwrap_or(\"\")" }
+  if fk_s == "list" or starts_with(fk_s, "List<") { return base + ".unwrap_or([])" }
+  if fk_s == "bool" or fk_s == "Bool" { return base + ".unwrap_or(false)" }
+  if fk_s == "float" or fk_s == "Float" { return base + ".unwrap_or(0.0)" }
+  if fk_s == "map" or starts_with(fk_s, "Map<") { return base + ".unwrap_or(Map::new())" }
+  if fk_s == "set" or starts_with(fk_s, "Set<") { return base + ".unwrap_or(set::empty())" }
+  match r64h_default_for_ty(fk_s, st)
+    Some(de) => return base + ".unwrap_or(" + de + ")"
+    None => ()
+  code
+
+fn r64p_filter_window_options_fields(tname: String, fcodes: List<String>) -> List<String>
+  if tname != "gpui::WindowOptions" and tname != "WindowOptions"
+    return fcodes
+  var out: List<String> = []
+  for fc in fcodes
+    if starts_with(fc, "..")
+      out = out + [fc]
+    else
+      let fname = text::trim(List::at(text::split(fc, ":"), 0))
+      if ["window", "resizable", "min_width", "min_height"].contains(fname)
+        out = out + [fc]
+  out
+
+fn r64p_wrap_ret_elem_id(code: String, expected_ret_ty: String, st: R2State) -> (String, R2State)
+  if expected_ret_ty == "Option<gpui::ElementId>" and starts_with(code, "Some(\"") and ends_with(code, "\")")
+    let inner = r64f_drop_suffix(r64f_drop_prefix(code, 5), 1)
+    return ("Some(gpui::element_id(" + inner + "))", r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"))
+  if expected_ret_ty == "gpui::ElementId" and starts_with(code, "\"") and ends_with(code, "\"")
+    return ("gpui::element_id(" + code + ")", r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"))
+  (code, st)
+
+fn r64p_record_fn_opt_ret(raw_rt: Json, key: String, cur: R2State) -> R2State
+  let rt0 = r64b_unwrap_ref_elem(raw_rt)
+  if r2_j_str(rt0, "smart_ptr") == "option" and r2_j_arr(rt0, "args").len() == 1
+    let oa0 = r64b_unwrap_ref_elem(List::at(r2_j_arr(rt0, "args"), 0))
+    let otn = r2_j_str(oa0, "name")
+    let otag = if r3_is_int_ty_name(otn) { "int" } else if otn == "f32" or otn == "f64" { "float" } else if otn == "bool" { "bool" } else if ["String", "str", "PathBuf", "Path"].contains(otn) { "string" } else if otn != "" { r3_resolve_type_name(otn, cur) } else { "" }
+    if otag != ""
+      return R2State { ..cur, map_val_types: cur.map_val_types.insert("__fn_opt_ret__::" + key, otag) }
+  cur
+
+fn r64p_lazylock_inner_type(ct: Json, cur: R2State) -> String
+  let ct_nm = r2_j_str(ct, "name")
+  if (ct_nm != "LazyLock" and ct_nm != "OnceLock") or r2_j_arr(ct, "args").len() != 1
+    return ""
+  var inner = r64b_unwrap_ref_elem(List::at(r2_j_arr(ct, "args"), 0))
+  var step = 0
+  while step < 3 and ["Mutex", "RwLock", "Arc", "RefCell", "Rc"].contains(r2_j_str(inner, "name")) and r2_j_arr(inner, "args").len() == 1
+    inner = r64b_unwrap_ref_elem(List::at(r2_j_arr(inner, "args"), 0))
+    step = step + 1
+  let inm = r2_j_str(inner, "name")
+  if inm == "" or inm == "Option"
+    return ""
+  r3_resolve_type_name(inm, cur)

@@ -984,3 +984,56 @@ test v3_w64o_type_alias_does_not_shadow_enum_and_rc_default
     Err(_) => ""
   assert(not src_b.contains("k: (String, Bool, Int)"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64p_on_mouse_event_border_px_and_stateful_div
+  let lib_rs = "use gpui::\u007bDispatchPhase, Div, IntoElement, MouseDownEvent, Window, div, px\u007d;\npub fn bind_mouse(window: &mut Window) \u007b window.on_mouse_event(|ev: &MouseDownEvent, phase: DispatchPhase, _w: &mut Window, _cx: &mut gpui::App| \u007b let _ = (ev.click_count, phase); return false; \u007d); \u007d\npub fn styled_box() -> impl IntoElement \u007b let mk = |s: &str| div().id(s).border(px(1.6)); mk(\"ok\") \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64p-ui-", "w64p_ui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("gpui::MouseEventListener::OnMouseDown("))
+  assert(src.contains("gpui::DispatchPhase"))
+  assert(src.contains("return ()"))
+  assert(not src.contains("return false"))
+  assert(src.contains(".border(math::round(1.6).to_int())"))
+  assert(src.contains("gpui::Stateful<gpui::Div>"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64p_duration_to_float_modifiers_and_elem_id
+  let lib_rs = "use std::time::Duration;\nuse gpui::\u007bElementId, Keystroke\u007d;\npub fn secs(d: Duration) -> f32 \u007b d.as_secs_f32() \u007d\npub fn flag_f(b: bool) -> f64 \u007b b.to_float() \u007d\npub fn is_mod(k: &Keystroke) -> bool \u007b k.modifiers.modified() \u007d\npub fn opt_id(flag: bool) -> Option<ElementId> \u007b if flag \u007b Some(\"row\") \u007d else \u007b None \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64p-dur-", "w64p_dur", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains(".as_secs_f32()"))
+  assert(not src.contains("b.to_float()"))
+  assert(src.contains(".control or "))
+  assert(src.contains("Some(gpui::element_id(\"row\"))"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64p_highlights_back_and_opt_filter
+  let lib_rs = "use std::collections::VecDeque;\nuse gpui::\u007bHighlightStyle, StyledText\u007d;\npub fn hl(s: String, st: HighlightStyle) -> StyledText \u007b StyledText::new(s).with_highlights([((0, 2), st)]) \u007d\npub fn tail(q: &VecDeque<i64>) -> Option<i64> \u007b q.back().copied() \u007d\npub fn best(xs: Vec<i64>) -> Option<i64> \u007b xs.into_iter().max_by_key(|x| *x).filter(|x| *x > 0) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64p-ops-", "w64p_ops", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("gpui::TextHighlight"))
+  assert(src.contains("with_highlights("))
+  assert(src.contains("list::last("))
+  assert(src.contains("_optf"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64p_lazylock_mutex_and_fn_opt_ret_export
+  let lib_rs = "use std::collections::\u007bHashSet, VecDeque\u007d;\nuse std::sync::\u007bLazyLock, Mutex\u007d;\npub struct Cache \u007b pub order: VecDeque<i64>, pub queued: HashSet<i64> \u007d\nstatic CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(|| Mutex::new(Cache \u007b order: VecDeque::new(), queued: HashSet::new() \u007d));\npub fn maybe_num() -> Option<f64> \u007b Some(1.5) \u007d\npub fn touch(k: i64) -> Option<i64> \u007b let mut c = CACHE.lock().unwrap(); if c.queued.insert(k) \u007b c.order.push_back(k); \u007d c.order.back().copied() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64p-ll-", "w64p_ll", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let exp = match fs::read_file(path::join(out_dir, "rs2ins_exports.json"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("Some(_lv) => _lv.get()"))
+  assert(src.contains("set::has("))
+  assert(src.contains("list::last("))
+  assert(exp.contains("__fn_opt_ret__::maybe_num"))
+  let _ = os::capture("rm", ["-rf", root])

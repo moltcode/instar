@@ -369,10 +369,12 @@ fn r64g_lower_gpui_listener_or_event(r_code: String, r_pre: List<String>, mname:
         return Some(r2_expr_ok_pre(s_cl, r_code + ".listener(" + cl3 + ")", r_pre + cl_pre))
       None => ()
   if ["on_click", "on_key_down", "on_mouse_move"].contains(mname) and r2_j_arr(a0, "params").len() == 3
-    match r64g_drop_win_closure_param(a0, 1, 3, self_ty, st)
-      Some((cl2, cl_pre, s_cl)) =>
-        return Some(r2_expr_ok_pre(s_cl, r_code + "." + mname + "(" + cl2 + ")", r_pre + cl_pre))
-      None => ()
+    let is_3arg_widget_btn = mname == "on_click" and (r_code.contains("::button(") or starts_with(r64c_strip_parens(r_code), "button(") or r_code.contains("::list_row(") or r_code.contains("::trigger(") or r_code.contains("::icon_button("))
+    if not is_3arg_widget_btn
+      match r64g_drop_win_closure_param(a0, 1, 3, self_ty, st)
+        Some((cl2, cl_pre, s_cl)) =>
+          return Some(r2_expr_ok_pre(s_cl, r_code + "." + mname + "(" + cl2 + ")", r_pre + cl_pre))
+        None => ()
   None
 
 fn r64g_is_any_element_opt(ex: Json, self_ty: String, st: R2State) -> Bool
@@ -385,15 +387,15 @@ fn r64g_lower_children_opt(r_code: String, r_pre: List<String>, margs: List<Json
   let a0 = List::at(margs, 0)
   let ak = r3_infer_expr_kind(a0, self_ty, st)
   let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-  let rhs = List::at(ac, 0)
-  let is_opt = ak == "option" or r64f_is_option_temp(rhs) or r64f_is_option_map_expr(a0, self_ty, s1)
+  let rhs = r64c_strip_parens(List::at(ac, 0))
+  let is_opt = ak == "option" or r64f_is_option_temp(rhs) or r64f_is_option_map_expr(a0, self_ty, s1) or r64k_is_option_expr_deep(a0, rhs, self_ty, s1)
   if not is_opt
     if (rhs.contains(".map(") and (rhs.contains("gpui::div()") or rhs.contains("gpui::svg(") or rhs.contains("gpui::img("))) and not rhs.contains("into_any_element()") and not rhs.contains("gpui::any_element(")
       return Some(r2_expr_ok_pre(s1, r_code + ".children((" + rhs + ").map(|_ce| _ce.into_any_element()))", r_pre + ap))
     return None
   let is_any = r64g_is_any_element_opt(a0, self_ty, s1) or rhs.contains("into_any_element()") or rhs.contains("gpui::any_element(")
   let is_asset_opt = r_pre.any { it.contains("gpui::svg(") or it.contains("gpui::img(") } or ap.any { it.contains("gpui::svg(") or it.contains("gpui::img(") }
-  let elem_wrap = if is_any
+  let elem_wrap = if is_any and not rhs.contains("gpui::div()")
     "_ch"
   else if is_asset_opt
     "gpui::any_element(_ch)"
@@ -513,6 +515,7 @@ fn r64g_kind_to_instar_ty(tag: String, st: R2State) -> String
   if tag == "Duration" { return "Duration" }
   if ["", "option", "result", "list", "map", "set", "lru", "range", "ref"].contains(tag)
     return ""
+  if tag == "AnyElement" and st.needs_gpui_import { return "gpui::AnyElement" }
   if st.known_types.get(tag) != None or st.dep_types.get(tag) != None or starts_with(tag, "gpui::")
     return tag
   ""
@@ -661,6 +664,7 @@ fn r64g_lower_unannotated_closure_let(init_ex: Json, self_ty: String, st: R2Stat
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
   let head = "|" + text::join(pnames, ", ") + "| "
   let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))
+  let s_ret = r64p_promote_stateful_div(s_ret, text::join(lines, "\n"))
   let clos_code = if lines.len() == 1 and bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
   Some((": fn(" + text::join(ptypes_list, ", ") + ") -> " + s_ret, clos_code, s_done))
 

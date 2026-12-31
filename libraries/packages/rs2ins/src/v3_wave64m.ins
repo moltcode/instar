@@ -411,19 +411,21 @@ fn r64m_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
           let u_recv_ty = match st.var_types.get(r64c_strip_parens(r_code))
             Some(vt) => vt
             None => r64e_lookup_field_kind_from_code(r_code, self_ty, st)
-          let u_inner = r64n_extract_entity_inner(u_recv_ty)
+          let u_inner0 = r64n_extract_entity_inner(u_recv_ty)
+          let u_inner = if u_inner0 != "" { u_inner0 } else if r_code == "this" and self_ty != "" { r3_base_type_name(self_ty) } else { "" }
           let u_in0 = R2State { ..st, var_types: st.var_types.insert(p1_u, "gpui::Context"), var_kinds: st.var_kinds.insert(p1_u, "gpui::Context"), closure_mut_vars: st.closure_mut_vars.remove(p0_u).remove(p1_u) }
           let u_in = if u_inner != "" and p0_u != "" and p0_u != "_"
             R2State { ..u_in0, var_types: u_in0.var_types.insert(p0_u, u_inner), var_kinds: u_in0.var_kinds.insert(p0_u, r3_base_type_name(u_inner)) }
           else
-            u_in0
+            R2State { ..u_in0, var_types: u_in0.var_types.remove(p0_u), var_kinds: u_in0.var_kinds.remove(p0_u) }
           match r2_j_get(a1_up, "expr")
             Some(b_u) =>
               let bo_u = r2_lower_expr(b_u, self_ty, u_in, false)
               let bl_u = r64_braced_closure_lines(bo_u.prelude + [bo_u.code])
               let s_u = R2State { ..bo_u.state, var_types: st.var_types, var_kinds: st.var_kinds, closure_mut_vars: st.closure_mut_vars }
               let safe_p0_u = if p0_u == "this" { "_u_self" } else { p0_u }
-              let bl_u_safe = r64n_strip_param_get(if p0_u == "this" { bl_u.map { r64i_replace_ident_tok(it, "this", "_u_self") } } else { bl_u }, safe_p0_u)
+              let bl_u_raw = r64n_strip_param_get(if p0_u == "this" { bl_u.map { r64i_replace_ident_tok(it, "this", "_u_self") } } else { bl_u }, safe_p0_u)
+              let bl_u_safe = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params([safe_p0_u], bl_u_raw, r2_j_str(b_u, "kind") == "assign"))
               let bl_u_ret = if r64n_body_definitely_returns_unit(bl_u_safe, b_u) { bl_u_safe + [safe_p0_u] } else { bl_u_safe }
               let bind_cx = if p1_u != "" and p1_u != "_" { "let " + p1_u + " = " + a0_n + ".as_context(); " } else { "" }
               return Some(r2_expr_ok_pre(s_u, r_code + ".update(" + a0_n + ".as_context(), |" + safe_p0_u + "| \u007b " + bind_cx + text::join(bl_u_ret, "; ") + " \u007d)", r_pre))
@@ -481,6 +483,9 @@ fn r64m_bind_callback_closure_params(recv: Json, r_code: String, mname: String, 
         let (p0, _) = r2_closure_param(List::at(ps, 0), 0)
         if p0 != "" and p0 != "_"
           return R2State { ..st, var_types: st.var_types.insert(p0, "gpui::AsyncApp"), var_kinds: st.var_kinds.insert(p0, "gpui::AsyncApp") }
+  match r64p_bind_callback_closure_params(mname, margs, self_ty, st)
+    Some(sp) => return sp
+    None => ()
   st
 
 fn r64m_infer_param_ty_from_body(pn: String, body_ex: Json, st: R2State) -> String
@@ -560,6 +565,7 @@ fn r64m_lower_body_inferred_closure_let(fn_name: String, init_ex: Json, blk: Jso
     ret_ty = r64m_infer_ret_ty_extra(body_ex, text::join(bo.prelude + [bo.code], "\n"), self_ty, bo.state)
   if not r64j_is_concrete_ty(ret_ty)
     return None
+  ret_ty = r64p_promote_stateful_div(ret_ty, text::join(bo.prelude + [bo.code], "\n"))
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
   let head = "|" + text::join(pnames, ", ") + "| "
   let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))

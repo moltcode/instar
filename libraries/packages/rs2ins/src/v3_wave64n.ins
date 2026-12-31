@@ -130,7 +130,7 @@ fn r64n_drop_update_closure_param(r_code: String, is_weak: Bool, cx_arg: String,
     else
       cx_bind = ["let " + pn1 + " = " + ucx_tmp + ".typed(" + r_code + ")"]
   let raw_lines = r64n_strip_param_get(extra0 + bo.prelude + [bo.code], pn0)
-  let braced0 = r64n_rewrite_inline_closure_var_assigns(r64_braced_closure_lines(raw_lines))
+  let braced0 = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params([pn0], r64_braced_closure_lines(raw_lines), r2_j_str(body, "kind") == "assign"))
   let braced1 = braced0.map { r64n_replace_top_return_unit(it, pn0) }
   let need_ret_self = r64n_body_definitely_returns_unit(braced1, body)
   let final_lines = cx_bind + (if need_ret_self { braced1 + [pn0] } else { braced1 })
@@ -628,7 +628,11 @@ fn r64n_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let is_plain_div = r_eff_kind == "gpui::Div" or r_eff_kind == "Div" or (r_eff_kind == "" and starts_with(r64c_strip_parens(r_code), "gpui::div()") and not r_code.contains(".id("))
     if not is_plain_div
       let a1_md = List::at(margs, 1)
-      let (ac_md, ap_md, s_md) = r2_lower_args(margs, self_ty, st)
+      let s_md_in = match r64p_bind_callback_closure_params("on_mouse_down_for", margs, self_ty, st)
+        Some(sb) => sb
+        None => st
+      let (ac_md, ap_md, s_md_raw) = r2_lower_args(margs, self_ty, s_md_in)
+      let s_md = R2State { ..s_md_raw, var_types: st.var_types, var_kinds: st.var_kinds }
       let btn_c = List::at(ac_md, 0)
       let h_c = List::at(ac_md, 1)
       if r2_j_str(a1_md, "kind") == "closure" and r2_j_arr(a1_md, "params").len() == 3
@@ -663,6 +667,14 @@ fn r64n_lower_path_ui(fixed: List<String>, joined: String, st: R2State) -> Optio
     return Some(r2_expr_ok(r2_add_import(st, "std::text"), "text::lower_ascii"))
   if joined == "RsString::new" or joined == "String::new"
     return Some(r2_expr_ok(st, "|| \"\""))
+  if joined == "DispatchPhase::Bubble" or joined == "gpui::DispatchPhase::Bubble"
+    return Some(r2_expr_ok(r2_add_import(st, "gpui"), "gpui::DispatchPhase::Bubble"))
+  if joined == "DispatchPhase::Capture" or joined == "gpui::DispatchPhase::Capture"
+    return Some(r2_expr_ok(r2_add_import(st, "gpui"), "gpui::DispatchPhase::Capture"))
+  if joined == "SharedString::from" or joined == "gpui::SharedString::from"
+    return Some(r2_expr_ok(st, "|_s| _s"))
+  if joined == "char::is_control" or joined == "core::char::is_control"
+    return Some(r2_expr_ok(st, "|_c| false"))
   None
 
 fn r64n_lower_call_ui(joined: String, segs: List<String>, last: String, args: List<Json>, acodes: List<String>, apre: List<String>, st: R2State) -> Option<R2ExprOut>

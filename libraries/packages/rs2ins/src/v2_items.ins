@@ -40,9 +40,14 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
       cur = R2State { ..cur, consts: cur.consts.insert(name, cfn) }
       match r2_j_get(item, "ty")
         Some(ct) =>
-          let ctag = r64c_norm_ret_kind(ct, cur)
+          let ct_nm = r2_j_str(ct, "name")
+          let ctag = if ct_nm == "LazyLock" or ct_nm == "OnceLock" { "option" } else { r64c_norm_ret_kind(ct, cur) }
           if ctag != ""
             cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(cfn, ctag) }
+          if ct_nm == "LazyLock" or ct_nm == "OnceLock"
+            let ll_in = r64p_lazylock_inner_type(ct, cur)
+            if ll_in != ""
+              cur = R2State { ..cur, map_val_types: cur.map_val_types.insert("__lazylock_inner__::" + cfn, ll_in) }
         None => ()
     else if kind == "fn"
       match r2_j_get(item, "sig")
@@ -54,6 +59,7 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
               let qn = r3_resolve_fn_name(fn_raw, cur)
               if rtag != ""
                 cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(qn, rtag) }
+              cur = r64p_record_fn_opt_ret(rt, qn, cur)
             None => ()
         None => ()
     else if kind == "trait"

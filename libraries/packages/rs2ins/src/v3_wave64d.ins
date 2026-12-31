@@ -479,7 +479,10 @@ fn r64d_assign_branch_tail(btext: String, res_v: String, set_flag: String) -> St
     while j < ls.len()
       if j == last_ne_i
         let tr = text::trim(List::at(ls, j))
-        out = out + [res_v + " = Some(" + tr + ")"] + flag_ln
+        if starts_with(tr, "let ") or starts_with(tr, "var ")
+          out = out + [tr] + flag_ln
+        else
+          out = out + [res_v + " = Some(" + tr + ")"] + flag_ln
       else
         out = out + [List::at(ls, j)]
       j = j + 1

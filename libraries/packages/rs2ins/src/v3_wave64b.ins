@@ -465,7 +465,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
     if (mname == "bg" or mname == "text_color" or mname == "border_color" or mname == "hover" or mname == "active" or mname == "ink") and ac.len() == 1
       let a0_c = List::at(margs, 0)
       let c0 = List::at(ac, 0)
-      let c0_hsla = r64h_is_hsla_code_or_var(a0_c, c0, r_pre + ap, self_ty, s1) or ends_with(c0, ".brand()") or ends_with(c0, ".selection()") or ends_with(c0, ".ink()") or ends_with(c0, ".ink2()") or ends_with(c0, ".ink3()") or ends_with(c0, ".ok()") or ends_with(c0, ".warn()") or ends_with(c0, ".danger()") or ends_with(c0, ".hairline()") or ends_with(c0, ".canvas()") or ends_with(c0, ".control()") or ends_with(c0, ".hover()") or ends_with(c0, ".sheet()") or c0.contains(".opacity(")
+      let c0_hsla = r64h_is_hsla_code_or_var(a0_c, c0, r_pre + ap, self_ty, s1) or ends_with(c0, ".brand()") or ends_with(c0, ".selection()") or ends_with(c0, ".ink()") or ends_with(c0, ".ink2()") or ends_with(c0, ".ink3()") or ends_with(c0, ".ok()") or ends_with(c0, ".warn()") or ends_with(c0, ".danger()") or ends_with(c0, ".hairline()") or ends_with(c0, ".canvas()") or ends_with(c0, ".control()") or ends_with(c0, ".hover()") or ends_with(c0, ".sheet()") or c0.contains(".opacity(") or ((c0 == "ink" or c0 == "color") and s1.var_types.get(c0) != Some("gpui::Rgba") and s1.var_types.get(c0) != Some("Rgba"))
       if c0_hsla and not ends_with(c0, ".to_rgba()")
         return Some(r2_expr_ok_pre(s1, r_code + "." + mname + "((" + c0 + ").to_rgba())", r_pre + ap))
     if mname == "fill" and ac.len() == 3
@@ -1070,6 +1070,8 @@ fn r64b_lower_ref_res_method(recv_code: String, self_ty: String, method: String,
     let lk_skip = lk_ty != "" and (st1.inherent_methods.get(r3_base_type_name(lk_ty) + "::lock") == Some(true) or st1.fn_ret_kinds.get(r3_base_type_name(lk_ty) + "::lock") != None)
     if lk_skip
       return Some(r2_expr_ok_pre(st1, recv_code + ".lock()", apre))
+    if r64p_is_opt_ref_lock(recv_code, self_ty, st1)
+      return Some(r2_expr_ok_pre(st1, "Ok(match " + recv_code + ".get() \u007b Some(_lv) => _lv.get(), None => panic(\"LazyLock uninitialized\") \u007d)", apre))
     if st1.opts.target_wave >= 5
       return Some(r2_expr_ok_pre(st1, "Ok(" + recv_code + ".get())", apre))
     return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_mutex_helper: true }, "std::vec"), "Ok(rs_mutex_get(" + recv_code + "))", apre))

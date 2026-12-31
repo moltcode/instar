@@ -231,14 +231,14 @@ fn r64e_lower_entity_read_or_update(r_eff_kind: String, r_code: String, r_pre: L
     if is_cx_u and (is_ent or is_weak or (r2_j_str(a1, "kind") == "closure" and r2_j_arr(a1, "params").len() == 2))
       let co0 = r2_lower_expr(a0, self_ty, st, false)
       let is_async = ak == "gpui::AsyncApp" or ak == "AsyncApp" or ak == "gpui::AsyncWindowContext" or ak == "AsyncWindowContext"
-      let cx_arg = if is_async { co0.code + ".as_context()" } else if ak == "gpui::TypedContext" or ak == "TypedContext" { co0.code + ".as_context()" } else if ak == "gpui::App" or ak == "App" { co0.code + ".context" } else { co0.code }
+      let cx_arg = r64p_coerce_update_cx_arg(co0.code, ak, co0.state)
       match r64n_drop_update_closure_param(r_code, is_weak, cx_arg, a1, self_ty, co0.state)
         Some((cl1, cl_pre, s_cl)) =>
           return Some(r2_expr_ok_pre(s_cl, r_code + ".update(" + cx_arg + ", " + cl1 + ")", r_pre + co0.prelude + cl_pre))
         None =>
           let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
           let c0 = List::at(ac, 0)
-          let eff_c0 = if is_async or ak == "gpui::TypedContext" or ak == "TypedContext" { c0 + ".as_context()" } else if ak == "gpui::App" or ak == "App" { c0 + ".context" } else { c0 }
+          let eff_c0 = r64p_coerce_update_cx_arg(c0, ak, s1)
           return Some(r2_expr_ok_pre(s1, r_code + ".update(" + eff_c0 + ", " + List::at(ac, 1) + ")", r_pre + ap))
   None
 
@@ -385,6 +385,11 @@ fn r64e_infer_iter_elem_kind(recv_ast: Json, recv_code: String, self_ty: String,
       None => ()
   let rclean = r64c_strip_ref_call_target(recv_code)
   let rvar = if rclean != "" { rclean } else { recv_code }
+  if rvar != "" and ends_with(rvar, "()")
+    let fn_lv = r64f_drop_suffix(rvar, 2)
+    match r64e_lookup_list_elem("__local_list_fn__::" + fn_lv, st)
+      Some(et) => return et
+      None => ()
   if rvar != "" and not rvar.contains("(") and not rvar.contains(" ")
     match r64e_lookup_list_elem("__local_list__::" + rvar, st)
       Some(et) => return et
@@ -507,9 +512,16 @@ fn r64e_collect_return_kind(sig: Json, owner: String, cur: R2State) -> R2State
   match r2_j_get(sig, "ret")
     Some(raw_rt) =>
       let rtag = r64c_norm_ret_kind(raw_rt, cur)
-      if rtag != ""
-        let key = if owner != "" { owner + "::" + r2_safe_member_name(r2_j_str(sig, "name")) } else { r3_resolve_fn_name(r2_j_str(sig, "name"), cur) }
-        return R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(key, rtag) }
+      let key = if owner != "" { owner + "::" + r2_safe_member_name(r2_j_str(sig, "name")) } else { r3_resolve_fn_name(r2_j_str(sig, "name"), cur) }
+      var st1 = if rtag != "" { R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(key, rtag) } } else { cur }
+      let rt0 = r64b_unwrap_ref_elem(raw_rt)
+      if r2_j_str(rt0, "smart_ptr") == "option" and r2_j_arr(rt0, "args").len() == 1
+        let oa0 = r64b_unwrap_ref_elem(List::at(r2_j_arr(rt0, "args"), 0))
+        let otn = r2_j_str(oa0, "name")
+        let otag = if r3_is_int_ty_name(otn) { "int" } else if otn == "f32" or otn == "f64" { "float" } else if otn == "bool" { "bool" } else if ["String", "str", "PathBuf", "Path"].contains(otn) { "string" } else if otn != "" { r3_resolve_type_name(otn, cur) } else { "" }
+        if otag != ""
+          st1 = R2State { ..st1, map_val_types: st1.map_val_types.insert("__fn_opt_ret__::" + key, otag) }
+      return st1
     None => ()
   cur
 
@@ -555,7 +567,7 @@ fn r64e_export_pub_field_meta(cat: R3CrateCatalog) -> (Map<String, String>, Map<
   var pmv: Map<String, String> = Map::new()
   for mk in map::keys(cat.map_val_types)
     let owner = List::at(text::split(mk, "::"), 0)
-    if pub_type_set.get(owner) == Some(true)
+    if pub_type_set.get(owner) == Some(true) or owner == "__fn_opt_ret__"
       pmv = match cat.map_val_types.get(mk)
         Some(v) => pmv.insert(mk, v)
         None => pmv

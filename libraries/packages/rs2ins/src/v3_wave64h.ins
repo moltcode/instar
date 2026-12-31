@@ -415,6 +415,9 @@ fn r64h_default_for_ty(ty_code: String, st: R2State) -> Option<String>
       Some(inner_de) => Some("Ref::new(" + inner_de + ")")
       None => None
   if t == "gpui::Modifiers" or t == "Modifiers" { return Some("gpui::modifiers(0)") }
+  match r64p_default_for_ty(t)
+    Some(pd) => return Some(pd)
+    None => ()
   match st.type_default_exprs.get(r3_base_type_name(t))
     Some(de) =>
       if de != "" and de != "Default::default()"
@@ -896,10 +899,7 @@ fn r64h_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
   let ret_ty0 = r64h_infer_ret_ty_from_body(body_ex, bo.code, bo.prelude, self_ty, bo.state)
   if ret_ty0 == ""
     return None
-  let ret_ty = if ret_ty0 == "gpui::Div" and (text::join(bo.prelude + [bo.code], "\n")).contains(".id(")
-    "gpui::Stateful<gpui::Div>"
-  else
-    ret_ty0
+  let ret_ty = r64p_promote_stateful_div(ret_ty0, text::join(bo.prelude + [bo.code], "\n"))
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
   let head = "|" + text::join(pnames, ", ") + "| "
   let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))

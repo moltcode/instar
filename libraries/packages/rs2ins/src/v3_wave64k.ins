@@ -243,7 +243,7 @@ fn r64k_is_set_expr(recv: Json, r_eff_kind: String, r_code: String, self_ty: Str
 
 fn r64k_is_option_expr_deep(ex: Json, code: String, self_ty: String, st: R2State) -> Bool
   let rc = r64c_strip_parens(code)
-  if r64f_is_option_temp(rc) or starts_with(rc, "Some(") or starts_with(rc, "rs_json_as_") or starts_with(rc, "rs_text(") or starts_with(rc, "rs_str_get(")
+  if r64f_is_option_temp(rc) or starts_with(rc, "Some(") or starts_with(rc, "rs_json_as_") or starts_with(rc, "rs_text(") or starts_with(rc, "rs_str_get(") or starts_with(rc, "rs_max_by_key(") or starts_with(rc, "rs_min_by_key(") or starts_with(rc, "_tk_")
     return true
   if st.var_kinds.get(rc) == Some("option")
     return true
@@ -1019,7 +1019,7 @@ fn r64k_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
       Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t), var_kinds: s_b.var_kinds.insert(pn, r3_type_kind_tag(t)), closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
       None => R2State { ..s_b, closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
-  let ret_ty = r64k_infer_ret_ty_deep(body_ex, bo.code, bo.prelude, self_ty, bo.state)
+  let ret_ty = r64p_promote_stateful_div(r64k_infer_ret_ty_deep(body_ex, bo.code, bo.prelude, self_ty, bo.state), text::join(bo.prelude + [bo.code], "\n"))
   if not r64j_is_concrete_ty(ret_ty)
     return None
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }

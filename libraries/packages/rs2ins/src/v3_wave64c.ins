@@ -142,7 +142,7 @@ fn r64c_is_float_literal_or_expr(raw_code: String, st: R2State) -> Bool
     return false
   if r64c_has_float_digit_dot(code) and not code.contains(" ") and not code.contains("(")
     return true
-  if ends_with(code, ".to_float()") or r64c_is_float_math_fn(code) or (code.contains("0.0") and not code.contains("\""))
+  if ends_with(code, ".to_float()") or r64c_is_float_math_fn(code) or (code.contains("0.0") and not code.contains("\"")) or starts_with(code, "_af64_") or code.contains("rs_json_as_f64")
     return true
   if code.contains(" * ") or code.contains(" / ") or code.contains(" + ") or code.contains(" - ")
     if r64c_has_float_digit_dot(code) and not ends_with(code, ".to_int()")

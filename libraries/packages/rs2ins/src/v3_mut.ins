@@ -145,7 +145,7 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
           let rk = r3_infer_opt_inner_kind(rv, owner, lvt, cur)
           if rk != "" { return rk }
         None => ()
-    if mn == "find" and r2_j_arr(t_ex, "args").len() == 1
+    if (mn == "find" or mn == "max_by_key" or mn == "min_by_key") and r2_j_arr(t_ex, "args").len() >= 1 and r2_j_arr(t_ex, "args").len() <= 2
       match r2_j_get(t_ex, "receiver")
         Some(rv) =>
           let r_el = r64e_infer_iter_elem_kind(rv, "", owner, s_t)
@@ -199,6 +199,28 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
                 Some(vt) => return vt
                 None => ()
         None => ()
+    match r2_j_get(t_ex, "receiver")
+      Some(rv_opt) =>
+        let rvk_opt = r3_base_type_name(r3_infer_expr_kind(rv_opt, owner, s_t))
+        if rvk_opt != ""
+          match r64e_lookup_map_val("__fn_opt_ret__::" + rvk_opt + "::" + r2_safe_member_name(mn), cur)
+            Some(it_) => return it_
+            None => ()
+      None => ()
+  if r2_j_str(t_ex, "kind") == "call"
+    match r2_j_get(t_ex, "receiver")
+      Some(cr_opt) =>
+        if r2_j_str(cr_opt, "kind") == "path"
+          let csegs = r2_join_path(cr_opt, "path")
+          let cfn = r2_safe_fn_name(r2_last_seg(csegs))
+          let full_k = if csegs.len() >= 2 { text::join(list::take(csegs, csegs.len() - 1), "::") + "::" + cfn } else { r3_resolve_fn_name(r2_last_seg(csegs), cur) }
+          match r64e_lookup_map_val("__fn_opt_ret__::" + full_k, cur)
+            Some(it_) => return it_
+            None => ()
+          match r64e_lookup_map_val("__fn_opt_ret__::" + cfn, cur)
+            Some(it_) => return it_
+            None => ()
+      None => ()
   if r2_j_str(t_ex, "kind") == "path" and r2_join_path(t_ex, "path").len() == 1
     let pn_o = r2_safe_ident(List::at(r2_join_path(t_ex, "path"), 0))
     match cur.map_val_types.get("__opt_tmp__::" + pn_o)
@@ -709,6 +731,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                       let rtag = r64c_norm_ret_kind(rt, cur)
                       if rtag != ""
                         cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(owner + "::" + mname, rtag) }
+                      cur = r64p_record_fn_opt_ret(rt, owner + "::" + mname, cur)
                     None => ()
                   let ps_len = r2_j_arr(sig, "params").len()
                   if ps_len == 0

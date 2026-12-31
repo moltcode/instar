@@ -122,12 +122,14 @@ fn r2_expr_str_simple(ex: Json) -> String
   ""
 
 fn r64o_is_partial_cmp_some_code(code: String) -> Bool
-  starts_with(code, "Some(if (") and (ends_with(code, " else \u007b 0 \u007d))") or ends_with(code, " else \u007b 0 \u007d)"))
+  let c = if ends_with(code, ")?") { text::slice(code, 0, code.len() - 1) } else { code }
+  starts_with(c, "Some(if (") and (ends_with(c, " else \u007b 0 \u007d))") or ends_with(c, " else \u007b 0 \u007d)"))
 
 fn r64o_strip_some_wrap(code: String) -> String
-  if starts_with(code, "Some(") and ends_with(code, ")")
-    return text::slice(code, 5, code.len() - 6)
-  code
+  let c = if ends_with(code, ")?") { text::slice(code, 0, code.len() - 1) } else { code }
+  if starts_with(c, "Some(") and ends_with(c, ")")
+    return text::slice(c, 5, c.len() - 6)
+  c
 
 fn r64o_px_expr_to_gpui(arg_ex: Json, ac: String, self_ty: String, st: R2State) -> String
   if starts_with(ac, "gpui::px(") or starts_with(ac, "px(") or ends_with(ac, ".px()") or r64c_is_pixels_code(ac) or r64j_is_pixels_code_ext(ac)

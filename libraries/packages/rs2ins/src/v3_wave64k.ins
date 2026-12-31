@@ -490,10 +490,17 @@ fn r64k_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let stmt2 = "let " + wr_tmp + " = match " + st_tmp + ".with_runs(" + List::at(ac, 0) + ")\n  Ok(_ok_st) => _ok_st\n  Err(_) => " + st_tmp
     return Some(r2_expr_ok_pre(s3, wr_tmp, r_pre + ap + [stmt1, stmt2]))
   if (mname == "max_by_key" or mname == "min_by_key") and margs.len() == 1
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text"))
+    let is_map_mbk = r_eff_kind == "map" or starts_with(r_eff_kind, "Map<") or starts_with(r_eff_kind, "Ref<Map<")
+    let st_m0 = if is_map_mbk { R2State { ..st, needs_map_helper: true } } else { st }
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(R2State { ..st_m0, needs_position_helper: true }, "std::list"), "std::text"))
     let fn_n = if mname == "max_by_key" { "rs_max_by_key" } else { "rs_min_by_key" }
-    let clos_c = r64_rewrite_pair_closure(r_code, "map", List::at(ac, 0))
-    return Some(r2_expr_ok_pre(s1, fn_n + "(" + r_code + ", " + clos_c + ")", r_pre + ap))
+    let eff_rc = if is_map_mbk
+      let rbase_m = if starts_with(r_eff_kind, "Ref<Map<") and not ends_with(r_code, ".get()") { r_code + ".get()" } else { r_code }
+      "rs_map_entries(" + rbase_m + ")"
+    else
+      r_code
+    let clos_c = r64_rewrite_pair_closure(eff_rc, "map", List::at(ac, 0))
+    return Some(r2_expr_ok_pre(s1, fn_n + "(" + eff_rc + ", " + clos_c + ")", r_pre + ap))
   if mname == "to_string" and margs.len() == 0
     let rk = r3_infer_expr_kind(recv, self_ty, st)
     let rc_t = r64c_strip_parens(r_code)
@@ -1005,18 +1012,19 @@ fn r64k_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
     i = i + 1
   let saved_vt = st.var_types
   let saved_vk = st.var_kinds
+  let saved_cm = st.closure_mut_vars
   var s_b = st
   for pn in pnames
     s_b = match pmap.get(pn)
-      Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t), var_kinds: s_b.var_kinds.insert(pn, r3_type_kind_tag(t)) }
-      None => s_b
+      Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t), var_kinds: s_b.var_kinds.insert(pn, r3_type_kind_tag(t)), closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
+      None => R2State { ..s_b, closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
   let ret_ty = r64k_infer_ret_ty_deep(body_ex, bo.code, bo.prelude, self_ty, bo.state)
   if not r64j_is_concrete_ty(ret_ty)
     return None
-  let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk }
+  let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
   let head = if pnames.len() == 0 { "|| " } else { "|" + text::join(pnames, ", ") + "| " }
-  let lines = r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign")
+  let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))
   let clos_code = if lines.len() == 1 and bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
   Some((": fn(" + text::join(ptypes_list, ", ") + ") -> " + ret_ty, clos_code, s_done))
 

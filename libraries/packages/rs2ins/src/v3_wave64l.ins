@@ -602,13 +602,15 @@ fn r64l_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     return Some(r2_expr_ok_pre(st, r64c_strip_parens(r_code), r_pre))
   if mname == "stop_propagation" and margs.len() == 0 and st.needs_gpui_import and (r_eff_kind == "gpui::App" or r_eff_kind == "App" or st.var_types.get(r64c_strip_parens(r_code)) == Some("gpui::App"))
     return Some(r2_expr_ok_pre(st, r_code + ".context.stop_propagation()", r_pre))
-  if mname == "on_click" and margs.len() == 1 and st.needs_gpui_import and r3_base_type_name(r_eff_kind) != "Button" and not ends_with(r3_base_type_name(r_eff_kind), "::Button") and not r_code.contains("::button(") and not starts_with(r_code, "button(")
+  if mname == "on_click" and margs.len() == 1 and st.needs_gpui_import and r3_base_type_name(r_eff_kind) != "Button" and not ends_with(r3_base_type_name(r_eff_kind), "::Button") and not r_code.contains("::button(") and not starts_with(r_code, "button(") and not r_code.contains("::icon_button(") and not starts_with(r_code, "icon_button(")
     let a0_oc = List::at(margs, 0)
     let is_3arg_fn = if r2_j_str(a0_oc, "kind") == "path" and r2_join_path(a0_oc, "path").len() == 1
       let vn_oc = r2_safe_ident(List::at(r2_join_path(a0_oc, "path"), 0))
       match st.var_types.get(vn_oc)
         Some(vt_oc) => r64l_extract_fn_param_types(vt_oc).len() == 3
         None => false
+    else if r2_j_str(a0_oc, "kind") == "call"
+      r64n_is_3arg_fn_call_expr(a0_oc, st)
     else
       r2_j_str(a0_oc, "kind") == "closure" and r2_j_arr(a0_oc, "params").len() == 3
     if is_3arg_fn

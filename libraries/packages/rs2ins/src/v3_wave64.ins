@@ -887,6 +887,8 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
           let upd_struct = rty + " \u007b .." + r_out.code + ", " + fld + ": rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + ") \u007d"
           if r2_j_str(rr, "kind") == "index"
             return r64_lower_index_assign(rr, upd_struct, self_ty, r_out.state, all_pre + r_out.prelude)
+          if ends_with(r_out.code, ".get()")
+            return Some(r2_expr_ok_pre(r_out.state, "let _ = " + r64f_drop_suffix(r_out.code, 6) + ".set(" + upd_struct + ")", all_pre + r_out.prelude))
           return Some(r2_expr_ok_pre(r_out.state, r_out.code + " = " + upd_struct, all_pre + r_out.prelude))
       None => ()
   Some(r2_expr_ok_pre(s1, ro.code + " = rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre))
@@ -1016,7 +1018,7 @@ fn r64_lower_closure_let_ann(init_ex: Json, self_ty: String, st: R2State) -> Opt
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
   let s_done = R2State { ..bo.state, var_types: saved_vt }
   let head = if pnames_list.len() == 0 { "|| " } else { "|" + text::join(pnames_list, ", ") + "| " }
-  let lines = r64i_fix_mut_closure_params(pnames_list, r64_braced_closure_lines(cpre + bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign")
+  let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames_list, r64_braced_closure_lines(cpre + bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))
   let clos_code = if lines.len() == 1 and cpre.len() == 0 and bo.prelude.len() == 0
     head + bo.code
   else
@@ -1137,7 +1139,7 @@ fn r64_braced_closure_lines(lines: List<String>) -> List<String>
       let trimmed = text::trim(ln)
       if trimmed != "" and not r64_is_comment_line(trimmed)
         flat = flat + [ln]
-  r64h_rewrite_closure_vars_to_ref(flat)
+  r64n_rewrite_inline_closure_var_assigns(r64h_rewrite_closure_vars_to_ref(flat))
 
 fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if margs.len() != 1
@@ -1284,7 +1286,7 @@ fn r64_lower_vec_repeat(args: List<Json>, self_ty: String, st: R2State) -> R2Exp
   r2_expr_ok_pre(no.state, list_expr, vo.prelude + no.prelude)
 
 fn r64_unwrap_gpui_px_arg(mname: String, arg_code: String, st: R2State) -> String
-  if not ["gap", "p", "rounded", "w", "h", "m", "px", "py", "size", "text_size"].contains(mname)
+  if not ["gap", "gap_x", "gap_y", "p", "rounded", "w", "h", "m", "px", "py", "size", "text_size"].contains(mname)
     return arg_code
   if starts_with(arg_code, "gpui::px(") and ends_with(arg_code, ")")
     return text::slice(arg_code, 9, arg_code.len() - 10)
@@ -1301,10 +1303,10 @@ fn r64_unwrap_gpui_px_arg(mname: String, arg_code: String, st: R2State) -> Strin
   arg_code
 
 fn r64_rewrite_pair_closure(recv_code: String, mname: String, ac0: String) -> String
-  if not ["map", "filter", "keep", "any", "all", "find", "flat_map", "filter_map", "find_map"].contains(mname)
+  if not ["map", "filter", "keep", "any", "all", "find", "flat_map", "filter_map", "find_map", "take_while"].contains(mname)
     return ac0
-  let is_idx = starts_with(recv_code, "list::indexed(")
-  let is_zip = starts_with(recv_code, "list::zip(")
+  let is_idx = starts_with(recv_code, "list::indexed(") or recv_code.contains("(list::indexed(")
+  let is_zip = starts_with(recv_code, "list::zip(") or recv_code.contains("(list::zip(")
   if not is_idx and not is_zip
     return ac0
   let f0 = if is_idx { ".index" } else { ".first" }
@@ -1327,4 +1329,11 @@ fn r64_rewrite_pair_closure(recv_code: String, mname: String, ac0: String) -> St
     if p1 != "_" and not starts_with(p1, "_arg") { binds = binds + ["let " + p1 + " = _p0" + f1] }
     let prefix = if binds.len() == 0 { "" } else { text::join(binds, "; ") + "; " }
     return "|_p0| \u007b " + prefix + tail_s
+  if parts.len() == 3 and starts_with(List::at(parts, 1), "(") and ends_with(List::at(parts, 2), ")")
+    let p0n = List::at(parts, 0)
+    let p1n = List::at(parts, 1) + ", " + List::at(parts, 2)
+    var binds2: List<String> = []
+    if p0n != "_" and not starts_with(p0n, "_arg") { binds2 = binds2 + ["let " + p0n + " = _p0" + f0] }
+    binds2 = binds2 + ["let " + p1n + " = _p0" + f1]
+    return "|_p0| \u007b " + text::join(binds2, "; ") + "; " + tail_s
   ac0

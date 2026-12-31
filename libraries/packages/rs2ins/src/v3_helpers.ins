@@ -346,6 +346,8 @@ fn r3_is_mut_field(owner: String, field: String, st: R2State) -> Bool
   if base == ""
     return false
   let resolved = r3_resolve_type_name(base, st)
+  if st.crate_mode and (base.contains("::") or resolved.contains("::")) and (st.dep_types.get(base) != None or st.dep_types.get(resolved) != None)
+    return r64g_is_dep_mut_field(base, resolved, field, st)
   if st.serde_structs.get(base) == Some(true) or st.serde_structs.get(resolved) == Some(true)
     return false
   match st.mut_fields.get(resolved + "::" + field)
@@ -392,7 +394,7 @@ fn r3_field_is_option(owner: String, field: String, st: R2State) -> Bool
 
 fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
   let k = r2_j_str(ex, "kind")
-  if k == "ref" or k == "deref"
+  if k == "ref" or k == "deref" or k == "paren"
     match r2_j_get(ex, "expr")
       Some(inner) => return r3_infer_expr_kind(inner, self_ty, st)
       None => return ""

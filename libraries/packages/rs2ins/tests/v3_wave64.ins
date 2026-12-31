@@ -869,3 +869,67 @@ test v3_w64m_async_update_on_action_and_set_list_helpers
   assert(src.contains("set::has("))
   assert(src.contains("rs_filter_map("))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64n_entity_update_wave64u_and_focusable
+  let lib_rs = "use gpui::\u007bApp, Context, Entity\u007d;\npub struct Inner \u007b pub n: i64 \u007d\nimpl Inner \u007b pub fn bump(&mut self, cx: &mut Context<Self>) \u007b self.n = self.n + 1; cx.notify(); \u007d \u007d\npub struct Ev;\npub struct Host \u007b pub focus: gpui::FocusHandle, pub inner: Entity<Inner> \u007d\nimpl Host \u007b pub fn wire(&mut self, cx: &mut Context<Self>) \u007b cx.emit(Ev); let _s1 = cx.subscribe(&self.inner, |_this, _e, _ev: &Ev, cx| cx.notify()); let _s2 = cx.observe(&self.inner, |_this, _e, cx| cx.notify()); self.inner.update(cx, |inner, cx| \u007b inner.bump(cx); \u007d); \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64n-ent-", "w64n_ent", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("cx.emit_event("))
+  assert(src.contains("cx.subscribe_entity("))
+  assert(src.contains("cx.observe_entity("))
+  assert(src.contains(".typed(self.inner)"))
+  assert(src.contains("let _ucx_"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64n_closure_shadow_font_gap_and_bytes
+  let lib_rs = "use gpui::\u007bFontStyle, div, px, font, IntoElement\u007d;\npub fn ui_bits() -> impl IntoElement \u007b let _st = FontStyle::Italic; let _f = font(\"ui\"); div().gap_x(px(8.0)).gap_y(px(4.0)).cursor_text() \u007d\npub fn bytes_and_bool(mut out: Vec<u8>, w: u64, flag: bool, mut n: usize) -> (Vec<u8>, usize) \u007b out.extend(w.to_be_bytes()); n += flag as usize; (out, n) \u007d\npub fn shadow_ok() -> (String, String) \u007b let mut s = String::new(); let mut f = || \u007b s.push('a'); \u007d; f(); let g = |s: &str| s.len(); let h = |s: &str| s.to_string(); let _ = g(\"x\"); (s, h(\"y\")) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64n-ui-", "w64n_ui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("gpui::FontStyle::FontItalic"))
+  assert(src.contains(".gap(8.0)"))
+  assert(src.contains(".gap(4.0)"))
+  assert(src.contains(".cursor_pointer()"))
+  assert(src.contains("rs_bytes_to_list("))
+  assert(src.contains("if flag"))
+  assert(src.contains("-> (Bytes, Int)"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64n_inline_var_ref_and_list_helpers
+  let lib_rs = "use std::collections::HashSet;\npub fn inc_inline(xs: Vec<i64>) -> i64 \u007b let f = |ys: Vec<i64>| \u007b let mut acc = 0; for y in ys \u007b acc = acc + y; \u007d acc \u007d; f(xs) \u007d\npub fn set_ops(mut s: HashSet<String>, k: &str) -> (usize, bool) \u007b s.retain(|x| x != k); (s.len(), s.contains(k)) \u007d\npub fn trunc_list(mut xs: Vec<i64>, n: usize) -> Vec<i64> \u007b xs.truncate(n); xs \u007d\npub fn mm_def(xs: Vec<i64>) -> i64 \u007b xs.into_iter().max().unwrap_or(0) \u007d\npub fn range_map_safe(n: usize) -> Vec<usize> \u007b (0..n).map(|i| i + 1).collect() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64n-hlp-", "w64n_hlp", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("Ref::new(0)"))
+  assert(src.contains("set::size("))
+  assert(src.contains("set::has("))
+  assert(src.contains("list::take("))
+  assert(src.contains(".max()"))
+  assert(src.contains("list::range(0, n)"))
+  assert(not src.contains("(list::range(0, n)).0"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64n_gpui_emit_on_listener_and_children_map
+  let lib_rs = "use gpui::\u007bContext, IntoElement, div, px\u007d;\npub struct E;\npub struct V;\nimpl V \u007b pub fn render(&mut self, cx: &mut Context<Self>) -> impl IntoElement \u007b let rows = (0..2).map(|_i| div().flex_1()); div().id(\"x\").on_click(cx.listener(|_this, _ev, cx| cx.emit(E))).children(rows) \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64n-lis-", "w64n_lis", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains("cx.emit("))
+  assert(src.contains(".into_any_element()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64n_mem_replace_repeat_n_and_dep_serde_guard
+  let lib_rs = "use std::collections::HashMap;\npub fn rep(v: i64, n: usize) -> Vec<i64> \u007b std::iter::repeat_n(v, n).collect() \u007d\npub fn rm_def(mut m: HashMap<String, i64>, k: &str) -> i64 \u007b m.remove(k).unwrap_or(0) \u007d\npub fn swp(mut a: i64) -> (i64, i64) \u007b let old = std::mem::replace(&mut a, 9); (old, a) \u007d\npub fn no_enum_as_str_strip(tier: &str, m: HashMap<String, i64>) -> Option<i64> \u007b m.get(tier).copied() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64n-misc-", "w64n_misc", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("List::build(n, |_i| v)"))
+  assert(src.contains(".unwrap_or(0)"))
+  assert(src.contains("let _mrep_"))
+  let _ = os::capture("rm", ["-rf", root])

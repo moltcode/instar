@@ -792,7 +792,12 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
         None => r2_expr_ok(lo.state, rv + ".len()")
       return Some(r2_expr_ok_pre(R2State { ..ro.state, needs_bytes_helper: true }, "rs_bytes_slice(" + rv + ", " + lo.code + ", " + ro.code + ")", r_pre + lo.prelude + ro.prelude))
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, "rs_bytes_get(" + rv + ", " + List::at(ac, 0) + ")", r_pre + ap))
+    let a0_bg = List::at(ac, 0)
+    let a0_bg_vt = match s1.var_types.get(r64c_strip_parens(a0_bg)) { Some(vt) => vt, None => "" }
+    let a0_bg_k = r3_infer_expr_kind(arg0, self_ty, s1)
+    if a0_bg_k == "range" or starts_with(a0_bg_vt, "Tuple<Int,") or starts_with(a0_bg_vt, "(Int,") or a0_bg == "r" or a0_bg == "rs_range"
+      return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, "rs_bytes_slice(" + rv + ", (" + a0_bg + ").0, (" + a0_bg + ").1)", r_pre + ap))
+    return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, "rs_bytes_get(" + rv + ", " + a0_bg + ")", r_pre + ap))
   if mname == "push" and margs.len() == 1 and rkind == "string"
     let a0_s = List::at(margs, 0)
     let a0_su = if r2_j_str(a0_s, "kind") == "cast"
@@ -828,7 +833,7 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), "bytes::u64_be(" + rv + ")", r_pre))
   if mname == "truncate" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    if rkind == "list"
+    if rkind == "list" or r64n_is_list_slice_expr(recv_ast, r_code, rkind, self_ty, s1)
       return Some(r2_expr_ok_pre(r2_add_import(s1, "std::list"), r3b_assign_bytes_expr(r_code, "list::take(" + rv + ", " + List::at(ac, 0) + ")", s1), r_pre + ap))
     return Some(r2_expr_ok_pre(r2_add_import(s1, "std::text"), r3b_assign_bytes_expr(r_code, "text::slice(" + rv + ", 0, " + List::at(ac, 0) + ")", s1), r_pre + ap))
   None
@@ -843,12 +848,12 @@ fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::clamp_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "min" and acodes.len() == 1
-    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1) or (recv_code.contains("[") and not recv_code.contains(".")) or recv_code == "rs_bytes") and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
+    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1) or st1.var_types.get(recv_code) == Some("Int") or st1.var_types.get(arg_str) == Some("Int") or (recv_code.contains("[") and not recv_code.contains(".")) or recv_code == "rs_bytes") and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::min_f(" + recv_code + ", " + arg_str + ")", apre))
   if method == "max" and acodes.len() == 1
-    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1) or (recv_code.contains("[") and not recv_code.contains(".")) or recv_code == "rs_bytes") and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
+    let is_int = (r64c_is_int_math_expr(recv_code, st1) or r64c_is_int_math_expr(arg_str, st1) or st1.var_types.get(recv_code) == Some("Int") or st1.var_types.get(arg_str) == Some("Int") or (recv_code.contains("[") and not recv_code.contains(".")) or recv_code == "rs_bytes") and not r64c_is_float_math_expr(recv_code, st1) and not r64c_is_float_math_expr(arg_str, st1)
     if is_int
       return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max(" + recv_code + ", " + arg_str + ")", apre))
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::max_f(" + recv_code + ", " + arg_str + ")", apre))

@@ -27,8 +27,8 @@ fn r64e_split_any_helper_source() -> String
   text::join(lines, "\n")
 
 fn r64e_assign_recv_code(recv_code: String, rhs: String) -> String
-  if recv_code == "_"
-    return if rhs == "None" or rhs == "[]" { "()" } else { "let _ = " + rhs }
+  if recv_code == "_" or starts_with(rhs, "let _ = ")
+    return if rhs == "None" or rhs == "[]" { "()" } else if starts_with(rhs, "let _ = ") { rhs } else { "let _ = " + rhs }
   if ends_with(recv_code, ".get()")
     let base = r64f_drop_suffix(recv_code, 6)
     return base + ".set(" + rhs + ")"
@@ -163,8 +163,10 @@ fn r64e_lower_mem_take(args: List<Json>, self_ty: String, st: R2State) -> Option
   else
     a0
   let ao = r2_lower_expr(inner, self_ty, st, false)
-  let ik = r3_infer_expr_kind(inner, self_ty, ao.state)
-  let def_v = if ik == "list" { "[]" } else if ik == "string" { "\"\"" } else if ik == "map" { "Map::new()" } else if ik == "set" { "set::empty()" } else if ik == "option" { "None" } else if ik == "int" { "0" } else if ik == "float" { "0.0" } else if ik == "bool" { "false" } else { r64_default_expr_for_type(ik, ao.state) }
+  let ik_raw = r3_infer_expr_kind(inner, self_ty, ao.state)
+  let ik_vt = match ao.state.var_types.get(r64c_strip_parens(ao.code)) { Some(vt) => vt, None => "" }
+  let ik = if ik_raw != "" { ik_raw } else { ik_vt }
+  let def_v = if ik == "list" or starts_with(ik, "List<") or ik_vt.contains("List<") { "[]" } else if ik == "string" or ik == "String" or ik_vt == "String" { "\"\"" } else if ik == "map" or starts_with(ik, "Map<") { "Map::new()" } else if ik == "set" or starts_with(ik, "Set<") { "set::empty()" } else if ik == "option" or starts_with(ik, "Option<") { "None" } else if ik == "int" or ik == "Int" { "0" } else if ik == "float" or ik == "Float" { "0.0" } else if ik == "bool" or ik == "Bool" { "false" } else { r64_default_expr_for_type(ik, ao.state) }
   let (tk, s1) = r2_fresh_temp(ao.state, "_mtk")
   let upd = r64e_assign_recv_ast(inner, ao.code, def_v, self_ty, s1, [])
   Some(r2_expr_ok_pre(upd.state, tk, ao.prelude + ["let " + tk + " = " + ao.code] + upd.prelude + [upd.code]))
@@ -225,12 +227,12 @@ fn r64e_lower_entity_read_or_update(r_eff_kind: String, r_code: String, r_pre: L
     let a1 = List::at(margs, 1)
     let ak = r3_base_type_name(r3_infer_expr_kind(a0, self_ty, st))
     let is_cx_u = ak == "gpui::TypedContext" or ak == "TypedContext" or ak == "gpui::App" or ak == "App" or ak == "gpui::Context" or ak == "Context" or ak == "gpui::AsyncApp" or ak == "AsyncApp" or ak == "gpui::AsyncWindowContext" or ak == "AsyncWindowContext" or (r2_j_str(a0, "kind") == "path" and r2_last_seg(r2_join_path(a0, "path")) == "cx")
-    let is_weak = base_k == "gpui::WeakEntity" or base_k == "WeakEntity"
+    let is_weak = r64n_is_weak_entity_var(r_code, base_k, st)
     if is_cx_u and (is_ent or is_weak or (r2_j_str(a1, "kind") == "closure" and r2_j_arr(a1, "params").len() == 2))
       let co0 = r2_lower_expr(a0, self_ty, st, false)
       let is_async = ak == "gpui::AsyncApp" or ak == "AsyncApp" or ak == "gpui::AsyncWindowContext" or ak == "AsyncWindowContext"
       let cx_arg = if is_async { co0.code + ".as_context()" } else if ak == "gpui::TypedContext" or ak == "TypedContext" { co0.code + ".as_context()" } else if ak == "gpui::App" or ak == "App" { co0.code + ".context" } else { co0.code }
-      match r64f_drop_second_closure_param(a1, self_ty, co0.state)
+      match r64n_drop_update_closure_param(r_code, is_weak, cx_arg, a1, self_ty, co0.state)
         Some((cl1, cl_pre, s_cl)) =>
           return Some(r2_expr_ok_pre(s_cl, r_code + ".update(" + cx_arg + ", " + cl1 + ")", r_pre + co0.prelude + cl_pre))
         None =>

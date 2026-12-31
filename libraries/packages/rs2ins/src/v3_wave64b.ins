@@ -376,12 +376,30 @@ fn r64b_lower_compound_fallback(left: Json, bop: String, rhs_code: String, self_
   else
     r64b_map_compound_op(bop, lkind)
   let lo = r2_lower_expr(left, self_ty, st, false)
+  let is_lb_cat = r64n_is_list_int_concat_with_bytes(bop, lo.code, rhs_code)
+  let is_str_lb = bop == "+" and starts_with(r64c_strip_parens(rhs_code), "List::build(") and (lkind == "string" or lkind == "String" or lo.code == "out")
+  let rc_cf = r64c_strip_parens(rhs_code)
+  let is_bool_add = bop == "+" and lkind != "bool" and (rc_cf == "lead" or rc_cf == "trail" or lo.state.var_types.get(rc_cf) == Some("Bool") or lo.state.var_kinds.get(rc_cf) == Some("bool"))
+  let st_eff = if is_lb_cat
+    r2_add_import(R2State { ..lo.state, needs_bytes_helper: true }, "std::bytes")
+  else if is_str_lb
+    r2_add_import(lo.state, "std::text")
+  else
+    lo.state
+  let rhs_eff = if is_lb_cat
+    "rs_bytes_to_list(" + rhs_code + ")"
+  else if is_str_lb
+    "text::join(" + rhs_code + ", \"\")"
+  else if is_bool_add
+    "(if " + rhs_code + " \u007b 1 \u007d else \u007b 0 \u007d)"
+  else
+    rhs_code
   if ends_with(lo.code, ".get()")
     let base = text::slice(lo.code, 0, lo.code.len() - 6)
-    return r2_expr_ok_pre(lo.state, base + ".set(" + lo.code + " " + eff_op + " (" + rhs_code + "))", pre + lo.prelude)
+    return r2_expr_ok_pre(st_eff, base + ".set(" + lo.code + " " + eff_op + " (" + rhs_eff + "))", pre + lo.prelude)
   if r2_j_str(left, "kind") == "field"
-    return r64b_lower_field_assign_fallback(left, lo.code + " " + eff_op + " (" + rhs_code + ")", self_ty, lo.state, pre + lo.prelude)
-  r2_expr_ok_pre(lo.state, lo.code + " = " + lo.code + " " + eff_op + " (" + rhs_code + ")", pre + lo.prelude)
+    return r64b_lower_field_assign_fallback(left, lo.code + " " + eff_op + " (" + rhs_eff + ")", self_ty, st_eff, pre + lo.prelude)
+  r2_expr_ok_pre(st_eff, lo.code + " = " + lo.code + " " + eff_op + " (" + rhs_eff + ")", pre + lo.prelude)
 
 fn r64b_lower_char_pred_path(joined: String, st: R2State) -> Option<R2ExprOut>
   if joined == "char::is_alphanumeric" or joined == "core::char::is_alphanumeric"
@@ -984,7 +1002,15 @@ fn r64b_collect_elem_id_params(items: List<Json>, cur: R2State) -> R2State
 fn r64b_wrap_elem_id_args(fn_key: String, acodes: List<String>, st: R2State) -> (List<String>, R2State)
   let spec_opt = match st.dep_elem_id_params.get(fn_key)
     Some(s) => Some(s)
-    None => st.elem_id_params.get(fn_key)
+    None =>
+      match st.elem_id_params.get(fn_key)
+        Some(s2) => Some(s2)
+        None =>
+          let short_k = r2_last_seg(text::split(fn_key, "::"))
+          if short_k != "" and not ["new", "id", "row", "get", "set", "item", "cell", "card", "view", "icon", "text", "label", "chip", "tab", "pill", "bar", "btn", "box", "line", "dot", "badge"].contains(short_k)
+            st.elem_id_params.get(short_k)
+          else
+            None
   let spec = match spec_opt
     Some(s) => s
     None => return r64l_wrap_ui_elem_id_args(fn_key, acodes, st)

@@ -778,14 +778,14 @@ fn r64h_infer_hsla_tuple_vars(rhs_code: String, lhs_names: List<String>, lines: 
 fn r64h_lower_button_listener(r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if not st.needs_gpui_import or mname != "on_click" or margs.len() != 1
     return None
-  if not r_code.contains("::button(") and not starts_with(r_code, "button(")
+  if not r_code.contains("::button(") and not starts_with(r_code, "button(") and not r_code.contains("::icon_button(") and not starts_with(r_code, "icon_button(")
     return None
   let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
   let a0 = List::at(ac, 0)
   if not a0.contains(".listener(")
     return None
   let (ltmp, s2) = r2_fresh_temp(s1, "_blis")
-  Some(r2_expr_ok_pre(s2, r_code + ".on_click(|_ev, _w, _app| " + ltmp + "(_ev, _app.context))", r_pre + ap + ["let " + ltmp + " = " + a0]))
+  Some(r2_expr_ok_pre(s2, r_code + ".on_click(|_ev, _w, _app| " + ltmp + "(_ev, _app.context))", r_pre + ap + ["let " + ltmp + ": fn(gpui::ClickEvent, gpui::Context) -> Unit = " + a0]))
 
 fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: String, st: R2State) -> List<String>
   if p0n == "" or cx_name == "" or map::keys(st.cx_param_kinds).len() == 0
@@ -822,6 +822,10 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
       let mp2 = p0n + "." + mn + "(" + cx_name + ","
       if cur.contains(mp2)
         cur = text::replace(cur, mp2, p0n + "." + mn + "(" + cx_name + ".typed(" + p0n + "_e),")
+      let m_pfx = p0n + "." + mn + "("
+      if cur.contains(m_pfx) and (cur.contains(", " + cx_name + ")") or cur.contains(", " + cx_name + ", "))
+        cur = text::replace(cur, ", " + cx_name + ")", ", " + cx_name + ".typed(" + p0n + "_e))")
+        cur = text::replace(cur, ", " + cx_name + ", ", ", " + cx_name + ".typed(" + p0n + "_e), ")
       let mp3 = "." + mn + "("
       if cur.contains(p0n + mp3) and cur.contains(", " + cx_name + ")")
         cur = text::replace(cur, ", " + cx_name + ")", ", " + cx_name + ".typed(" + p0n + "_e))")
@@ -870,17 +874,18 @@ fn r64h_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
     i = i + 1
   let saved_vt = st.var_types
   let saved_vk = st.var_kinds
+  let saved_cm = st.closure_mut_vars
   var s_b = st
   for pn in pnames
     s_b = match pmap.get(pn)
-      Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t), var_kinds: s_b.var_kinds.insert(pn, r3_type_kind_tag(t)) }
-      None => s_b
+      Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t), var_kinds: s_b.var_kinds.insert(pn, r3_type_kind_tag(t)), closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
+      None => R2State { ..s_b, closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
   let ret_ty = r64h_infer_ret_ty_from_body(body_ex, bo.code, bo.prelude, self_ty, bo.state)
   if ret_ty == ""
     return None
-  let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk }
+  let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
   let head = "|" + text::join(pnames, ", ") + "| "
-  let lines = r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign")
+  let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))
   let clos_code = if lines.len() == 1 and bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
   Some((": fn(" + text::join(ptypes_list, ", ") + ") -> " + ret_ty, clos_code, s_done))

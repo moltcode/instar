@@ -70,7 +70,7 @@ fn r64g_export_pub_mut_fields(cat: R3CrateCatalog) -> Map<String, Bool>
   for mk in map::keys(cat.mut_fields)
     if cat.mut_fields.get(mk) == Some(true)
       let owner = List::at(text::split(mk, "::"), 0)
-      if pub_type_set.get(owner) == Some(true)
+      if pub_type_set.get(owner) == Some(true) and cat.serde_structs.get(owner) != Some(true)
         out = out.insert(mk, true)
   out
 
@@ -198,12 +198,12 @@ fn r64g_collect_cx_params_from_sig(sig: Json, owner: String, cur: R2State) -> R2
         None => ()
       pi = pi + 1
   if idxs.len() == 0
-    return cur
+    return r64n_record_any_elem_params(sig, owner, r64n_record_fn3_ret(sig, owner, cur))
   let key = if owner != ""
     owner + "::" + r2_safe_member_name(r2_j_str(sig, "name"))
   else
     r3_resolve_fn_name(r2_j_str(sig, "name"), cur)
-  R2State { ..cur, cx_param_kinds: cur.cx_param_kinds.insert(key, text::join(idxs, ",")) }
+  r64n_record_any_elem_params(sig, owner, r64n_record_fn3_ret(sig, owner, R2State { ..cur, cx_param_kinds: cur.cx_param_kinds.insert(key, text::join(idxs, ",")) }))
 
 fn r64g_collect_cx_params(items: List<Json>, cur: R2State) -> R2State
   var st = cur
@@ -268,7 +268,7 @@ fn r64g_coerce_cx_arg(arg_code: String, arg_kind: String, want: String) -> Strin
 fn r64g_coerce_cx_args(fn_key: String, margs: List<Json>, acodes: List<String>, self_ty: String, st: R2State) -> List<String>
   let spec = r64g_lookup_cx_spec(fn_key, st)
   if spec == ""
-    return acodes
+    return r64n_wrap_any_elem_args(fn_key, acodes, st)
   var want_map: Map<String, String> = Map::new()
   for entry in text::split(spec, ",")
     let ep = text::split(entry, ":")
@@ -285,7 +285,7 @@ fn r64g_coerce_cx_args(fn_key: String, margs: List<Json>, acodes: List<String>, 
       None =>
         out = out + [ac]
     i = i + 1
-  out
+  r64n_wrap_any_elem_args(fn_key, out, st)
 
 fn r64g_coerce_window_focus_args(r_eff_kind: String, r_code: String, mname: String, margs: List<Json>, acodes: List<String>, self_ty: String, st: R2State) -> List<String>
   if not st.needs_gpui_import
@@ -347,7 +347,7 @@ fn r64g_drop_win_closure_param(clos_ex: Json, drop_idx: Int, expected_len: Int, 
             eff_pnames = [p0n + "_e", List::at(pnames, 1), List::at(pnames, 2)]
             this_bind = ["let " + p0n + " = " + p0n + "_e.read()"]
       let raw_body = if this_bind.len() > 0 and expected_len == 4 and pnames.len() == 3
-        r64h_coerce_listener_tcx(bo.prelude + [bo.code], List::at(pnames, 0), cx_name, s_r)
+        r64n_strip_param_get(r64h_coerce_listener_tcx(bo.prelude + [bo.code], List::at(pnames, 0), cx_name, s_r), List::at(pnames, 0))
       else
         bo.prelude + [bo.code]
       let lines = this_bind + win_bind + extras + raw_body
@@ -388,6 +388,8 @@ fn r64g_lower_children_opt(r_code: String, r_pre: List<String>, margs: List<Json
   let rhs = List::at(ac, 0)
   let is_opt = ak == "option" or r64f_is_option_temp(rhs) or r64f_is_option_map_expr(a0, self_ty, s1)
   if not is_opt
+    if (rhs.contains(".map(") and (rhs.contains("gpui::div()") or rhs.contains("gpui::svg(") or rhs.contains("gpui::img("))) and not rhs.contains("into_any_element()") and not rhs.contains("gpui::any_element(")
+      return Some(r2_expr_ok_pre(s1, r_code + ".children((" + rhs + ").map(|_ce| _ce.into_any_element()))", r_pre + ap))
     return None
   let is_any = r64g_is_any_element_opt(a0, self_ty, s1) or rhs.contains("into_any_element()") or rhs.contains("gpui::any_element(")
   let is_asset_opt = r_pre.any { it.contains("gpui::svg(") or it.contains("gpui::img(") } or ap.any { it.contains("gpui::svg(") or it.contains("gpui::img(") }
@@ -689,6 +691,12 @@ fn r64g_lower_binop_expr(op: String, l: Json, r: Json, l_code: String, r_code: S
     return la + " " + op + " " + ra
   if op == "+" and r3_infer_expr_kind(l, self_ty, st) == "list" and (r3_infer_expr_kind(r, self_ty, st) == "option" or r64k_is_option_expr_deep(r, r_code, self_ty, st)) and not starts_with(l_num, "text::") and not starts_with(r_num, "text::")
     return l_num + " + rs_opt_to_list(" + r_num + ")"
+  if op == "+" and r64n_is_list_int_concat_with_bytes("+", l_code, r64c_strip_parens(r_code))
+    return l_num + " + rs_bytes_to_list(" + r_num + ")"
+  if op == "+" and starts_with(r64c_strip_parens(r_code), "List::build(") and (l_code == "out" or r3_infer_expr_kind(l, self_ty, st) == "string")
+    return l_num + " + text::join(" + r_num + ", \"\")"
+  if op == "+" and (r64c_strip_parens(r_code) == "lead" or r64c_strip_parens(r_code) == "trail" or st.var_types.get(r64c_strip_parens(r_code)) == Some("Bool") or st.var_kinds.get(r64c_strip_parens(r_code)) == Some("bool")) and r3_infer_expr_kind(l, self_ty, st) != "bool"
+    return l_num + " + (if " + r_num + " \u007b 1 \u007d else \u007b 0 \u007d)"
   if op == "+" and (r64l_is_bytes_arg(l, l_code, self_ty, st) or r64l_is_bytes_arg(r, r_code, self_ty, st))
     let l_b = r64l_is_bytes_arg(l, l_code, self_ty, st)
     let r_b = r64l_is_bytes_arg(r, r_code, self_ty, st)

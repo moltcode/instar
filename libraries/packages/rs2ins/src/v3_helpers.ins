@@ -516,6 +516,11 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
         if r2_j_str(r, "kind") == "path"
           let segs = r2_join_path(r, "path")
           let last = r2_last_seg(segs)
+          if last == "from"
+            match r2_std_path(segs, st)
+              "x25519_dalek::StaticSecret::from" => return "x25519_secret"
+              "x25519_dalek::PublicKey::from" => return "x25519_public"
+              _ => ()
           if last == "Some" { return "option" }
           if last == "Ok" or last == "Err" { return "result" }
           if last == "px" or last == "rems" { return "gpui::Pixels" }
@@ -567,6 +572,13 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       return "list"
     if m == "as_map"
       return "map"
+    if m == "as_bytes" or m == "to_bytes"
+      match r2_j_get(ex, "receiver")
+        Some(key) =>
+          let kind = r3_infer_expr_kind(key, self_ty, st)
+          if kind == "x25519_secret" or kind == "x25519_public"
+            return "list"
+        None => ()
     if m == "as_bytes"
       return "bytes"
     if ["to_string", "to_owned", "as_str", "trim", "trim_start", "trim_end", "trim_matches", "trim_start_matches", "trim_end_matches", "to_lowercase", "to_uppercase", "to_ascii_lowercase", "to_ascii_uppercase", "replace", "replacen", "repeat", "join"].contains(m)

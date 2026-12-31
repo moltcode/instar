@@ -218,18 +218,27 @@ fn r64b_record_generic_alias(item: Json, cur: R2State) -> R2State
   let gparams = match g_opt
     Some(g) => r2_j_arr(g, "params")
     None => []
-  if gparams.len() != 1
+  if gparams.len() == 0
     return cur
-  let p0 = List::at(gparams, 0)
-  if r2_j_str(p0, "kind") != "type"
+  let alias_name = r3_resolve_decl_type(raw_name, cur)
+  var params = cur.type_aliases
+  var index = 0
+  for param in gparams
+    let kind = r2_j_str(param, "kind")
+    if kind == "type"
+      params = params.insert(r2_j_str(param, "name"), "$" + text(index) + "$")
+      index = index + 1
+    else if kind != "lifetime"
+      return cur
+  if index == 0
     return cur
-  let p_name = r2_j_str(p0, "name")
+  let p_name = r2_j_str(List::at(gparams, 0), "name")
   let ty_j = match r2_j_get(item, "ty")
     Some(t) => t
     None => return cur
   let raw_s = r2_j_str(ty_j, "raw")
   let ty_n = r2_j_str(ty_j, "name")
-  if ty_n == "Pin" and r2_j_arr(ty_j, "args").len() == 1
+  if index == 1 and ty_n == "Pin" and r2_j_arr(ty_j, "args").len() == 1
     let inner = List::at(r2_j_arr(ty_j, "args"), 0)
     if r2_j_str(inner, "smart_ptr") == "box" and r2_j_arr(inner, "args").len() == 1
       let dt = List::at(r2_j_arr(inner, "args"), 0)
@@ -238,13 +247,15 @@ fn r64b_record_generic_alias(item: Json, cur: R2State) -> R2State
         let out_part = List::at(text::split(dt_raw, "Output ="), 1)
         let clean_out = text::trim(text::slice(out_part, 0, out_part.len() - 1))
         if clean_out == "Result < " + p_name + " , String >" or clean_out == "Result<" + p_name + ", String>"
-          return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<Result<$0, String>>") }
+          return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(alias_name, "Task<Result<$0, String>>") }
         if clean_out == p_name
-          return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<$0>") }
-        return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<Json>") }
-  if raw_s.contains("Future")
-    return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(raw_name, "Task<$0>") }
-  cur
+          return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(alias_name, "Task<$0>") }
+        return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(alias_name, "Task<Json>") }
+  if index == 1 and raw_s.contains("Future")
+    return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(alias_name, "Task<$0>") }
+  let lowered = r2_lower_type(ty_j, "", R2State { ..cur, type_aliases: params, imports: Map::new() })
+  let template = text(index) + "\n" + text::join(map::keys(lowered.state.imports), ",") + "\n" + lowered.code
+  R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(alias_name, template) }
 
 fn r64b_mark_all_struct_fields_mut(owner: String, items_opt: Option<List<Json>>, st: R2State) -> R2State
   let base = r3_base_type_name(owner)
@@ -793,7 +804,7 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
       None => dta
   for k in map::keys(gta)
     dgta = match gta.get(k)
-      Some(v) => dgta.insert(pkg_key + "::" + k, v)
+      Some(v) => dgta.insert(pkg_key + "::" + k, r74_qualify_generic_alias(v, pkg_key, pub_type_syms))
       None => dgta
   Some(R3CrateCatalog {
     ..cat,
@@ -884,21 +895,49 @@ fn r64b_resolve_dep_type_in_state(p0: String, mid_mod: String, sym: String, st: 
     hops = hops + 1
   None
 
+// The first two lines of new templates carry arity and imports. Older
+// export catalogs stored a single-parameter Task template as a bare string.
+fn r74_qualify_generic_alias(template: String, pkg: String, types: Map<String, String>) -> String
+  let segments = text::split(template, "\n")
+  if segments.len() != 3
+    return template
+  let body = r64g_qualify_dep_alias_types(List::at(segments, 2), pkg, types)
+  List::at(segments, 0) + "\n" + List::at(segments, 1) + "\n" + body
+
 fn r64b_lower_generic_alias(name: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2TypeOut>
-  if args.len() != 1
+  if args.len() == 0
     return None
-  let res = r3_resolve_type_name(name, st)
-  let tmpl_opt = match st.generic_type_aliases.get(name)
-    Some(t) => Some(t)
+  let template = match st.generic_type_aliases.get(name)
+    Some(t) => t
     None =>
-      match st.generic_type_aliases.get(res)
-        Some(t2) => Some(t2)
-        None => st.dep_generic_type_aliases.get(res)
-  match tmpl_opt
-    Some(tmpl) =>
-      let a0 = r2_lower_type(List::at(args, 0), self_ty, st)
-      return Some(R2TypeOut { code: text::replace(tmpl, "$0", a0.code), state: r2_add_import(a0.state, "std::task") })
-    None => None
+      match st.dep_generic_type_aliases.get(name)
+        Some(t) => t
+        None => return None
+  let segments = text::split(template, "\n")
+  if segments.len() != 3
+    if args.len() != 1
+      return None
+    let arg = r2_lower_type(List::at(args, 0), self_ty, st)
+    return Some(R2TypeOut { code: text::replace(template, "$0", arg.code), state: r2_add_import(arg.state, "std::task") })
+  if List::at(segments, 0) != text(args.len())
+    return None
+  let (lowered, s0) = r2_lower_type_list(args, self_ty, st)
+  var cur = s0
+  for module_name in text::split(List::at(segments, 1), ",")
+    if module_name != ""
+      cur = r2_add_import(cur, module_name)
+  let parts = text::split(List::at(segments, 2), "$")
+  var code = ""
+  for i in 0..parts.len()
+    let part = List::at(parts, i)
+    if i % 2 == 0
+      code = code + part
+    else
+      match text::parse_int(part)
+        Some(index) =>
+          code = code + List::at(lowered, index)
+        None => return None
+  Some(R2TypeOut { code: code, state: cur })
 
 fn r64b_is_match_assign_arm(btext: String) -> Bool
   if btext.contains("\n") or starts_with(btext, "let ") or starts_with(btext, "var ") or starts_with(btext, "if ") or starts_with(btext, "match ")

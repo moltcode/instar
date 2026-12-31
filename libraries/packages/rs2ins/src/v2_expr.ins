@@ -748,13 +748,17 @@ fn r2_lower_method(recv_code: String, method: String, args: List<Json>, self_ty:
     arg_str
   r2_expr_ok_pre(st1, recv_code + "." + mname + "(" + eff_arg + ")", apre)
 
-fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st: R2State) -> R2ExprOut
+fn r2_lower_call_path(callee: Json, args: List<Json>, self_ty: String, st: R2State) -> R2ExprOut
+  let segs = r2_join_path(callee, "path")
   let joined = text::join(segs, "::")
   if joined == "mem::take" or joined == "std::mem::take" or joined == "core::mem::take"
     match r64e_lower_mem_take(args, self_ty, st)
       Some(res) => return res
       None => ()
   let (acodes, apre, st1) = r2_lower_args(args, self_ty, st)
+  match r2_std_call(segs, r2_j_arr(callee, "turbofish"), args, acodes, apre, self_ty, st1)
+    Some(out) => return out
+    None => ()
   let arg_str = text::join(acodes, ", ")
   let last = r2_last_seg(segs)
   if joined == "f64::max" or joined == "f32::max" or joined == "std::f64::max"
@@ -1694,7 +1698,7 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
     match r2_j_get(ex, "receiver")
       Some(fn_expr) =>
         if r2_j_str(fn_expr, "kind") == "path"
-          return r2_lower_call_path(r2_join_path(fn_expr, "path"), r2_j_arr(ex, "args"), self_ty, st)
+          return r2_lower_call_path(fn_expr, r2_j_arr(ex, "args"), self_ty, st)
         let f = r2_lower_expr(fn_expr, self_ty, st, false)
         let (acodes, apre, st1) = r2_lower_args(r2_j_arr(ex, "args"), self_ty, f.state)
         if r2_j_str(fn_expr, "kind") == "field"
@@ -1711,6 +1715,13 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
         let rkind = r3_infer_expr_kind(recv, self_ty, st)
         let mname = r2_j_str(ex, "name")
         let margs = r2_j_arr(ex, "args")
+        match r2_base64_method(recv, mname, margs, self_ty, st)
+          Some(out) => return out
+          None => ()
+        if (rkind == "x25519_secret" or rkind == "x25519_public") and margs.len() == 0 and (mname == "as_bytes" or mname == "to_bytes")
+          let key = r2_lower_expr(recv, self_ty, st, false)
+          let cur = R2State { ..key.state, needs_bytes_helper: true }
+          return r2_expr_ok_pre(cur, "rs_bytes_to_list(" + key.code + ")", key.prelude)
         if mname == "ok" and margs.len() == 0 and r64f_is_known_ok_method(rkind, st)
           let r_ok = r2_lower_expr(recv, self_ty, st, false)
           return r2_expr_ok_pre(r_ok.state, r_ok.code + ".ok()", r_ok.prelude)

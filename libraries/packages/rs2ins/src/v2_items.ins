@@ -396,7 +396,8 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                   if r64j_is_concrete_ty(lt.code)
                     cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
                   let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
-                  let p_kind = if r2_j_str(t, "name") == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
+                  let key_kind = r2_x25519_kind(t, cur)
+                  let p_kind = if key_kind != "" { key_kind } else if raw_pt == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
                   cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, p_kind) }
                   if r64h_extract_range_elem_tag(lt.code) == "range"
                     cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, "range") }
@@ -964,7 +965,11 @@ fn r3_lower_nested_item(item: Json, st: R2State) -> (List<String>, R2State)
   ([], st)
 
 fn r2_lower_module_json(mod_json: Json, opts: LowerOptions) -> LowerResult
-  let (res, _st) = r2_lower_module_with_state(mod_json, r2_new_state(opts))
+  var st = r2_new_state(opts)
+  for use_decl in r2_j_arr(mod_json, "uses")
+    for entry in r2_j_arr(use_decl, "entries")
+      st = R2State { ..st, mod_aliases: r2_std_use_alias(entry, st.mod_aliases) }
+  let (res, _st) = r2_lower_module_with_state(mod_json, st)
   res
 
 fn r2_lower_module_with_state(mod_json: Json, init_st: R2State) -> (LowerResult, R2State)
@@ -1035,12 +1040,12 @@ fn r2_lower_module_with_state(mod_json: Json, init_st: R2State) -> (LowerResult,
           lt.code
         None => "Json"
       blocks = blocks + ["// type " + name + " = " + rhs]
-      match st.type_aliases.get(raw_name)
-        Some(_) =>
-          st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_lowered: st.stats.items_lowered + 1 } }
-        None =>
-          st = r2_add_diag(st, "G_TYPE_ALIAS", "gap", name, "generic type alias requires manual substitution")
-          st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_stubbed: st.stats.items_stubbed + 1 } }
+      let alias_name = r3_resolve_decl_type(raw_name, st)
+      if st.type_aliases.get(raw_name) != None or st.generic_type_aliases.get(alias_name) != None
+        st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_lowered: st.stats.items_lowered + 1 } }
+      else
+        st = r2_add_diag(st, "G_TYPE_ALIAS", "gap", name, "generic type alias requires manual substitution")
+        st = R2State { ..st, stats: { ..st.stats, items_total: st.stats.items_total + 1, items_stubbed: st.stats.items_stubbed + 1 } }
     else if kind == "mod"
       if r2_j_bool(item, "is_inline") and not (r2_j_bool(item, "cfg_test") and not opts.include_tests)
         let mname = r2_j_str(item, "name")

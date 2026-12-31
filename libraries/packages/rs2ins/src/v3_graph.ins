@@ -261,7 +261,10 @@ fn r3_scan_decl_counts(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
         if segs.len() >= 1
           let first = List::at(segs, 0)
           let is_rel = first != "crate" and first != "self" and first != "super"
-          let resolved = if is_rel and base != "" and base != "crate"
+          let is_dep = cur.dep_pkgs.get(text::replace(first, "-", "_")) == Some(true)
+          let resolved = if is_dep and r2_last_seg(segs) == "self" and segs.len() > 1
+            list::take(segs, segs.len() - 1)
+          else if is_rel and not is_dep and base != "" and base != "crate"
             text::split(base, "::") + segs
           else
             r3_resolve_use_mod_path(base, segs)
@@ -449,6 +452,7 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
     Some(xs) => xs
     None => []
   for u in uses
+    mod_aliases = r2_std_use_alias(u, mod_aliases)
     let segs = r2_join_path(u, "path")
     if segs.len() >= 1 and List::at(segs, 0) == "gpui"
       if r2_j_bool(u, "is_glob")
@@ -497,6 +501,16 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
           None => sym
         let tmod = if resolved.len() == 1 { "crate" } else { text::join(list::take(resolved, resolved.len() - 1), "::") }
         let full_resolved = text::join(resolved, "::")
+        match r74_dep_path(segs, base, cat.reexports, cat.dep_pkgs)
+          Some(dep_path) =>
+            let (tr, fr, cr) = r64_apply_dep_use(dep_path, false, Some(local_name), cat, t_ren, f_ren, c_ren)
+            t_ren = tr
+            f_ren = fr
+            c_ren = cr
+            if tr.get(local_name) == None and fr.get(local_name) == None and cr.get(local_name) == None
+              mod_aliases = mod_aliases.insert(local_name, text::join(dep_path, "::"))
+            continue
+          None => ()
         let (rmod, rsym) = r3_follow_reexports(tmod, sym, cat.reexports, cat.glob_reexports, cat.type_home)
         if rmod == "__raw__"
           t_ren = t_ren.insert(local_name, rsym)
@@ -629,6 +643,45 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
           f_ren = fr_anc
           c_ren = cr_anc
   (t_ren, f_ren, c_ren, gpui_syms, mod_aliases)
+
+// Rewrite the longest matching use prefix, keeping the rest of the path
+// for module aliases and associated items. Only return dependency paths.
+fn r74_dep_path(segs: List<String>, base: String, reexports: Map<String, String>, deps: Map<String, Bool>) -> Option<List<String>>
+  if segs.len() == 0 or deps.len() == 0
+    return None
+  let first = List::at(segs, 0)
+  if deps.get(text::replace(first, "-", "_")) == Some(true)
+    return Some(segs)
+  let resolved = r3_resolve_use_mod_path(base, segs)
+  if first != "crate" and first != "super" and first != "self" and base != "" and base != "crate"
+    match r74_follow_dep_path(text::split(base, "::") + resolved, reexports, deps)
+      Some(path) => return Some(path)
+      None => ()
+  r74_follow_dep_path(resolved, reexports, deps)
+
+fn r74_follow_dep_path(segs: List<String>, reexports: Map<String, String>, deps: Map<String, Bool>) -> Option<List<String>>
+  var current = segs
+  var seen: List<String> = []
+  while current.len() > 0
+    let path = text::join(current, "::")
+    if seen.contains(path) or seen.len() == 16
+      return None
+    seen = seen + [path]
+    if deps.get(text::replace(List::at(current, 0), "-", "_")) == Some(true)
+      return Some(current)
+    var count = current.len()
+    var next: List<String> = []
+    while count > 0
+      let prefix = text::join(list::take(current, count), "::")
+      let key = if count == 1 { "crate::" + prefix } else { prefix }
+      match reexports.get(key)
+        Some(target) =>
+          next = text::split(target, "::") + list::drop(current, count)
+          break
+        None => ()
+      count = count - 1
+    current = next
+  None
 
 fn r3_follow_reexports(mod_path: String, sym: String, reexports: Map<String, String>, glob_reexports: Map<String, List<String>>, type_home: Map<String, String>) -> (String, String)
   var cur_m = mod_path

@@ -140,8 +140,14 @@ fn r64g_qualify_dep_alias_types(al_code: String, pkg_key: String, pub_syms: Map<
 fn r64g_resolve_struct_lit_type(segs: List<String>, raw_last: String, fields: List<Json>, self_ty: String, st: R2State) -> (String, R2State)
   if raw_last == self_ty
     return (r3_base_type_name(self_ty), st)
-  // Prefer explicit crate::/super::/self:: local module resolution before type_renames.
+  // Prefer the qualified owner before considering unqualified type renames.
   if segs.len() >= 2
+    let path = match r3b_resolve_mod_alias(List::at(segs, 0), st)
+      Some(prefix) => text::split(prefix, "::") + list::drop(segs, 1)
+      None => segs
+    match r64_resolve_dep_type_segs(path, st)
+      Some(dep_type) => return dep_type
+      None => ()
     let p0 = List::at(segs, 0)
     if p0 == "super" or p0 == "crate" or p0 == "self"
       let rsegs = r3_resolve_use_mod_path(st.mod_path, segs)

@@ -231,12 +231,13 @@ fn r64_scan_dep_exports(dep_name: String, dep_pkg_dir: String, cat: R3CrateCatal
       Err(_) => ()
   cur
 
-fn r64_resolve_dep_type_segs(segs: List<String>, st: R2State) -> Option<(String, R2State)>
+fn r64_resolve_dep_type_segs(raw_segs: List<String>, st: R2State) -> Option<(String, R2State)>
+  let segs = match r74_dep_path(raw_segs, st.mod_path, st.crate_reexports, st.dep_pkgs)
+    Some(ds) => ds
+    None => return None
   if segs.len() < 2
     return None
   let p0 = text::replace(List::at(segs, 0), "-", "_")
-  if st.dep_pkgs.get(p0) != Some(true)
-    return None
   let last = r2_last_seg(segs)
   let safe_last = r2_safe_type_name(last)
   if segs.len() >= 3
@@ -264,12 +265,15 @@ fn r64_resolve_dep_type_segs(segs: List<String>, st: R2State) -> Option<(String,
 fn r64_resolve_dep_fn_segs(raw_segs: List<String>, st: R2State) -> Option<(String, R2State)>
   if raw_segs.len() < 2
     return None
-  let segs = match r3b_resolve_mod_alias(List::at(raw_segs, 0), st)
+  let expanded = match r3b_resolve_mod_alias(List::at(raw_segs, 0), st)
     Some(abase) => text::split(abase, "::") + list::drop(raw_segs, 1)
     None => raw_segs
-  let p0 = text::replace(List::at(segs, 0), "-", "_")
-  if st.dep_pkgs.get(p0) != Some(true)
+  let segs = match r74_dep_path(expanded, st.mod_path, st.crate_reexports, st.dep_pkgs)
+    Some(ds) => ds
+    None => return None
+  if segs.len() < 2
     return None
+  let p0 = text::replace(List::at(segs, 0), "-", "_")
   let last = r2_last_seg(segs)
   let prev = List::at(segs, segs.len() - 2)
   let cfn = r2_const_fn_name(last)

@@ -1,0 +1,127 @@
+import std::list
+import std::map
+import std::text
+
+fn r2_std_use_alias(entry: Json, aliases: Map<String, String>) -> Map<String, String>
+  let segs = r2_join_path(entry, "path")
+  if segs.len() == 0 or r2_j_bool(entry, "is_glob")
+    return aliases
+  if not ["url", "uuid", "base64", "serde_json", "x25519_dalek"].contains(List::at(segs, 0))
+    return aliases
+  let path = if r2_last_seg(segs) == "self" and segs.len() > 1
+    list::take(segs, segs.len() - 1)
+  else
+    segs
+  let name = match r2_j_opt_str(entry, "alias")
+    Some(alias_name) => alias_name
+    None => r2_last_seg(path)
+  if name == "_"
+    return aliases
+  aliases.insert(name, text::join(path, "::"))
+
+fn r2_std_path(segs: List<String>, st: R2State) -> String
+  if segs.len() == 0
+    return ""
+  match st.mod_aliases.get(List::at(segs, 0))
+    Some(prefix) =>
+      if segs.len() == 1 { prefix } else { prefix + "::" + text::join(list::drop(segs, 1), "::") }
+    None => text::join(segs, "::")
+
+fn r2_x25519_kind(ty: Json, st: R2State) -> String
+  if r2_j_str(ty, "kind") == "ref"
+    match r2_j_get(ty, "elem")
+      Some(inner) => return r2_x25519_kind(inner, st)
+      None => return ""
+  match r2_std_path(r2_join_path(ty, "path"), st)
+    "x25519_dalek::StaticSecret" => "x25519_secret"
+    "x25519_dalek::PublicKey" => "x25519_public"
+    _ => ""
+
+fn r2_std_type(path: List<String>, st: R2State) -> Option<R2TypeOut>
+  match r2_std_path(path, st)
+    "url::Url" => Some(R2TypeOut { code: "Url", state: r2_add_import(st, "std::url") })
+    "url::ParseError" => Some(R2TypeOut { code: "String", state: st })
+    "uuid::Uuid" => Some(R2TypeOut { code: "String", state: st })
+    "serde_json::Value" => Some(R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") })
+    "serde_json::Error" => Some(R2TypeOut { code: "String", state: st })
+    "base64::DecodeError" => Some(R2TypeOut { code: "String", state: st })
+    "x25519_dalek::StaticSecret" | "x25519_dalek::PublicKey" => Some(R2TypeOut { code: "Bytes", state: st })
+    _ => None
+
+fn r2_std_byte_arg(arg: Json, code: String, self_ty: String, st: R2State) -> (String, R2State)
+  let kind = r3_infer_expr_kind(arg, self_ty, st)
+  if kind == "string" or kind == "String"
+    return ("bytes(" + code + ")", st)
+  if kind == "list" and not starts_with(code, "rs_bytes_from_list(") and not starts_with(code, "bytes::")
+    return ("rs_bytes_from_list(" + code + ")", R2State { ..st, needs_bytes_helper: true })
+  (code, st)
+
+fn r2_std_call(path: List<String>, types: List<Json>, args: List<Json>, acodes: List<String>, pre: List<String>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  let name = r2_std_path(path, st)
+  if name == "uuid::Uuid::new_v4" and acodes.len() == 0
+    return Some(r2_expr_ok_pre(r2_add_import(st, "std::uuid"), "uuid::v4()", pre))
+  if acodes.len() != 1
+    return None
+  let code = List::at(acodes, 0)
+  let arg = List::at(args, 0)
+  if name == "url::Url::parse"
+    return Some(r2_expr_ok_pre(r2_add_import(st, "std::url"), "url::parse(" + code + ")", pre))
+  if name == "serde_json::from_slice"
+    let (data, s1) = r2_std_byte_arg(arg, code, self_ty, st)
+    let cur = r2_add_import(r2_add_import(s1, "std::text"), "std::json")
+    let target = if types.len() == 1 { r2_lower_type(List::at(types, 0), self_ty, cur) } else { R2TypeOut { code: "Json", state: cur } }
+    let (tmp, next) = r2_fresh_temp(target.state, "_json_bytes")
+    let decode = if target.code == "Json"
+      "json::decode(_input)"
+    else
+      "match json::decode(_input) \u007b Ok(_raw) => json::into<" + target.code + ">(_raw), Err(_error) => Err(_error) \u007d"
+    let convert = "let " + tmp + " = match utf8(" + data + ") \u007b Some(_input) => " + decode + ", None => Err(\"invalid UTF-8 JSON\") \u007d"
+    return Some(r2_expr_ok_pre(next, tmp, pre + [convert]))
+  if name == "x25519_dalek::PublicKey::from" or name == "x25519_dalek::StaticSecret::from"
+    let arg_kind = r3_infer_expr_kind(arg, self_ty, st)
+    if name == "x25519_dalek::PublicKey::from" and (arg_kind == "x25519_secret" or r2_j_str(arg, "kind") == "ref")
+      let (tmp, cur) = r2_fresh_temp(r2_add_import(st, "std::crypto"), "_public_key")
+      let derive_key = "let " + tmp + " = match crypto::x25519_public(" + code + ") \u007b Ok(_key) => _key, Err(_error) => panic(_error) \u007d"
+      return Some(r2_expr_ok_pre(cur, tmp, pre + [derive_key]))
+    let (data, cur) = r2_std_byte_arg(arg, code, self_ty, st)
+    return Some(r2_expr_ok_pre(cur, data, pre))
+  None
+
+fn r2_base64_method(recv: Json, method: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if args.len() != 1 or (method != "encode" and method != "decode") or r2_j_str(recv, "kind") != "path"
+    return None
+  let path = r2_std_path(r2_join_path(recv, "path"), st)
+  let prefix = "base64::engine::general_purpose::"
+  if not starts_with(path, prefix)
+    return None
+  let engine = text::slice(path, prefix.len(), path.len() - prefix.len())
+  if not ["STANDARD", "STANDARD_NO_PAD", "URL_SAFE", "URL_SAFE_NO_PAD"].contains(engine)
+    return None
+  let padded = not ends_with(engine, "_NO_PAD")
+  let url_safe = starts_with(engine, "URL_SAFE")
+  let std = r2_add_import(st, "std::encoding")
+  let arg = List::at(args, 0)
+  let output = r2_lower_expr(arg, self_ty, std, false)
+  if method == "encode"
+    let (data, cur) = r2_std_byte_arg(arg, output.code, self_ty, output.state)
+    let code = if url_safe and not padded
+      "encoding::base64url_encode(" + data + ")"
+    else
+      "encoding::base64_encode(" + data + ")"
+    if url_safe and padded
+      return Some(r2_expr_ok_pre(r2_add_import(cur, "std::text"), "text::replace(text::replace(" + code + ", \"+\", \"-\"), \"/\", \"_\")", output.prelude))
+    if not url_safe and not padded
+      return Some(r2_expr_ok_pre(r2_add_import(cur, "std::text"), "text::replace(" + code + ", \"=\", \"\")", output.prelude))
+    return Some(r2_expr_ok_pre(cur, code, output.prelude))
+
+  let (tmp, cur) = r2_fresh_temp(output.state, "_base64")
+  let decode = if url_safe { "encoding::base64url_decode" } else { "encoding::base64_decode" }
+  let valid = if padded { tmp + ".len() % 4 == 0" } else { "not " + tmp + ".contains(\"=\")" }
+  let checked = "if " + valid + " \u007b " + decode + "(" + tmp + ") \u007d else \u007b Err(\"invalid base64 padding\") \u007d"
+  let kind = r3_infer_expr_kind(arg, self_ty, cur)
+  if kind == "bytes" or kind == "list"
+    let (data, next) = r2_std_byte_arg(arg, output.code, self_ty, cur)
+    let code = "let " + tmp + "_result = match utf8(" + data + ") \u007b Some(" + tmp + ") => " + checked + ", None => Err(\"invalid base64 text\") \u007d"
+    return Some(r2_expr_ok_pre(next, tmp + "_result", output.prelude + [code]))
+  let code = "let " + tmp + "_result = " + checked
+  Some(r2_expr_ok_pre(cur, tmp + "_result", output.prelude + ["let " + tmp + " = " + output.code, code]))

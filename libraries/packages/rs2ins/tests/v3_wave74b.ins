@@ -1,0 +1,71 @@
+import std::fs
+import std::path
+
+test v3_wave74b_dep_module_and_item_reexports
+  let (root, dep, _) = v3b_write_and_transpile("rs2ins-reexport-dep-", "dep_pkg", [
+    ("src/lib.rs", "pub mod mod_a; pub mod mod_b;"),
+    ("src/mod_a.rs", "pub struct ItemA \u007b pub value: i64 \u007d pub fn score() -> i64 \u007b 20 \u007d"),
+    ("src/mod_b.rs", "pub struct ItemB \u007b pub value: i64 \u007d")
+  ], [])
+  let app = path::join(root, "app")
+  v3b_mkdir_p(path::join(app, "src"))
+  let _ = fs::write_file(path::join(app, "Cargo.toml"), "[package]\nname = \"reexport_demo\"\nversion = \"0.1.0\"\n[dependencies]\ndep_pkg = \u007b path = \"../dep_pkg\" \u007d\n")
+  let _ = fs::write_file(path::join(app, "src/lib.rs"), "pub use dep_pkg::\u007bmod_a, mod_b as second\u007d; pub use mod_a::\u007bItemA, score\u007d; pub use second::ItemB; pub mod consumer;")
+  let _ = fs::write_file(path::join(app, "src/consumer.rs"), "use crate::\u007bItemA as First, ItemB, score\u007d; use crate::second as other; pub fn total(a: First, b: ItemB, c: crate::mod_a::ItemA, d: other::ItemB) -> i64 \u007b a.value + b.value + c.value + d.value + score() + crate::mod_a::score() \u007d pub fn make() -> crate::mod_a::ItemA \u007b crate::mod_a::ItemA \u007b value: 2 \u007d \u007d")
+  let ast = path::join(root, "app_ast")
+  let out = path::join(root, "app_pkg")
+  let extractor = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  assert(match os::capture(extractor, [app, "--split-modules", ast]) { Ok(_) => true, Err(_) => false })
+  let deps = Map::new().insert("dep_pkg", dep)
+  assert(match rs2ins::lower_crate_dir_with_deps(ast, out, rs2ins::wave5_options(), "", deps) { Ok(_) => true, Err(_) => false })
+  let code = match fs::read_file(path::join(out, "src/consumer.ins")) { Ok(s) => s, Err(_) => "" }
+  assert(code.contains("import dep_pkg"))
+  assert(code.contains("a: dep_pkg::ItemA, b: dep_pkg::ItemB, c: dep_pkg::ItemA, d: dep_pkg::ItemB"))
+  assert(text::split(code, "dep_pkg::score()").len() == 3)
+  let _ = os::capture(v2_root() + "/instar", ["pkg", "sync", out])
+  match os::capture(v2_root() + "/instar", ["check", out])
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(reason)
+      assert(false)
+  let _ = fs::remove_all(root)
+
+test v3_wave74b_generic_result_alias_in_sibling_modules
+  let (root, out, report) = v3b_write_and_transpile("rs2ins-generic-result-", "generic_result_alias", [
+    ("src/lib.rs", "pub mod consumer; pub mod source; pub use source::ReadResult;"),
+    ("src/source.rs", "pub struct ReadError \u007b pub code: i64 \u007d pub type ReadResult<T> = Result<T, ReadError>; pub type Pair<A, B> = (B, Vec<A>, A); pub fn local(x: ReadResult<u32>) -> ReadResult<u32> \u007b x \u007d"),
+    ("src/consumer.rs", "use crate::ReadResult as Read; use crate::source::Pair; pub fn read(x: Read<u32>, y: Pair<u32, String>, z: crate::source::ReadResult<String>) -> Read<Option<u32>> \u007b Ok(Some(1)) \u007d")
+  ], [])
+  assert(report.stats.items_stubbed == 0)
+  let code = match fs::read_file(path::join(out, "src/consumer.ins")) { Ok(s) => s, Err(_) => "" }
+  assert(code.contains("x: Result<Int, ReadError>, y: (String, List<Int>, Int), z: Result<String, ReadError>"))
+  assert(code.contains("Result<Option<Int>, ReadError>"))
+  match os::capture(v2_root() + "/instar", ["check", out])
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(reason)
+      assert(false)
+  let _ = fs::remove_all(root)
+
+test v3_wave74b_stdlib_url_uuid_base64_and_json
+  let source = "use url::Url as Link; use uuid::Uuid; use serde_json::\u007bfrom_slice, Value\u007d; use base64::\u007bEngine as _, engine::general_purpose::\u007bSTANDARD as B64, URL_SAFE_NO_PAD\u007d\u007d;\npub fn parse(s: &str) -> Result<Link, url::ParseError> \u007b Link::parse(s) \u007d\npub fn make_id() -> Uuid \u007b Uuid::new_v4() \u007d\npub fn encode(s: &str) -> String \u007b B64.encode(s) \u007d\npub fn decode(s: &[u8]) -> Result<Vec<u8>, base64::DecodeError> \u007b B64.decode(s) \u007d\npub fn encode_url(data: &[u8]) -> String \u007b URL_SAFE_NO_PAD.encode(data) \u007d\npub fn decode_url(s: &str) -> Result<Vec<u8>, base64::DecodeError> \u007b URL_SAFE_NO_PAD.decode(s) \u007d\npub fn parse_json(data: &[u8]) -> Result<Value, serde_json::Error> \u007b from_slice(data) \u007d\npub fn parse_ints(data: &[u8]) -> Result<Vec<i64>, serde_json::Error> \u007b serde_json::from_slice::<Vec<i64>>(data) \u007d"
+  let lowered = v2_lower_sample(source, rs2ins::wave5_options())
+  let tail = "test run_codecs\n  match parse(\"https://example.com/items\")\n    Ok(link) => assert(link.path == \"/items\")\n    Err(_) => assert(false)\n  assert(uuid::is_valid(make_id()))\n  assert(encode(\"a\") == \"YQ==\")\n  assert(decode(bytes(\"YQ==\")) == Ok(bytes(\"a\")))\n  assert(decode(bytes(\"YQ\")) == Err(\"invalid base64 padding\"))\n  assert(encode_url(bytes(\"a\")) == \"YQ\")\n  assert(decode_url(\"YQ\") == Ok(bytes(\"a\")))\n  assert(decode_url(\"YQ==\") == Err(\"invalid base64 padding\"))\n  assert(parse_json(bytes(\"true\")) == Ok(Json::Boolean(true)))\n  assert(parse_ints(bytes(\"[1,2]\")) == Ok([1,2]))\n  assert(parse_json(encoding::hex_decode(\"ff\").unwrap_or(bytes(\"\"))) == Err(\"invalid UTF-8 JSON\"))\n"
+  match w5_run_instar_test(lowered.source, tail)
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(lowered.source)
+      eprint(reason)
+      assert(false)
+
+test v3_wave74b_x25519_key_conversion
+  let source = "use x25519_dalek::\u007bStaticSecret as Secret, PublicKey\u007d; pub fn make_secret(raw: [u8; 32]) -> Secret \u007b Secret::from(raw) \u007d pub fn derive_public(secret: &Secret) -> PublicKey \u007b PublicKey::from(secret) \u007d pub fn read_public(raw: [u8; 32]) -> PublicKey \u007b PublicKey::from(raw) \u007d pub fn raw_public(key: &PublicKey) -> &[u8; 32] \u007b key.as_bytes() \u007d"
+  let lowered = v2_lower_sample(source, rs2ins::wave5_options())
+  assert(lowered.source.contains("import std::crypto"))
+  let tail = "test run_key_conversion\n  let raw = List::build(32, |_i| 7)\n  let secret = make_secret(raw)\n  let key = derive_public(secret)\n  assert(crypto::x25519_public(secret) == Ok(key))\n  assert(raw_public(read_public(raw)) == raw)\n"
+  match w5_run_instar_test(lowered.source, tail)
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(lowered.source)
+      eprint(reason)
+      assert(false)

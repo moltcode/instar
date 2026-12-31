@@ -192,13 +192,30 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   let args = r2_j_arr(ty, "args")
   let smart = r2_j_str(ty, "smart_ptr")
 
+  if path.len() <= 1
+    match st.type_aliases.get(name)
+      Some(param) if starts_with(param, "$") => return R2TypeOut { code: param, state: st }
+      _ => ()
+  if args.len() > 0 and (st.generic_type_aliases.len() > 0 or st.dep_generic_type_aliases.len() > 0)
+    let alias_name = if path.len() <= 1
+      r3_resolve_type_name(name, st)
+    else
+      match r74_local_qualified_type(path, st)
+        Some(local_name) => local_name
+        None => ""
+    match r64b_lower_generic_alias(alias_name, args, self_ty, r64_note_dep_import(alias_name, st))
+      Some(res) => return res
+      None => ()
+
   if name == "Self"
     if self_ty != ""
       return R2TypeOut { code: self_ty, state: st }
     return R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") }
 
-  if path.len() >= 2 and List::at(path, 0) == "serde_json" and name == "Value"
-    return R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") }
+  if args.len() == 0
+    match r2_std_type(path, st)
+      Some(out) => return out
+      None => ()
   if path.contains("fmt") and name == "Result"
     return R2TypeOut { code: "Result<Unit, String>", state: st }
   if path.len() >= 2 and List::at(path, 0) == "std" and name == "Error"
@@ -368,24 +385,16 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
         if args.len() == 0
           return R2TypeOut { code: aliased, state: st }
       None => ()
-  match r64b_lower_generic_alias(name, args, self_ty, st)
-    Some(res) => return res
-    None => ()
-
-  // Bind explicit cross-crate dep::* paths (e.g. dep_theme::Palette, or aliased sub::Engine).
+  // Bind explicit cross-crate dep::* paths, including re-exported modules.
   if path.len() >= 2
     let eff_dep_path = match r3b_resolve_mod_alias(List::at(path, 0), st)
       Some(abase) => text::split(abase, "::") + list::drop(path, 1)
       None => path
-    let dp0 = text::replace(List::at(eff_dep_path, 0), "-", "_")
-    if args.len() == 1 and st.dep_pkgs.get(dp0) == Some(true)
-      match st.dep_generic_type_aliases.get(dp0 + "::" + name)
-        Some(tmpl) =>
-          let a0 = r2_lower_type(List::at(args, 0), self_ty, r2_add_import(st, dp0))
-          return R2TypeOut { code: text::replace(tmpl, "$0", a0.code), state: r2_add_import(a0.state, "std::task") }
-        None => ()
     match r64_resolve_dep_type_segs(eff_dep_path, st)
       Some((dty, s_dep)) =>
+        match r64b_lower_generic_alias(dty, args, self_ty, s_dep)
+          Some(res) => return res
+          None => ()
         if args.len() > 0
           let (largs, st1) = r2_lower_type_list(args, self_ty, s_dep)
           return R2TypeOut { code: dty + "<" + text::join(largs, ", ") + ">", state: st1 }
@@ -427,7 +436,18 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       return R2TypeOut { code: eff_gty, state: s_gpui }
     None => ()
 
-  // Resolve crate-local qualified paths (crate:: / super:: / self:: / alias::Type).
+  let resolved_opt = r74_local_qualified_type(path, st)
+
+  let mapped = match resolved_opt
+    Some(r) => r
+    None => r3_resolve_type_name(name, st)
+  let st_dep = r64_note_dep_import(mapped, st)
+  if args.len() > 0
+    let (largs, st1) = r2_lower_type_list(args, self_ty, st_dep)
+    return R2TypeOut { code: mapped + "<" + text::join(largs, ", ") + ">", state: st1 }
+  R2TypeOut { code: mapped, state: st_dep }
+
+fn r74_local_qualified_type(path: List<String>, st: R2State) -> Option<String>
   var resolved_opt: Option<String> = None
   if path.len() >= 2
     let p0 = List::at(path, 0)
@@ -442,15 +462,7 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       if resolved_opt == None and st.mod_path != "" and st.mod_path != "crate"
         let (fm2, fs2) = r3_follow_reexports(st.mod_path + "::" + rmod, rsym, st.crate_reexports, st.crate_glob_reexports, st.crate_types)
         resolved_opt = if fm2 == "__raw__" { Some(fs2) } else { st.crate_types.get(fm2 + "::" + fs2) }
-
-  let mapped = match resolved_opt
-    Some(r) => r
-    None => r3_resolve_type_name(name, st)
-  let st_dep = r64_note_dep_import(mapped, st)
-  if args.len() > 0
-    let (largs, st1) = r2_lower_type_list(args, self_ty, st_dep)
-    return R2TypeOut { code: mapped + "<" + text::join(largs, ", ") + ">", state: st1 }
-  R2TypeOut { code: mapped, state: st_dep }
+  resolved_opt
 
 fn r2_lower_generic_params(generics_opt: Option<Json>, st: R2State) -> (String, R2State)
   match generics_opt

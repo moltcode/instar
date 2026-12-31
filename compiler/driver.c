@@ -364,7 +364,7 @@ int main(int argc, char **argv) {
             workspace_of(".");
             char *sub = strstr(arg, "::");
             if (sub) { *sub = 0; sub += 2; }
-            source_path(target, arg, sub ? sub : "", ".", 1, NULL);
+            source_path(target, arg, sub ? sub : "", ".", 1, &(Module){0}, NULL);
             if (snprintf(tool_module, sizeof tool_module, "%s%s%s", arg, sub ? "::" : "", sub ? sub : "") >=
                 (int)sizeof tool_module) die("module path too long");
         }

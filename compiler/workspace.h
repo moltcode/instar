@@ -155,8 +155,20 @@ static bool package_path(char *dest, const char *base, const char *name) {
     return got;
 }
 
+static bool imported_package_path(char *base, const Module *owner, const char *name) {
+    if (!owner->package) return false;
+    if (!strcmp(owner->name, name) || qualified_query(owner->name, name)) {
+        strcpy(base, owner->package);
+        return true;
+    }
+    char manifest[PATH_MAX];
+    return instar_manifest_root(owner->package, manifest) &&
+           strcmp(manifest, manifest_root) && strcmp(manifest, shared_manifest) &&
+           instar_manifest_dependency(manifest, name, base, true);
+}
+
 static void source_path(char *dst, const char *name, const char *sub, const char *file, int line,
-                        char *package) {
+                        const Module *owner, char *package) {
     char base[PATH_MAX], dir[PATH_MAX], relative[PATH_MAX];
     if (!part_name(name)) import_error(file, line, "invalid import", name);
     char *out = relative;
@@ -182,14 +194,14 @@ static void source_path(char *dst, const char *name, const char *sub, const char
         if (!*sub || strchr(relative, '/') || !strcmp(sub, "prelude")) import_error(file, line, "invalid std import", sub);
         path(dir, root, "stdlib");
     } else {
-        if (!package_path(base, workspace, name)) {
+        if (!imported_package_path(base, owner, name) && !package_path(base, workspace, name)) {
             // Flat sibling packages also work when called from inside a package.
             char up[PATH_MAX];
             strcpy(up, workspace);
             parent(up);
-            bool resolved = instar_manifest_dependency(manifest_root, name, base);
+            bool resolved = instar_manifest_dependency(manifest_root, name, base, false);
             if (!resolved && strcmp(shared_manifest, manifest_root))
-                resolved = instar_manifest_dependency(shared_manifest, name, base);
+                resolved = instar_manifest_dependency(shared_manifest, name, base, false);
             if (!resolved) {
                 if (package_mode || !package_path(base, up, name))
                     import_error(file, line, "missing package", name);
@@ -197,7 +209,7 @@ static void source_path(char *dst, const char *name, const char *sub, const char
             }
         }
         package_mode = true;
-        if (package) strcpy(package, base);
+        if (package && !realpath(base, package)) ioerr(base);
         path(dir, base, "src");
         if (!directory(dir)) strcpy(dir, base);
         if (!*sub) {
@@ -389,13 +401,18 @@ static int dependency(const Import *import) {
     char key[MODULE_CAP];
     if (snprintf(key, sizeof key, "%s%s%s", name, *sub ? "::" : "", sub) >= (int)sizeof key)
         import_error(file, line, "module path too long for", name);
-    for (int i = 0; i < modules_n; i++) {
-        if (!strcmp(key, modules[i].name)) return i;
+    if (!strcmp(key, modules[0].name)) return 0;
+    char source[PATH_MAX], package[PATH_MAX] = "";
+    source_path(source, name, sub, file, line, &modules[files[import->origin].owner], package);
+    for (int i = 1; i < modules_n; i++) {
+        const Module *loaded = &modules[i];
+        if (loaded->package && (!strcmp(name, loaded->name) || qualified_query(loaded->name, name)) &&
+            strcmp(package, loaded->package))
+            import_error(file, line, "conflicting directories for package", name);
+        if (!strcmp(key, loaded->name)) return i;
     }
     int id = add_module(key);
-    char source[PATH_MAX], package[PATH_MAX] = "";
-    source_path(source, name, sub, file, line, package);
-    if (*package && collect_native()) {
+    if (*package) {
         modules[id].package = strdup(package);
         if (!modules[id].package) ioerr(package);
     }
@@ -430,7 +447,7 @@ static void walk_import_graph(const ImportList *list) {
             if (current->cursor < 0) {
                 owner->visited = true;
                 owner->active = false;
-                if (owner->package) instar_native_add(&native_packages, owner->package);
+                if (owner->package && collect_native()) instar_native_add(&native_packages, owner->package);
                 count--;
                 continue;
             }

@@ -121,10 +121,10 @@ bool etf_encode_json_val(V v, NetBuf *out, int depth, char *err, size_t err_cap)
 V instar_etf_encode(int n, V *args) {
     if (n < 1) return rt_err(vs("etf::encode expects a Json value"));
     NetBuf out;
-    nb_init_held(&out, RT_NET_MAX_FRAME_BYTES);
+    nb_init_held(&out, RT_WIRE_MAX_FRAME_BYTES);
     char err[256] = {0};
     if (!nb_putc(&out, ETF_VERSION) || !etf_encode_json_val(args[0], &out, 0, err, sizeof(err))) {
-        if (!err[0]) snprintf(err, sizeof(err), out.oom ? "ETF payload exceeds 4 MiB" : "ETF encode failed");
+        if (!err[0]) snprintf(err, sizeof(err), out.oom ? "ETF payload exceeds 16 MiB" : "ETF encode failed");
         rt_release();
         return rt_err(vs(err));
     }

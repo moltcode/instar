@@ -794,3 +794,28 @@ test sql_params_without_a_json_or_number_form_are_errors
 test json_numbers_at_the_edges
   assert(json::decode("1e-400") == Ok(Decimal(0.0)))
   match json::decode("1e400") { Ok(_) => panic("accepted infinity"), Err(_) => {} }
+
+test phoenix_etf_binary_payload_roundtrip
+  let wire = match encoding::hex_decode("83680577036e696c6d00000001316d00000001746d00000001656d00000002ff00")
+    Ok(data) => data
+    Err(e) => panic(e)
+  let frame = match etf::decode_phoenix(wire)
+    Ok(value) => value
+    Err(e) => panic(e)
+  assert(json::get(frame, "join_ref") == Some(Null))
+  assert(json::string(frame, "ref") == Some("1"))
+  assert(json::string(frame, "topic") == Some("t"))
+  assert(json::string(frame, "event") == Some("e"))
+  let encoded = match json::string(frame, "payload")
+    Some(text) => text
+    None => panic("missing binary payload")
+  let payload = match encoding::base64_decode(encoded)
+    Ok(data) => data
+    Err(e) => panic(e)
+  assert(encoding::hex_encode(payload) == "ff00")
+  assert(etf::encode_phoenix_binary(None, Some("1"), "t", "e", payload) == Ok(wire))
+
+  let truncated = match encoding::hex_decode("83680577036e696c6d00000001316d00000001746d00000001656d00000002ff")
+    Ok(data) => data
+    Err(e) => panic(e)
+  assert(etf::decode_phoenix(truncated) == Err("truncated ETF payload"))

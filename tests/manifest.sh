@@ -15,7 +15,17 @@ echo 'pub fn first() -> Int { 40 }' > "$repo/src/lib.ins"
 git -C "$repo" add src/lib.ins
 git -C "$repo" -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm first
 first=$(git -C "$repo" rev-parse HEAD)
-echo 'pub fn value() -> Int { 2 }' > "$local_dep/src/lib.ins"
+transitive="$work/transitive"
+mkdir -p "$transitive/src"
+echo 'pub fn answer() -> Int { 2 }' > "$transitive/src/value.ins"
+cat > "$local_dep/instar.toml" <<'EOF_MANIFEST'
+[dependencies]
+transitive = { path = "../transitive" }
+EOF_MANIFEST
+cat > "$local_dep/src/lib.ins" <<'INSTAR'
+import transitive::value
+pub fn value() -> Int { transitive::value::answer() }
+INSTAR
 cat > "$root/instar.toml" <<EOF_MANIFEST
 # Both kinds of dependency are declared at the workspace root.
 [package]
@@ -40,6 +50,9 @@ grep -Fq "rev = \"$first\"" "$root/instar.lock"
 "$tool" deps "$root" | grep -Fxq 'reader -> remote_lib'
 (cd "$root" && "$tool" api local_lib) | grep -Fxq 'fn local_lib::value() -> Int'
 [ "$("$tool" run "$root")" = 42 ]
+"$tool" deps "$root" | grep -Fxq 'local_lib -> transitive::value'
+[ ! -e "$local_dep/instar.lock" ]
+if grep -q transitive "$root/instar.lock"; then exit 1; fi
 
 cp "$root/instar.lock" "$work/first.lock"
 echo 'pub fn first() -> Int { 70 }' > "$repo/src/lib.ins"
@@ -77,4 +90,4 @@ mkdir "$work/plain"
 echo 'fn main() -> Unit { print(7) }' > "$work/plain/main.ins"
 [ "$("$tool" run "$work/plain")" = 7 ]
 [ ! -e "$work/plain/.instar" ]
-echo 'PASS optional package manifest, path imports, pinned Git cache and lock stability'
+echo 'PASS optional package manifest, transitive path imports, pinned Git cache and lock stability'

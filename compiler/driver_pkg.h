@@ -21,7 +21,7 @@ void instar_native_add(struct NativePackage **packages, const char *directory);
 void instar_native_free(struct NativePackage **packages);
 
 bool instar_manifest_root(const char *directory, char *root);
-bool instar_manifest_dependency(const char *root, const char *name, char *result);
+bool instar_manifest_dependency(const char *root, const char *name, char *result, bool transitive);
 int instar_driver_pkg(int argc, char **argv);
 
 #endif

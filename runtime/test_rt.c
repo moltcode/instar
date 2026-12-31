@@ -1851,6 +1851,7 @@ extern V instar_etf_encode(int n, V *args);
 extern V instar_etf_decode(int n, V *args);
 extern V instar_etf_encode_phoenix(int n, V *args);
 extern V instar_etf_decode_phoenix(int n, V *args);
+extern V instar_etf_encode_phoenix_binary(int n, V *args);
 extern V instar_net_listen(int n, V *args);
 extern V instar_net_local_port(int n, V *args);
 extern V instar_net_accept(int n, V *args);
@@ -1946,6 +1947,53 @@ static V ws_echo_server_actor(V *env, V *args) {
     return VUNIT;
 }
 
+static V main_test_etf_limits(V *env, V *args) {
+    (void)env; (void)args;
+    // ETF v131 + BINARY_EXT + 4-byte length take six bytes.
+    enum { LIMIT = 16 * 1024 * 1024, TEXT_LEN = LIMIT - 6 };
+    V roots[4] = {0};
+    LmFrame frame = {lm_top, roots, 4};
+    lm_top = &frame;
+    char *text = NULL;
+    roots[0] = lm_text_sized(TEXT_LEN, &text);
+    memset(text, 'a', TEXT_LEN);
+    roots[1] = tag("Text", 1, roots);
+    V encoded = instar_etf_encode(1, &roots[1]);
+    CHECK(is_tag(encoded, "Ok"));
+    roots[2] = at(encoded, 0);
+    CHECK(v_bytes_len(roots[2]) == LIMIT);
+    V decoded = instar_etf_decode(1, &roots[2]);
+    CHECK(is_tag(decoded, "Ok") && equal(at(decoded, 0), roots[1]));
+
+    V map = lm_map_from(sequence(2, (V[]){vs("data"), roots[1]}));
+    roots[3] = tag("Object", 1, &map);
+    V phoenix[] = {VUNIT, VUNIT, vs("t"), vs("e"), roots[3]};
+    CHECK(is_tag(instar_etf_encode_phoenix(5, phoenix), "Err"));
+    roots[0] = literal(text, 5 * 1024 * 1024);
+    roots[1] = tag("Text", 1, roots);
+    map = lm_map_from(sequence(2, (V[]){vs("data"), roots[1]}));
+    roots[3] = tag("Object", 1, &map);
+    phoenix[4] = roots[3];
+    encoded = instar_etf_encode_phoenix(5, phoenix);
+    CHECK(is_tag(encoded, "Ok"));
+    roots[2] = at(encoded, 0);
+    CHECK(v_bytes_len(roots[2]) > 4 * 1024 * 1024);
+    decoded = instar_etf_decode_phoenix(1, &roots[2]);
+    CHECK(is_tag(decoded, "Ok") && equal(lm_json_member(at(decoded, 0), "payload"), roots[3]));
+
+    roots[0] = literal(NULL, TEXT_LEN + 1);
+    roots[1] = tag("Text", 1, roots);
+    CHECK(is_tag(instar_etf_encode(1, &roots[1]), "Err"));
+    roots[2] = v_bytes(NULL, LIMIT + 1);
+    V oversize = instar_etf_decode(1, &roots[2]);
+    CHECK(is_tag(oversize, "Err") && !strcmp(str(at(oversize, 0)), "ETF payload empty or exceeds 16 MiB"));
+    oversize = instar_etf_decode_phoenix(1, &roots[2]);
+    CHECK(is_tag(oversize, "Err") && !strcmp(str(at(oversize, 0)), "Phoenix ETF payload empty or exceeds 16 MiB"));
+    phoenix[4] = roots[2];
+    CHECK(is_tag(instar_etf_encode_phoenix_binary(5, phoenix), "Err"));
+    return lm_return(&frame, VUNIT);
+}
+
 static V main_test_net_and_etf(V *env, V *args) {
     (void)env; (void)args;
 
@@ -1996,17 +2044,25 @@ static V main_test_net_and_etf(V *env, V *args) {
     CHECK(is_tag(cr, "Ok"));
     V ws_c = at(cr, 0);
 
-    V jr_s = vs("1"), rf_s = vs("2");
-    V phx_a[5] = {tag("Some", 1, &jr_s), tag("Some", 1, &rf_s), vs("rpc:dashboard"), vs("ping"), jv};
-    V frame_b = instar_etf_encode_phoenix(5, phx_a);
-    CHECK(is_tag(frame_b, "Ok"));
-    V sb[2] = {ws_c, at(frame_b, 0)};
+    enum { LIMIT = 16 * 1024 * 1024 };
+    V sb[2] = {ws_c, VUNIT};
+    LmFrame frame = {lm_top, sb, 2};
+    lm_top = &frame;
+    sb[1] = v_bytes(NULL, LIMIT + 1);
+    V refused = instar_ws_send_binary(2, sb);
+    CHECK(is_tag(refused, "Err") && !strcmp(str(at(refused, 0)), "WebSocket frame exceeds 16 MiB"));
+
+    uint8_t *payload = NULL;
+    sb[1] = lm_bytes_sized(LIMIT, &payload);
+    payload[0] = 0xff;
+    payload[LIMIT - 1] = 0xaa;
     CHECK(is_tag(instar_ws_send_binary(2, sb), "Ok"));
 
     V rv_a[2] = {ws_c, vi(5000)};
     V echoed = instar_ws_recv(2, rv_a);
     CHECK(is_tag(echoed, "Ok") && is_tag(at(echoed, 0), "WsBinary"));
-    CHECK(equal(at(at(echoed, 0), 0), at(frame_b, 0)));
+    CHECK(equal(at(at(echoed, 0), 0), sb[1]));
+    lm_top = frame.prev;
 
     (void)instar_net_close(1, &ws_c);
     (void)instar_net_close(1, &lst2);
@@ -4649,7 +4705,7 @@ static V main_test_ws_framing(V *env, V *args) {
 
     // What follows a refused header is payload. Whoever chose the payload must not get to send frames.
     static const struct { const char *bytes; size_t len; } refused[] = {
-        {"\x82\x7f\0\0\0\0\0\x50\0\0", 10}, // 5 MiB
+        {"\x82\x7f\0\0\0\0\x01\0\0\x01", 10}, // 16 MiB + 1
         {"\x82\x7f\x80\0\0\0\0\0\0\1", 10}, // top bit of a 64-bit length
         {"\x82\x7e\0\x01", 4},              // 1 in 16 bits
         {"\x82\x7f\0\0\0\0\0\0\xff\xff", 10}, // 65535 in 64 bits
@@ -4667,6 +4723,12 @@ static V main_test_ws_framing(V *env, V *args) {
         CHECK(err_is(ws_next(h), RT_NET_ERR_READ_FAILED));
         net_test_done(h, peer);
     }
+
+    // Individually valid fragments must also fit the reassembled message cap.
+    h = net_test_slot(true, &peer);
+    peer_sends(peer, "\x02\x01" "A" "\x80\x7f\0\0\0\0\x01\0\0\0", 13);
+    CHECK(err_is(ws_next(h), "reassembled WebSocket message exceeds 16 MiB"));
+    net_test_done(h, peer);
 
     // The longest lengths that fit the shorter forms are fine.
     h = net_test_slot(true, &peer);
@@ -4789,7 +4851,8 @@ int main(void) {
     run_case("AES-256-GCM vector, tampering and dirty jobs", main_test_aes256_gcm, false, 2, 16);
     run_case("17 crypto RFC vectors (SHA2/HMAC/HKDF/ChaCha20-Poly1305/X25519/Ed25519)", main_test_crypto_rfcs, false, 2, 16);
     run_case("18 sql WAL, params, transactions, readonly, close & C-ABI driver", main_test_sql_runtime, false, 2, 16);
-    run_case("19 net ETF v131, listener close wakeup & RFC 6455 WS binary ETF", main_test_net_and_etf, false, 4, 32);
+    run_case("ETF and Phoenix frame size limits", main_test_etf_limits, false, 2, 16);
+    run_case("19 net ETF v131, listener close wakeup & RFC 6455 WS binary", main_test_net_and_etf, false, 4, 32);
     run_case("20 generic monitored async tasks (fast, crash isolation, timeout)", main_test_tasks, false, 2, 16);
     run_case("cancel a parked timer and isolate the replacement PID", main_test_timer_cancel_and_pid_reuse, true, 2, 16);
     run_case("22 zero root-heap child exit growth & table overwrite GC", main_test_child_exit_zero_root_leak_and_table_gc, true, 2, 16);

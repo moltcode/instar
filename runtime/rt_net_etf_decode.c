@@ -45,6 +45,14 @@ static bool ei_take(EtfIn *r, size_t n, const uint8_t **ptr) {
     return true;
 }
 
+// Read the length and data after BINARY_EXT has been consumed.
+bool ei_binary(EtfIn *r, const uint8_t **data, size_t *len) {
+    uint32_t n = 0;
+    if (!ei_u32(r, &n) || !ei_take(r, n, data)) return false;
+    *len = n;
+    return true;
+}
+
 bool ei_read_key_or_opt_str(EtfIn *r, bool allow_nil, const uint8_t **out_p, size_t *out_n,
                                    bool *is_nil) {
     uint8_t tg = 0;
@@ -52,15 +60,7 @@ bool ei_read_key_or_opt_str(EtfIn *r, bool allow_nil, const uint8_t **out_p, siz
     *is_nil = false;
     *out_p = NULL;
     *out_n = 0;
-    if (tg == ETF_BINARY) {
-        uint32_t l = 0;
-        if (!ei_u32(r, &l)) return false;
-        if (l > RT_NET_MAX_FRAME_BYTES) return ei_fail(r, "ETF binary too large");
-        const uint8_t *p = NULL;
-        if (!ei_take(r, l, &p)) return false;
-        *out_p = p; *out_n = l;
-        return true;
-    }
+    if (tg == ETF_BINARY) return ei_binary(r, out_p, out_n);
     if (tg == ETF_SMALL_ATOM_UTF8 || tg == ETF_ATOM_UTF8 || tg == ETF_ATOM) {
         size_t n = 0;
         if (tg == ETF_SMALL_ATOM_UTF8) {
@@ -170,12 +170,9 @@ bool ei_term_to_json(EtfIn *r, NetBuf *out, int depth) {
         return nb_append_json_str(out, (const char *)p, n);
     }
     case ETF_BINARY: {
-        uint32_t n = 0;
-        if (!ei_u32(r, &n)) return false;
-        if (n > RT_NET_MAX_FRAME_BYTES) return ei_fail(r, "ETF binary too large");
+        size_t n = 0;
         const uint8_t *p = NULL;
-        if (!ei_take(r, n, &p)) return false;
-        return nb_append_json_str(out, (const char *)p, n);
+        return ei_binary(r, &p, &n) && nb_append_json_str(out, (const char *)p, n);
     }
     case ETF_NIL:
         return nb_puts(out, "[]");
@@ -249,20 +246,20 @@ V instar_etf_decode(int n, V *args) {
     if (n < 1 || args[0].kind != V_BYTES) return rt_err(vs("etf::decode expects Bytes"));
     const uint8_t *p = v_bytes_ptr(args[0]);
     size_t len = v_bytes_len(args[0]);
-    if (len == 0 || len > RT_NET_MAX_FRAME_BYTES) {
-        return rt_err(vs("ETF payload empty or exceeds 4 MiB"));
+    if (len == 0 || len > RT_WIRE_MAX_FRAME_BYTES) {
+        return rt_err(vs("ETF payload empty or exceeds 16 MiB"));
     }
     EtfIn r = {.bytes = p, .len = len, .off = 0};
     uint8_t ver = 0;
     if (!ei_u8(&r, &ver) || ver != ETF_VERSION) return rt_err(vs("invalid ETF version byte"));
     NetBuf jbuf;
-    nb_init_held(&jbuf, RT_NET_MAX_FRAME_BYTES);
+    nb_init_held(&jbuf, RT_ETF_MAX_JSON_BYTES);
     if (!ei_term_to_json(&r, &jbuf, 0) || r.off != r.len) {
-        const char *msg = r.err[0] ? r.err : (jbuf.oom ? "decoded ETF exceeds 4 MiB" : "trailing bytes after ETF term");
+        const char *msg = r.err[0] ? r.err : (jbuf.oom ? "ETF JSON representation too large" : "trailing bytes after ETF term");
         rt_release();
         return rt_err(vs(msg));
     }
     V s = literal((const char *)jbuf.data, jbuf.len);
     rt_release();
-    return lm_json_decode(s);
+    return lm_json_decode_bounded(s, RT_ETF_MAX_JSON_BYTES, "ETF JSON representation too large");
 }

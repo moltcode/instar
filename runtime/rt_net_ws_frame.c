@@ -35,7 +35,7 @@ static void ws_recv_run(WsRecvJob *j, int64_t deadline) {
     RtNetSlot *s = j->op.slot;
     bool require_mask = !s->is_client_ws; // RFC 6455: client->server MUST be masked; server->client unmasked.
 
-    nb_init(&j->message, RT_NET_MAX_FRAME_BYTES);
+    nb_init(&j->message, RT_WIRE_MAX_FRAME_BYTES);
     uint8_t msg_opcode = 0;
     bool in_frag = false;
 
@@ -104,8 +104,8 @@ static void ws_recv_run(WsRecvJob *j, int64_t deadline) {
                 break;
             }
         }
-        if (plen > RT_NET_MAX_FRAME_BYTES) {
-            snprintf(j->err, sizeof(j->err), "WebSocket frame exceeds 4 MiB");
+        if (plen > RT_WIRE_MAX_FRAME_BYTES) {
+            snprintf(j->err, sizeof(j->err), "WebSocket frame exceeds 16 MiB");
             break;
         }
 
@@ -165,8 +165,8 @@ static void ws_recv_run(WsRecvJob *j, int64_t deadline) {
             break;
         }
 
-        if (j->message.len + (size_t)plen > RT_NET_MAX_FRAME_BYTES) {
-            snprintf(j->err, sizeof(j->err), "reassembled WebSocket message exceeds 4 MiB");
+        if (j->message.len + (size_t)plen > RT_WIRE_MAX_FRAME_BYTES) {
+            snprintf(j->err, sizeof(j->err), "reassembled WebSocket message exceeds 16 MiB");
             break;
         }
         size_t old_len = j->message.len;
@@ -198,7 +198,7 @@ static void ws_recv_run(WsRecvJob *j, int64_t deadline) {
 }
 
 static V ws_send_frame_impl(int64_t handle, uint8_t opcode, const uint8_t *payload, size_t len) {
-    if (len > RT_NET_MAX_FRAME_BYTES) return rt_err(vs("WebSocket frame exceeds 4 MiB"));
+    if (len > RT_WIRE_MAX_FRAME_BYTES) return rt_err(vs("WebSocket frame exceeds 16 MiB"));
     if (opcode >= 0x8 && len > 125) return rt_err(vs("WebSocket control frame exceeds 125 bytes"));
     RtNetSlot *s = net_acquire(handle);
     if (!s) return rt_err(vs("invalid or closed WebSocket handle"));

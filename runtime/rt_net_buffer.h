@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-enum { RT_NET_MAX_FRAME_BYTES = 4 << 20 };
+enum { RT_NET_MAX_FRAME_BYTES = 4 << 20, RT_WIRE_MAX_FRAME_BYTES = 16 << 20 };
 
 typedef struct NetBuf {
     uint8_t *data;

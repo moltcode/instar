@@ -101,3 +101,9 @@ test v2_unsafe_and_extern_c_stubs
   assert(r.stats.extern_items == 1)
   assert(r.stats.unsafe_markers >= 1)
   assert(v2_check_instar(r.source) == Ok(()))
+
+test v2_tuple_let_with_unexpanded_macro
+  let src = "pub fn load(pending: i64) -> i64 \u007b let (loaded, _) = futures::join!(pending, value()); loaded \u007d"
+  let lowered = v2_lower_sample(src, rs2ins::wave5_options())
+  assert(lowered.diagnostics.any { it.code == "G_MACRO" and it.message.contains("join") })
+  assert(lowered.source.contains("let (loaded, _) = ()"))

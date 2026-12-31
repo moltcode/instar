@@ -2910,7 +2910,7 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
                 // Avoid duplicate binding when Rust re-tuples an existing local: `let (x, y) = (x, z);`
                 let pparts = text::split(text::slice(pcode, 1, pcode.len() - 2), ", ")
                 let iparts = text::split(text::slice(io.code, 1, io.code.len() - 2), ", ")
-                if pparts.len() == 2 and List::at(pparts, 1) == "_" and List::at(iparts, 1) == "Ref::new(None)"
+                if pparts.len() == 2 and iparts.len() == 2 and List::at(pparts, 1) == "_" and List::at(iparts, 1) == "Ref::new(None)"
                   lines = lines + ["let " + List::at(pparts, 0) + " = " + List::at(iparts, 0)]
                 else if pparts.len() == iparts.len()
                   var keep_p: List<String> = []

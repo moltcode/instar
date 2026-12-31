@@ -29,5 +29,24 @@ fn etf::encode_phoenix(
 ) -> Result<Bytes, String>
   instar_etf_encode_phoenix(join_ref, msg_ref, topic, event, payload)
 
+// The payload is a Json Object for a map, or base64 Text for an ETF binary.
+// Use encoding::base64_decode to recover the original bytes.
 fn etf::decode_phoenix(data: Bytes) -> Result<Json, String>
   instar_etf_decode_phoenix(data)
+
+extern fn instar_etf_encode_phoenix_binary(
+  join_ref: Option<String>,
+  msg_ref: Option<String>,
+  topic: String,
+  event: String,
+  payload: Bytes,
+) -> Result<Bytes, String>
+
+fn etf::encode_phoenix_binary(
+  join_ref: Option<String>,
+  msg_ref: Option<String>,
+  topic: String,
+  event: String,
+  payload: Bytes,
+) -> Result<Bytes, String>
+  instar_etf_encode_phoenix_binary(join_ref, msg_ref, topic, event, payload)

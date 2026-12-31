@@ -27,9 +27,9 @@ static _Thread_local uint8_t read_scratch[32768];
 
 // Buffered socket reader (caller holds the read lane).
 // Returns: >0 bytes read, 0 = EOF, -2 = timeout, -1 = error/closed.
-ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
-    if (s->rlen >= RT_NET_MAX_FRAME_BYTES) return -1;
-    size_t avail = RT_NET_MAX_FRAME_BYTES - s->rlen;
+static ssize_t net_rbuf_fill_bounded(RtNetSlot *s, int64_t deadline_ms, size_t limit) {
+    if (s->rlen >= limit) return -1;
+    size_t avail = limit - s->rlen;
     size_t want = avail < sizeof(read_scratch) ? avail : sizeof(read_scratch);
     ssize_t n = s->read_transport ? s->read_transport(s, read_scratch, want, deadline_ms)
                                   : net_recv(s, read_scratch, want, deadline_ms);
@@ -38,7 +38,7 @@ ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
     if (s->rlen + (size_t)n > s->rcap) {
         size_t ncap = s->rcap ? s->rcap * 2 : 4096;
         while (ncap < s->rlen + (size_t)n) ncap *= 2;
-        if (ncap > RT_NET_MAX_FRAME_BYTES) ncap = RT_NET_MAX_FRAME_BYTES;
+        if (ncap > limit) ncap = limit;
         uint8_t *p = (uint8_t *)realloc(s->rbuf, ncap);
         if (!p) return -1;
         s->rbuf = p;
@@ -47,6 +47,10 @@ ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
     memcpy(s->rbuf + s->rlen, read_scratch, (size_t)n);
     s->rlen += (size_t)n;
     return n;
+}
+
+ssize_t net_rbuf_fill(RtNetSlot *s, int64_t deadline_ms) {
+    return net_rbuf_fill_bounded(s, deadline_ms, RT_NET_MAX_FRAME_BYTES);
 }
 
 void net_rbuf_consume(RtNetSlot *s, size_t n) {
@@ -64,8 +68,10 @@ void net_rbuf_consume(RtNetSlot *s, size_t n) {
 // Returns: 1 = ok, 0 = clean EOF before any byte (when allow_eof_at_zero), -2 = timeout, -1 = error.
 int net_read_exact(RtNetSlot *s, uint8_t *dst, size_t need, int64_t deadline_ms,
                           bool allow_eof_at_zero) {
+    // WebSocket payloads can exceed the ordinary stream read limit.
+    size_t limit = need > RT_NET_MAX_FRAME_BYTES ? need : RT_NET_MAX_FRAME_BYTES;
     while (s->rlen < need) {
-        ssize_t r = net_rbuf_fill(s, deadline_ms);
+        ssize_t r = net_rbuf_fill_bounded(s, deadline_ms, limit);
         if (r == 0) return s->rlen == 0 && allow_eof_at_zero ? 0 : -1;
         if (r < 0) return (int)r;
     }

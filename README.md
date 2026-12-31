@@ -337,10 +337,13 @@ Run `instar pkg sync` from that workspace or pass its directory. Sync sets up
 local path links and detached Git checkouts in `.instar/deps/`. Commit the
 generated `instar.lock` with the manifest. It records the requested Git ref
 and resolved commit SHA. Sync reuses that SHA while the URL and ref stay the
-same. Change `rev` to a new ref or commit to update a dependency. Git submodules
-and dependency manifests inside fetched packages are outside this resolver.
-Declare the workspace’s transitive external packages in its root manifest.
-Builds and checks read cached sources, and sync handles network access.
+same. Change `rev` to a new ref or commit to update a dependency.
+
+Imports inside a dependency can use that package's own manifest. Its path
+dependencies resolve relative to that manifest, and its Git dependencies
+use its own `instar.lock` and cache. Run `instar pkg sync` from the package
+that declares a Git dependency to populate its cache. Builds and checks read
+local sources, and sync handles network access.
 
 ### Native package adapters
 

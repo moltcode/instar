@@ -158,13 +158,13 @@ static V read_json(JsonReader *r, int depth) {
     }
     return json_number(r);
 }
-V lm_json_decode(V input) {
+V lm_json_decode_bounded(V input, int max_bytes, const char *limit_error) {
     JsonReader r = {str(input), 0, size(input), 0, NULL};
     V value = VUNIT;
     LmFrame frame = {lm_top, &input, 1};
     lm_top = &frame;
-    if (r.n > JSON_BYTES) {
-        r.err = "JSON exceeds 4 MiB";
+    if (r.n > max_bytes) {
+        r.err = limit_error;
     } else if (instar_valid_utf8(v_bytes_ptr(input), r.n)) {
         value = read_json(&r, 0);
         json_spaces(&r);
@@ -179,6 +179,10 @@ V lm_json_decode(V input) {
         return lm_return(&frame, tag("Err", 1, &msg));
     }
     return lm_return(&frame, tag("Ok", 1, &value));
+}
+
+V lm_json_decode(V input) {
+    return lm_json_decode_bounded(input, JSON_BYTES, "JSON exceeds 4 MiB");
 }
 
 V lm_json_member(V object, const char *key) {

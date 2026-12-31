@@ -25,6 +25,9 @@ enum {
 
 enum { RT_ETF_MAX_DEPTH = 48, RT_ETF_MAX_COLL = 65536 };
 
+// The JSON bridge may escape a single ETF string byte as six bytes.
+enum { RT_ETF_MAX_JSON_BYTES = 6 * RT_WIRE_MAX_FRAME_BYTES };
+
 typedef struct EtfIn {
     const uint8_t *bytes;
     size_t len;
@@ -40,6 +43,7 @@ bool ei_u8(EtfIn *r, uint8_t *out);
 bool ei_u32(EtfIn *r, uint32_t *out);
 bool ei_read_key_or_opt_str(EtfIn *r, bool allow_nil, const uint8_t **out_p, size_t *out_n,
                            bool *out_nil);
+bool ei_binary(EtfIn *r, const uint8_t **data, size_t *len);
 bool ei_term_to_json(EtfIn *r, NetBuf *out, int depth);
 
 #endif

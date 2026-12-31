@@ -397,13 +397,20 @@ static bool local_matches(const char *cached, const char *root, const struct Dep
     return realpath(cached, actual) && !strcmp(expected, actual);
 }
 
-bool instar_manifest_dependency(const char *root, const char *name, char *result) {
+bool instar_manifest_dependency(const char *root, const char *name, char *result, bool transitive) {
     if (!*root) return false;
     struct Manifest manifest = read_manifest(root, false);
     struct Dependency *dep = find(manifest, name);
     if (!dep) {
         free_manifest(manifest);
         return false;
+    }
+    // A relative path is already pinned by the importing package's manifest.
+    // This also works for checked-out dependencies without their own cache.
+    if (transitive && dep->path) {
+        local_path(result, root, dep->path);
+        free_manifest(manifest);
+        return true;
     }
     struct Manifest lock = read_manifest(root, true);
     struct Dependency *entry = find(lock, name);

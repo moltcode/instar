@@ -922,3 +922,53 @@ test scroll_handle_set_offset_applies_both_axes
   let latest = model.scene(40, 30, clamped.controls)
   assert(latest.controls.horizontal_offsets[handle.id] == Some(0) and handle.offset() == 10)
   assert(handle.offset_point() == point(px(0.0), px(-10.0)))
+
+test typed_context_entity_events
+  let model = app(Rows { state: list_state("events", 1, 20) })
+  let cx = model.context.typed(entity(1))
+  let target = entity("source")
+  let source = model.context.typed(target)
+  let received = Ref::new(0)
+  let in_window = Ref::new(0)
+  let handler: fn(Int, Entity<String>, Int, TypedContext<Int>) -> Unit = |value, item, event, current| {
+    assert(value == 2 and current.read() == value and item.read() == "source")
+    received.set(event)
+  }
+  let window_handler: fn(Int, Entity<String>, Int, Window, TypedContext<Int>) -> Unit =
+    |value, item, event, win, current| {
+      assert(value == 2 and current.read() == value and item.read() == "source")
+      assert(win.title == "Events")
+      in_window.set(event)
+    }
+  let sub = cx.subscribe_entity(target, handler)
+  cx.subscribe_in(target, window("Events", 100, 40), window_handler).detach()
+  cx.update(|n| n + 1)
+  cx.emit_event(3)
+  source.emit(event_key<Int>(), 4)
+  assert(received.get() == 0 and in_window.get() == 0)
+  source.emit_event(5)
+  assert(received.get() == 5 and in_window.get() == 5)
+  sub.drop()
+  source.emit_event(6)
+  assert(received.get() == 5 and in_window.get() == 6)
+
+test typed_context_observes_target_notifications
+  let model = app(Rows { state: list_state("notifications", 1, 20) })
+  let cx = model.context.typed(entity("subscriber"))
+  let target = entity(1)
+  let source = model.context.typed(target)
+  let observed = Ref::new(0)
+  let sub = cx.observe_entity(target, |value, item, current| {
+    assert(value == "subscriber" and current.read() == value)
+    observed.update(|total| total + item.read())
+  })
+  cx.notify()
+  model.context.notify()
+  source.emit_event(100)
+  assert(observed.get() == 0)
+  source.update(|n| n + 1)
+  source.notify()
+  assert(observed.get() == 4)
+  sub.drop()
+  target.notify(model.context)
+  assert(observed.get() == 4)

@@ -64,7 +64,7 @@ pub fn TypedContext<T>::propagate(self) -> Unit
   self.app.propagating.set(true)
 
 pub fn TypedContext<T>::notify(self) -> Unit
-  self.app.notify()
+  self.entity.notify(self.app)
 
 pub fn TypedContext<T>::update(self, apply: fn(T) -> T) -> Unit
   self.entity.update(self.app, apply)
@@ -89,6 +89,13 @@ pub struct Subscription
 
 pub fn Subscription::cancel(self) -> Unit
   self.active.set(false)
+
+// Registrations outlive their handles in Instar. Use drop or cancel to stop delivery.
+pub fn Subscription::detach(self) -> Unit
+  ()
+
+pub fn Subscription::drop(self) -> Unit
+  self.cancel()
 
 struct Observer
   subscription: Subscription
@@ -169,6 +176,33 @@ pub fn TypedContext<T>::subscribe<E>(self, key: EventKey<E>, handler: fn(E, Cont
 pub fn TypedContext<T>::emit<E>(self, key: EventKey<E>, event: E) -> Unit
   let deliver = key.deliver
   deliver(self.entity.event_observers, event, self.app)
+
+pub fn TypedContext<T>::emit_event<E>(self, event: E) -> Unit
+  dispatch_event(self.entity.event_observers, 0, event, self.app)
+
+pub fn TypedContext<T>::subscribe_entity<U, E>(self, target: Entity<U>, handler: fn(T, Entity<U>, E, TypedContext<T>) -> Unit) -> Subscription
+  let listener: fn(E, Context) -> Unit = |event, _cx| {
+    match self.entity.cell.get() {
+      Some(value) => handler(value, target, event, self),
+      None => ()
+    }
+  }
+  subscribe_event(target.event_observers, 0, listener)
+
+pub fn TypedContext<T>::subscribe_in<U, E>(self, target: Entity<U>, window: Window, handler: fn(T, Entity<U>, E, Window, TypedContext<T>) -> Unit) -> Subscription
+  let listener: fn(T, Entity<U>, E, TypedContext<T>) -> Unit =
+    |value, source, event, cx| handler(value, source, event, window, cx)
+  self.subscribe_entity(target, listener)
+
+// Notification uses a private slot distinct from default and keyed events.
+pub fn TypedContext<T>::observe_entity<U>(self, target: Entity<U>, handler: fn(T, Entity<U>, TypedContext<T>) -> Unit) -> Subscription
+  let listener: fn(Unit, Context) -> Unit = |_event, _cx| {
+    match self.entity.cell.get() {
+      Some(value) => handler(value, target, self),
+      None => ()
+    }
+  }
+  subscribe_event(target.event_observers, -1, listener)
 
 pub struct WeakEntity<T>
   cell: Ref<Option<T>>

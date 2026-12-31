@@ -138,6 +138,7 @@ pub fn Entity<T>::update(self, cx: Context, apply: fn(T) -> T) -> Unit
     None => ()
 
 pub fn Entity<T>::notify(self, cx: Context) -> Unit
+  dispatch_event(self.event_observers, -1, (), cx)
   cx.notify()
 
 pub trait Render

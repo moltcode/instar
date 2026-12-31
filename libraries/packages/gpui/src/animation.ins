@@ -27,23 +27,27 @@ fn Animation::progress(self, elapsed_ns: Int) -> (Float, Bool)
   let progress = if math::is_nan(eased) { phase } else { math::clamp_f(eased, 0.0, 1.0) }
   (progress, running)
 
-struct DivAnimation
+struct ElementAnimation<E>
   id: ElementId
   animation: Animation
-  step: fn(Div, Float) -> Div
+  step: fn(E, Float) -> E
 
-struct DivAnimations
-  steps: List<DivAnimation>
-  prepared: Ref<Option<Div>>
+struct ElementAnimations<E>
+  steps: List<ElementAnimation<E>>
+  prepared: Ref<Option<E>>
+
+fn append_animation<E>(prior: Option<ElementAnimations<E>>, id: ElementId, anim: Animation,
+    step: fn(E, Float) -> E) -> ElementAnimations<E>
+  let steps = prior.map_or([], |value| value.steps)
+  ElementAnimations { steps: steps + [ElementAnimation { id, animation: anim, step }],
+    prepared: Ref::new<Option<E>>(None) }
 
 // Use a stable ID unique within the window for each animation.
 pub fn Div::with_animation(self, id: ElementId, anim: Animation, step: fn(Div, Float) -> Div) -> Div
-  let steps = self.animations.map_or([], |value| value.steps)
-  Div { ..self, animations: Some(DivAnimations { steps: steps + [DivAnimation { id, animation: anim, step }],
-    prepared: Ref::new<Option<Div>>(None) }) }
+  Div { ..self, animations: Some(append_animation(self.animations, id, anim, step)) }
 
-fn animate_div(value: Div, steps: List<DivAnimation>, window: Option<Window>) -> Div
-  var result = Div { ..value, animations: None }
+fn animate_element<E>(value: E, steps: List<ElementAnimation<E>>, window: Option<Window>) -> E
+  var result = value
   for entry in steps
     let elapsed = window.map_or(0, |window| window.animation_elapsed(entry.id))
     let (progress, running) = entry.animation.progress(elapsed)

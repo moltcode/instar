@@ -2,6 +2,9 @@ import std::list
 import std::option
 import std::vec
 
+pub struct WindowId
+  id: Int
+
 pub struct AnyWindowHandle
   id: Int
   context: Context
@@ -19,12 +22,13 @@ struct OpenWindow
 fn make_window_handle(window: Window, cx: Context) -> AnyWindowHandle
   let handle = AnyWindowHandle { id: gpui::next_id(), context: cx, closing: Ref::new(false) }
   let registered = Window { ..window, handle: Some(handle), active_focus: cx.active, pointer: Ref::new(window.mouse_position()),
-    animation_requested: Ref::new(false), animation_starts: Ref::new<Map<String, Int>>({}), mouse_listeners: Ref::new<List<MouseEventListener>>([]), quads: vec::new() }
+    animation_requested: Ref::new(false), animation_starts: Ref::new<Map<String, Int>>({}), mouse_listeners: Ref::new<List<MouseEventListener>>([]),
+    keyed_states: new_keyed_states(), quads: vec::new() }
   cx.current_window.set(Some(registered))
   handle
 
-pub fn AnyWindowHandle::window_id(self) -> Int
-  self.id
+pub fn AnyWindowHandle::window_id(self) -> WindowId
+  WindowId { id: self.id }
 
 pub fn AnyWindowHandle::snapshot(self) -> Option<Window>
   if self.closing.get() { None } else { self.context.window() }

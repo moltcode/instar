@@ -87,6 +87,9 @@ pub fn Context::stop_propagation(self) -> Unit
 pub fn FocusHandle::is_focused(self, window: Window) -> Bool
   window.active_focus.get() == Some(self)
 
+pub fn FocusHandle::contains_focused(self, window: Window, cx: App) -> Bool
+  self.is_focused(window)
+
 fn Context::focus_cell(self) -> Ref<Option<FocusHandle>>
   match self.window()
     Some(window) => window.active_focus
@@ -126,12 +129,22 @@ pub fn Context::write_to_clipboard(self, item: ClipboardItem) -> Unit
 pub fn Context::read_from_clipboard(self) -> Option<ClipboardItem>
   self.clipboard.get()
 
+pub struct EntityId
+  id: Int
+
 pub struct Entity<T>
+  id: EntityId
   cell: Ref<Option<T>>
   event_observers: Ref<List<EventObserver>>
 
+fn new_entity<T>(value: Option<T>) -> Entity<T>
+  Entity { id: EntityId { id: gpui::next_id() }, cell: Ref::new(value), event_observers: Ref::new<List<EventObserver>>([]) }
+
 pub fn entity<T>(value: T) -> Entity<T>
-  Entity { cell: Ref::new(Some(value)), event_observers: Ref::new<List<EventObserver>>([]) }
+  new_entity(Some(value))
+
+pub fn Entity<T>::entity_id(self) -> EntityId
+  self.id
 
 pub fn Entity<T>::read(self) -> T
   match self.cell.get()
@@ -255,7 +268,7 @@ pub fn App::unhide_other_apps(self) -> Unit
   self.context.app_state.visibility_requests.update(|requests| requests + [UnhideOtherApps])
 
 pub fn App::new<T>(self, build: fn(TypedContext<T>) -> T) -> Entity<T>
-  let item = Entity { cell: Ref::new<Option<T>>(None), event_observers: Ref::new<List<EventObserver>>([]) }
+  let item: Entity<T> = new_entity(None)
   item.cell.set(Some(build(self.context.typed(item))))
   item
 

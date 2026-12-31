@@ -29,6 +29,11 @@ fn rect_bounds(rect: ui::Rect) -> Bounds<Pixels>
 pub fn Bounds::new<T>(origin: Point<T>, size: Size<T>) -> Bounds<T>
   bounds(origin, size)
 
+pub fn Bounds::from_corners(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels>
+  let origin = point(a.x.min(b.x), a.y.min(b.y))
+  let extent = size(px(math::abs_f(a.x.f0 - b.x.f0)), px(math::abs_f(a.y.f0 - b.y.f0)))
+  bounds(origin, extent)
+
 pub fn Bounds::center(self: Bounds<Pixels>) -> Point<Pixels>
   point(px(self.origin.x.as_float() + self.size.width.as_float() / 2.0),
     px(self.origin.y.as_float() + self.size.height.as_float() / 2.0))
@@ -125,12 +130,11 @@ pub fn Hsla::blend(self, overlay: Hsla) -> Hsla
 pub fn font_weight(value: Float) -> FontWeight
   FontWeight { f0: math::clamp_f(value, 100.0, 900.0) }
 
-pub type SharedString = String
-
 pub struct ElementId
   value: String
 
-pub fn element_id(value: SharedString) -> ElementId
+pub fn element_id<S: TextValue>(value: S) -> ElementId
+  let value = value.as_text()
   assert(value != "")
   ElementId { value }
 

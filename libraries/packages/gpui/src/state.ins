@@ -205,15 +205,16 @@ pub fn TypedContext<T>::observe_entity<U>(self, target: Entity<U>, handler: fn(T
   subscribe_event(target.event_observers, -1, listener)
 
 pub struct WeakEntity<T>
+  id: EntityId
   cell: Ref<Option<T>>
   event_observers: Ref<List<EventObserver>>
 
 pub fn Entity<T>::downgrade(self) -> WeakEntity<T>
-  WeakEntity { cell: self.cell, event_observers: self.event_observers }
+  WeakEntity { id: self.id, cell: self.cell, event_observers: self.event_observers }
 
 pub fn WeakEntity<T>::upgrade(self) -> Option<Entity<T>>
   match self.cell.get()
-    Some(_) => Some(Entity { cell: self.cell, event_observers: self.event_observers })
+    Some(_) => Some(Entity { id: self.id, cell: self.cell, event_observers: self.event_observers })
     None => None
 
 pub fn WeakEntity<T>::update(self, cx: Context, apply: fn(T) -> T) -> Result<Unit, String>

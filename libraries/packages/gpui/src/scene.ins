@@ -17,6 +17,7 @@ pub struct Scene
   listeners: Map<String, Listeners>
   controls: ui::Interaction
   mouse_window: Option<Window>
+  outside_listeners: List<Listeners>
 
 pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> Scene
   let mask = match self.context.window()
@@ -98,7 +99,8 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
   let input = apply_scroll_requests(handles, controls)
   root.prepare_in(input, Some(self.context))
   var handlers: Map<String, Listeners> = {}
-  for listener in root.listeners()
+  let listeners = root.listeners()
+  for listener in listeners
     handlers = handlers.insert(listener.id, listener)
   // Preparation can render entities and resolve virtual list scroll requests.
   let handles = root.scroll_handles()
@@ -139,7 +141,8 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
           handle.position.set(if use_x { horizontal } else { offset })
           handle.axes.set((horizontal, offset))
           handle.viewport.set(Some((hit.bounds, hit.box)))
-  Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers, mouse_window,
+  let outside_listeners = listeners.filter(|listener| listener.mouse_down_out.len() > 0)
+  Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers, mouse_window, outside_listeners,
     controls: ui::Interaction { ..controls, offsets, horizontal_offsets } }
 
 pub struct GlobalElementId
@@ -158,6 +161,10 @@ pub struct Hitbox
   bounds: Bounds<Pixels>
   item: GlobalElementId
   content_mask: ContentMask
+
+pub fn Hitbox::is_hovered(self, window: Window) -> Bool
+  let pointer = window.mouse_position()
+  self.bounds.contains(pointer) and self.content_mask.bounds.contains(pointer)
 
 pub fn Hitbox::content_mask(self) -> ContentMask
   self.content_mask

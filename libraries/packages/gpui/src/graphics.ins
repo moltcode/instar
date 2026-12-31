@@ -1,6 +1,7 @@
 import std::encoding
 import std::result
 import std::math
+import std::option
 import std::text
 import ui
 
@@ -39,8 +40,9 @@ pub struct AssetElement
   style: Style
   fit: ObjectFit
   image: Option<RenderImage>
+  animations: Option<ElementAnimations<AssetElement>>
 
-pub type SharedUri = SharedString
+pub type SharedUri = String
 
 pub trait AssetSource
   fn load(self, path: SharedUri) -> Result<Option<Bytes>, String>
@@ -88,7 +90,7 @@ fn asset_style(width: Float, height: Float) -> Style
 
 pub fn image(value: RenderImage) -> AssetElement
   AssetElement { source: value.encoded, kind: 6, style: asset_style(value.width.to_float(), value.height.to_float()),
-    fit: Contain, image: Some(value) }
+    fit: Contain, image: Some(value), animations: None }
 
 pub fn asset_svg<S: AssetSource>(assets: S, path: SharedUri) -> Result<Option<AssetElement>, String>
   match assets.load(path)?
@@ -99,20 +101,24 @@ pub fn asset_svg<S: AssetSource>(assets: S, path: SharedUri) -> Result<Option<As
     None => Ok(None)
 
 pub fn svg() -> AssetElement
-  AssetElement { source: "", kind: 3, style: asset_style(24.0, 24.0), fit: Contain, image: None }
+  AssetElement { source: "", kind: 3, style: asset_style(24.0, 24.0), fit: Contain, image: None, animations: None }
 
-pub fn img(path: SharedString) -> AssetElement
-  AssetElement { source: path, kind: 5, style: asset_style(64.0, 64.0), fit: Contain, image: None }
+pub fn img<S: TextValue>(path: S) -> AssetElement
+  AssetElement { source: path.as_text(), kind: 5, style: asset_style(64.0, 64.0), fit: Contain, image: None, animations: None }
 
-pub fn AssetElement::path(self, path: SharedString) -> AssetElement
+pub fn AssetElement::path<S: TextValue>(self, path: S) -> AssetElement
   let kind = if self.kind >= 5 { 5 } else { 4 }
-  AssetElement { ..self, kind, source: path, image: None }
+  AssetElement { ..self, kind, source: path.as_text(), image: None }
 
-pub fn AssetElement::svg_markup(self, markup: SharedString) -> AssetElement
-  AssetElement { ..self, kind: 3, source: markup, image: None }
+pub fn AssetElement::svg_markup<S: TextValue>(self, markup: S) -> AssetElement
+  AssetElement { ..self, kind: 3, source: markup.as_text(), image: None }
 
 pub fn AssetElement::size(self, width: Pixels, height: Pixels) -> AssetElement
   self.w(width.f0).h(height.f0)
+
+pub fn AssetElement::with_animation(self, id: ElementId, anim: Animation,
+    step: fn(AssetElement, Float) -> AssetElement) -> AssetElement
+  AssetElement { ..self, animations: Some(append_animation(self.animations, id, anim, step)) }
 
 impl Styled for AssetElement
   fn with_style(self, style: Style) -> AssetElement
@@ -121,7 +127,23 @@ impl Styled for AssetElement
     self.style
 
 impl Element for AssetElement
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.prepare_in(controls, None)
+
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    match self.animations
+      Some(animations) =>
+        let base = AssetElement { ..self, animations: None }
+        let value = animate_element(base, animations.steps, cx.and_then(|cx| cx.window()))
+        animations.prepared.set(Some(value))
+      None => ()
+
   fn as_node(self) -> ui::Node
+    let self = match self.animations
+      Some(animations) =>
+        let base = AssetElement { ..self, animations: None }
+        animations.prepared.get().unwrap_or_else(|| animate_element(base, animations.steps, None))
+      None => self
     let (width, height) = match self.image
       Some(value) => (value.width, value.height)
       None => (0, 0)

@@ -26,6 +26,7 @@ pub struct Window
   layouts: Ref<Map<Int, AnyElement>>
   placed_layouts: Ref<Map<String, Bounds<Pixels>>>
   element_states: Ref<Map<String, GlobalValue>>
+  keyed_states: Ref<Map<String, GlobalValue>>
   quads: Vec<ui::Paint>
 
 pub fn window(title: String, width: Int, height: Int) -> Window
@@ -34,7 +35,8 @@ pub fn window(title: String, width: Int, height: Int) -> Window
     pointer: Ref::new(position(0, 0)), animation_requested: Ref::new(false), modifier_state: Ref::new(modifiers(0)),
     active_focus: Ref::new<Option<FocusHandle>>(None), action_routes: Ref::new<Option<ActionRoutes>>(None),
     animation_starts: Ref::new<Map<String, Int>>({}), previous_animations: {}, frame_time: 0,
-    layouts: new_layouts(), placed_layouts: new_placed_layouts(), element_states: Ref::new<Map<String, GlobalValue>>({}), quads: vec::new() }
+    layouts: new_layouts(), placed_layouts: new_placed_layouts(), element_states: Ref::new<Map<String, GlobalValue>>({}),
+    keyed_states: new_keyed_states(), quads: vec::new() }
 
 pub fn Window::window_handle(self) -> AnyWindowHandle
   match self.handle
@@ -43,6 +45,24 @@ pub fn Window::window_handle(self) -> AnyWindowHandle
 
 pub fn Window::mouse_position(self) -> Point<Pixels>
   self.pointer.get()
+
+pub fn Window::client_inset(self) -> Option<Pixels>
+  None
+
+fn new_keyed_states() -> Ref<Map<String, GlobalValue>>
+  Ref::new<Map<String, GlobalValue>>({})
+
+// A key identifies one state type for the lifetime of this window.
+pub fn Window::use_keyed_state<T>(self, key: ElementId, cx: App, init: fn(Window, TypedContext<T>) -> T) -> Entity<T>
+  match self.keyed_states.get()[key.value]
+    Some(value) => gpui::restore_global(value)
+    None =>
+      let item: Entity<T> = new_entity(None)
+      let value = gpui::erase_global(item)
+      self.keyed_states.update(|states| states.insert(key.value, value))
+      let context = Context { ..cx.context, current_window: Ref::new(Some(self)) }
+      item.cell.set(Some(init(self, context.typed(item))))
+      item
 
 pub fn Window::modifiers(self) -> Modifiers
   self.modifier_state.get()
@@ -239,6 +259,17 @@ fn Scene::mouse_phase(self, event: WindowMouseEvent, phase: DispatchPhase, cx: C
         listener.dispatch(event, phase, window, cx)
     None => ()
 
+fn Scene::mouse_down_out(self, event: MouseDownEvent, cx: Context) -> Unit
+  if self.outside_listeners.len() == 0 { return () }
+  let window = cx.window().unwrap_or_else(|| panic("missing mouse window"))
+  let hits = at_pointer(self, pixel_int(event.position.x.f0), pixel_int(event.position.y.f0))
+  let app = cx.as_app()
+  for listener in self.outside_listeners
+    if hits.any(|hit| hit.element == listener.id) { continue }
+    for handler in listener.mouse_down_out
+      if not cx.propagating.get() { return () }
+      handler(event, window, app)
+
 fn Scene::dispatch_mouse<T>(self, event: WindowMouseEvent, model: App, fallback: T, handle: fn(App) -> T) -> T
   let cx = Context { ..model.context, propagating: Ref::new(true), current_window: Ref::new(self.mouse_window) }
   match self.mouse_window
@@ -247,6 +278,10 @@ fn Scene::dispatch_mouse<T>(self, event: WindowMouseEvent, model: App, fallback:
       window.modifier_state.set(event.modifiers())
     None => ()
   self.mouse_phase(event, Capture, cx)
+  if not cx.propagating.get() { return fallback }
+  match event
+    PointerDown(value) => self.mouse_down_out(value, cx)
+    _ => ()
   if not cx.propagating.get() { return fallback }
   let result = handle(cx.as_app())
   self.mouse_phase(event, Bubble, cx)
@@ -404,7 +439,7 @@ fn Desktop::key(self, value: String, flags: Int, key_char: Option<String>) -> De
   let before = self.app.context.revision.get()
   let mods = modifiers(flags)
   let stroke = Keystroke { ..keystroke(value), modifiers: mods, key_char }
-  let event = KeyDownEvent { keystroke: stroke, modifiers: mods, held: flags / 16 % 2 != 0 }
+  let event = KeyDownEvent { ..KeyDownEvent::new(stroke), is_held: flags / 16 % 2 != 0 }
   let consumed = self.app.dispatch_key(self.scene, event)
   if not consumed and value == "escape"
     self.app.context.focus(None)

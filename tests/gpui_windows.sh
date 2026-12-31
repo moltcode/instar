@@ -27,20 +27,26 @@ struct Panel
 impl gpui::Render for Panel
   fn render(self, cx: gpui::Context) -> gpui::AnyElement
     let window = cx.window().unwrap_or_else(|| panic("missing render window"))
-    let handle = window.window_handle()
-    assert(cx.as_app().windows().any(|open| open.window_id() == handle.window_id()))
+    let id: gpui::WindowId = window.window_handle().window_id()
+    assert(cx.as_app().windows().any(|open| open.window_id() == id))
+    let state: gpui::Entity<String> = window.use_keyed_state(gpui::element_id("panel"), cx.as_app(), |_window, _cx| {
+      assert(self.rendered.get() == 0)
+      return self.name
+    })
+    assert(state.read() == self.name)
+    let name = gpui::SharedString::from(self.name)
     if self.rendered.get() == 0 { window.request_animation_frame() }
     self.rendered.update(|count| count + 1)
     gpui::div().absolute().top(gpui::px(0.0)).max_w(gpui::px(200.0))
       .ml(gpui::px(1.0)).mb(gpui::px(1.0)).pl(gpui::px(2.0))
       .border_b_1().border_t_1().opacity(0.9).line_clamp(2).truncate().items_baseline().overflow_x_scroll()
       .tooltip(|window, app| gpui::any_view(self))
-      .map(|node| node.id(gpui::element_id(self.name)))
+      .map(|node| node.id(gpui::element_id(name)))
       .absolute().top(gpui::px(0.0)).max_w(gpui::px(180.0))
       .ml(gpui::px(1.0)).mb(gpui::px(1.0)).pl(gpui::px(2.0))
       .border_b_1().border_t_1().opacity(0.8).truncate().line_clamp(2).items_baseline().overflow_x_scroll()
       .tooltip(|window, app| gpui::any_view(self))
-      .map(|node| node.child(self.name).into_any_element())
+      .map(|node| node.child(name).into_any_element())
 
 struct Refresh {}
 

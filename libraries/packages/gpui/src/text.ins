@@ -10,13 +10,30 @@ pub type FontStyle
   FontItalic
   FontOblique
 
+pub struct SharedString
+  value: String
+
+pub fn SharedString::from(value: String) -> SharedString
+  SharedString { value }
+
+pub trait TextValue
+  fn as_text(self) -> String
+
+impl TextValue for String
+  fn as_text(self) -> String
+    self
+
+impl TextValue for SharedString
+  fn as_text(self) -> String
+    self.value
+
 pub struct Font
-  family: SharedString
+  family: String
   weight: FontWeight
   style: FontStyle
 
-pub fn font(family: SharedString) -> Font
-  Font { family, weight: font_weight(400.0), style: FontNormal }
+pub fn font<S: TextValue>(family: S) -> Font
+  Font { family: family.as_text(), weight: font_weight(400.0), style: FontNormal }
 
 pub struct TextStyle
   color: Hsla
@@ -39,7 +56,7 @@ pub fn highlight_style() -> HighlightStyle
     underline: false, strikethrough: false }
 
 pub struct StyledText
-  value: SharedString
+  value: String
   style: TextStyle
   highlights: List<TextHighlight>
   runs: List<TextRun>
@@ -49,7 +66,8 @@ pub struct TextHighlight
   end_byte: Int
   style: HighlightStyle
 
-pub fn StyledText::new(value: SharedString) -> StyledText
+pub fn StyledText::new<S: TextValue>(value: S) -> StyledText
+  let value = value.as_text()
   StyledText { value, style: text_style(), highlights: [], runs: [] }
 
 pub fn StyledText::with_style(self, style: TextStyle) -> StyledText
@@ -212,13 +230,13 @@ fn font_pixels(font_size: Pixels) -> Int
   math::clamp(pixel_int(font_size.f0), 1, 256)
 
 pub struct ShapedLine
-  value: SharedString
+  value: String
   spans: List<ui::TextSpan>
   width: Pixels
   font_size: Int
   cell_width: Option<Pixels>
 
-fn shaped_line(value: SharedString, spans: List<ui::TextSpan>, font_size: Int) -> ShapedLine
+fn shaped_line(value: String, spans: List<ui::TextSpan>, font_size: Int) -> ShapedLine
   var width = 0
   for span in spans
     width = width + span_width(span, font_size)
@@ -242,7 +260,8 @@ fn ShapedLine::advance_between(self, start: Int, end: Int) -> Int
 pub fn ShapedLine::x_for_index(self, index: Int) -> Pixels
   px(self.advance_between(0, math::clamp(index, 0, self.len())).to_float())
 
-pub fn TextSystem::shape_line(self, value: SharedString, font_size: Pixels, runs: List<TextRun>, force_width: Option<Pixels>) -> ShapedLine
+pub fn TextSystem::shape_line<S: TextValue>(self, value: S, font_size: Pixels, runs: List<TextRun>, force_width: Option<Pixels>) -> ShapedLine
+  let value = value.as_text()
   let style = TextStyle { ..text_style(), font_size }
   let spans = match validate_runs(value, runs)
     Ok(_) => run_spans(value, runs, style)
@@ -324,7 +343,7 @@ struct TextLayoutLine
   top: Int
   line: WrappedLine
 
-fn shape_lines(value: SharedString, spans: List<ui::TextSpan>, font_size: Int, wrap_width: Option<Pixels>) -> List<WrappedLine>
+fn shape_lines(value: String, spans: List<ui::TextSpan>, font_size: Int, wrap_width: Option<Pixels>) -> List<WrappedLine>
   var start = 0
   let shaped: Vec<WrappedLine> = vec::new()
   for hard_line in text::split(value, "\n")
@@ -333,8 +352,9 @@ fn shape_lines(value: SharedString, spans: List<ui::TextSpan>, font_size: Int, w
     start = end + 1
   shaped.to_list()
 
-pub fn TextSystem::shape_text(self, value: SharedString, font_size: Pixels, runs: List<TextRun>,
+pub fn TextSystem::shape_text<S: TextValue>(self, value: S, font_size: Pixels, runs: List<TextRun>,
     wrap_width: Option<Pixels>, max_lines: Option<Int>) -> Result<List<WrappedLine>, String>
+  let value = value.as_text()
   validate_runs(value, runs)?
   let style = TextStyle { ..text_style(), font_size }
   let lines = shape_lines(value, run_spans(value, runs, style), font_pixels(font_size), wrap_width)

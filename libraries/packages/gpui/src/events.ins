@@ -128,7 +128,10 @@ fn WindowMouseEvent::modifiers(self) -> Modifiers
 pub struct KeyDownEvent
   keystroke: Keystroke
   modifiers: Modifiers
-  held: Bool
+  is_held: Bool
+
+pub fn KeyDownEvent::new(stroke: Keystroke) -> KeyDownEvent
+  KeyDownEvent { keystroke: stroke, modifiers: stroke.modifiers, is_held: false }
 
 pub struct Listeners
   id: String
@@ -138,10 +141,11 @@ pub struct Listeners
   key: Option<fn(KeyDownEvent, Context) -> Unit>
   tooltip: Option<fn(Window, App) -> AnyView>
   mouse_down: List<(MouseButton, fn(MouseDownEvent, Window, Context) -> Unit)>
+  mouse_down_out: List<fn(MouseDownEvent, Window, App) -> Unit>
   actions: Map<String, fn(Context) -> Unit>
 
 fn listeners(id: String) -> Listeners
-  Listeners { id, click: None, down: None, move: None, key: None, tooltip: None, mouse_down: [], actions: {} }
+  Listeners { id, click: None, down: None, move: None, key: None, tooltip: None, mouse_down: [], mouse_down_out: [], actions: {} }
 
 fn listener_handles_key(events: Listeners) -> Bool
   match events.key
@@ -179,10 +183,10 @@ pub fn Stateful<T>::track_scroll(self, handle: ScrollHandle) -> Stateful<T>
 pub fn Stateful<T>::track_focus(self, focus: FocusHandle) -> Stateful<T>
   Stateful { value: self.value.track_focus(focus) }
 
-pub fn Stateful<T>::probe(self, name: SharedString) -> Stateful<T>
+pub fn Stateful<T>::probe<S: TextValue>(self, name: S) -> Stateful<T>
   Stateful { value: self.value.probe(name) }
 
-pub fn Stateful<T>::key_context(self, name: SharedString) -> Stateful<T>
+pub fn Stateful<T>::key_context<S: TextValue>(self, name: S) -> Stateful<T>
   Stateful { value: self.value.key_context(name) }
 
 pub fn Stateful<E>::when(self, condition: Bool, apply: fn(Stateful<E>) -> Stateful<E>) -> Stateful<E>
@@ -247,10 +251,10 @@ pub fn Stateful<T>::rounded_clip(self, pixels: Pixels) -> Stateful<T>
 pub fn Stateful<T>::text_ellipsis(self) -> Stateful<T>
   Stateful { value: self.value.text_ellipsis() }
 
-pub fn Stateful<T>::group(self, name: SharedString) -> Stateful<T>
+pub fn Stateful<T>::group<S: TextValue>(self, name: S) -> Stateful<T>
   Stateful { value: self.value.group(name) }
 
-pub fn Stateful<T>::group_hover(self, name: SharedString, apply: fn(Div) -> Div) -> Stateful<T>
+pub fn Stateful<T>::group_hover<S: TextValue>(self, name: S, apply: fn(Div) -> Div) -> Stateful<T>
   Stateful { value: self.value.group_hover(name, apply) }
 
 pub fn Stateful<T>::border_l_1(self) -> Stateful<T>
@@ -297,6 +301,14 @@ pub fn Stateful<T>::map<U>(self, apply: fn(Stateful<T>) -> U) -> U
 
 pub fn Stateful<T>::on_action(self, id: String, handler: fn(Context) -> Unit) -> Stateful<T>
   Stateful { value: self.value.on_action(id, handler) }
+
+pub fn Stateful<T>::cursor_default(self) -> Stateful<T>
+  self.cursor(CursorDefault)
+
+pub fn Stateful<T>::on_mouse_down_out(self, handler: fn(MouseDownEvent, Window, App) -> Unit) -> Stateful<T>
+  let events = self.value.events
+  let events = Listeners { ..events, mouse_down_out: events.mouse_down_out + [handler] }
+  Stateful { value: Div { ..self.value, events } }
 
 pub fn Stateful<T>::on_mouse_down_for(self, button: MouseButton, handler: fn(MouseDownEvent, Window, Context) -> Unit) -> Stateful<T>
   Stateful { value: self.value.on_mouse_down(button, handler) }

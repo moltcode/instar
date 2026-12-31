@@ -111,7 +111,7 @@ pub struct Div
   key_scope: String
   group_name: String
   group_styles: List<(String, fn(Div) -> Div)>
-  animations: Option<DivAnimations>
+  animations: Option<ElementAnimations<Div>>
 
 pub fn div() -> Div
   Div { style: style(), children: [], scroll_handle: None, focus_id: "", click_id: "", events: listeners(""), probes: [], key_scope: "", group_name: "", group_styles: [], animations: None }
@@ -148,7 +148,7 @@ fn role_name(role: Role) -> String
 
 fn cursor_code(cursor: CursorStyle) -> Int
   match cursor
-    CursorDefault => 0
+    CursorDefault => 1
     CursorArrow => 1
     CursorPointingHand => 2
     CursorText => 3
@@ -362,9 +362,9 @@ pub trait Styled
   fn text_color(self, color: Rgba) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_color: Some(color.packed()) } })
-  fn font_family(self, family: SharedString) -> Self
+  fn font_family<S: TextValue>(self, family: S) -> Self
     let current = self.get_style()
-    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, font_family: Some(family) } })
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, font_family: Some(family.as_text()) } })
   fn font_weight(self, weight: FontWeight) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, font_weight: Some(pixel_int(weight.f0)) } })
@@ -532,11 +532,11 @@ pub fn Div::text_ellipsis(self) -> Div
   let style = self.style
   self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, ellipsis: true } })
 
-pub fn Div::group(self, name: SharedString) -> Div
-  Div { ..self, group_name: name }
+pub fn Div::group<S: TextValue>(self, name: S) -> Div
+  Div { ..self, group_name: name.as_text() }
 
-pub fn Div::group_hover(self, name: SharedString, apply: fn(Div) -> Div) -> Div
-  Div { ..self, group_styles: self.group_styles + [(name, apply)] }
+pub fn Div::group_hover<S: TextValue>(self, name: S, apply: fn(Div) -> Div) -> Div
+  Div { ..self, group_styles: self.group_styles + [(name.as_text(), apply)] }
 
 pub fn Div::border_l_1(self) -> Div
   let style = self.style
@@ -603,11 +603,12 @@ pub fn Div::into_any_element(self) -> AnyElement
 pub fn Div::id(self, id: ElementId) -> Stateful<Div>
   Stateful { value: Div { ..self, events: Listeners { ..self.events, id: id.value } } }
 
-pub fn Div::probe(self, name: SharedString) -> Div
+pub fn Div::probe<S: TextValue>(self, name: S) -> Div
+  let name = name.as_text()
   if name == "" { self } else { Div { ..self, probes: self.probes + [name] } }
 
-pub fn Div::key_context(self, name: SharedString) -> Div
-  Div { ..self, key_scope: name }
+pub fn Div::key_context<S: TextValue>(self, name: S) -> Div
+  Div { ..self, key_scope: name.as_text() }
 
 pub fn Div::on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Div
   let events = self.events
@@ -657,7 +658,7 @@ fn Div::prepared(self) -> Div
 impl Element for Div
   fn as_node(self) -> ui::Node
     let self = match self.animations
-      Some(animations) => animations.prepared.get().unwrap_or_else(|| animate_div(self, animations.steps, None))
+      Some(animations) => animations.prepared.get().unwrap_or_else(|| animate_element(Div { ..self, animations: None }, animations.steps, None))
       None => self
     let style = self.style
     let children = self.children.map(|child| child.as_node())
@@ -685,7 +686,7 @@ impl Element for Div
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     let value = match self.animations
       Some(animations) =>
-        let animated = animate_div(self, animations.steps, cx.and_then(|cx| cx.window()))
+        let animated = animate_element(Div { ..self, animations: None }, animations.steps, cx.and_then(|cx| cx.window()))
         animations.prepared.set(Some(animated))
         animated
       None => self
@@ -734,6 +735,10 @@ impl Element for TextElement
 impl Element for String
   fn as_node(self) -> ui::Node
     label(self).as_node()
+
+impl Element for SharedString
+  fn as_node(self) -> ui::Node
+    label(self.as_text()).as_node()
 
 pub struct ScrollView
   id: String

@@ -99,7 +99,7 @@ test stateful_dispatch_and_subscriptions
   assert(picture.frame.hits[0].cursor == 2)
   model.press(picture, 10, 10)
   assert(model.context.focused(focus) and count.read() == 3)
-  let stroke = KeyDownEvent { keystroke: keystroke("A"), modifiers: modifiers(1), held: false }
+  let stroke = KeyDownEvent { keystroke: keystroke("A"), modifiers: modifiers(1), is_held: false }
   let _ = model.dispatch_key(picture, stroke)
   assert(count.read() == 13 and observed.get() == 4)
   subscription.cancel()
@@ -388,9 +388,11 @@ test globals_foreground_and_window_handles
     root
   })
   assert(handle.snapshot().map_or(false, |window| focus.is_focused(window)))
-  assert(model.active_window().map_or(-1, |open| open.window_id()) == handle.window_id())
+  let id: WindowId = handle.window_id()
+  assert(model.active_window().map(|open| open.window_id()) == Some(id))
+  assert(id != second.into_any().window_id())
   child.close()
-  assert(model.active_window().map_or(-1, |open| open.window_id()) == second.into_any().window_id())
+  assert(model.active_window().map(|open| open.window_id()) == Some(second.into_any().window_id()))
   second.close()
   assert(model.active_window().map_or(true, |_| false))
   assert(model.window_handles().len() == 0 and not handle.snapshot().map_or(false, |_| true))
@@ -517,7 +519,7 @@ test audit_layout_probes_and_key_context
     Some(item) => assert(item.h == 30)
     None => assert(false)
   model.context.focus(Some(focus))
-  let key = KeyDownEvent { keystroke: keystroke("enter"), modifiers: modifiers(32), held: false }
+  let key = KeyDownEvent { keystroke: keystroke("enter"), modifiers: modifiers(32), is_held: false }
   assert(key.modifiers.function)
   assert(model.dispatch_key(scene, key))
   assert(handled.get() == 1 and keys.get() == 1)
@@ -984,6 +986,7 @@ impl Render for KeystrokeView
 test keystroke_text_and_modifiers_reach_key_listeners
   let plain = keystroke("A")
   assert(plain.key == "a" and plain.key_char == None and plain.modifiers == Modifiers::default())
+  assert(not KeyDownEvent::new(plain).is_held)
   let shifted = Keystroke { ..plain, modifiers: modifiers(1), key_char: Some("A") }
   let keys = keymap().bind(None, shifted, "shifted").bind(None, plain, "plain")
   assert(keys.resolve(None, plain) == Some("plain"))
@@ -994,10 +997,10 @@ test keystroke_text_and_modifiers_reach_key_listeners
   let desktop = desktop(model, 24, 24)
   let _ = desktop.platform(4, 0, 0, 17, "A")
   let event = received.get().unwrap_or_else(|| panic("missing text key"))
-  assert(event.keystroke == shifted and event.modifiers == shifted.modifiers and event.held)
+  assert(event.keystroke == shifted and event.modifiers == shifted.modifiers and event.is_held)
   let _ = desktop.platform(5, 0, 0, 2, "enter")
   let event = received.get().unwrap_or_else(|| panic("missing control key"))
-  assert(event.keystroke.key_char == None and event.keystroke.modifiers.control)
+  assert(event.keystroke.key_char == None and event.keystroke.modifiers.control and not event.is_held)
 
 test zero_size_and_optional_children_on_both_builders
   let missing: Option<TextElement> = None
@@ -1085,3 +1088,103 @@ test any_element_phases_use_window_layout_and_paint
   let area = item.staged.get().unwrap_or_else(|| panic("missing prepaint"))
   assert(area.size == size(px(11.0), px(7.0)))
   assert(scene.frame.paint.any(|command| command.box == bound_rect(area) and command.fill == rgb(8, 9, 10).packed()))
+
+test bounds_from_corners_and_shared_string
+  let a = point(px(5.5), px(-2.5))
+  let b = point(px(-3.0), px(7.0))
+  let area = Bounds::from_corners(a, b)
+  assert(area.origin == point(px(-3.0), px(-2.5)))
+  assert(area.size == size(px(8.5), px(9.5)))
+  assert(Bounds::from_corners(b, a) == area)
+  assert(Bounds::from_corners(a, a).size == size(px(0.0), px(0.0)))
+  let name: SharedString = SharedString::from("Résumé")
+  assert(element_id(name) == element_id("Résumé"))
+  assert(StyledText::new(name).value == "Résumé")
+  assert(img(name).source == "Résumé")
+
+test window_keyed_state_and_entity_identity
+  let model = app(PhaseView { item: PhaseElement {
+    layout: Ref::new<Option<LayoutId>>(None), staged: Ref::new<Option<Bounds<Pixels>>>(None) } })
+  let first = window("first", 80, 40)
+  let second = window("second", 80, 40)
+  let focus = focus_handle("state")
+  assert(first.client_inset() == None and not focus.contains_focused(first, model))
+  first.focus(focus, model.context)
+  assert(focus.contains_focused(first, model) and not focus.contains_focused(second, model))
+
+  let allocated = Ref::new<Option<EntityId>>(None)
+  let key = element_id("counter")
+  let init: fn(Window, TypedContext<Int>) -> Int = |window, cx| {
+    assert(window.title == "first")
+    assert(cx.window().map_or("", |window| window.title) == "first")
+    allocated.set(Some(cx.entity().entity_id()))
+    return 1
+  }
+  let count = first.use_keyed_state(key, model, init)
+  let id = count.entity_id()
+  assert(allocated.get() == Some(id))
+  assert(count.downgrade().upgrade().map(|item| item.entity_id()) == Some(id))
+  count.update(model.context, |value| value + 1)
+
+  let _ = first.scene(model, ui::interaction())
+  let reused: Entity<Int> = first.use_keyed_state(key, model, |_window, _cx| panic("state initialized twice"))
+  assert(reused.entity_id() == id and reused.read() == 2)
+  let other: Entity<Int> = second.use_keyed_state(key, model, |_window, _cx| 3)
+  assert(other.entity_id() != id and other.read() == 3)
+  let named: Entity<String> = first.use_keyed_state(element_id("name"), model, |_window, _cx| "new key")
+  assert(named.entity_id() != id and named.read() == "new key")
+
+struct OutsideView
+  presses: Ref<List<MouseButton>>
+
+impl Render for OutsideView
+  fn render(self, cx: Context) -> AnyElement
+    let presses = self.presses
+    let target = div().w(40.0).h(40.0).id(element_id("outside-target")).cursor_pointer().cursor_default()
+      .on_mouse_down_out(|event, window, app| {
+        assert(window.mouse_position() == event.position)
+        assert(app.as_context().window().map_or(false, |active| active.mouse_position() == event.position))
+        presses.update(|buttons| buttons + [event.button])
+      })
+    div().w(60.0).h(60.0).cursor_pointer().child(div().w(20.0).h(20.0).overflow_hidden().child(target))
+      .into_any_element()
+
+test hitbox_mask_cursor_and_outside_mouse_down
+  let presses = Ref::new<List<MouseButton>>([])
+  let model = app(OutsideView { presses })
+  let desktop = desktop(model, 60, 60)
+  let window = desktop.scene.mouse_window.unwrap_or_else(|| panic("missing window"))
+  let id = element_id("outside-target")
+  let hit = desktop.scene.hitbox(id).unwrap_or_else(|| panic("missing hitbox"))
+  let unclipped = Hitbox { ..hit, bounds: Bounds::from_corners(position(0, 0), position(40, 40)) }
+  let inside = desktop.pointer(5, 5, 0)
+  assert(inside.cursor() == 1)
+  let _ = inside.button_down(5, 5, 0)
+  assert(hit.is_hovered(window) and presses.get() == [])
+  let outside = desktop.pointer(25, 5, 0)
+  assert(outside.cursor() == 2)
+  let _ = outside.button_down(25, 5, 1)
+  assert(not unclipped.is_hovered(window) and presses.get() == [Right])
+  let _ = outside.button_up(25, 5, 1)
+  assert(presses.get() == [Right])
+
+struct AnimatedAssetView {}
+
+impl Render for AnimatedAssetView
+  fn render(self, cx: Context) -> AnyElement
+    let anim = Animation::new(Duration::ms(100))
+    let asset = svg().svg_markup("<svg/>").h(5.0)
+      .with_animation(element_id("asset-width"), anim, |value, t| value.w(10.0 + 20.0 * t))
+      .with_animation(element_id("asset-height"), Animation::new(Duration::ms(0)), |value, t| value.h(5.0 + 3.0 * t))
+    div().child(asset).into_any_element()
+
+test asset_animation_updates_layout_and_paint
+  let model = app(AnimatedAssetView {})
+  let window = window("asset animation", 80, 40)
+  let first = window.scene(model, ui::interaction())
+  assert(first.frame.paint.any(|command| command.label == "<svg/>" and command.box == ui::rect(0, 0, 10, 8)))
+  assert(window.animation_requested.get())
+  window.animation_starts.update(|starts| starts.insert("asset-width", starts["asset-width"].unwrap_or(0) - 200000000))
+  let last = window.scene(model, ui::interaction())
+  assert(last.frame.paint.any(|command| command.label == "<svg/>" and command.box == ui::rect(0, 0, 30, 8)))
+  assert(not window.animation_requested.get())

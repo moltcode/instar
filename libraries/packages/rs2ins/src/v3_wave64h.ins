@@ -614,6 +614,37 @@ fn r64h_infer_ret_ty_from_body(body_ex: Json, body_code: String, body_pre: List<
       return "Int"
     if r64h_is_definitely_float_code(bc, st)
       return "Float"
+  if bk == "struct"
+    let s_raw = r2_last_seg(r2_join_path(body_ex, "path"))
+    let s_res = r3_resolve_type_name(s_raw, st)
+    if s_res != "" and r64j_is_concrete_ty(s_res)
+      return s_res
+  if bk == "call"
+    match r2_j_get(body_ex, "receiver")
+      Some(cr) =>
+        if r2_j_str(cr, "kind") == "path"
+          let cp = r2_join_path(cr, "path")
+          if cp.len() >= 2
+            let c_last = r2_last_seg(cp)
+            let c_owner = List::at(cp, cp.len() - 2)
+            if ["new", "item", "from"].contains(c_last)
+              let r_ow = r3_resolve_type_name(c_owner, st)
+              if c_owner == "ElementId" and st.needs_gpui_import { return "gpui::ElementId" }
+              if r_ow != "" and st.known_types.get(r_ow) != None { return r_ow }
+              if st.dep_types.get(r_ow) != None { return r_ow }
+          else if cp.len() == 1
+            let lfn = r2_safe_ident(List::at(cp, 0))
+            match st.var_types.get(lfn)
+              Some(lvt) =>
+                if starts_with(lvt, "fn(") and lvt.contains(") -> ")
+                  let rt_l = text::trim(r2_last_seg(text::split(lvt, ") -> ")))
+                  if r64j_is_concrete_ty(rt_l) { return rt_l }
+              None => ()
+      None => ()
+  if bc.contains("MenuEntry::item(")
+    if st.known_types.get("MenuEntry") != None { return "MenuEntry" }
+    for dk in map::keys(st.dep_types)
+      if ends_with(dk, "::MenuEntry") { return dk }
   if starts_with(bc, "\"") and ends_with(bc, "\"") and not bc.contains("\n")
     return "String"
   if bc == "true" or bc == "false"
@@ -811,6 +842,21 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
           if mn != "" and not app_methods.contains(mn)
             app_methods = app_methods + [mn]
       None => ()
+  for fk in map::keys(st.dep_cx_param_kinds)
+    match st.dep_cx_param_kinds.get(fk)
+      Some(spec) =>
+        if spec.contains(":tcx")
+          if not fk.contains("::")
+            tcx_fns = tcx_fns + [fk]
+          else
+            let mn = r2_last_seg(text::split(fk, "::"))
+            if mn != "" and not tcx_methods.contains(mn)
+              tcx_methods = tcx_methods + [mn]
+        else if spec.contains(":app") and fk.contains("::")
+          let mn = r2_last_seg(text::split(fk, "::"))
+          if mn != "" and not app_methods.contains(mn)
+            app_methods = app_methods + [mn]
+      None => ()
   if tcx_fns.len() == 0 and tcx_methods.len() == 0 and app_methods.len() == 0
     return body_lines
   var out: List<String> = []
@@ -909,7 +955,9 @@ fn r64h_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
     return None
   let ret_ty = r64p_promote_stateful_div(ret_ty0, text::join(bo.prelude + [bo.code], "\n"))
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
+  let fn_sig_t = "fn(" + text::join(ptypes_list, ", ") + ") -> " + ret_ty
+  let s_done2 = R2State { ..s_done, var_types: s_done.var_types.insert(fn_name, fn_sig_t) }
   let head = "|" + text::join(pnames, ", ") + "| "
   let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))
   let clos_code = if lines.len() == 1 and bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
-  Some((": fn(" + text::join(ptypes_list, ", ") + ") -> " + ret_ty, clos_code, s_done))
+  Some((": " + fn_sig_t, clos_code, s_done2))

@@ -293,6 +293,9 @@ fn r64g_coerce_window_focus_args(r_eff_kind: String, r_code: String, mname: Stri
   if mname == "focus" and acodes.len() == 2 and (r_eff_kind == "gpui::Window" or r_eff_kind == "Window" or r_code == "window" or r_code == "w")
     let ak1 = r3_infer_expr_kind(List::at(margs, 1), self_ty, st)
     return [List::at(acodes, 0), r64g_coerce_cx_arg(List::at(acodes, 1), ak1, "cx")]
+  if mname == "contains_focused" and acodes.len() == 2
+    let ak1 = r3_infer_expr_kind(List::at(margs, 1), self_ty, st)
+    return [List::at(acodes, 0), r64g_coerce_cx_arg(List::at(acodes, 1), ak1, "app")]
   if mname == "go" and acodes.len() == 3 and ends_with(r_code, ".ctx")
     let ak2 = r3_infer_expr_kind(List::at(margs, 2), self_ty, st)
     return [List::at(acodes, 0), List::at(acodes, 1), r64g_coerce_cx_arg(List::at(acodes, 2), ak2, "app")]
@@ -348,6 +351,8 @@ fn r64g_drop_win_closure_param(clos_ex: Json, drop_idx: Int, expected_len: Int, 
             this_bind = ["let " + p0n + " = " + p0n + "_e.read()"]
       let raw_body = if this_bind.len() > 0 and expected_len == 4 and pnames.len() == 3
         r64n_strip_param_get(r64h_coerce_listener_tcx(bo.prelude + [bo.code], List::at(pnames, 0), cx_name, s_r), List::at(pnames, 0))
+      else if pnames.len() >= 2 and cx_name != "" and not starts_with(List::at(pnames, 0), "_arg")
+        r64h_coerce_listener_tcx(bo.prelude + [bo.code], List::at(pnames, 0), cx_name, s_r)
       else
         bo.prelude + [bo.code]
       let lines = this_bind + win_bind + extras + raw_body
@@ -395,10 +400,14 @@ fn r64g_lower_children_opt(r_code: String, r_pre: List<String>, margs: List<Json
     return None
   let is_any = r64g_is_any_element_opt(a0, self_ty, s1) or rhs.contains("into_any_element()") or rhs.contains("gpui::any_element(")
   let is_asset_opt = r_pre.any { it.contains("gpui::svg(") or it.contains("gpui::img(") } or ap.any { it.contains("gpui::svg(") or it.contains("gpui::img(") }
+  let opt_in = r3_infer_opt_inner_kind(a0, self_ty, s1.var_kinds, s1)
+  let is_str_opt = opt_in == "string" or opt_in == "String"
   let elem_wrap = if is_any and not rhs.contains("gpui::div()")
     "_ch"
   else if is_asset_opt
     "gpui::any_element(_ch)"
+  else if is_str_opt
+    "gpui::div().child(_ch).into_any_element()"
   else
     "_ch.into_any_element()"
   let (ch_tmp, s2) = r2_fresh_temp(s1, "_cho")

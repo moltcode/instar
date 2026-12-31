@@ -1089,3 +1089,58 @@ test v3_w64q_dur_sort_with_borrow_and_closure_struct
   assert(not src.contains(" else \u007b 0 \u007d)?"))
   assert(src.contains("let mk: fn(Int, String) -> Pair"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64r_default_lifetime_export_and_self_default
+  let lib_rs = "#[derive(Default)]\npub struct Opts<'a> \u007b pub items: &'a [i64], pub flag: bool \u007d\n#[derive(Default)]\npub struct Counter \u007b pub count: i64, pub label: String \u007d\nimpl Counter \u007b pub fn blank() -> Self \u007b Self::default() \u007d pub fn take_label(&mut self) -> String \u007b std::mem::take(&mut self.label) \u007d \u007d\npub fn ensure_list(xs: &mut Option<Vec<i64>>) -> &mut Vec<i64> \u007b xs.get_or_insert_with(Vec::new) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64r-def-", "w64r_def", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let exp = match fs::read_file(path::join(out_dir, "rs2ins_exports.json"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("pub fn Opts::default_default() -> Opts"))
+  assert(src.contains("pub fn Counter::default_default() -> Counter"))
+  assert(src.contains("label: \"\""))
+  assert(src.contains("None => []"))
+  assert(not src.contains("(Vec::new)()"))
+  assert(exp.contains("__default__::Counter"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64r_wave64x_hitbox_transform_and_bounds
+  let lib_rs = "use gpui::\u007bBounds, Context, Div, Hitbox, HitboxBehavior, Pixels, Point, Transformation, Window, percentage, px, div\u007d;\npub struct V;\npub fn make_bounds(a: Point<Pixels>, b: Point<Pixels>) -> Bounds<Pixels> \u007b Bounds::from_corners(a, b) \u007d\npub fn block(w: &mut Window, b: Bounds<Pixels>) -> Hitbox \u007b w.insert_hitbox(b, HitboxBehavior::BlockMouse) \u007d\npub fn top_y(h: &Hitbox) -> Pixels \u007b h.top() \u007d\npub fn spin(t: f32) -> Transformation \u007b Transformation::rotate(percentage(t)) \u007d\npub fn basis(d: Div) -> Div \u007b d.flex_basis(px(12.0)) \u007d\npub fn clear_win(w: &mut Window, cx: &mut Context<V>) \u007b w.refresh(); w.defer(cx, |_w, _cx| \u007b\u007d); \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64r-x-", "w64r_x", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("gpui::Bounds::from_corners("))
+  assert(src.contains("gpui::HitboxBehavior::HitboxBlockMouse"))
+  assert(src.contains(".bounds).origin.y"))
+  assert(src.contains("gpui::Transformation::rotate("))
+  assert(src.contains("6.283185307179586"))
+  assert(src.contains(".flex_basis(12.0)"))
+  assert(not src.contains("w.refresh()"))
+  assert(not src.contains("rs_defer("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64r_retain_and_range_contains_and_for_ref
+  let lib_rs = "use std::collections::HashMap;\npub struct Boxed \u007b pub xs: Vec<i64>, pub m: HashMap<String, i64> \u007d\nimpl Boxed \u007b pub fn trim(&mut self) \u007b self.xs.retain(|x| *x > 0); self.m.retain(|_k, v| *v > 0); \u007d pub fn total(&self) -> i64 \u007b let mut s = 0; for x in &self.xs \u007b s += *x; \u007d s \u007d \u007d\npub fn in_span(r: (usize, usize), ix: usize) -> bool \u007b r.contains(ix) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64r-ret-", "w64r_ret", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".keep \u007b |x|"))
+  assert(src.contains("rs_map_keep("))
+  assert(src.contains("for x in self.xs.get()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64r_div_mouse_down_and_app_closure_update
+  let lib_rs = "use gpui::\u007bApp, Context, Div, Entity, MouseButton, WeakEntity, Window, div\u007d;\npub struct V \u007b pub ok: bool \u007d\npub fn plain_md(cx: &mut Context<V>) -> Div \u007b div().on_mouse_down(MouseButton::Right, cx.listener(|v, _e, _w, _cx| \u007b v.ok = true; \u007d)) \u007d\npub fn make_close(weak: WeakEntity<V>) -> impl Fn(&mut Window, &mut App) \u007b let close: Box<dyn Fn(&mut Window, &mut App)> = Box::new(move |_w, cx| \u007b let _ = weak.update(cx, |v, _cx| \u007b v.ok = false; \u007d); \u007d); close \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64r-md-", "w64r_md", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".on_mouse_down(gpui::MouseButton::Right, |_e, _w, _cx|"))
+  assert(not src.contains(".on_mouse_down_for(gpui::MouseButton::Right"))
+  assert(src.contains("cx.as_context()"))
+  let _ = os::capture("rm", ["-rf", root])

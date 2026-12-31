@@ -787,7 +787,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                     match r2_j_get(sig, "ret")
                       Some(rt) =>
                         let rn = r2_j_str(rt, "name")
-                        if (rn == "Self" or rn == owner) and cur.type_default_exprs.get(owner) == None
+                        if (rn == "Self" or rn == owner) and ["new", "empty", "zero", "default", "default_default"].contains(mname) and cur.type_default_exprs.get(owner) == None
                           cur = R2State { ..cur, type_default_exprs: cur.type_default_exprs.insert(owner, owner + "::" + mname + "()") }
                       None => ()
                 else if trait_name == "Display"

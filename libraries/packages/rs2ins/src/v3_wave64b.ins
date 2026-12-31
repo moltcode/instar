@@ -98,6 +98,8 @@ fn r64b_struct_field_default(ft: Json, st: R2State) -> Option<String>
     return match r2_j_get(ft, "elem")
       Some(el) => r64b_struct_field_default(el, st)
       None => None
+  if fk == "slice"
+    return Some("[]")
   if fk != "path" { return None }
   let smart = r2_j_str(ft, "smart_ptr")
   if smart == "option" { return Some("None") }
@@ -133,7 +135,7 @@ fn r64b_struct_field_default(ft: Json, st: R2State) -> Option<String>
   let res = r3_resolve_type_name(tn, st)
   match st.type_default_exprs.get(res)
     Some(de) => Some(de)
-    None => None
+    None => r64r_resolve_dep_default(res, r3_base_type_name(tn), st)
 
 fn r64b_synthesize_struct_default(item: Json, safe_name: String, st: R2State) -> R2State
   if st.type_default_exprs.get(safe_name) != None
@@ -144,9 +146,7 @@ fn r64b_synthesize_struct_default(item: Json, safe_name: String, st: R2State) ->
   let fields = r2_j_arr(item, "fields")
   if fields.len() == 0
     return st
-  match r2_j_get(item, "generics")
-    Some(g) => if r2_j_arr(g, "params").len() > 0 { return st }
-    None => ()
+  if r64r_has_non_lifetime_generics(item) { return st }
   var inits: List<String> = []
   var idx = 0
   for f in fields
@@ -540,7 +540,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
     if r2_j_str(a0, "kind") != "closure"
       let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
       let f0 = List::at(ac, 0)
-      let call_f = if f0.contains("::") and r2_is_upper_start(r2_last_seg(text::split(f0, "::"))) { f0 + "()" } else { "(" + f0 + ")()" }
+      let call_f = r64r_lower_zero_arg_fn_ref(f0, a0, s1)
       let (tmp, s2) = r2_fresh_temp(s1, "_goi")
       let stmt = "let " + tmp + " = match " + r_code + "\n  Some(_v) => _v\n  None => " + call_f
       return Some(r2_expr_ok_pre(s2, tmp, r_pre + ap + [stmt]))
@@ -570,7 +570,8 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
   let (pfk, ple, pmv, pev) = r64e_export_pub_field_meta(cat)
   doc = json::put(doc, "field_kinds", json::from(pfk))
   doc = json::put(doc, "list_elem_types", json::from(ple))
-  doc = json::put(doc, "map_val_types", json::from(pmv))
+  let pmv_exp = r64r_export_default_exprs(cat, pmv)
+  doc = json::put(doc, "map_val_types", json::from(pmv_exp))
   doc = json::put(doc, "enum_variants", json::from(pev))
   doc = json::put(doc, "mut_fields", json::from(r64g_export_pub_mut_fields(cat)))
   doc = json::put(doc, "cx_param_kinds", json::from(cat.cx_param_kinds))

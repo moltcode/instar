@@ -557,11 +557,10 @@ fn r64_lower_qualified_ctor(segs: List<String>, last: String, acodes: List<Strin
   if prev == "SharedString" and (last == "from" or last == "new" or last == "new_static") and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, List::at(acodes, 0), apre))
   if prev == "Default" and last == "default" and acodes.len() == 0
-    if st1.expected_ret_ty == "gpui::Modifiers" or st1.expected_ret_ty == "Modifiers"
-      return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui"), "gpui::modifiers(0)", apre))
-    let ret_b = r3_base_type_name(st1.expected_ret_ty)
-    match st1.type_default_exprs.get(ret_b)
-      Some(de) => return Some(r2_expr_ok_pre(st1, de, apre))
+    match r64r_default_for_expected_ty(st1.expected_ret_ty, st1)
+      Some(de) =>
+        let s_def_out = if st1.expected_ret_ty == "gpui::Modifiers" or st1.expected_ret_ty == "Modifiers" { r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui") } else { st1 }
+        return Some(r2_expr_ok_pre(s_def_out, de, apre))
       None => ()
   if last == "default" and acodes.len() == 0
     let bty = r3_base_type_name(prev)
@@ -577,6 +576,11 @@ fn r64_lower_qualified_ctor(segs: List<String>, last: String, acodes: List<Strin
       return Some(r2_expr_ok_pre(st1, rty + "::default_default()", apre))
     if not rty.contains("::") and st1.inherent_methods.get(bty + "::default_default") == Some(true)
       return Some(r2_expr_ok_pre(st1, bty + "::default_default()", apre))
+    match r64r_resolve_dep_default(rty, bty, st1)
+      Some(de) =>
+        let s_dep_d = if rty.contains("::") { r2_add_import(st1, List::at(text::split(rty, "::"), 0)) } else { st1 }
+        return Some(r2_expr_ok_pre(s_dep_d, de, apre))
+      None => ()
   if prev == "File" and last == "create" and acodes.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::fs"), "fs::open_rw(" + List::at(acodes, 0) + ", true, false, 420)", apre))
   if (prev == "BufWriter" or prev == "LineWriter" or prev == "BufReader") and last == "new" and acodes.len() == 1
@@ -781,11 +785,11 @@ fn r64_lower_map_entry_chain(ex: Json, self_ty: String, st: R2State) -> Option<R
       else
         let vo = r2_lower_expr(a0, self_ty, cur, false)
         cur = vo.state
-        ("(" + vo.code + ")()", vo.prelude)
+        (r64r_lower_zero_arg_fn_ref(vo.code, a0, cur), vo.prelude)
     else
       let vo = r2_lower_expr(a0, self_ty, cur, false)
       cur = vo.state
-      ("(" + vo.code + ")()", vo.prelude)
+      (r64r_lower_zero_arg_fn_ref(vo.code, a0, cur), vo.prelude)
   else
     ("0", [])
   let (ev, s1) = r2_fresh_temp(cur, "_ent")

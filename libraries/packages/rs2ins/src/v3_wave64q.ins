@@ -244,10 +244,6 @@ fn r64q_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
       let (mt, s2) = r2_fresh_temp(s1, "_mdo")
       let decl = "let " + mt + ": fn(gpui::MouseDownEvent, gpui::Context) -> Unit = " + List::at(ac, 0)
       return Some(r2_expr_ok_pre(s2, r_code + ".on_mouse_down_out(|_e, _w, _app| " + mt + "(_e, _app.as_context()))", r_pre + ap + [decl]))
-  // GPUI AssetElement::with_transformation(t) -> no-op.
-  if st.needs_gpui_import and mname == "with_transformation" and margs.len() == 1
-    if r_eff_kind == "gpui::AssetElement" or r_eff_kind == "AssetElement" or r_code.contains("gpui::svg(") or r_code.contains("gpui::img(")
-      return Some(r2_expr_ok_pre(st, r_code, r_pre))
   // GPUI bg/border_color/text_color/hover/active Hsla -> Rgba coercion.
   if st.needs_gpui_import and ["bg", "border_color", "text_color", "hover", "active"].contains(mname) and margs.len() == 1
     let ca0 = List::at(margs, 0)
@@ -291,11 +287,17 @@ fn r64q_unwrap_px_float_ext(c: String, st: R2State) -> String
   let rc = r64c_strip_parens(c)
   if ends_with(rc, ".as_float()") or ends_with(rc, ".to_float()") or ends_with(rc, ".to_int()")
     return c
-  if r64p_is_pixels_arg(rc) or starts_with(rc, "clamp(") or ends_with(rc, ".x") or ends_with(rc, ".y") or st.var_types.get(rc) == Some("gpui::Pixels") or st.var_kinds.get(rc) == Some("gpui::Pixels")
+  if r64p_is_pixels_arg(rc) or starts_with(rc, "clamp(") or ends_with(rc, ".x") or ends_with(rc, ".y") or ends_with(rc, ".left()") or ends_with(rc, ".right()") or ends_with(rc, ".top()") or ends_with(rc, ".bottom()") or r64r_is_pixels_dim_expr(rc) or st.var_types.get(rc) == Some("gpui::Pixels") or st.var_kinds.get(rc) == Some("gpui::Pixels")
     return "(" + c + ").as_float()"
-  c
+  if st.var_types.get(rc) == Some("Ref<gpui::Pixels>")
+    return "(" + c + ").get().as_float()"
+  r64r_unwrap_px_ref_field(c, st)
 
 fn r64q_lower_call_ui(joined: String, segs: List<String>, last: String, args: List<Json>, acodes: List<String>, apre: List<String>, st: R2State) -> Option<R2ExprOut>
+  if st.needs_gpui_import and (joined == "gpui::px" or joined == "px") and acodes.len() == 1
+    let a0 = r64c_strip_parens(List::at(acodes, 0))
+    if r64p_is_pixels_arg(a0) or r64r_is_pixels_dim_expr(a0) or st.var_types.get(a0) == Some("gpui::Pixels")
+      return Some(r2_expr_ok_pre(st, List::at(acodes, 0), apre))
   if st.needs_gpui_import and (joined == "math::clamp_f" or joined == "clamp_f") and acodes.len() == 3
     let a0 = List::at(acodes, 0)
     let a1 = List::at(acodes, 1)

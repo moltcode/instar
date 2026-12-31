@@ -612,6 +612,12 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
                   t_ren = tr_d
                   f_ren = fr_d
                   c_ren = cr_d
+                  if not r2_j_bool(tu, "is_glob") and tsegs.len() >= 2
+                    let dloc = match r2_j_opt_str(tu, "alias")
+                      Some(a) => if a == "_" { "" } else { a }
+                      None => r2_last_seg(tsegs)
+                    if dloc != "" and r2_is_lower_start(dloc) and mod_aliases.get(dloc) == None
+                      mod_aliases = mod_aliases.insert(dloc, text::join(tsegs, "::"))
                 else if r2_j_bool(tu, "is_glob")
                   let tr = r3_resolve_use_mod_path(tmod, tsegs)
                   let tm2 = if tr.len() == 0 { "crate" } else { text::join(tr, "::") }

@@ -13,11 +13,13 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
       let fk = r2_j_str(item, "fields_kind")
       let resolved = r3_resolve_decl_type(name, cur)
       let tag = if fk == "tuple" { "tuple:" + name } else { resolved }
-      cur = R2State { ..cur, known_types: cur.known_types.insert(name, tag).insert(resolved, tag) }
+      let fk_pub = if r2_j_str(item, "vis") == "pub" { cur.field_kinds.insert("__pub_type__::" + resolved, "true") } else { cur.field_kinds }
+      cur = R2State { ..cur, known_types: cur.known_types.insert(name, tag).insert(resolved, tag), field_kinds: fk_pub }
     else if kind == "enum"
       let raw_e = r2_j_str(item, "name")
       let owner = r3_resolve_decl_type(raw_e, cur)
-      cur = R2State { ..cur, known_types: cur.known_types.insert(raw_e, owner), known_enums: cur.known_enums.insert(owner, true) }
+      let fk_pub_e = if r2_j_str(item, "vis") == "pub" { cur.field_kinds.insert("__pub_type__::" + owner, "true") } else { cur.field_kinds }
+      cur = R2State { ..cur, known_types: cur.known_types.insert(raw_e, owner), known_enums: cur.known_enums.insert(owner, true), field_kinds: fk_pub_e }
       var first_unit_v = ""
       for v in r2_j_arr(item, "variants")
         let vn = r2_j_str(v, "name")
@@ -250,8 +252,9 @@ fn r2_lower_struct(item: Json, st: R2State) -> (List<String>, R2State)
   else
     vis + "struct " + name + gparams + "\n" + text::join(field_lines, "\n")
   let (serde_fns, st3) = r2_serde_helpers(name, gparams, r2_j_get(item, "serde"), has_bytes, cur)
+  let dflt_fns = r64r_emit_default_fn_for_struct(item, name, vis, gparams, st3)
   let st4 = R2State { ..st3, stats: { ..st3.stats, items_total: st3.stats.items_total + 1, items_lowered: st3.stats.items_lowered + 1, structs: st3.stats.structs + 1 } }
-  return (head + [decl] + serde_fns, st4)
+  return (head + [decl] + serde_fns + dflt_fns, st4)
 
 fn r2_lower_enum(item: Json, st: R2State) -> (List<String>, R2State)
   let raw_name = r2_j_str(item, "name")
@@ -718,7 +721,11 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
   for ii in r2_j_arr(item, "items")
     let ik = r2_j_str(ii, "kind")
     if ik == "fn"
-      let (fn_blocks, s_next) = r2_lower_fn_item(ii, owner, og, prefix, cur)
+      let (fn_blocks0, s_next) = r2_lower_fn_item(ii, owner, og, prefix, cur)
+      let fn_blocks = if prefix == "default" and r64r_is_pub_owner(owner, cur)
+        fn_blocks0.map { if starts_with(it, "fn " + owner + "::default_default(") { "pub " + it } else { it } }
+      else
+        fn_blocks0
       cur = s_next
       blocks = blocks + fn_blocks
     else if ik == "const"

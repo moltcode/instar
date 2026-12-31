@@ -58,6 +58,9 @@ fn r64d_is_scalar_fmt_kind(k: String) -> Bool
   ["", "int", "float", "bool", "string", "Int", "Float", "Bool", "String", "char", "Char", "Duration", "RsDuration"].contains(k)
 
 fn r64d_format_display_code(raw_code: String, ty_kind: String, st: R2State) -> String
+  let rc = r64c_strip_parens(raw_code)
+  if ty_kind == "Ref<String>" or starts_with(ty_kind, "Ref<String>") or st.var_types.get(rc) == Some("Ref<String>")
+    return if ends_with(rc, ".get()") { raw_code } else { raw_code + ".get()" }
   let base = r3_base_type_name(ty_kind)
   if base == "" or r64d_is_scalar_fmt_kind(base) or base == "option" or base == "result" or base == "list" or base == "map" or base == "set" or base == "lru"
     return raw_code

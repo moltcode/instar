@@ -41,7 +41,12 @@ fn r64e_assign_recv_ast(recv_ast: Json, recv_code: String, rhs: String, self_ty:
     return r2_expr_ok_pre(st, if rhs == "None" or rhs == "[]" { "()" } else { "let _ = " + rhs }, pre)
   if ends_with(recv_code, ".get()")
     let base = r64f_drop_suffix(recv_code, 6)
-    return r2_expr_ok_pre(st, base + ".set(" + rhs + ")", pre)
+    let fk_b = r64b_field_key(recv_ast, self_ty, st)
+    let eff_rhs = if (rhs == "[]" or rhs == "false") and fk_b != "" and r64e_lookup_field_kind(List::at(text::split(fk_b, "::"), 0), r2_last_seg(text::split(fk_b, "::")), st) == Some("map")
+      "Map::new()"
+    else
+      rhs
+    return r2_expr_ok_pre(st, base + ".set(" + eff_rhs + ")", pre)
   if r2_j_str(recv_ast, "kind") == "field"
     return r64b_lower_field_assign_fallback(recv_ast, rhs, self_ty, st, pre)
   if r2_j_str(recv_ast, "kind") == "index"
@@ -165,8 +170,9 @@ fn r64e_lower_mem_take(args: List<Json>, self_ty: String, st: R2State) -> Option
   let ao = r2_lower_expr(inner, self_ty, st, false)
   let ik_raw = r3_infer_expr_kind(inner, self_ty, ao.state)
   let ik_vt = match ao.state.var_types.get(r64c_strip_parens(ao.code)) { Some(vt) => vt, None => "" }
-  let ik = if ik_raw != "" { ik_raw } else { ik_vt }
-  let def_v = if ik == "list" or starts_with(ik, "List<") or ik_vt.contains("List<") { "[]" } else if ik == "string" or ik == "String" or ik_vt == "String" { "\"\"" } else if ik == "map" or starts_with(ik, "Map<") { "Map::new()" } else if ik == "set" or starts_with(ik, "Set<") { "set::empty()" } else if ik == "option" or starts_with(ik, "Option<") { "None" } else if ik == "int" or ik == "Int" { "0" } else if ik == "float" or ik == "Float" { "0.0" } else if ik == "bool" or ik == "Bool" { "false" } else { r64_default_expr_for_type(ik, ao.state) }
+  let ik = r64r_unwrap_ref_ty(if ik_raw != "" { ik_raw } else { ik_vt })
+  let ik_vtu = r64r_unwrap_ref_ty(ik_vt)
+  let def_v = if ik == "list" or starts_with(ik, "List<") or ik_vtu.contains("List<") { "[]" } else if ik == "string" or ik == "String" or ik_vtu == "String" { "\"\"" } else if ik == "map" or starts_with(ik, "Map<") or ik_vtu.contains("Map<") { "Map::new()" } else if ik == "set" or starts_with(ik, "Set<") or ik_vtu.contains("Set<") { "set::empty()" } else if ik == "option" or starts_with(ik, "Option<") or ik_vtu.contains("Option<") { "None" } else if ik == "int" or ik == "Int" { "0" } else if ik == "float" or ik == "Float" { "0.0" } else if ik == "bool" or ik == "Bool" { "false" } else { r64_default_expr_for_type(ik, ao.state) }
   let (tk, s1) = r2_fresh_temp(ao.state, "_mtk")
   let upd = r64e_assign_recv_ast(inner, ao.code, def_v, self_ty, s1, [])
   Some(r2_expr_ok_pre(upd.state, tk, ao.prelude + ["let " + tk + " = " + ao.code] + upd.prelude + [upd.code]))
@@ -206,7 +212,7 @@ fn r64e_wrap_elem_id_arg_val(ac: String, st: R2State) -> (String, R2State)
   if vt_e == "gpui::ElementId" or vt_e == "ElementId" or vk_e == "gpui::ElementId" or vk_e == "ElementId" or r64q_is_elem_id_field(ac, st)
     return (ac, st)
   let sg = r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")
-  if vt_e == "Tuple<String,Int>" or vt_e == "(String, Int)" or vk_e == "Tuple<String,Int>" or vk_e == "(String, Int)"
+  if vt_e == "Tuple<String,Int>" or vt_e == "(String, Int)" or vk_e == "Tuple<String,Int>" or vk_e == "(String, Int)" or vk_e == "(String,Int)"
     return ("gpui::element_id((" + ac + ").0 + \"-\" + text((" + ac + ").1))", sg)
   if starts_with(ac, "(") and ends_with(ac, ")") and ac.contains(", ")
     let inner = r64f_drop_suffix(r64f_drop_prefix(ac, 1), 1)

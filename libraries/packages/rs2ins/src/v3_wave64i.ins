@@ -218,8 +218,9 @@ fn r64i_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
       None => ()
   if mname == "get_or_init" and margs.len() == 1
     let (ac_g, ap_g, s_g) = r2_lower_args(margs, self_ty, st)
+    let gv_call = r64r_lower_zero_arg_fn_ref(List::at(ac_g, 0), List::at(margs, 0), s_g)
     let (gtmp, s_g2) = r2_fresh_temp(s_g, "_goi")
-    let stmt = "let " + gtmp + " = match " + r_code + ".get()\n  Some(_gv) => _gv\n  None =>\n    let _gv = (" + List::at(ac_g, 0) + ")()\n    " + r_code + ".set(Some(_gv))\n    _gv"
+    let stmt = "let " + gtmp + " = match " + r_code + ".get()\n  Some(_gv) => _gv\n  None =>\n    let _gv = " + gv_call + "\n    " + r_code + ".set(Some(_gv))\n    _gv"
     return Some(r2_expr_ok_pre(s_g2, gtmp, r_pre + ap_g + [stmt]))
   if mname == "push" and margs.len() == 1
     let a0_pu = List::at(margs, 0)

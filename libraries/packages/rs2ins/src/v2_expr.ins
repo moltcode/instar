@@ -916,7 +916,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
   match r64l_lower_call_ui(joined, fixed, last, args, acodes, apre, st1)
     Some(res) => return res
     None => ()
-  match r64_lower_qualified_ctor(fixed, last, acodes, apre, st1)
+  match r64_lower_qualified_ctor(fixed, last, r64r_fix_app_cb_args(joined, acodes), apre, st1)
     Some(res) => return res
     None => ()
   if segs.len() >= 2
@@ -926,7 +926,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
           return r2_expr_ok_pre(sd, dfn, apre)
         let (w_ac, s_w) = r64b_wrap_elem_id_args(dfn, acodes, sd)
         let (w_px, s_px) = r64d_wrap_pixels_args(dfn, w_ac, s_w)
-        let w_cx = r64g_coerce_cx_args(dfn, args, w_px, self_ty, s_px)
+        let w_cx = r64r_fix_app_cb_args(dfn, r64g_coerce_cx_args(dfn, args, w_px, self_ty, s_px))
         return r2_expr_ok_pre(s_px, dfn + "(" + text::join(w_cx, ", ") + ")", apre)
       None => ()
   if segs.len() == 1 and last == "Self" and self_ty != ""
@@ -979,7 +979,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
       Some(rfn) =>
         let (w_el, s_el) = r64b_wrap_elem_id_args(rfn, acodes, r64_note_dep_import(rfn, st1))
         let (w_px, s_px) = r64d_wrap_pixels_args(rfn, w_el, s_el)
-        let w_cx = r64g_coerce_cx_args(rfn, args, w_px, self_ty, s_px)
+        let w_cx = r64r_fix_app_cb_args(rfn, r64g_coerce_cx_args(rfn, args, w_px, self_ty, s_px))
         return r2_expr_ok_pre(s_px, rfn + "(" + text::join(w_cx, ", ") + ")", apre)
       None => ()
     match st1.local_fns.get(last)
@@ -987,7 +987,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
         let (w_el, s_el) = r64b_wrap_elem_id_args(qfn, acodes, st1)
         let (w_px, s_px) = r64d_wrap_pixels_args(qfn, w_el, s_el)
         let w_cx0 = r64g_coerce_cx_args(qfn, args, w_px, self_ty, s_px)
-        let w_cx = r64r_coerce_local_fn_cx_call(last, args, w_cx0, self_ty, s_px)
+        let w_cx = r64r_fix_app_cb_args(qfn, r64r_coerce_local_fn_cx_call(last, args, w_cx0, self_ty, s_px))
         return r2_expr_ok_pre(s_px, qfn + "(" + text::join(w_cx, ", ") + ")", apre)
       None => ()
     match st1.known_types.get(last)
@@ -1043,7 +1043,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
   match r64l_lower_call_ui(joined, fixed, last, args, acodes, apre, st1)
     Some(res) => return res
     None => ()
-  match r64_lower_qualified_ctor(fixed, last, acodes, apre, st1)
+  match r64_lower_qualified_ctor(fixed, last, r64r_fix_app_cb_args(joined, acodes), apre, st1)
     Some(res) => return res
     None => ()
   if segs.len() >= 2
@@ -1053,7 +1053,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
           return r2_expr_ok_pre(sd, dfn, apre)
         let (w_ac, s_w) = r64b_wrap_elem_id_args(dfn, acodes, sd)
         let (w_px, s_px) = r64d_wrap_pixels_args(dfn, w_ac, s_w)
-        let w_cx = r64g_coerce_cx_args(dfn, args, w_px, self_ty, s_px)
+        let w_cx = r64r_fix_app_cb_args(dfn, r64g_coerce_cx_args(dfn, args, w_px, self_ty, s_px))
         return r2_expr_ok_pre(s_px, dfn + "(" + text::join(w_cx, ", ") + ")", apre)
       None => ()
   if segs.len() == 1 and last == "Self" and self_ty != ""
@@ -1087,7 +1087,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
   match r64l_lower_call_ui(joined, fixed, last, args, acodes, apre, st1)
     Some(res) => return res
     None => ()
-  match r64_lower_qualified_ctor(fixed, last, acodes, apre, st1)
+  match r64_lower_qualified_ctor(fixed, last, r64r_fix_app_cb_args(joined, acodes), apre, st1)
     Some(res) => return res
     None => ()
   if segs.len() >= 2
@@ -1097,7 +1097,7 @@ fn r2_lower_call_path(segs: List<String>, args: List<Json>, self_ty: String, st:
           return r2_expr_ok_pre(sd, dfn, apre)
         let (w_ac, s_w) = r64b_wrap_elem_id_args(dfn, acodes, sd)
         let (w_px, s_px) = r64d_wrap_pixels_args(dfn, w_ac, s_w)
-        let w_cx = r64g_coerce_cx_args(dfn, args, w_px, self_ty, s_px)
+        let w_cx = r64r_fix_app_cb_args(dfn, r64g_coerce_cx_args(dfn, args, w_px, self_ty, s_px))
         return r2_expr_ok_pre(s_px, dfn + "(" + text::join(w_cx, ", ") + ")", apre)
       None => ()
   if segs.len() == 1 and last == "Self" and self_ty != ""
@@ -1880,12 +1880,16 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
         else if margs.len() >= 1 and (r64g_lookup_cx_spec(r3_base_type_name(r_eff_kind) + "::" + r2_safe_member_name(mname), r.state) != "" or (mname == "focus" and margs.len() == 2) or (mname == "go" and margs.len() == 3))
           let (ac_cx, ap_cx, s_cx) = r2_lower_args(margs, self_ty, r.state)
           let w_cx1 = r64g_coerce_window_focus_args(r_eff_kind, r.code, mname, margs, ac_cx, self_ty, s_cx)
-          let w_cx2 = r64g_coerce_cx_args(r3_base_type_name(r_eff_kind) + "::" + r2_safe_member_name(mname), margs, w_cx1, self_ty, s_cx)
+          let w_cx2 = r64r_fix_app_cb_args(mname, r64g_coerce_cx_args(r3_base_type_name(r_eff_kind) + "::" + r2_safe_member_name(mname), margs, w_cx1, self_ty, s_cx))
           r2_expr_ok_pre(s_cx, r.code + "." + r2_safe_member_name(mname) + "(" + text::join(w_cx2, ", ") + ")", ap_cx)
         else if mname == "child" and margs.len() == 1 and r.state.needs_gpui_import
           let (ac_ch, ap_ch, s_ch) = r2_lower_args(margs, self_ty, r.state)
           let ch_w = r64m_wrap_child_arg(mname, List::at(ac_ch, 0), s_ch)
           r2_expr_ok_pre(s_ch, r.code + ".child(" + ch_w + ")", ap_ch)
+        else if margs.len() >= 1 and r64r_is_app_cb_fn(mname)
+          let (ac_cb, ap_cb, s_cb) = r2_lower_args(margs, self_ty, r.state)
+          let w_cb = r64r_fix_app_cb_args(mname, ac_cb)
+          r2_expr_ok_pre(s_cb, r.code + "." + r2_safe_member_name(mname) + "(" + text::join(w_cb, ", ") + ")", ap_cb)
         else
           m
         return r2_expr_ok_pre(eff_m_out.state, eff_m_out.code, r.prelude + eff_m_out.prelude)
@@ -1967,10 +1971,11 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
           let vo_coerced0 = r64k_coerce_struct_field_default(val, tname, fname, vo_def, vo.state)
           let vo_coerced1 = r64p_coerce_unwrap_or_zero_for_kind(vo_coerced0, fk_s, vo.state)
           let (vo_coerced, vo_st) = r64n_coerce_field_val_for_kind(vo_coerced1, fk_s, vo.state)
-          let fval = if vo_st.opts.target_wave >= 5 and r3_is_mut_field(tname, fname, vo_st) and not starts_with(vo_coerced, "Ref::new(")
-            "Ref::new(" + vo_coerced + ")"
+          let vo_cb = if ["on_click", "on_confirm", "on_cancel", "on_close", "on_select"].contains(fname) { r64r_fix_app_cb_code(vo_coerced) } else { vo_coerced }
+          let fval = if vo_st.opts.target_wave >= 5 and r3_is_mut_field(tname, fname, vo_st) and not starts_with(vo_cb, "Ref::new(")
+            "Ref::new(" + vo_cb + ")"
           else
-            vo_coerced
+            vo_cb
           fcodes = fcodes + [fname + ": " + fval]
           pre = pre + vo.prelude
           cur = vo_st

@@ -308,9 +308,20 @@ fn r64_resolve_dep_fn_segs(raw_segs: List<String>, st: R2State) -> Option<(Strin
     match ty_res
       Some((q_ty, s1)) =>
         if not r2_is_lower_start(last)
+          match r64e_lookup_enum_variant(q_ty, last, s1)
+            Some(ev) => return Some((if ev.contains("::") { ev } else { q_ty + "::" + ev }, s1))
+            None => ()
           let base_ty = List::at(text::split(q_ty, "::"), 1)
           let cfn = r2_const_fn_name(base_ty + "_" + last)
-          return Some((q_ty + "::" + cfn, s1))
+          let q_cfn = q_ty + "::" + cfn
+          let d_pkg = List::at(text::split(q_ty, "::"), 0)
+          match s1.dep_mod_fns.get(d_pkg + "::" + base_ty + "::" + cfn)
+            Some(qf) => return Some((qf + "()", s1))
+            None => ()
+          match s1.dep_consts.get(d_pkg + "::" + cfn)
+            Some(qc) => return Some((qc + "()", s1))
+            None => ()
+          return Some((q_cfn, s1))
         return Some((q_ty + "::" + r2_safe_member_name(last), s1))
       None => ()
   let mid = text::join(list::take(list::drop(segs, 1), segs.len() - 2), "__")
@@ -707,7 +718,45 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
       None => ()
   None
 
+fn r64_is_ref_set_field(recv: Json, self_ty: String, st: R2State) -> Bool
+  let fname = r2_safe_field(r2_j_str(recv, "name"))
+  match r2_j_get(recv, "receiver")
+    Some(base_ex) =>
+      let b_raw = r3_infer_expr_kind(base_ex, self_ty, st)
+      let bk = r3_base_type_name(b_raw)
+      let b_var = r2_j_str(base_ex, "kind")
+      let b_seg = if b_var == "path" { r2_last_seg(r2_join_path(base_ex, "path")) } else { "" }
+      let eff_bk = if bk != "" and bk != "Ref" and bk != "gpui::Entity" and bk != "Entity"
+        bk
+      else if b_seg == "this" or b_seg == "self"
+        r3_base_type_name(self_ty)
+      else if b_seg != ""
+        match st.var_types.get(b_seg)
+          Some(vt) => r3_base_type_name(vt)
+          None => r3_base_type_name(self_ty)
+      else
+        r3_base_type_name(self_ty)
+      match r64e_lookup_field_kind(eff_bk, fname, st)
+        Some("set") => true
+        Some(fk) => fk.contains("Set<") or fk == "Set"
+        None => false
+    None => false
+
 fn r64_lower_set_method(recv: Json, rkind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  let r_vt = match st.var_types.get(r64c_strip_parens(r_code)) { Some(t) => t, None => "" }
+  let is_mut_field = r2_j_str(recv, "kind") == "field" and r64_is_ref_set_field(recv, self_ty, st)
+  let is_ref_set = starts_with(r_vt, "Ref<Set<") or (rkind == "Ref" and r_vt.contains("Set<")) or is_mut_field
+  if is_ref_set and (mname == "insert" or mname == "remove") and margs.len() == 1
+    let s0 = r2_add_import(st, "std::set")
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, s0)
+    let item = List::at(ac, 0)
+    let (btmp, s2) = r2_fresh_temp(s1, "_sr")
+    let (pre_chk, upd_op) = if mname == "insert"
+      ("let " + btmp + " = (not set::has(" + r_code + ".get(), " + item + "))", "set::add(")
+    else
+      ("let " + btmp + " = set::has(" + r_code + ".get(), " + item + ")", "set::remove(")
+    let upd_stmt = r_code + ".set(" + upd_op + r_code + ".get(), " + item + "))"
+    return Some(r2_expr_ok_pre(s2, btmp, r_pre + ap + [pre_chk, upd_stmt]))
   if rkind != "set"
     return None
   let s0 = r2_add_import(st, "std::set")

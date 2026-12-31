@@ -534,7 +534,34 @@ fn r64r_fix_app_closure_update(f_types: List<String>, pnames: List<String>, body
   let last_pn = List::at(pnames, pnames.len() - 1)
   if last_ft != "gpui::App" or last_pn == "" or last_pn == "_" or last_pn.contains("(")
     return body_tail
-  if not body_tail.contains(".update(" + last_pn + ", ") and not body_tail.contains("= " + last_pn + ";")
-    return body_tail
   let s1 = text::replace(body_tail, ".update(" + last_pn + ", ", ".update(" + last_pn + ".as_context(), ")
-  text::replace(s1, " = " + last_pn + ";", " = " + last_pn + ".as_context();")
+  let s2 = text::replace(s1, " = " + last_pn + ";", " = " + last_pn + ".as_context();")
+  text::replace(s2, " = " + last_pn + "\n", " = " + last_pn + ".as_context()\n")
+
+fn r64r_fix_app_cb_code(code: String) -> String
+  if not starts_with(code, "|") or not code.contains("| ")
+    return code
+  if not code.contains(".update(") and not code.contains("_ucx_")
+    return code
+  let parts = text::split(code, "| ")
+  let head = List::at(parts, 0)
+  let pns = text::split(text::slice(head, 1, head.len() - 1), ", ")
+  if pns.len() == 0
+    return code
+  let last_pn = text::trim(List::at(pns, pns.len() - 1))
+  if last_pn == "" or last_pn == "_" or last_pn.contains("(")
+    return code
+  let tail = text::join(list::drop(parts, 1), "| ")
+  let s1 = text::replace(tail, ".update(" + last_pn + ", ", ".update(" + last_pn + ".as_context(), ")
+  let s2 = text::replace(s1, " = " + last_pn + ";", " = " + last_pn + ".as_context();")
+  let s3 = text::replace(s2, " = " + last_pn + "\n", " = " + last_pn + ".as_context()\n")
+  head + "| " + s3
+
+fn r64r_is_app_cb_fn(fn_name: String) -> Bool
+  let tail = r2_last_seg(text::split(fn_name, "::"))
+  ["action", "on_escape", "on_click_window", "on_select", "on_confirm", "on_cancel", "on_close", "on_pick", "on_click", "dismissable", "dismissable_from", "segmented", "glyph_button", "stop_all_button", "marked_pill", "pill", "btn", "button", "wide_button", "SheetButtons::new"].contains(tail) or ends_with(fn_name, "::SheetButtons::new") or fn_name == "SheetButtons::new"
+
+fn r64r_fix_app_cb_args(fn_name: String, acodes: List<String>) -> List<String>
+  if not r64r_is_app_cb_fn(fn_name)
+    return acodes
+  acodes.map { r64r_fix_app_cb_code(it) }

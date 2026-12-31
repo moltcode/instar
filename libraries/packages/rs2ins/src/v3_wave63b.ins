@@ -127,7 +127,7 @@ fn r3b_bytes_helper_source() -> String
   text::join(lines, "\n")
 
 fn r3b_is_prelude_fn_clash(name: String) -> Bool
-  ["delete", "register", "unregister", "update_counter", "scan_prefix", "match_prefix", "is_alive", "demonitor"].contains(name)
+  ["call", "delete", "register", "unregister", "update_counter", "scan_prefix", "match_prefix", "is_alive", "demonitor"].contains(name)
 
 fn r3b_is_known_enum(owner: String, st: R2State) -> Bool
   let base = r3_base_type_name(owner)

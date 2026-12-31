@@ -818,7 +818,9 @@ fn r64n_wrap_any_elem_args(fn_name: String, acodes: List<String>, st: R2State) -
     if idxs.contains(text(i)) and not ac.contains(".into_any_element()") and not starts_with(ac, "gpui::any_element(")
       let ac_vt = match st.var_types.get(r64c_strip_parens(ac)) { Some(vt) => vt, None => "" }
       let ac_vk = match st.var_kinds.get(r64c_strip_parens(ac)) { Some(vk) => vk, None => "" }
-      if ac_vt == "String" or ac_vk == "string" or starts_with(ac, "\"")
+      if starts_with(ac, "gpui::svg(") or starts_with(ac, "gpui::img(") or starts_with(ac, "gpui::image(")
+        out = out + ["gpui::any_element(" + ac + ")"]
+      else if ac_vt == "String" or ac_vk == "string" or starts_with(ac, "\"")
         out = out + ["gpui::div().child(" + ac + ").into_any_element()"]
       else
         out = out + [ac + ".into_any_element()"]

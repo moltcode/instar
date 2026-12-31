@@ -742,6 +742,20 @@ fn r64l_resolve_nested_use(nitem: Json, st: R2State) -> R2State
     let alias_n = match r2_j_opt_str(ent, "alias")
       Some(al) => if al != "" { al } else { sym }
       None => sym
+    let p0_raw = text::replace(List::at(raw_p, 0), "-", "_")
+    if cur.dep_pkgs.get(p0_raw) == Some(true)
+      let segs_d = [p0_raw] + list::drop(raw_p, 1)
+      if r2_is_upper_start(sym)
+        match r64_resolve_dep_type_segs(segs_d, cur)
+          Some((qty, s_dt)) =>
+            cur = R2State { ..s_dt, type_renames: s_dt.type_renames.insert(alias_n, qty), type_aliases: s_dt.type_aliases.insert(alias_n, qty), known_types: s_dt.known_types.insert(alias_n, qty) }
+          None => ()
+      else
+        match r64_resolve_dep_fn_segs(segs_d, cur)
+          Some((qfn, s_df)) =>
+            cur = R2State { ..s_df, fn_renames: s_df.fn_renames.insert(alias_n, qfn) }
+          None => ()
+      continue
     match cur.crate_types.get(mod_p + "::" + sym)
       Some(resolved_ty) =>
         cur = R2State { ..cur, type_renames: cur.type_renames.insert(alias_n, resolved_ty), type_aliases: cur.type_aliases.insert(alias_n, resolved_ty), known_types: cur.known_types.insert(alias_n, resolved_ty) }
@@ -786,6 +800,8 @@ fn r64l_lower_path_ui(fixed: List<String>, joined: String, st: R2State) -> Optio
 fn r64l_lower_call_ui(joined: String, segs: List<String>, last: String, args: List<Json>, acodes: List<String>, apre: List<String>, st: R2State) -> Option<R2ExprOut>
   if (joined == "Style::default" or joined == "gpui::Style::default") and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"), "gpui::style()", apre))
+  if (joined == "ScrollHandle::new" or joined == "gpui::ScrollHandle::new") and acodes.len() == 0
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"), "gpui::scroll_handle(\"scroll\")", apre))
   if (joined == "KeyBinding::new" or joined == "gpui::KeyBinding::new") and acodes.len() == 3
     let ks = List::at(acodes, 0)
     let act = List::at(acodes, 1)

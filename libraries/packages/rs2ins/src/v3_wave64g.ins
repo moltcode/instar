@@ -396,7 +396,8 @@ fn r64g_lower_children_opt(r_code: String, r_pre: List<String>, margs: List<Json
   let is_opt = ak == "option" or r64f_is_option_temp(rhs) or r64f_is_option_map_expr(a0, self_ty, s1) or r64k_is_option_expr_deep(a0, rhs, self_ty, s1)
   if not is_opt
     if (rhs.contains(".map(") and (rhs.contains("gpui::div()") or rhs.contains("gpui::svg(") or rhs.contains("gpui::img("))) and not rhs.contains("into_any_element()") and not rhs.contains("gpui::any_element(")
-      return Some(r2_expr_ok_pre(s1, r_code + ".children((" + rhs + ").map(|_ce| _ce.into_any_element()))", r_pre + ap))
+      let wrap_ce = if rhs.contains("gpui::svg(") or rhs.contains("gpui::img(") { "gpui::any_element(_ce)" } else { "_ce.into_any_element()" }
+      return Some(r2_expr_ok_pre(s1, r_code + ".children((" + rhs + ").map(|_ce| " + wrap_ce + "))", r_pre + ap))
     return None
   let is_any = r64g_is_any_element_opt(a0, self_ty, s1) or rhs.contains("into_any_element()") or rhs.contains("gpui::any_element(")
   let is_asset_opt = r_pre.any { it.contains("gpui::svg(") or it.contains("gpui::img(") } or ap.any { it.contains("gpui::svg(") or it.contains("gpui::img(") }

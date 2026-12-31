@@ -651,7 +651,7 @@ fn r2_lower_method_opt_ext(recv_code: String, method: String, acodes: List<Strin
     let (tmp, st2) = r2_fresh_temp(st1, "_tr")
     let stmt = "let " + tmp + " = match " + recv_code + "\n  Some(Ok(_tv)) => Ok(Some(_tv))\n  Some(Err(_te)) => Err(_te)\n  None => Ok(None)"
     return Some(r2_expr_ok_pre(st2, tmp, apre + [stmt]))
-  if method == "load" and acodes.len() == 1
+  if method == "load" and acodes.len() == 1 and (not ends_with(recv_code, "ctx") and (arg_str == "0" or arg_str == "1" or arg_str == "2" or arg_str == "3" or arg_str == "4" or arg_str.contains("Ordering") or arg_str.contains("SeqCst") or arg_str.contains("Relaxed") or arg_str.contains("Acquire") or arg_str.contains("Release") or arg_str.contains("AcqRel")))
     return Some(r2_expr_ok_pre(st1, recv_code + ".get()", apre))
   if method == "store" and acodes.len() == 2
     return Some(r2_expr_ok_pre(st1, recv_code + ".set(" + List::at(acodes, 0) + ")", apre))

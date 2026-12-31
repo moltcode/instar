@@ -235,7 +235,13 @@ fn r64i_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
       let sb_pu = r2_add_import(R2State { ..s_pu, needs_bytes_helper: true }, "std::option")
       return Some(r64e_assign_recv_ast(recv, r_code, r_code + " + utf8(rs_bytes_from_list([" + ac0_pu + "])).unwrap_or(\"\")", self_ty, sb_pu, r_pre + ap_pu))
     if not r_eff_kind.contains("String") and r_eff_kind != "string"
-      return Some(r64e_assign_recv_ast(recv, r_code, r_code + " + [" + ac0_pu + "]", self_ty, s_pu, r_pre + ap_pu))
+      let recv_vt = match s_pu.var_types.get(r64c_strip_parens(r_code)) { Some(t) => t, None => "" }
+      let wrapped_pu = if recv_vt.contains("MenuEntry") and not ac0_pu.contains("MenuEntry::Submenu(") and not ac0_pu.contains("MenuEntry::Item(") and not ac0_pu.contains("MenuEntry::Divider") and not ac0_pu.contains("MenuEntry::Header(") and (ac0_pu.contains("::MenuItem::new(") or ac0_pu.contains("::MenuEntry::item("))
+        let mpfx = if ac0_pu.contains("::MenuItem::new(") { List::at(text::split(ac0_pu, "::MenuItem::new("), 0) } else { List::at(text::split(ac0_pu, "::MenuEntry::item("), 0) }
+        mpfx + "::MenuEntry::Item(" + ac0_pu + ")"
+      else
+        ac0_pu
+      return Some(r64e_assign_recv_ast(recv, r_code, r_code + " + [" + wrapped_pu + "]", self_ty, s_pu, r_pre + ap_pu))
   if (mname == "insert" or mname == "remove") and margs.len() == 1 and r_eff_kind == "set"
     let s_s0 = r2_add_import(st, "std::set")
     let (ac_s, ap_s, s_s1) = r2_lower_args(margs, self_ty, s_s0)

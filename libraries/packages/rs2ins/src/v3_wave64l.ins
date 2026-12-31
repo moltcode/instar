@@ -588,7 +588,7 @@ fn r64l_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     return Some(r2_expr_ok_pre(st, r64c_strip_parens(r_code), r_pre))
   if mname == "stop_propagation" and margs.len() == 0 and st.needs_gpui_import and (r_eff_kind == "gpui::App" or r_eff_kind == "App" or st.var_types.get(r64c_strip_parens(r_code)) == Some("gpui::App"))
     return Some(r2_expr_ok_pre(st, r_code + ".context.stop_propagation()", r_pre))
-  if mname == "on_click" and margs.len() == 1 and st.needs_gpui_import and r3_base_type_name(r_eff_kind) != "Button" and r3_base_type_name(r_eff_kind) != "molt_widgets::Button" and not r_code.contains("molt_widgets::button(") and not starts_with(r_code, "button(")
+  if mname == "on_click" and margs.len() == 1 and st.needs_gpui_import and r3_base_type_name(r_eff_kind) != "Button" and not ends_with(r3_base_type_name(r_eff_kind), "::Button") and not r_code.contains("::button(") and not starts_with(r_code, "button(")
     let a0_oc = List::at(margs, 0)
     let is_3arg_fn = if r2_j_str(a0_oc, "kind") == "path" and r2_join_path(a0_oc, "path").len() == 1
       let vn_oc = r2_safe_ident(List::at(r2_join_path(a0_oc, "path"), 0))
@@ -756,7 +756,13 @@ fn r64l_lower_path_ui(fixed: List<String>, joined: String, st: R2State) -> Optio
   if fixed.len() >= 2 and r2_last_seg(fixed) == "ALL" and List::at(fixed, fixed.len() - 2) == "ControlSize"
     if st.known_types.get("ControlSize") != None
       return Some(r2_expr_ok(st, "ControlSize::const_control_size_all()"))
-    return Some(r2_expr_ok(r2_add_import(st, "molt_theme"), "molt_theme::ControlSize::const_control_size_all()"))
+    if fixed.len() >= 3
+      let dep_pkg = List::at(fixed, 0)
+      return Some(r2_expr_ok(r2_add_import(st, dep_pkg), dep_pkg + "::ControlSize::const_control_size_all()"))
+    for dt_k in st.dep_types.keys()
+      if ends_with(dt_k, "::ControlSize")
+        let dep_pkg = text::slice(dt_k, 0, dt_k.len() - 13)
+        return Some(r2_expr_ok(r2_add_import(st, dep_pkg), dep_pkg + "::ControlSize::const_control_size_all()"))
   None
 
 fn r64l_lower_call_ui(joined: String, segs: List<String>, last: String, args: List<Json>, acodes: List<String>, apre: List<String>, st: R2State) -> Option<R2ExprOut>

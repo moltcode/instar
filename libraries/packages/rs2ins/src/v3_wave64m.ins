@@ -408,12 +408,20 @@ fn r64m_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
         if r2_j_str(a1_up, "kind") == "closure" and r2_j_arr(a1_up, "params").len() == 2
           let (p0_u, _) = r2_closure_param(List::at(r2_j_arr(a1_up, "params"), 0), 0)
           let (p1_u, _) = r2_closure_param(List::at(r2_j_arr(a1_up, "params"), 1), 1)
-          let u_in = R2State { ..st, var_types: st.var_types.insert(p1_u, "gpui::Context"), var_kinds: st.var_kinds.insert(p1_u, "gpui::Context") }
+          let u_recv_ty = match st.var_types.get(r64c_strip_parens(r_code))
+            Some(vt) => vt
+            None => r64e_lookup_field_kind_from_code(r_code, self_ty, st)
+          let u_inner = r64n_extract_entity_inner(u_recv_ty)
+          let u_in0 = R2State { ..st, var_types: st.var_types.insert(p1_u, "gpui::Context"), var_kinds: st.var_kinds.insert(p1_u, "gpui::Context"), closure_mut_vars: st.closure_mut_vars.remove(p0_u).remove(p1_u) }
+          let u_in = if u_inner != "" and p0_u != "" and p0_u != "_"
+            R2State { ..u_in0, var_types: u_in0.var_types.insert(p0_u, u_inner), var_kinds: u_in0.var_kinds.insert(p0_u, r3_base_type_name(u_inner)) }
+          else
+            u_in0
           match r2_j_get(a1_up, "expr")
             Some(b_u) =>
               let bo_u = r2_lower_expr(b_u, self_ty, u_in, false)
               let bl_u = r64_braced_closure_lines(bo_u.prelude + [bo_u.code])
-              let s_u = R2State { ..bo_u.state, var_types: st.var_types, var_kinds: st.var_kinds }
+              let s_u = R2State { ..bo_u.state, var_types: st.var_types, var_kinds: st.var_kinds, closure_mut_vars: st.closure_mut_vars }
               let safe_p0_u = if p0_u == "this" { "_u_self" } else { p0_u }
               let bl_u_safe = r64n_strip_param_get(if p0_u == "this" { bl_u.map { r64i_replace_ident_tok(it, "this", "_u_self") } } else { bl_u }, safe_p0_u)
               let bl_u_ret = if r64n_body_definitely_returns_unit(bl_u_safe, b_u) { bl_u_safe + [safe_p0_u] } else { bl_u_safe }
@@ -529,7 +537,10 @@ fn r64m_lower_body_inferred_closure_let(fn_name: String, init_ex: Json, blk: Jso
         Some(ct) => ct
         None =>
           let m_t = r64m_infer_param_ty_from_body(pn, body_ex, st)
-          if m_t != "" { m_t } else { r64n_infer_param_ty_extra(pn, body_ex, st) }
+          if m_t != "" { m_t } else {
+            let n_t = r64n_infer_param_ty_extra(pn, body_ex, st)
+            if n_t != "" { n_t } else { r64o_infer_param_ty_extra(pn, body_ex, st) }
+          }
     if found_ty == ""
       return None
     ptypes_list = ptypes_list + [found_ty]

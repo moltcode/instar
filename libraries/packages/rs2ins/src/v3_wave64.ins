@@ -1164,13 +1164,20 @@ fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, s
           let fp_parts = text::split(rfield, ".")
           let f_base = if fp_parts.len() == 2
             let r0 = List::at(fp_parts, 0)
-            let r0_ty = if r0 == "self" { r3_base_type_name(self_ty) } else { match st.var_kinds.get(r0) { Some(vk) => r3_base_type_name(vk), None => "" } }
+            let r0_ty = if r0 == "self"
+              r3_base_type_name(self_ty)
+            else
+              match st.var_kinds.get(r0)
+                Some(vk) => r3_base_type_name(vk)
+                None => match st.var_types.get(r0)
+                  Some(vt) => r3_base_type_name(vt)
+                  None => ""
             if r0_ty != "" { r0_ty + "::" + List::at(fp_parts, 1) } else { "" }
           else
             ""
           if f_base != ""
             match r64e_lookup_list_elem(f_base, st)
-              Some(et) => R2State { ..st, var_kinds: st.var_kinds.insert(List::at(pnames, 0), et) }
+              Some(et) => R2State { ..st, var_kinds: st.var_kinds.insert(List::at(pnames, 0), et), var_types: st.var_types.insert(List::at(pnames, 0), et) }
               None => st
           else if rfield != "" and not rfield.contains("(") and not rfield.contains(" ")
             match r64e_lookup_list_elem("__local_list__::" + rfield, st)
@@ -1189,13 +1196,20 @@ fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, s
             let fp_parts = text::split(rclean, ".")
             let f_base = if fp_parts.len() == 2
               let r0 = List::at(fp_parts, 0)
-              let r0_ty = if r0 == "self" { r3_base_type_name(self_ty) } else { match st.var_kinds.get(r0) { Some(vk) => r3_base_type_name(vk), None => "" } }
+              let r0_ty = if r0 == "self"
+                r3_base_type_name(self_ty)
+              else
+                match st.var_kinds.get(r0)
+                  Some(vk) => r3_base_type_name(vk)
+                  None => match st.var_types.get(r0)
+                    Some(vt) => r3_base_type_name(vt)
+                    None => ""
               if r0_ty != "" { r0_ty + "::" + List::at(fp_parts, 1) } else { "" }
             else
               ""
             if e1_n != "" and f_base != ""
-              match st.map_val_types.get(f_base)
-                Some(vt) => R2State { ..st, var_kinds: st.var_kinds.insert(e1_n, vt) }
+              match r64e_lookup_map_val(f_base, st)
+                Some(vt) => R2State { ..st, var_kinds: st.var_kinds.insert(e1_n, vt), var_types: st.var_types.insert(e1_n, vt) }
                 None => st
             else
               st
@@ -1213,7 +1227,7 @@ fn r64_lower_keep_brace(recv_code: String, margs: List<Json>, self_ty: String, s
           if ends_with(clos_c, " \u007d") { clos_c } else { clos_c + " \u007d" }
         else
           head + body_j
-        return Some(r2_expr_ok(R2State { ..bo.state, var_kinds: saved_vk }, recv_code + ".keep \u007b " + clos_final + " \u007d"))
+        return Some(r2_expr_ok(R2State { ..bo.state, var_kinds: saved_vk, var_types: st.var_types }, recv_code + ".keep \u007b " + clos_final + " \u007d"))
       None => ()
   let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
   Some(r2_expr_ok_pre(s1, recv_code + ".keep \u007b (" + List::at(ac, 0) + ")(it) \u007d", ap))

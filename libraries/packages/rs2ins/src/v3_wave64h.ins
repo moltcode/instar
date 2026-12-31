@@ -353,7 +353,7 @@ fn r64h_is_div_like_code(code: String) -> Bool
     return false
   if starts_with(c, "gpui::div(") or starts_with(c, "gpui::anchored(") or starts_with(c, "gpui::deferred(") or starts_with(c, "gpui::uniform_list(")
     return true
-  if (c.contains(".child(") or c.contains(".children(") or c.contains(".flex(") or c.contains(".flex_col(") or c.contains(".size_full(") or c.contains(".gap(") or c.contains(".rounded(")) and not c.contains(".as_node(")
+  if (c.contains(".child(") or c.contains(".children(") or c.contains(".flex(") or c.contains(".flex_col(") or c.contains(".size_full(") or c.contains(".gap(") or c.contains(".rounded(") or c.contains(".probe(")) and not c.contains(".as_node(")
     return true
   false
 
@@ -792,6 +792,7 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
     return body_lines
   var tcx_fns: List<String> = []
   var tcx_methods: List<String> = []
+  var app_methods: List<String> = []
   for fk in map::keys(st.cx_param_kinds)
     match st.cx_param_kinds.get(fk)
       Some(spec) =>
@@ -802,8 +803,12 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
             let mn = r2_last_seg(text::split(fk, "::"))
             if mn != "" and not tcx_methods.contains(mn)
               tcx_methods = tcx_methods + [mn]
+        else if spec.contains(":app") and fk.contains("::")
+          let mn = r2_last_seg(text::split(fk, "::"))
+          if mn != "" and not app_methods.contains(mn)
+            app_methods = app_methods + [mn]
       None => ()
-  if tcx_fns.len() == 0 and tcx_methods.len() == 0
+  if tcx_fns.len() == 0 and tcx_methods.len() == 0 and app_methods.len() == 0
     return body_lines
   var out: List<String> = []
   for ln in body_lines
@@ -829,6 +834,13 @@ fn r64h_coerce_listener_tcx(body_lines: List<String>, p0n: String, cx_name: Stri
       let mp3 = "." + mn + "("
       if cur.contains(p0n + mp3) and cur.contains(", " + cx_name + ")")
         cur = text::replace(cur, ", " + cx_name + ")", ", " + cx_name + ".typed(" + p0n + "_e))")
+    for amn in app_methods
+      let amp1 = p0n + "." + amn + "(" + cx_name + ")"
+      if cur.contains(amp1)
+        cur = text::replace(cur, amp1, p0n + "." + amn + "(" + cx_name + ".as_app())")
+      let am_pfx = p0n + "." + amn + "("
+      if cur.contains(am_pfx) and cur.contains(", " + cx_name + ")")
+        cur = text::replace(cur, ", " + cx_name + ")", ", " + cx_name + ".as_app())")
     out = out + [cur]
   out
 
@@ -881,9 +893,13 @@ fn r64h_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
       Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t), var_kinds: s_b.var_kinds.insert(pn, r3_type_kind_tag(t)), closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
       None => R2State { ..s_b, closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
-  let ret_ty = r64h_infer_ret_ty_from_body(body_ex, bo.code, bo.prelude, self_ty, bo.state)
-  if ret_ty == ""
+  let ret_ty0 = r64h_infer_ret_ty_from_body(body_ex, bo.code, bo.prelude, self_ty, bo.state)
+  if ret_ty0 == ""
     return None
+  let ret_ty = if ret_ty0 == "gpui::Div" and (text::join(bo.prelude + [bo.code], "\n")).contains(".id(")
+    "gpui::Stateful<gpui::Div>"
+  else
+    ret_ty0
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
   let head = "|" + text::join(pnames, ", ") + "| "
   let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))

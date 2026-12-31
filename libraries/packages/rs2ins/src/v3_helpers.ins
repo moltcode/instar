@@ -572,6 +572,26 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     if m == "to_hsla" { return "gpui::Hsla" }
     if m == "to_rgba" { return "gpui::Rgba" }
     if m == "as_float" { return "float" }
+    if m == "read" and r2_j_arr(ex, "args").len() <= 1
+      match r2_j_get(ex, "receiver")
+        Some(rrv) =>
+          let rrk = r3_infer_expr_kind(rrv, self_ty, st)
+          let ein = r64n_extract_entity_inner(rrk)
+          if ein != "" { return ein }
+          if r2_j_str(rrv, "kind") == "path" and r2_join_path(rrv, "path").len() == 1
+            match st.var_types.get(r2_safe_ident(List::at(r2_join_path(rrv, "path"), 0)))
+              Some(rvt) =>
+                let ein2 = r64n_extract_entity_inner(rvt)
+                if ein2 != "" { return ein2 }
+              None => ()
+          let rfk = r64b_field_key(rrv, self_ty, st)
+          if rfk != ""
+            match r64e_lookup_field_kind(r3_base_type_name(self_ty), r2_last_seg(text::split(rfk, "::")), st)
+              Some(ft) =>
+                let ein3 = r64n_extract_entity_inner(ft)
+                if ein3 != "" { return ein3 }
+              None => ()
+        None => ()
     if m == "opacity"
       let ok = match r2_j_get(ex, "receiver")
         Some(orv) => r3_infer_expr_kind(orv, self_ty, st)

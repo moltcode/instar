@@ -933,3 +933,54 @@ test v3_w64n_mem_replace_repeat_n_and_dep_serde_guard
   assert(src.contains(".unwrap_or(0)"))
   assert(src.contains("let _mrep_"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64o_val_mut_self_no_ref_and_closure_shadow
+  let lib_rs = "pub struct Builder \u007b pub count: i64, pub label: String \u007d\nimpl Builder \u007b pub fn with_count(mut self, n: i64) -> Self \u007b self.count = n; self \u007d \u007d\npub fn shadow_clean(xs: Vec<i64>) -> (String, usize) \u007b let mut s = String::new(); let mut f = || \u007b s.push('x'); \u007d; f(); let g = |s: &str| s.len(); let _ = g(\"ok\"); (s, xs.len()) \u007d\npub fn match_shadow_clean(opt: Option<(String, String)>) -> String \u007b match opt \u007b Some((_w, said)) => said, None => \u007b let mut said = String::new(); let mut f = || \u007b said.push('a'); \u007d; f(); said \u007d \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64o-mut-", "w64o_mut", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("count: Int"))
+  assert(not src.contains("count: Ref<Int>"))
+  assert(src.contains("var _rs_self = self"))
+  assert(src.contains("Some((_w, said)) => said"))
+  assert(not src.contains("Some((_w, said)) => said.get()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64o_gpui_mr_task_defer_cursor_and_shrink
+  let lib_rs = "use gpui::\u007bApp, Context, IntoElement, div, px\u007d;\npub struct View;\nimpl View \u007b pub fn render(&mut self, cx: &mut Context<Self>) -> impl IntoElement \u007b let _t = cx.background_spawn(async \u007b 1 \u007d); cx.defer(|_a: &mut App| \u007b\u007d); div().mr(px(8.0)).flex_shrink_1().cursor_col_resize() \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64o-ui-", "w64o_ui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains(".margin(gpui::Edges"))
+  assert(src.contains(".background_executor().spawn_task("))
+  assert(not src.contains(".flex_shrink_1()"))
+  assert(not src.contains(".cursor_col_resize()"))
+  assert(src.contains(".cursor_pointer()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64o_set_extend_bool_not_total_cmp_and_min_by
+  let lib_rs = "use std::collections::HashSet;\npub fn ext_set(mut s: HashSet<String>, xs: Vec<String>) -> HashSet<String> \u007b s.extend(xs); s \u007d\npub fn bool_guard(a: i64, b: i64) -> i64 \u007b let live = a == b; if !live \u007b 1 \u007d else \u007b 2 \u007d \u007d\npub fn pick_min(xs: Vec<f64>) -> Option<f64> \u007b xs.into_iter().min_by(|a, b| a.total_cmp(b)) \u007d\npub fn range_map_id(n: usize) -> Vec<usize> \u007b (0..n).map(|i| i + 1).collect() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64o-ops-", "w64o_ops", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("set::union("))
+  assert(src.contains("set::from_list("))
+  assert(not src.contains("(-1 - (live))"))
+  assert(src.contains("list::first(rs_sort_by("))
+  assert(src.contains("list::range(0, n).map("))
+  assert(not src.contains("list::range(0, n).0"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64o_type_alias_does_not_shadow_enum_and_rc_default
+  let mod_a = "type Key = (String, bool, u8);\npub fn pair_id(k: Key) -> String \u007b k.0 \u007d\n"
+  let mod_b = "pub enum Key \u007b Backspace, Enter \u007d\npub fn is_bs(k: Key) -> bool \u007b matches!(k, Key::Backspace) \u007d\n"
+  let lib_rs = "mod a;\nmod b;\npub use a::pair_id;\npub use b::is_bs;\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64o-ta-", "w64o_ta", [("src/lib.rs", lib_rs), ("src/a.rs", mod_a), ("src/b.rs", mod_b)], [])
+  let src_b = match fs::read_file(path::join(out_dir, "src/b.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src_b.contains("k: (String, Bool, Int)"))
+  let _ = os::capture("rm", ["-rf", root])

@@ -776,8 +776,16 @@ fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2Stat
   match r3_expr_is_self_field(left)
     Some(fname) =>
       if r3_is_mut_field(self_ty, fname, st)
-        return Some(r2_expr_ok_pre(st, "self." + fname + ".set(" + rhs_code + ")", pre))
-      if st.current_mut_self and st.expected_ret_ty == self_ty and st.serde_structs.get(r3_base_type_name(self_ty)) == Some(true)
+        let eff_rhs = if rhs_code == "Rc::default()" or rhs_code == "Arc::default()" or rhs_code == "std::rc::Rc::default()" or rhs_code == "std::sync::Arc::default()"
+          if r3_field_is_map(self_ty, fname, st) { "Map::new()" }
+          else if r3_field_is_list(self_ty, fname, st) { "[]" }
+          else if r3_field_is_option(self_ty, fname, st) { "None" }
+          else { rhs_code }
+        else
+          rhs_code
+        let st_eff = if eff_rhs == "Map::new()" { r2_add_import(st, "std::map") } else { st }
+        return Some(r2_expr_ok_pre(st_eff, "self." + fname + ".set(" + eff_rhs + ")", pre))
+      if (st.current_mut_self and st.expected_ret_ty == self_ty and st.serde_structs.get(r3_base_type_name(self_ty)) == Some(true)) or st.enum_self_var != ""
         let ev = if st.enum_self_var != "" { st.enum_self_var } else { "self" }
         return Some(r2_expr_ok_pre(st, ev + " = " + self_ty + " \u007b .." + ev + ", " + fname + ": " + rhs_code + " \u007d", pre))
     None => ()
@@ -804,15 +812,16 @@ fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2Stat
           let ro = r2_lower_expr(recv, self_ty, st, false)
           return Some(r2_expr_ok_pre(ro.state, ro.code + "." + fname + ".set(" + rhs_code + ")", pre + ro.prelude))
         let ro_u = r2_lower_expr(recv, self_ty, st, false)
-        if ends_with(ro_u.code, ".get()") and rty != "" and rty != "Ref" and rty != "option" and rty != "result" and rty != "map" and rty != "list" and rty != "set"
+        let upd_ty = r64o_resolve_struct_update_type(ro_u.code, rty, ro_u.state)
+        if ends_with(ro_u.code, ".get()") and upd_ty != "" and upd_ty != "Ref" and upd_ty != "option" and upd_ty != "result" and upd_ty != "map" and upd_ty != "list" and upd_ty != "set"
           let ref_base = text::slice(ro_u.code, 0, ro_u.code.len() - 6)
-          return Some(r2_expr_ok_pre(ro_u.state, ref_base + ".set(" + r3_base_type_name(rty) + " \u007b .." + ro_u.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro_u.prelude))
-        if rty != "" and st.serde_structs.get(r3_base_type_name(rty)) == Some(true)
+          return Some(r2_expr_ok_pre(ro_u.state, ref_base + ".set(" + upd_ty + " \u007b .." + ro_u.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro_u.prelude))
+        if upd_ty != "" and (st.serde_structs.get(r3_base_type_name(rty)) == Some(true) or st.serde_structs.get(upd_ty) == Some(true))
           let ro = r2_lower_expr(recv, self_ty, st, false)
           if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1
-            return Some(r2_expr_ok_pre(ro.state, ro.code + " = " + r3_base_type_name(rty) + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude))
+            return Some(r2_expr_ok_pre(ro.state, ro.code + " = " + upd_ty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude))
           let (stmp, s1) = r2_fresh_temp(ro.state, "_supd")
-          return Some(r2_expr_ok_pre(s1, "let _ = " + r3_base_type_name(rty) + " \u007b .." + stmp + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude + ["let " + stmp + " = " + ro.code]))
+          return Some(r2_expr_ok_pre(s1, "let _ = " + upd_ty + " \u007b .." + stmp + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude + ["let " + stmp + " = " + ro.code]))
       None => ()
   if r2_j_str(left, "kind") == "path"
     let segs = r2_join_path(left, "path")
@@ -851,12 +860,13 @@ fn r3_lower_ref_compound_assign(left: Json, bop_in: String, rhs_code: String, se
           let ro = r2_lower_expr(recv, self_ty, st, false)
           let (tmp, s1) = r2_fresh_temp(ro.state, "_refo")
           return Some(r2_expr_ok_pre(s1, tmp + "." + fname + ".set(" + tmp + "." + fname + ".get() " + bop + " (" + rhs_code + "))", pre + ro.prelude + ["let " + tmp + " = " + ro.code]))
-        if rty != "" and st.serde_structs.get(r3_base_type_name(rty)) == Some(true)
-          let ro = r2_lower_expr(recv, self_ty, st, false)
+        let ro_c = r2_lower_expr(recv, self_ty, st, false)
+        let upd_ty_c = r64o_resolve_struct_update_type(ro_c.code, rty, ro_c.state)
+        if upd_ty_c != "" and (st.serde_structs.get(r3_base_type_name(rty)) == Some(true) or st.serde_structs.get(upd_ty_c) == Some(true))
           if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1
-            return Some(r2_expr_ok_pre(ro.state, ro.code + " = " + r3_base_type_name(rty) + " \u007b .." + ro.code + ", " + fname + ": " + ro.code + "." + fname + " " + bop + " (" + rhs_code + ") \u007d", pre + ro.prelude))
-          let (stmp, s1) = r2_fresh_temp(ro.state, "_supd")
-          return Some(r2_expr_ok_pre(s1, "let _ = " + r3_base_type_name(rty) + " \u007b .." + stmp + ", " + fname + ": " + stmp + "." + fname + " " + bop + " (" + rhs_code + ") \u007d", pre + ro.prelude + ["let " + stmp + " = " + ro.code]))
+            return Some(r2_expr_ok_pre(ro_c.state, ro_c.code + " = " + upd_ty_c + " \u007b .." + ro_c.code + ", " + fname + ": " + ro_c.code + "." + fname + " " + bop + " (" + rhs_code + ") \u007d", pre + ro_c.prelude))
+          let (stmp, s1) = r2_fresh_temp(ro_c.state, "_supd")
+          return Some(r2_expr_ok_pre(s1, "let _ = " + upd_ty_c + " \u007b .." + stmp + ", " + fname + ": " + stmp + "." + fname + " " + bop + " (" + rhs_code + ") \u007d", pre + ro_c.prelude + ["let " + stmp + " = " + ro_c.code]))
       None => ()
   if r2_j_str(left, "kind") == "path"
     let segs = r2_join_path(left, "path")
@@ -894,6 +904,17 @@ fn r3_lower_typed_method(recv: Json, rkind: String, r_code: String, r_pre: List<
               return Some(r2_expr_ok_pre(st, fref + ".set(Map::new())", []))
             if r3_field_is_string(self_ty, fname, st)
               return Some(r2_expr_ok_pre(st, fref + ".set(\"\")", []))
+        else if st.enum_self_var != ""
+          let ev = st.enum_self_var
+          if mname == "push" and margs.len() == 1
+            let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+            return Some(r2_expr_ok_pre(s1, ev + " = " + self_ty + " \u007b .." + ev + ", " + fname + ": " + ev + "." + fname + " + [" + List::at(ac, 0) + "] \u007d", ap))
+          if mname == "push_str" and margs.len() == 1
+            let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+            return Some(r2_expr_ok_pre(s1, ev + " = " + self_ty + " \u007b .." + ev + ", " + fname + ": " + ev + "." + fname + " + " + List::at(ac, 0) + " \u007d", ap))
+          if mname == "insert" and margs.len() == 2
+            let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
+            return Some(r2_expr_ok_pre(s1, ev + " = " + self_ty + " \u007b .." + ev + ", " + fname + ": " + ev + "." + fname + ".insert(" + text::join(ac, ", ") + ") \u007d", ap))
       None => ()
   if rkind == "lru" and st.opts.target_wave >= 5 and ["get", "get_mut", "insert", "remove", "to_back", "pop_front", "retain", "clear", "contains_key", "len", "is_empty", "keys", "values", "iter"].contains(mname)
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)

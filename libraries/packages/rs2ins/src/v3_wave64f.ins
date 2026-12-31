@@ -547,7 +547,8 @@ fn r64f_extract_assign_lhs(raw_line: String) -> String
 
 fn r64f_collect_assigned_in_text(line: String, acc: Map<String, Bool>) -> Map<String, Bool>
   var cur = acc
-  for part in text::split(line, "; ")
+  let norm = text::replace(text::replace(line, " else \u007b ", "; "), "\u007d else \u007b ", "; ")
+  for part in text::split(norm, "; ")
     var p = text::trim(part)
     // Peel leading `{ ` inside braced closures / arms.
     while starts_with(p, "\u007b ")

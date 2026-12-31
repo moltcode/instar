@@ -650,16 +650,18 @@ fn r64g_lower_unannotated_closure_let(init_ex: Json, self_ty: String, st: R2Stat
         ptypes_list = ptypes_list + [t]
       None => return None
   let saved_vt = st.var_types
+  let saved_vk = st.var_kinds
+  let saved_cm = st.closure_mut_vars
   var s_b = st
   for pn in pnames
     s_b = match pmap.get(pn)
-      Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t) }
-      None => s_b
+      Some(t) => R2State { ..s_b, var_types: s_b.var_types.insert(pn, t), var_kinds: s_b.var_kinds.insert(pn, r3_type_kind_tag(t)), closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
+      None => R2State { ..s_b, closure_mut_vars: s_b.closure_mut_vars.remove(pn) }
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
-  let s_done = R2State { ..bo.state, var_types: saved_vt }
+  let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm }
   let head = "|" + text::join(pnames, ", ") + "| "
-  let lines = r64_braced_closure_lines(bo.prelude + [bo.code])
-  let clos_code = if bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
+  let lines = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign"))
+  let clos_code = if lines.len() == 1 and bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
   Some((": fn(" + text::join(ptypes_list, ", ") + ") -> " + s_ret, clos_code, s_done))
 
 fn r64g_is_illegal_assign_lhs(recv_code: String) -> Bool

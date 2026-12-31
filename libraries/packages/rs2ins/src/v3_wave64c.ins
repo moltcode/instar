@@ -371,6 +371,12 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
       return Some(r2_expr_ok_pre(upd_ex.state, m_stmt, r_pre + ap + upd_ex.prelude))
     if r64n_is_list_int_concat_with_bytes("+", r_code, rhs)
       return Some(r64e_assign_recv_ast(recv_ast, r_code, r_code + " + rs_bytes_to_list(" + rhs + ")", self_ty, R2State { ..s1, needs_bytes_helper: true }, r_pre + ap))
+    let ex_vt = match s1.var_types.get(r64c_strip_parens(r_code)) { Some(t) => t, None => "" }
+    let ex_vk = match s1.var_kinds.get(r64c_strip_parens(r_code)) { Some(t) => t, None => "" }
+    if ex_vk == "set" or starts_with(ex_vt, "Set<") or starts_with(ex_vt, "Ref<Set<") or r3_infer_expr_kind(recv_ast, self_ty, s1) == "set"
+      let s_set = r2_add_import(s1, "std::set")
+      let rhs_set = if starts_with(rhs, "set::") { rhs } else { "set::from_list(" + rhs + ")" }
+      return Some(r64e_assign_recv_ast(recv_ast, r_code, "set::union(" + r_code + ", " + rhs_set + ")", self_ty, s_set, r_pre + ap))
     return Some(r64e_assign_recv_ast(recv_ast, r_code, r_code + " + (" + rhs + ")", self_ty, s1, r_pre + ap))
   if mname == "clear" and margs.len() == 0
     let vt_opt = st.var_types.get(r_code)

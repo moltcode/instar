@@ -488,7 +488,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       var merged_rbv = cur.ref_bytes_vars
       for rk in map::keys(rbv)
         merged_rbv = merged_rbv.insert(rk, true)
-      let use_enum_self = cur.opts.target_wave >= 5 and has_mut_self and (r3b_block_has_enum_mut_self(blk, owner, cur) or (owner != "" and cur.serde_structs.get(r3_base_type_name(owner)) == Some(true)))
+      let use_enum_self = cur.opts.target_wave >= 5 and has_mut_self and (r64o_is_val_mut_self_fn(sig, blk) or r3b_block_has_enum_mut_self(blk, owner, cur) or (owner != "" and cur.serde_structs.get(r3_base_type_name(owner)) == Some(true)))
       let esv = if use_enum_self { "_rs_self" } else { "" }
       var mut_param_inits: List<String> = []
       for mp in r2_j_arr(sig, "params")

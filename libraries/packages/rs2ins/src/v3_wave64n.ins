@@ -56,7 +56,7 @@ fn r64n_body_definitely_returns_unit(lines: List<String>, body_ex: Json) -> Bool
     return true
   if starts_with(last, "if ") or starts_with(last, "for ") or starts_with(last, "while ")
     return true
-  if last.contains(".edit(") or last.contains(".set_text(") or last.contains(".set_value(") or last.contains(".clear(") or last.contains(".focus(") or last.contains(".blur(") or last.contains(".notify(") or last.contains(".emit(") or last.contains(".set(") or last.contains(".insert(") or last.contains(".push(") or last.contains(".remove(") or last.contains(".reset(") or last.contains(".scroll_to(") or last.contains(".scroll_to_item(") or last.contains(".follow_tail(") or last.contains(".hide(") or last.contains(".show(") or last.contains(".close(") or last.contains(".dismiss(") or last.contains(".select_all(") or last.contains(".undo(") or last.contains(".redo(") or last.contains(".paste(") or last.contains(".copy(") or last.contains(".cut(") or last.contains(".set_placeholder(") or last.contains(".set_disabled(") or last.contains(".set_focused(") or last.contains(".set_selection(") or last.contains(".set_cursor(") or last.contains(".set_range(") or last.contains(".replace_range(") or last.contains(".stop_propagation(") or last.contains(".prevent_default(") or last.contains(".propagate(") or last.contains(".cancel(") or last.contains(".detach(") or last.contains(".update(") or last.contains(".request_focus(") or last.contains(".focus_next(") or last.contains(".focus_prev(") or last.contains(".sync(") or last.contains(".refresh(") or last.contains(".reload(") or last.contains(".apply(") or last.contains(".commit(") or last.contains(".finish(")
+  if last.contains(".edit(") or last.contains(".seal(") or last.contains(".set_text(") or last.contains(".set_value(") or last.contains(".clear(") or last.contains(".focus(") or last.contains(".blur(") or last.contains(".notify(") or last.contains(".emit(") or last.contains(".set(") or last.contains(".insert(") or last.contains(".push(") or last.contains(".remove(") or last.contains(".reset(") or last.contains(".scroll_to(") or last.contains(".scroll_to_item(") or last.contains(".follow_tail(") or last.contains(".hide(") or last.contains(".show(") or last.contains(".close(") or last.contains(".dismiss(") or last.contains(".select_all(") or last.contains(".undo(") or last.contains(".redo(") or last.contains(".paste(") or last.contains(".copy(") or last.contains(".cut(") or last.contains(".set_placeholder(") or last.contains(".set_disabled(") or last.contains(".set_focused(") or last.contains(".set_selection(") or last.contains(".set_cursor(") or last.contains(".set_range(") or last.contains(".replace_range(") or last.contains(".stop_propagation(") or last.contains(".prevent_default(") or last.contains(".propagate(") or last.contains(".cancel(") or last.contains(".detach(") or last.contains(".update(") or last.contains(".request_focus(") or last.contains(".focus_next(") or last.contains(".focus_prev(") or last.contains(".sync(") or last.contains(".refresh(") or last.contains(".reload(") or last.contains(".apply(") or last.contains(".commit(") or last.contains(".finish(")
     if not last.contains("match ") or ends_with(last, "notify())") or ends_with(last, "set_text(\"\"))")
       return true
   if bk == "block"
@@ -90,6 +90,7 @@ fn r64n_drop_update_closure_param(r_code: String, is_weak: Bool, cx_arg: String,
   let p1 = List::at(ps, 1)
   let saved_cvt = st.var_types
   let saved_cvk = st.var_kinds
+  let saved_ccm = st.closure_mut_vars
   let (pn0, extra0, s_p0) = r64c_closure_param_meta(p0, 0, self_ty, st)
   let (pn1, _) = r2_closure_param(p1, 1)
   // Infer inner entity type `T` from `Entity<T>` / `WeakEntity<T>` receiver.
@@ -103,21 +104,27 @@ fn r64n_drop_update_closure_param(r_code: String, is_weak: Bool, cx_arg: String,
     Some(b) => b
     None => return None
   let body_uses_p1 = pn1 != "" and pn1 != "_" and not starts_with(pn1, "_arg") and (json::encode(body).contains("\"" + pn1 + "\""))
+  let s_p0_b = if inner_ty != "" and pn0 != "" and pn0 != "_"
+    R2State { ..s_p0, var_types: s_p0.var_types.insert(pn0, inner_ty), var_kinds: s_p0.var_kinds.insert(pn0, r3_base_type_name(inner_ty)), closure_mut_vars: s_p0.closure_mut_vars.remove(pn0) }
+  else
+    R2State { ..s_p0, closure_mut_vars: s_p0.closure_mut_vars.remove(pn0) }
   let s_p1 = if pn1 != "" and pn1 != "_"
     let cx_ty = if inner_ty != "" { "gpui::TypedContext<" + inner_ty + ">" } else { "gpui::Context" }
-    R2State { ..s_p0, var_types: s_p0.var_types.insert(pn1, cx_ty), var_kinds: s_p0.var_kinds.insert(pn1, cx_ty) }
+    R2State { ..s_p0_b, var_types: s_p0_b.var_types.insert(pn1, cx_ty), var_kinds: s_p0_b.var_kinds.insert(pn1, cx_ty), closure_mut_vars: s_p0_b.closure_mut_vars.remove(pn1) }
   else
-    s_p0
+    s_p0_b
   // Lower body with pn0 treated as plain value, not Ref<T>.
   let bo = r2_lower_expr(body, self_ty, s_p1, false)
-  let s_base = R2State { ..bo.state, var_types: saved_cvt, var_kinds: saved_cvk }
+  let s_base = R2State { ..bo.state, var_types: saved_cvt, var_kinds: saved_cvk, closure_mut_vars: saved_ccm }
   var pre_hoist: List<String> = []
   var cx_bind: List<String> = []
   var s_res = s_base
   if body_uses_p1
     let (ucx_tmp, s_u) = r2_fresh_temp(s_base, "_ucx")
     s_res = s_u
-    pre_hoist = ["let " + ucx_tmp + " = " + cx_arg]
+    let cx_is_async = st.var_types.get(r64c_strip_parens(cx_arg)) == Some("gpui::AsyncApp") or st.var_kinds.get(r64c_strip_parens(cx_arg)) == Some("gpui::AsyncApp")
+    let cx_bind_expr = if cx_is_async and not ends_with(cx_arg, ".as_context()") { cx_arg + ".as_context()" } else { cx_arg }
+    pre_hoist = ["let " + ucx_tmp + " = " + cx_bind_expr]
     if is_weak
       cx_bind = ["let " + pn1 + " = match " + r_code + ".upgrade() \u007b Some(_ue) => " + ucx_tmp + ".typed(_ue), None => return " + pn0 + " \u007d"]
     else
@@ -812,6 +819,9 @@ fn r64n_lower_unary_not(inner_ex: Json, inner_code: String, self_ty: String, st:
   let k = r3_infer_expr_kind(inner_ex, self_ty, st)
   let clean = r64c_strip_parens(inner_code)
   let vt = match st.var_types.get(clean) { Some(t) => t, None => "" }
+  let vk = match st.var_kinds.get(clean) { Some(t) => t, None => "" }
+  if k == "bool" or k == "Bool" or vt == "Bool" or vk == "bool"
+    return None
   if k == "int" or k == "Int" or vt == "Int" or vt == "i32" or vt == "i64" or vt == "u32" or vt == "u64" or vt == "usize"
     return Some("(-1 - (" + inner_code + "))")
   None

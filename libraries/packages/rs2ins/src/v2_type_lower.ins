@@ -358,11 +358,15 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   if name == "c_int" or name == "CInt" or name == "c_uint" or name == "c_long" or name == "c_ulong"
     return R2TypeOut { code: "Int", state: st }
 
-  match st.type_aliases.get(name)
-    Some(aliased) =>
-      if args.len() == 0
-        return R2TypeOut { code: aliased, state: st }
-    None => ()
+  let skip_alias = match st.type_renames.get(name)
+    Some(ren) => ren != name and st.known_enums.get(ren) == Some(true)
+    None => false
+  if not skip_alias
+    match st.type_aliases.get(name)
+      Some(aliased) =>
+        if args.len() == 0
+          return R2TypeOut { code: aliased, state: st }
+      None => ()
   match r64b_lower_generic_alias(name, args, self_ty, st)
     Some(res) => return res
     None => ()

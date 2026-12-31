@@ -267,6 +267,16 @@ fn r64e_lookup_list_elem(fkey: String, st: R2State) -> Option<String>
   match st.dep_list_elem_types.get(fkey)
     Some(v) => return Some(v)
     None => ()
+  if fkey.contains("::")
+    let parts = text::split(fkey, "::")
+    if parts.len() >= 3
+      let sf = List::at(parts, parts.len() - 2) + "::" + List::at(parts, parts.len() - 1)
+      match st.dep_list_elem_types.get(sf)
+        Some(v) => return Some(v)
+        None => ()
+      match st.list_elem_types.get(sf)
+        Some(v) => return Some(v)
+        None => ()
   None
 
 fn r64e_lookup_map_val(fkey: String, st: R2State) -> Option<String>
@@ -276,6 +286,16 @@ fn r64e_lookup_map_val(fkey: String, st: R2State) -> Option<String>
   match st.dep_map_val_types.get(fkey)
     Some(v) => return Some(v)
     None => ()
+  if fkey.contains("::")
+    let parts = text::split(fkey, "::")
+    if parts.len() >= 3
+      let sf = List::at(parts, parts.len() - 2) + "::" + List::at(parts, parts.len() - 1)
+      match st.dep_map_val_types.get(sf)
+        Some(v) => return Some(v)
+        None => ()
+      match st.map_val_types.get(sf)
+        Some(v) => return Some(v)
+        None => ()
   None
 
 fn r64e_lookup_enum_variant(owner: String, vraw: String, st: R2State) -> Option<String>
@@ -298,6 +318,16 @@ fn r64e_is_map_keys_expr(recv_ast: Json, recv_code: String) -> Bool
   r2_j_str(recv_ast, "kind") == "method_call" and r2_j_str(recv_ast, "name") == "keys"
 
 fn r64e_infer_iter_elem_kind(recv_ast: Json, recv_code: String, self_ty: String, st: R2State) -> String
+  if r2_j_str(recv_ast, "kind") == "paren" or r2_j_str(recv_ast, "kind") == "ref"
+    match r2_j_get(recv_ast, "expr")
+      Some(in_) => return r64e_infer_iter_elem_kind(in_, recv_code, self_ty, st)
+      None => ()
+  if r2_j_str(recv_ast, "kind") == "binary" and r2_j_str(recv_ast, "op") == "+"
+    match r2_j_get(recv_ast, "left")
+      Some(le) =>
+        let lk = r64e_infer_iter_elem_kind(le, recv_code, self_ty, st)
+        if lk != "" { return lk }
+      None => ()
   if starts_with(recv_code, "rs_bytes_to_list(") or (r2_j_str(recv_ast, "kind") == "method_call" and r2_j_str(recv_ast, "name") == "bytes")
     return "int"
   if r64e_is_map_keys_expr(recv_ast, recv_code) or starts_with(recv_code, "text::chars(") or starts_with(recv_code, "text::split(") or starts_with(recv_code, "text::lines(") or starts_with(recv_code, "split_words(")

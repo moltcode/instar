@@ -356,16 +356,18 @@ fn r64b_lower_field_assign_fallback(left: Json, rhs_code: String, self_ty: Strin
   let rty_raw = r3_infer_expr_kind(unwrapped, self_ty, st)
   let rty = r3_base_type_name(rty_raw)
   let ro = r2_lower_expr(recv, self_ty, st, false)
+  let rty_res = r64o_resolve_struct_update_type(ro.code, rty_raw, ro.state)
   if rty != "" and not rty.contains("(") and not rty.contains(" ") and rty != "Ref" and rty != "option" and rty != "result" and rty != "map" and rty != "list" and rty != "set" and rty != "int" and rty != "float" and rty != "bool" and rty != "string"
     if r3_is_mut_field(rty, fname, ro.state)
       return r2_expr_ok_pre(ro.state, ro.code + "." + fname + ".set(" + rhs_code + ")", pre + ro.prelude)
+    let uty = if rty_res != "" { rty_res } else { rty }
     if ends_with(ro.code, ".get()")
       let rbase = text::slice(ro.code, 0, ro.code.len() - 6)
-      return r2_expr_ok_pre(ro.state, rbase + ".set(" + rty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro.prelude)
+      return r2_expr_ok_pre(ro.state, rbase + ".set(" + uty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro.prelude)
     if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1 and ro.code != "self"
-      return r2_expr_ok_pre(ro.state, ro.code + " = " + rty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude)
+      return r2_expr_ok_pre(ro.state, ro.code + " = " + uty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude)
     let (stmp, s1) = r2_fresh_temp(ro.state, "_fupd")
-    return r2_expr_ok_pre(s1, "let _ = " + rty + " \u007b .." + stmp + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude + ["let " + stmp + " = " + ro.code])
+    return r2_expr_ok_pre(s1, "let _ = " + uty + " \u007b .." + stmp + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude + ["let " + stmp + " = " + ro.code])
   // Unknown receiver type for field assignment: never emit illegal `x.f = v` syntax.
   r2_expr_ok_pre(ro.state, if rhs_code == "None" or rhs_code == "[]" { "()" } else { "let _ = " + rhs_code }, pre + ro.prelude)
 

@@ -733,7 +733,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                           cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::from_" + src_n, true) }
                     None => ()
               let ps = r2_j_arr(sig, "params")
-              let is_mut = ps.len() > 0 and r2_j_str(List::at(ps, 0), "kind") == "self" and r2_j_bool(List::at(ps, 0), "is_mut")
+              let is_mut = ps.len() > 0 and r2_j_str(List::at(ps, 0), "kind") == "self" and r2_j_bool(List::at(ps, 0), "is_mut") and r2_j_bool(List::at(ps, 0), "is_ref")
               if is_mut and cur.opts.target_wave >= 5
                 cur = match r2_j_get(ii, "body")
                   Some(blk) => r3_scan_block_mut(blk, owner, cur)

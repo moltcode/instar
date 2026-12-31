@@ -163,8 +163,11 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     let (tname, s_tr) = match r3_bind_gpui_type(raw_tname, st)
       Some((gt, sg)) => (gt, sg)
       None =>
-        let resolved_tr = r3_resolve_type_name(raw_tname, st)
-        (resolved_tr, r64_note_dep_import(resolved_tr, st))
+        match r64l_resolve_dep_trait_path(bounds, raw_tname, st)
+          Some((dt, sd)) => (dt, sd)
+          None =>
+            let resolved_tr = r3_resolve_type_name(raw_tname, st)
+            (resolved_tr, r64_note_dep_import(resolved_tr, st))
     if s_tr.opts.target_wave >= 5
       let raw_targs = r2_j_arr(ty, "args")
       let (targs_s, s_ta) = if raw_targs.len() > 0

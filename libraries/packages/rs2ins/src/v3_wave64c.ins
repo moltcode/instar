@@ -162,7 +162,7 @@ fn r64c_coerce_gpui_px_arg(mname: String, arg_ast: Json, arg_code: String, self_
     let ak = r3_infer_expr_kind(arg_ast, self_ty, st)
     if starts_with(arg_code, "gpui::px(") and ends_with(arg_code, ")")
       return (r64f_drop_suffix(r64f_drop_prefix(arg_code, 9), 1), st)
-    if ak == "gpui::Pixels" or ak == "Pixels" or r64c_is_pixels_code(arg_code)
+    if ak == "gpui::Pixels" or ak == "Pixels" or r64c_is_pixels_code(arg_code) or r64g_is_pixels_expr(arg_ast, arg_code, self_ty, st)
       return ("(" + arg_code + ").as_float()", st)
     if ak == "int" or st.var_types.get(arg_code) == Some("Int") or r2_looks_int_expr(arg_code)
       return ("(" + arg_code + ").to_float()", st)
@@ -476,7 +476,7 @@ fn r64c_closure_param_meta(p: Json, idx: Int, self_ty: String, st: R2State) -> (
     None => (pn, extra, st)
 
 fn r64c_wrap_range_bound(code: String) -> String
-  if (starts_with(code, "math::floor(") or starts_with(code, "math::ceil(") or starts_with(code, "math::round(")) and not ends_with(code, ".to_int()")
+  if (starts_with(code, "math::floor(") or starts_with(code, "math::ceil(") or starts_with(code, "math::round(") or starts_with(code, "math::min_f(") or starts_with(code, "math::max_f(") or starts_with(code, "math::clamp_f(") or code.contains("math::min_f(") or code.contains("math::max_f(")) and not ends_with(code, ".to_int()")
     return "(" + code + ").to_int()"
   code
 

@@ -746,3 +746,64 @@ test v3_w64k_gpui_bounds_set_map_assign_and_tuple_sort
   assert(src.contains("_optf_"))
   assert(src.contains("_wr_"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64l_tuple_elems_and_as_str_elision
+  let lib_rs = "use std::cell::RefCell;\npub struct Store \u007b pub errs: RefCell<Vec<(String, String)>> \u007d\nimpl Store \u007b pub fn err_for(&self, id: &str) -> Option<&str> \u007b self.errs.borrow().iter().find(|(k, _)| k == id).map(|(_, e)| e.as_str()) \u007d \u007d\npub fn keys_of(items: &[(String, String)]) -> Vec<&str> \u007b items.iter().map(|(k, _)| k.as_str()).collect() \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64l-tup-", "w64l_tup", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains(".as_str()"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64l_crate_enum_guard_and_struct_const
+  let mod_style = "pub struct Style \u007b pub grain: f64 \u007d\nimpl Style \u007b pub const NOISE: Style = Style \u007b grain: 0.5 \u007d; pub fn clamped(self) -> Style \u007b self \u007d \u007d\n"
+  let lib_rs = "pub mod style;\npub fn base() -> crate::style::Style \u007b crate::style::Style::NOISE \u007d\npub fn norm(o: Option<crate::style::Style>) -> Option<crate::style::Style> \u007b o.map(crate::style::Style::clamped) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64l-enum-", "w64l_enum", [("src/lib.rs", lib_rs), ("src/style.rs", mod_style)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(not src.contains(": NOISE"))
+  assert(not src.contains("(Clamped)"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64l_string_pred_replacen_and_json_put
+  let lib_rs = "use serde_json::\u007bjson, Value\u007d;\npub fn clean_word(w: &str) -> String \u007b w.trim_matches(|c: char| c == '\"' || c == '\\'').replacen(\"a\", \"b\", 1) \u007d\npub fn split_toks(head: &str) -> Vec<&str> \u007b head.split(|c: char| c == ' ' || c == '-').collect() \u007d\npub fn list_find_ok(xs: &[(String, String)], q: &str) -> Option<&(String, String)> \u007b xs.iter().find(|(k, _)| k.is_ascii() && k == q) \u007d\npub fn put_k(name: &str) -> Value \u007b let mut out = json!(\u007b \"name\": name \u007d); out.as_object_mut().map(|m| m.insert(\"k\".to_string(), json!(1))); out \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64l-str-", "w64l_str", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  let hsrc = match fs::read_file(path::join(out_dir, "src/rs2ins_helpers.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("rs_trim_matches_pred("))
+  assert(src.contains("rs_str_replacen("))
+  assert(src.contains("rs_split_pred("))
+  assert(not src.contains("rs_find_pred("))
+  assert(hsrc.contains("let parts = text::split(s, pat)"))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64l_gpui_uniform_list_pixels_and_on_click_window
+  let lib_rs = "use gpui::\u007bApp, ClickEvent, Div, ElementId, IntoElement, KeyBinding, Pixels, Style, Window, div, px, uniform_list\u007d;\npub const H: Pixels = px(12.0);\npub fn style_def() -> Style \u007b Style::default() \u007d\npub fn kb() -> KeyBinding \u007b KeyBinding::new(\"cmd-k\", \"open\", None) \u007d\npub fn ul() -> impl IntoElement \u007b uniform_list(\"grid\", 10, |_range, _w, _cx| vec![]) \u007d\npub fn abs_px(p: Pixels) -> Pixels \u007b p.abs() \u007d\npub fn click_win(id: ElementId, f: fn(&ClickEvent, &mut Window, &mut App)) -> Div \u007b div().id(id).on_click(f) \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64l-gpui-", "w64l_gpui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("gpui::style()"))
+  assert(src.contains("gpui::KeyBinding \u007b"))
+  assert(src.contains("gpui::element_id(\"grid\")"))
+  assert(src.contains("math::abs_f("))
+  assert(src.contains(".on_click_window("))
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3_w64l_closure_mut_param_struct_ret_and_try_bytes
+  let lib_rs = "pub struct Item \u007b pub n: usize \u007d\npub fn mk_all() -> (Item, Option<String>, usize) \u007b let mk = |n: usize| Item \u007b n \u007d; let mut bump = |mut x: usize| \u007b x = x + 1; x \u007d; let blank = |s: &str| if !s.trim().is_empty() \u007b Some(s.trim().to_string()) \u007d else \u007b None \u007d; (mk(1), blank(\"hi\"), bump(2)) \u007d\npub struct Reader;\nimpl Reader \u007b pub fn take(&mut self, _n: usize) -> Result<Vec<u8>, String> \u007b Ok(vec![1, 2]) \u007d pub fn read(&mut self, n: usize) -> Result<Vec<i64>, String> \u007b Ok(self.take(n)?.into_iter().map(|b| b as i64).collect()) \u007d \u007d\n"
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-w64l-cl-", "w64l_cl", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("-> Item"))
+  assert(src.contains("-> Option<String>"))
+  assert(src.contains("bump: fn(Int) -> Int"))
+  assert(src.contains("rs_bytes_to_list("))
+  let _ = os::capture("rm", ["-rf", root])

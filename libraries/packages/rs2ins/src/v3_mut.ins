@@ -145,6 +145,29 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
           let rk = r3_infer_opt_inner_kind(rv, owner, lvt, cur)
           if rk != "" { return rk }
         None => ()
+    if mn == "find" and r2_j_arr(t_ex, "args").len() == 1
+      match r2_j_get(t_ex, "receiver")
+        Some(rv) =>
+          let r_el = r64e_infer_iter_elem_kind(rv, "", owner, s_t)
+          if r_el != "" { return r_el }
+        None => ()
+    if mn == "and_then" and r2_j_arr(t_ex, "args").len() == 1
+      let a0 = List::at(r2_j_arr(t_ex, "args"), 0)
+      if r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() == 1
+        match r2_j_get(t_ex, "receiver")
+          Some(rv) =>
+            let inner_k = r3_infer_opt_inner_kind(rv, owner, lvt, cur)
+            let (pn, _) = r2_closure_param(List::at(r2_j_arr(a0, "params"), 0), 0)
+            let lvt2 = if inner_k != "" and inner_k != "option" and inner_k != "result" and not pn.contains("(")
+              lvt.insert(pn, inner_k)
+            else
+              lvt
+            match r2_j_get(a0, "expr")
+              Some(bex) =>
+                let bk = r3_infer_opt_inner_kind(bex, owner, lvt2, cur)
+                if bk != "" and bk != "option" and bk != "result" { return bk }
+              None => ()
+          None => ()
     if mn == "map" and r2_j_arr(t_ex, "args").len() == 1
       let a0 = List::at(r2_j_arr(t_ex, "args"), 0)
       if r2_j_str(a0, "kind") == "closure" and r2_j_arr(a0, "params").len() == 1
@@ -168,16 +191,19 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
           let fkey = r64b_field_key(rv, owner, s_t)
           if fkey != ""
             if ["last_mut", "first_mut", "last", "first"].contains(mn)
-              match cur.list_elem_types.get(fkey)
+              match r64e_lookup_list_elem(fkey, cur)
                 Some(et) => return et
                 None => ()
             else
-              match cur.map_val_types.get(fkey)
+              match r64e_lookup_map_val(fkey, cur)
                 Some(vt) => return vt
                 None => ()
         None => ()
   if r2_j_str(t_ex, "kind") == "path" and r2_join_path(t_ex, "path").len() == 1
     let pn_o = r2_safe_ident(List::at(r2_join_path(t_ex, "path"), 0))
+    match cur.map_val_types.get("__opt_tmp__::" + pn_o)
+      Some(ot) => return ot
+      None => ()
     match cur.map_val_types.get("__param_opt__::" + pn_o)
       Some(pt) => return pt
       None => ()
@@ -472,7 +498,10 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
               match r2_j_get(f, "ty")
                 Some(ft) =>
                   let tn = r2_j_str(ft, "name")
-                  let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
+                  let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "bool" { "bool" } else if tn == "String" or tn == "str" { "string" } else if r2_j_str(ft, "smart_ptr") == "vec" { "list" } else { r3_resolve_type_name(tn, cur) }
+                  let elet = r64l_extract_list_elem_tag_for_enum(ft, cur)
+                  if elet != ""
+                    cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert(comp + "::" + fname, elet) }
                   cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(comp + "::" + fname, ftag) }
                 None => ()
         else if (r2_j_str(v, "fields_kind") == "unnamed" or r2_j_str(v, "fields_kind") == "tuple") and r2_j_arr(v, "fields").len() == 1
@@ -518,34 +547,19 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                     "ref" => match r2_j_get(List::at(oargs, 0), "elem") { Some(e) => e, None => List::at(oargs, 0) }
                     _ => List::at(oargs, 0)
                   let vt_raw = r2_j_str(oa0, "name")
-                  if vt_raw != ""
+                  if r2_j_str(oa0, "kind") == "tuple"
+                    let t_s = r64l_type_json_to_str(oa0, cur)
+                    if t_s != ""
+                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, t_s) }
+                  else if vt_raw != ""
                     let vt_tag = if ["String", "str", "PathBuf", "Path"].contains(vt_raw) { "string" } else { r3_resolve_type_name(vt_raw, cur) }
                     cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, vt_tag) }
                 "option"
               else if smart == "refcell" or smart == "mutex" or smart == "rwlock" or smart == "arc_mutex" or smart == "arc_rwlock" or smart == "rc_refcell"
                 let iw = r64b_unwrap_ref_elem(t)
-                let i_sp = r2_j_str(iw, "smart_ptr")
-                let i_tn = r2_j_str(iw, "name")
-                if i_sp == "map" or ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap"].contains(i_tn)
-                  let ma = r2_j_arr(iw, "args")
-                  if ma.len() == 2
-                    let vt_j = List::at(ma, 1)
-                    let vr = r2_j_str(vt_j, "name")
-                    if r2_j_str(vt_j, "smart_ptr") == "set" or ["HashSet", "BTreeSet", "FxHashSet", "AHashSet"].contains(vr)
-                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, "set") }
-                    else if vr != ""
-                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vr, cur)) }
-                  "map"
-                else if i_sp == "vec"
-                  "list"
-                else if i_sp == "set" or ["HashSet", "BTreeSet", "FxHashSet", "AHashSet"].contains(i_tn)
-                  "set"
-                else if r3_is_lru_type(iw)
-                  "lru"
-                else if i_tn != ""
-                  r3_resolve_type_name(i_tn, cur)
-                else
-                  "ref"
+                let (rc_tag, rc_st) = r64l_unwrap_refcell_field_tag(iw, safe_name, fname, cur)
+                cur = rc_st
+                rc_tag
               else if r2_j_str(t, "name") == "Sender" or r2_j_str(t, "name") == "Notify"
                 "ref"
               else if smart == "result"
@@ -565,6 +579,12 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                   let vt_raw = r2_j_str(vt_j, "name")
                   if r2_j_str(vt_j, "smart_ptr") == "set" or vt_raw == "HashSet" or vt_raw == "BTreeSet" or vt_raw == "FxHashSet"
                     cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, "set") }
+                  else if r2_j_str(vt_j, "kind") == "tuple"
+                    let t_s = r64l_type_json_to_str(vt_j, cur)
+                    if t_s != ""
+                      cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, t_s) }
+                  else if ["String", "str", "PathBuf", "Path"].contains(vt_raw)
+                    cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, "string") }
                   else if vt_raw != ""
                     cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
                 "map"
@@ -597,6 +617,8 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                   "int"
                 else if tn == "f32" or tn == "f64"
                   "float"
+                else if tn == "bool"
+                  "bool"
                 else if tn == "FxHashMap" or tn == "AHashMap" or tn == "IndexMap"
                   let margs = r2_j_arr(t, "args")
                   if margs.len() == 2
@@ -634,7 +656,10 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
               match r2_j_get(f, "ty")
                 Some(ft) =>
                   let tn = r2_j_str(ft, "name")
-                  let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "String" or tn == "str" { "string" } else { r3_resolve_type_name(tn, cur) }
+                  let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "bool" { "bool" } else if tn == "String" or tn == "str" { "string" } else if r2_j_str(ft, "smart_ptr") == "vec" { "list" } else { r3_resolve_type_name(tn, cur) }
+                  let elet = r64l_extract_list_elem_tag_for_enum(ft, cur)
+                  if elet != ""
+                    cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert(comp + "::" + fname, elet) }
                   cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(comp + "::" + fname, ftag) }
                 None => ()
         else if (r2_j_str(v, "fields_kind") == "unnamed" or r2_j_str(v, "fields_kind") == "tuple") and r2_j_arr(v, "fields").len() == 1

@@ -93,15 +93,15 @@ fn r64h_str_pred_helper_source() -> String
 fn r64h_lower_str_pred_method(recv: Json, r_eff_kind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if margs.len() == 0
     return None
-  let is_str = r_eff_kind == "string" or r_eff_kind == "String" or r3b_is_string_expr(recv, self_ty, st)
-  if not is_str
-    return None
   let a0 = List::at(margs, 0)
   if r2_j_str(a0, "kind") != "closure"
     return None
   if r2_j_arr(a0, "params").len() != 1
     return None
-  if not ["split", "rsplit", "replace", "replacen", "find", "rfind", "trim_matches", "trim_start_matches", "trim_end_matches"].contains(mname)
+  if not ["split", "rsplit", "replace", "replacen", "find", "rfind", "contains", "trim_matches", "trim_start_matches", "trim_end_matches"].contains(mname)
+    return None
+  let is_str = r_eff_kind == "string" or r_eff_kind == "String" or r3b_is_string_expr(recv, self_ty, st) or r64l_is_string_for_as_str(recv, r_code, r_eff_kind, self_ty, st) or (not ["find", "rfind", "contains"].contains(mname) and r64l_is_char_pred_closure(a0, r_eff_kind))
+  if not is_str
     return None
   if (mname == "replace" or mname == "replacen") and margs.len() < 2
     return None
@@ -129,6 +129,8 @@ fn r64h_lower_str_pred_method(recv: Json, r_eff_kind: String, r_code: String, r_
     return Some(r2_expr_ok_pre(s2, "rs_find_pred(" + r_code + ", " + pred + ")", r_pre + ap))
   if mname == "rfind" and ac.len() == 1
     return Some(r2_expr_ok_pre(s2, "rs_rfind_pred(" + r_code + ", " + pred + ")", r_pre + ap))
+  if mname == "contains" and ac.len() == 1
+    return Some(r2_expr_ok_pre(s2, "(rs_find_pred(" + r_code + ", " + pred + ") != None)", r_pre + ap))
   if mname == "trim_matches" and ac.len() == 1
     return Some(r2_expr_ok_pre(s2, "rs_trim_matches_pred(" + r_code + ", " + pred + ")", r_pre + ap))
   if mname == "trim_start_matches" and ac.len() == 1
@@ -559,7 +561,7 @@ fn r64h_infer_concrete_arg_ty(ex: Json, self_ty: String, st: R2State) -> String
     let vn = r2_safe_ident(raw_v)
     match st.var_types.get(vn)
       Some(vt) =>
-        if vt != "" and not vt.contains("_")
+        if r64j_is_concrete_ty(vt)
           return vt
       None => ()
     match st.var_kinds.get(vn)
@@ -852,7 +854,7 @@ fn r64h_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
     let explicit_ty = match r2_j_get(p_json, "ty")
       Some(t) =>
         let lt = r2_lower_type(t, self_ty, st)
-        if lt.code != "" and not lt.code.contains("_") { lt.code } else { "" }
+        if r64j_is_concrete_ty(lt.code) { lt.code } else { "" }
       None => ""
     let found_ty = if explicit_ty != ""
       explicit_ty
@@ -878,6 +880,6 @@ fn r64h_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
     return None
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk }
   let head = "|" + text::join(pnames, ", ") + "| "
-  let lines = r64_braced_closure_lines(bo.prelude + [bo.code])
-  let clos_code = if bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
+  let lines = r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign")
+  let clos_code = if lines.len() == 1 and bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
   Some((": fn(" + text::join(ptypes_list, ", ") + ") -> " + ret_ty, clos_code, s_done))

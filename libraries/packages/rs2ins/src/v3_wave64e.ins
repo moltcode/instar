@@ -300,12 +300,38 @@ fn r64e_infer_iter_elem_kind(recv_ast: Json, recv_code: String, self_ty: String,
     return "int"
   if r64e_is_map_keys_expr(recv_ast, recv_code) or starts_with(recv_code, "text::chars(") or starts_with(recv_code, "text::split(") or starts_with(recv_code, "text::lines(") or starts_with(recv_code, "split_words(")
     return "string"
-  if r2_j_str(recv_ast, "kind") == "method_call" and ["iter", "into_iter", "iter_mut", "filter", "keep", "rev", "skip", "take", "get", "borrow", "borrow_mut", "cloned", "copied"].contains(r2_j_str(recv_ast, "name"))
+  if r2_j_str(recv_ast, "kind") == "method_call" and ["iter", "into_iter", "iter_mut", "filter", "keep", "rev", "skip", "take", "get", "borrow", "borrow_mut", "cloned", "copied", "enumerate", "indexed"].contains(r2_j_str(recv_ast, "name"))
     match r2_j_get(recv_ast, "receiver")
       Some(inner) =>
         let ik = r64e_infer_iter_elem_kind(inner, recv_code, self_ty, st)
         if ik != "" { return ik }
       None => ()
+  if r2_j_str(recv_ast, "kind") == "method_call" and r2_j_str(recv_ast, "name") == "map" and r2_j_arr(recv_ast, "args").len() == 1
+    let ma0 = List::at(r2_j_arr(recv_ast, "args"), 0)
+    if r2_j_str(ma0, "kind") == "closure" and r2_j_arr(ma0, "params").len() == 1
+      match r2_j_get(ma0, "expr")
+        Some(mb) =>
+          if r2_j_str(mb, "kind") == "path" and r2_join_path(mb, "path").len() == 1
+            let ret_n = r2_safe_ident(List::at(r2_join_path(mb, "path"), 0))
+            match r2_j_get(recv_ast, "receiver")
+              Some(mrv) =>
+                let m_el = r64l_infer_elem_ty_from_list_expr(mrv, "", self_ty, st)
+                let mp0 = List::at(r2_j_arr(ma0, "params"), 0)
+                match r2_j_get(mp0, "pat")
+                  Some(mpat_raw) =>
+                    let mpat = r64l_unwrap_pat_ref(mpat_raw)
+                    if r2_j_str(mpat, "kind") == "tuple"
+                      let mps = r64l_extract_tuple_elem_types(m_el)
+                      let mes = r2_j_arr(mpat, "elems")
+                      if mps.len() == mes.len()
+                        var mi = 0
+                        while mi < mes.len()
+                          if r64c_pat_ident_name(List::at(mes, mi)) == ret_n
+                            return r3_type_kind_tag(List::at(mps, mi))
+                          mi = mi + 1
+                  None => ()
+              None => ()
+        None => ()
   if r2_j_str(recv_ast, "kind") == "method_call" and r2_j_str(recv_ast, "name") == "values"
     match r2_j_get(recv_ast, "receiver")
       Some(mr) =>

@@ -438,7 +438,7 @@ fn r64f_is_option_map_expr(ex: Json, self_ty: String, st: R2State) -> Bool
   false
 
 fn r64f_wrap_bytes_list_arg(code: String, st: R2State) -> (String, R2State)
-  if ends_with(code, ".bytes()") or starts_with(code, "bytes(") or code == "rs_bytes" or starts_with(code, "list::take(list::drop(rs_bytes,")
+  if ends_with(code, ".bytes()") or starts_with(code, "bytes(") or code == "rs_bytes" or starts_with(code, "list::take(list::drop(rs_bytes,") or starts_with(code, "rs_bytes_slice(")
     return ("rs_bytes_to_list(" + code + ")", R2State { ..st, needs_bytes_helper: true })
   (code, st)
 

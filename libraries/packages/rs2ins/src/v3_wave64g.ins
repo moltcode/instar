@@ -524,8 +524,19 @@ fn r64g_is_pixels_expr(ex: Json, code: String, self_ty: String, st: R2State) -> 
   let k = r2_j_str(ex, "kind")
   if ends_with(code, ".as_float()")
     return false
-  if r64c_is_pixels_code(code) or ends_with(code, ".origin.y") or ends_with(code, ".origin.x") or ends_with(code, ".size.width") or ends_with(code, ".size.height") or code.contains(").sub(") or code.contains(").add(") or ends_with(code, ".left()") or ends_with(code, ".right()") or ends_with(code, ".top()") or ends_with(code, ".bottom()")
+  if r64c_is_pixels_code(code) or ends_with(code, ".origin.y") or ends_with(code, ".origin.x") or ends_with(code, ".size.width") or ends_with(code, ".size.height") or code.contains(").sub(") or code.contains(").add(") or ends_with(code, ".left()") or ends_with(code, ".right()") or ends_with(code, ".top()") or ends_with(code, ".bottom()") or (st.needs_gpui_import and (ends_with(code, ".offset_point().x") or ends_with(code, ".offset_point().y") or code == "off.x" or code == "off.y" or code == "last.y" or code == "a.y" or code == "a.x" or code == "lh"))
     return true
+  if starts_with(r64c_strip_parens(code), "gpui::point(")
+    return false
+  if st.needs_gpui_import and (st.var_types.get(r64c_strip_parens(code)) == Some("gpui::Pixels") or st.var_types.get(r64c_strip_parens(code)) == Some("Pixels") or st.var_kinds.get(r64c_strip_parens(code)) == Some("gpui::Pixels") or st.var_kinds.get(r64c_strip_parens(code)) == Some("Pixels"))
+    return true
+  if st.needs_gpui_import and ends_with(code, "()") and code.len() > 2
+    let fnb_px = r64f_drop_suffix(code, 2)
+    if st.fn_ret_kinds.get(fnb_px) == Some("gpui::Pixels") or st.fn_ret_kinds.get(fnb_px) == Some("Pixels")
+      return true
+  if st.needs_gpui_import and (code == "size.width" or code == "size.height" or code == "line.width" or ends_with(code, ".size.width") or ends_with(code, ".size.height") or code == "top" or code == "bottom" or code == "left" or code == "right")
+    if ["size.width", "size.height", "line.width"].contains(code) or st.var_types.get(code) == Some("gpui::Pixels") or st.var_types.get(code) == Some("Pixels") or r3_infer_expr_kind(ex, self_ty, st) == "gpui::Pixels"
+      return true
   let inf = r3_infer_expr_kind(ex, self_ty, st)
   if inf == "gpui::Pixels" or inf == "Pixels"
     return true
@@ -663,11 +674,19 @@ fn r64g_lower_binop_expr(op: String, l: Json, r: Json, l_code: String, r_code: S
   let (l_num, r_num) = r64c_coerce_binop_num(op, l, r, l_code, r_code, self_ty, st)
   let l_is_px = r64g_is_pixels_expr(l, l_code, self_ty, st)
   let r_is_px = r64g_is_pixels_expr(r, r_code, self_ty, st)
-  if (op == "+" or op == "-") and l_is_px and r_is_px
+  if st.needs_gpui_import and (op == "+" or op == "-") and (l_is_px or r_is_px) and not starts_with(r64c_strip_parens(l_code), "gpui::point(") and not starts_with(r64c_strip_parens(r_code), "gpui::point(")
+    let lp = if l_is_px { l_code } else { "gpui::px(" + l_num + ")" }
+    let rp = if r_is_px { r_code } else { "gpui::px(" + r_num + ")" }
     let pm = if op == "+" { "add" } else { "sub" }
-    return "(" + l_code + ")." + pm + "(" + r_code + ")"
-  if ["<", ">", "<=", ">="].contains(op) and (l_is_px or r_is_px)
-    return "(" + l_code + ").as_float() " + op + " (" + r_code + ").as_float()"
+    return "(" + lp + ")." + pm + "(" + rp + ")"
+  if st.needs_gpui_import and (op == "*" or op == "/") and l_is_px and not r_is_px
+    return "gpui::px((" + l_code + ").as_float() " + op + " (" + r_num + "))"
+  if st.needs_gpui_import and (op == "*" or op == "/") and r_is_px and not l_is_px and op == "*"
+    return "gpui::px((" + l_num + ") * (" + r_code + ").as_float())"
+  if st.needs_gpui_import and ["<", ">", "<=", ">="].contains(op) and (l_is_px or r_is_px)
+    let la = if l_is_px { "(" + l_code + ").as_float()" } else { l_num }
+    let ra = if r_is_px { "(" + r_code + ").as_float()" } else { r_num }
+    return la + " " + op + " " + ra
   l_num + " " + r2_map_op(op) + " " + r_num
 
 fn r64g_lower_chain_method(r_code: String, r_pre: List<String>, margs: List<Json>, self_ty: String, st: R2State) -> R2ExprOut

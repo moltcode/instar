@@ -184,6 +184,10 @@ fn r64b_extract_elem_tag(t: Json, cur: R2State) -> String
   if tn == "String" or tn == "str" or tn == "char" or tn == "PathBuf" or tn == "Path" { return "string" }
   if tn == "Duration" { return "Duration" }
   if tn == "Range" { return "range" }
+  if r2_j_str(t, "kind") == "tuple"
+    let t_str = r64l_type_json_to_str(t, cur)
+    if t_str != ""
+      return t_str
   if tn != ""
     return r3_resolve_type_name(tn, cur)
   ""
@@ -982,7 +986,7 @@ fn r64b_wrap_elem_id_args(fn_key: String, acodes: List<String>, st: R2State) -> 
     None => st.elem_id_params.get(fn_key)
   let spec = match spec_opt
     Some(s) => s
-    None => return (acodes, st)
+    None => return r64l_wrap_ui_elem_id_args(fn_key, acodes, st)
   let idx_strs = text::split(spec, ",")
   var out: List<String> = []
   var cur = st

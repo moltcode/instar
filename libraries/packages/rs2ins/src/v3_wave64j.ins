@@ -158,6 +158,10 @@ fn r64j_lower_pixels_math(recv: Json, r_code: String, mname: String, margs: List
     let a2 = r64j_wrap_px_float(List::at(margs, 1), List::at(acodes, 1), self_ty, st)
     let s1 = r2_add_import(r2_add_import(st, "std::math"), "gpui")
     return Some(r2_expr_ok_pre(s1, "gpui::px(math::clamp_f(" + a0 + ", " + a1 + ", " + a2 + "))", apre))
+  if mname == "abs" and margs.len() == 0 and acodes.len() == 0
+    if r64g_is_pixels_expr(recv, r_code, self_ty, st)
+      let s1 = r2_add_import(r2_add_import(st, "std::math"), "gpui")
+      return Some(r2_expr_ok_pre(s1, "gpui::px(math::abs_f((" + r_code + ").as_float()))", apre))
   None
 
 fn r64j_is_bytes_iter_recv(recv: Json, r_code: String, self_ty: String, st: R2State) -> Bool
@@ -248,9 +252,21 @@ fn r64j_nested_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String
       return "list"
     if ["first", "last", "get", "pop"].contains(mn)
       match r2_j_get(t_ex, "receiver")
-        Some(rv) =>
+        Some(rv_raw) =>
+          let rv = if r2_j_str(rv_raw, "kind") == "method_call" and ["get", "borrow", "borrow_mut", "lock"].contains(r2_j_str(rv_raw, "name")) and r2_j_arr(rv_raw, "args").len() == 0
+            match r2_j_get(rv_raw, "receiver") { Some(x) => x, None => rv_raw }
+          else
+            rv_raw
           let r_elem = r64e_infer_iter_elem_kind(rv, "", owner, s_t)
           if r_elem != "" { return r_elem }
+          let fkey_g = r64b_field_key(rv, owner, s_t)
+          if fkey_g != ""
+            match r64e_lookup_map_val(fkey_g, cur)
+              Some(mv) => return mv
+              None => ()
+            match r64e_lookup_list_elem(fkey_g, cur)
+              Some(le) => return le
+              None => ()
           let rk = r3_infer_expr_kind(rv, owner, s_t)
           if rk == "string" or rk == "String" { return "string" }
           if rk == "bytes" or rk == "Bytes" { return "int" }
@@ -301,6 +317,26 @@ fn r64j_infer_unwrap_or_default(recv: Json, r_code: String, self_ty: String, st:
     return "\"\""
   if r_code.contains("rs_json_as_array")
     return "[]"
+  if starts_with(rc_od, "list::first(") and ends_with(rc_od, ")")
+    let lf_arg = r64c_strip_parens(r64f_drop_suffix(r64f_drop_prefix(rc_od, 12), 1))
+    match r64e_lookup_list_elem("__local_list__::" + lf_arg, st)
+      Some(et) =>
+        if et == "string" or et == "String" { return "\"\"" }
+      None => ()
+    match st.var_types.get(lf_arg)
+      Some(lvt) =>
+        if lvt == "List<String>" or lvt == "Ref<List<String>>" { return "\"\"" }
+      None => ()
+  if r2_j_str(recv, "kind") == "field"
+    match r2_j_get(recv, "receiver")
+      Some(frv) =>
+        let frk = r3_base_type_name(r3_infer_expr_kind(frv, self_ty, st))
+        if frk != ""
+          match r64e_lookup_map_val(frk + "::" + r2_safe_field(r2_j_str(recv, "name")), st)
+            Some(mv) =>
+              if mv == "string" or mv == "String" { return "\"\"" }
+            None => ()
+      None => ()
   let nk = r64j_nested_opt_inner_kind(recv, self_ty, st.var_kinds, st)
   if nk == "string" or nk == "String" { return "\"\"" }
   if nk == "list" or nk == "List" { return "[]" }
@@ -541,9 +577,12 @@ fn r64j_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
   None
 
 fn r64j_is_concrete_ty(t: String) -> Bool
-  if t == "" or t == "_" or t.contains("_>") or t.contains("<_") or t.contains(" ") or t.contains("&")
+  let s = text::trim(t)
+  if s == "" or s == "_" or s.contains("<_") or s.contains("_>") or s.contains("<_,") or s.contains(", _>") or s.contains("(_,") or s.contains(", _)") or s.contains(", _,") or s.contains("&")
     return false
-  if t == "option" or t == "result" or t == "list" or t == "map" or t == "set" or t == "vec" or t == "bytes"
+  if s == "option" or s == "result" or s == "list" or s == "map" or s == "set" or s == "vec" or s == "bytes"
+    return false
+  if s.contains(" ") and not starts_with(s, "(") and not starts_with(s, "Tuple<") and not starts_with(s, "Map<") and not starts_with(s, "List<") and not starts_with(s, "Option<") and not starts_with(s, "Result<") and not starts_with(s, "Ref<") and not starts_with(s, "fn(")
     return false
   true
 

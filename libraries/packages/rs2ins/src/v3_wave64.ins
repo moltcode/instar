@@ -987,8 +987,8 @@ fn r64_lower_closure_let_ann(init_ex: Json, self_ty: String, st: R2State) -> Opt
   let bo = r2_lower_expr(body_ex, self_ty, s_b, false)
   let s_done = R2State { ..bo.state, var_types: saved_vt }
   let head = if pnames_list.len() == 0 { "|| " } else { "|" + text::join(pnames_list, ", ") + "| " }
-  let lines = r64_braced_closure_lines(cpre + bo.prelude + [bo.code])
-  let clos_code = if cpre.len() == 0 and bo.prelude.len() == 0
+  let lines = r64i_fix_mut_closure_params(pnames_list, r64_braced_closure_lines(cpre + bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign")
+  let clos_code = if lines.len() == 1 and cpre.len() == 0 and bo.prelude.len() == 0
     head + bo.code
   else
     head + "\u007b " + text::join(lines, "; ") + " \u007d"

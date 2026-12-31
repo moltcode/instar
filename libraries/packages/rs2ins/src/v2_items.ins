@@ -368,7 +368,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                 None =>
                   let lt = r2_lower_type(t, self_full, cur)
                   cur = lt.state
-                  if lt.code != "" and not lt.code.contains("_")
+                  if r64j_is_concrete_ty(lt.code)
                     cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
                   let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
                   let p_kind = if r2_j_str(t, "name") == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
@@ -381,8 +381,17 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                     if po_in != ""
                       cur = R2State { ..cur, map_val_types: cur.map_val_types.insert("__param_opt__::" + pname, po_in) }
                   if starts_with(lt.code, "List<") and ends_with(lt.code, ">")
-                    let pl_raw = r3_base_type_name(text::slice(lt.code, 5, lt.code.len() - 6))
-                    let pl_in = if pl_raw == "String" { "string" } else if pl_raw == "Int" { "int" } else if pl_raw == "Float" { "float" } else if pl_raw == "Bool" { "bool" } else { pl_raw }
+                    let pl_inner = text::trim(text::slice(lt.code, 5, lt.code.len() - 6))
+                    let pl_raw = r3_base_type_name(pl_inner)
+                    let pl_in = if starts_with(pl_inner, "(") and ends_with(pl_inner, ")")
+                      pl_inner
+                    else if starts_with(pl_inner, "Tuple<") and ends_with(pl_inner, ">")
+                      pl_inner
+                    else if pl_raw == "String" { "string" }
+                    else if pl_raw == "Int" { "int" }
+                    else if pl_raw == "Float" { "float" }
+                    else if pl_raw == "Bool" { "bool" }
+                    else { pl_raw }
                     if pl_in != ""
                       cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, pl_in) }
                   if is_bytes_ref
@@ -572,8 +581,10 @@ fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
             lines = lines + ["  " + hdr]
             match r2_j_get(ti, "default_body")
               Some(def_blk) =>
+                let saved_tret = cur.expected_ret_ty
+                cur = R2State { ..cur, expected_ret_ty: _r }
                 let (dlines, s_def) = r2_lower_block_lines(def_blk, "Self", cur)
-                cur = s_def
+                cur = R2State { ..s_def, expected_ret_ty: saved_tret }
                 let dtext = if dlines.len() == 0 { "()" } else { text::join(dlines, "\n") }
                 lines = lines + [r2_indent(dtext, 4)]
               None => ()
@@ -701,7 +712,8 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
           cur = vo.state
           vo.code
         None => "()"
-      blocks = blocks + ["fn " + owner + og + "::" + cname + "() -> " + ct + "\n  " + val]
+      let cvis = r64_item_vis(ii, cur)
+      blocks = blocks + [cvis + "fn " + owner + og + "::" + cname + "() -> " + ct + "\n  " + val]
       cur = R2State { ..cur, stats: { ..cur.stats, consts: cur.stats.consts + 1 } }
   let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, impls: cur.stats.impls + 1 } }
   return (blocks, s_done)

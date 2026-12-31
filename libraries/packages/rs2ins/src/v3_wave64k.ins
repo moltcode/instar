@@ -78,7 +78,23 @@ fn r64k_helper_source() -> String
     "        acc = acc * radix + d",
     "      None => return Err(\"invalid digit\")",
     "    i = i + 1",
-    "  if neg \u007b Ok(-acc) \u007d else \u007b Ok(acc) \u007d"
+    "  if neg \u007b Ok(-acc) \u007d else \u007b Ok(acc) \u007d",
+    "",
+    "fn rs_str_replace_pred(s: String, pred: fn(String) -> Bool, repl: String) -> String",
+    "  text::join(text::chars(s).map(|c| if pred(c) \u007b repl \u007d else \u007b c \u007d), \"\")",
+    "",
+    "fn rs_str_replacen(s: String, pat: String, repl: String, count: Int) -> String",
+    "  if count <= 0 or pat == \"\" \u007b return s \u007d",
+    "  let parts = text::split(s, pat)",
+    "  if parts.len() <= 1 \u007b return s \u007d",
+    "  let take_n = if count < parts.len() - 1 \u007b count \u007d else \u007b parts.len() - 1 \u007d",
+    "  var out = List::at(parts, 0)",
+    "  var i = 1",
+    "  while i < parts.len()",
+    "    let sep = if i <= take_n \u007b repl \u007d else \u007b pat \u007d",
+    "    out = out + sep + List::at(parts, i)",
+    "    i = i + 1",
+    "  out"
   ]
   text::join(lines, "\n")
 
@@ -473,7 +489,7 @@ fn r64k_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let is_num_or_bool = ["int", "Int", "float", "Float", "bool", "Bool"].contains(rk) or ["int", "Int", "float", "Float", "bool", "Bool"].contains(vk) or ["Int", "Float", "Bool"].contains(vt) or r64k_is_definitely_int_cast_src(recv, rc_t, self_ty, st) or r64h_is_definitely_int_code(rc_t, st) or r64h_is_definitely_float_code(rc_t, st)
     if is_num_or_bool and st.inherent_methods.get(r3_base_type_name(rk) + "::to_string") != Some(true)
       return Some(r2_expr_ok_pre(st, "text(" + rc_t + ")", r_pre))
-  if mname == "to_int" and margs.len() == 0 and r64k_is_definitely_int_cast_src(recv, r_code, self_ty, st)
+  if mname == "to_int" and margs.len() == 0 and (r64k_is_definitely_int_cast_src(recv, r_code, self_ty, st) or r64l_is_int_index_or_rng_next(recv, r_code, self_ty, st))
     return Some(r2_expr_ok_pre(st, r64c_strip_parens(r_code), r_pre))
   if mname == "as_str" and margs.len() == 0 and r_code != "self"
     let rc_as = r64c_strip_parens(r_code)
@@ -820,6 +836,24 @@ fn r64k_infer_ret_ty_deep(body_ex: Json, body_code: String, body_pre: List<Strin
     return "Option<List<Json>>"
   if starts_with(bc, "_ino_") or starts_with(bc, "_isa_") or bc.contains(".any(") or bc.contains(".all(")
     return "Bool"
+  if bk == "struct"
+    let sp = r2_join_path(body_ex, "path")
+    if sp.len() > 0
+      let res_s = r3_resolve_type_name(r2_last_seg(sp), st)
+      if r64j_is_concrete_ty(res_s)
+        return res_s
+  if bk == "if"
+    match r2_j_get(body_ex, "then_branch")
+      Some(tb) =>
+        let ts = r2_j_arr(tb, "stmts")
+        if ts.len() > 0 and r2_j_str(List::at(ts, ts.len() - 1), "kind") == "expr"
+          match r2_j_get(List::at(ts, ts.len() - 1), "expr")
+            Some(te) =>
+              let tt = r64k_infer_ret_ty_deep(te, "", [], self_ty, st)
+              if r64j_is_concrete_ty(tt)
+                return tt
+            None => ()
+      None => ()
   if bk == "block"
     match r2_j_get(body_ex, "block")
       Some(blk) =>
@@ -864,11 +898,9 @@ fn r64k_bind_tuple_closure_kinds(recv: Json, r_code: String, margs: List<Json>, 
   if r2_j_str(a0, "kind") != "closure" or r2_j_arr(a0, "params").len() != 1
     return st
   let p0 = List::at(r2_j_arr(a0, "params"), 0)
-  if r2_j_str(p0, "kind") != "pat"
-    return st
   let pat_opt = r2_j_get(p0, "pat")
   let pat = match pat_opt
-    Some(p) => p
+    Some(p) => r64l_unwrap_pat_ref(p)
     None => return st
   if r2_j_str(pat, "kind") != "tuple" or r2_j_arr(pat, "elems").len() != 2
     return st
@@ -971,8 +1003,8 @@ fn r64k_lower_local_closure_let(fn_name: String, init_ex: Json, blk: Json, self_
     return None
   let s_done = R2State { ..bo.state, var_types: saved_vt, var_kinds: saved_vk }
   let head = if pnames.len() == 0 { "|| " } else { "|" + text::join(pnames, ", ") + "| " }
-  let lines = r64_braced_closure_lines(bo.prelude + [bo.code])
-  let clos_code = if bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
+  let lines = r64i_fix_mut_closure_params(pnames, r64_braced_closure_lines(bo.prelude + [bo.code]), r2_j_str(body_ex, "kind") == "assign")
+  let clos_code = if lines.len() == 1 and bo.prelude.len() == 0 and not bo.code.contains("\n") { head + bo.code } else { head + "\u007b " + text::join(lines, "; ") + " \u007d" }
   Some((": fn(" + text::join(ptypes_list, ", ") + ") -> " + ret_ty, clos_code, s_done))
 
 fn r64k_coerce_struct_field_default(val: Json, tname: String, fname: String, vo_code: String, st: R2State) -> String

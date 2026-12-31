@@ -6,6 +6,8 @@ import ui
 
 pub trait Element
   fn as_node(self) -> ui::Node
+  fn as_flex_child(self, horizontal: Bool) -> ui::Node
+    self.as_node()
   fn prepare(self, controls: ui::Interaction) -> Unit
     ()
   // Scene preparation supplies the render context to elements that need it.
@@ -30,6 +32,9 @@ pub fn any_element<E: Element>(element: E) -> AnyElement
 impl Element for AnyElement
   fn as_node(self) -> ui::Node
     self.element.as_node()
+
+  fn as_flex_child(self, horizontal: Bool) -> ui::Node
+    self.element.as_flex_child(horizontal)
 
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.element.prepare(controls)
@@ -610,6 +615,24 @@ pub fn Div::probe<S: TextValue>(self, name: S) -> Div
 pub fn Div::key_context<S: TextValue>(self, name: S) -> Div
   Div { ..self, key_scope: name.as_text() }
 
+pub fn Div::w_auto(self) -> Div
+  self.w(-1.0)
+
+pub fn Div::text_right(self) -> Div
+  let options = ElementOptions { ..element_options(self.animations), text_right: true }
+  let style = Style { ..self.style, decoration: ui::Decoration { ..self.style.decoration, text_centered: false } }
+  Div { ..self, style, animations: with_element_options(self.animations, options) }
+
+pub fn Div::flex_basis(self, size: Float) -> Div
+  let options = ElementOptions { ..element_options(self.animations), flex_basis: Some(math::max_f(0.0, size)) }
+  let style = Style { ..self.style, flow: ui::Flow { ..self.style.flow, flex_zero: false } }
+  Div { ..self, style, animations: with_element_options(self.animations, options) }
+
+pub fn Div::on_mouse_move(self, handler: fn(MouseMoveEvent, Context) -> Unit) -> Div
+  let events = self.events
+  let id = if events.id == "" { "$mouse:{gpui::next_id()}" } else { events.id }
+  Div { ..self, events: Listeners { ..events, id, move: Some(handler) } }
+
 pub fn Div::on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Div
   let events = self.events
   let id = if events.id == "" { "$key:{gpui::next_id()}" } else { events.id }
@@ -655,41 +678,52 @@ fn hover_styles(value: Div) -> List<(String, fn(ui::Node) -> ui::Node)>
 fn Div::prepared(self) -> Div
   self.animations.map_or(self, |animations| animations.prepared.get().unwrap_or(self))
 
+// Give a column label the available width while keeping its glyphs at the right edge.
+fn right_align_labels(node: ui::Node) -> ui::Node
+  if node.decoration.text_centered { return node }
+  if node.kind == Column and node.flow.align != AlignEnd
+    let children = node.children.map(|child| {
+      if child.kind != Label or child.decoration.text_centered { return right_align_labels(child) }
+      let label = ui::Node { ..child, width: -1, height: -1, weight: 1, flow: ui::flow(), anchor: None, deferred: false }
+      let column = ui::col([label])
+      return ui::Node { ..column, width: child.width, height: child.height, weight: child.weight,
+        flow: ui::Flow { ..child.flow, align: AlignEnd }, anchor: child.anchor, deferred: child.deferred }
+    })
+    return ui::Node { ..node, children }
+  ui::Node { ..node, children: node.children.map(right_align_labels) }
+
+fn Div::resolved(self) -> Div
+  match self.animations
+    Some(animations) if animations.steps.len() > 0 =>
+      let base = Div { ..self, animations: without_animation_steps(animations) }
+      animations.prepared.get().unwrap_or_else(|| animate_element(base, animations.steps, None))
+    _ => self
+
 impl Element for Div
+  fn as_flex_child(self, horizontal: Bool) -> ui::Node
+    let self = self.resolved()
+    let node = self.build_node()
+    if node.flow.absolute or node.anchor != None or node.flow.flex_zero { return node }
+    match element_options(self.animations).flex_basis
+      Some(value) if horizontal =>
+        ui::Node { ..node, width: pixel_int(value), flow: ui::Flow { ..node.flow, width_fraction: None } }
+      Some(value) =>
+        ui::Node { ..node, height: pixel_int(value), flow: ui::Flow { ..node.flow, height_fraction: None } }
+      None => node
+
   fn as_node(self) -> ui::Node
-    let self = match self.animations
-      Some(animations) => animations.prepared.get().unwrap_or_else(|| animate_element(Div { ..self, animations: None }, animations.steps, None))
-      None => self
-    let style = self.style
-    let children = self.children.map(|child| child.as_node())
-    let layout = if style.display == Flex and style.direction == Row { ui::row(children) } else { ui::col(children) }
-    let shadows = style.shadows.map(|layer| ui::Shadow { x: pixel_int(layer.offset.x.f0), y: pixel_int(layer.offset.y.f0),
-      blur: math::max(0, pixel_int(layer.blur_radius.f0)), spread: pixel_int(layer.spread_radius.f0), color: layer.color.to_rgba().packed() })
-    let scroll_id = match self.scroll_handle
-      Some(handle) => handle.id
-      None => self.events.id
-    let sized = ui::Node { ..layout, shadows, group: self.group_name, group_hover: hover_styles(self),
-      gradient: style.gradient.map(|gradient| gradient_paint(gradient)), probes: self.probes, key_scope: self.key_scope, key_listener: listener_handles_key(self.events),
-      width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
-      height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) },
-      flow: ui::Flow { ..style.flow, wrap: style.display == Flex and style.flow.wrap },
-      decoration: style.decoration, scroll_id: if style.flow.scroll_y or style.flow.scroll_x { scroll_id } else { "" }, element_id: self.events.id, clickable: listener_clickable(self.events) }
-    sized.gap(pixel_int(style.gap_px)).p(pixel_int(style.padding_px))
-      .bg(style.background.packed()).radius(pixel_int(style.radius_px))
-      .border(style.border_width, style.border_color.packed()).grow(style.grow_weight)
-      .shadow(style.shadow_size, style.shadow_color.packed())
-      .on_input(self.focus_id).on_click(self.click_id)
+    self.resolved().build_node()
 
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.prepare_in(controls, None)
 
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     let value = match self.animations
-      Some(animations) =>
-        let animated = animate_element(Div { ..self, animations: None }, animations.steps, cx.and_then(|cx| cx.window()))
+      Some(animations) if animations.steps.len() > 0 =>
+        let animated = animate_element(Div { ..self, animations: without_animation_steps(animations) }, animations.steps, cx.and_then(|cx| cx.window()))
         animations.prepared.set(Some(animated))
         animated
-      None => self
+      _ => self
     for child in value.children
       child.prepare_in(controls, cx)
 
@@ -713,6 +747,29 @@ impl Element for Div
         [handle]
       _ => []
     list::fold(self.children, own, |all, child| all + child.scroll_handles())
+
+fn Div::build_node(self) -> ui::Node
+  let style = self.style
+  let horizontal = style.display == Flex and style.direction == Row
+  let children = self.children.map(|child| child.as_flex_child(horizontal))
+  let layout = if horizontal { ui::row(children) } else { ui::col(children) }
+  let shadows = style.shadows.map(|layer| ui::Shadow { x: pixel_int(layer.offset.x.f0), y: pixel_int(layer.offset.y.f0),
+    blur: math::max(0, pixel_int(layer.blur_radius.f0)), spread: pixel_int(layer.spread_radius.f0), color: layer.color.to_rgba().packed() })
+  let scroll_id = match self.scroll_handle
+    Some(handle) => handle.id
+    None => self.events.id
+  let sized = ui::Node { ..layout, shadows, group: self.group_name, group_hover: hover_styles(self),
+    gradient: style.gradient.map(|gradient| gradient_paint(gradient)), probes: self.probes, key_scope: self.key_scope, key_listener: listener_handles_key(self.events),
+    width: if style.width_px < 0.0 { -1 } else { pixel_int(style.width_px) },
+    height: if style.height_px < 0.0 { -1 } else { pixel_int(style.height_px) },
+    flow: ui::Flow { ..style.flow, wrap: style.display == Flex and style.flow.wrap },
+    decoration: style.decoration, scroll_id: if style.flow.scroll_y or style.flow.scroll_x { scroll_id } else { "" }, element_id: self.events.id, clickable: listener_clickable(self.events) }
+  let sized = if element_options(self.animations).text_right { right_align_labels(sized) } else { sized }
+  sized.gap(pixel_int(style.gap_px)).p(pixel_int(style.padding_px))
+    .bg(style.background.packed()).radius(pixel_int(style.radius_px))
+    .border(style.border_width, style.border_color.packed()).grow(style.grow_weight)
+    .shadow(style.shadow_size, style.shadow_color.packed())
+    .on_input(self.focus_id).on_click(self.click_id)
 
 pub struct TextElement
   value: String

@@ -157,6 +157,11 @@ pub struct InspectorElementId
 pub struct LayoutId
   index: Int
 
+pub type HitboxBehavior
+  HitboxNormal
+  HitboxBlockMouse
+  HitboxBlockMouseExceptScroll
+
 pub struct Hitbox
   bounds: Bounds<Pixels>
   item: GlobalElementId
@@ -164,7 +169,8 @@ pub struct Hitbox
 
 pub fn Hitbox::is_hovered(self, window: Window) -> Bool
   let pointer = window.mouse_position()
-  self.bounds.contains(pointer) and self.content_mask.bounds.contains(pointer)
+  self.bounds.size.width.f0 > 0.0 and self.bounds.size.height.f0 > 0.0 and
+    self.bounds.contains(pointer) and self.content_mask.bounds.contains(pointer)
 
 pub fn Hitbox::content_mask(self) -> ContentMask
   self.content_mask

@@ -192,6 +192,29 @@ pub fn Window::content_mask(self) -> ContentMask
   let viewport = ContentMask { bounds: self.window_bounds().get_bounds() }
   self.mask.unwrap_or(viewport)
 
+fn clip_hitbox(area: Bounds<Pixels>, mask: Bounds<Pixels>) -> Bounds<Pixels>
+  let x = math::max_f(area.left().f0, mask.left().f0)
+  let y = math::max_f(area.top().f0, mask.top().f0)
+  let width = math::max_f(0.0, math::min_f(area.right().f0, mask.right().f0) - x)
+  let height = math::max_f(0.0, math::min_f(area.bottom().f0, mask.bottom().f0) - y)
+  bounds(point(px(x), px(y)), size(px(width), px(height)))
+
+// Insert during rendering or prepaint. Each frame owns its pointer registrations.
+pub fn Window::insert_hitbox(self, bounds: Bounds<Pixels>, behavior: HitboxBehavior) -> Hitbox
+  let mask = self.content_mask()
+  let id = element_id("$hitbox:{gpui::next_id()}")
+  let hit = Hitbox { bounds: clip_hitbox(bounds, mask.bounds), item: GlobalElementId { path: [id] }, content_mask: mask }
+  if behavior != HitboxNormal
+    let block: fn(DispatchPhase, Window, Context) -> Unit = |phase, window, cx| {
+      if phase == Capture and hit.is_hovered(window) { cx.as_app().stop_propagation() }
+    }
+    self.on_mouse_event(OnMouseDown(|event, phase, window, cx| block(phase, window, cx)))
+    self.on_mouse_event(OnMouseUp(|event, phase, window, cx| block(phase, window, cx)))
+    self.on_mouse_event(OnMouseMove(|event, phase, window, cx| block(phase, window, cx)))
+    if behavior == HitboxBlockMouse
+      self.on_mouse_event(OnScroll(|event, phase, window, cx| block(phase, window, cx)))
+  hit
+
 pub fn Window::with_content_mask<T>(self, mask: Option<ContentMask>, work: fn(Window) -> T) -> T
   match mask
     Some(next) =>

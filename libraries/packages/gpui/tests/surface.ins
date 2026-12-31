@@ -1188,3 +1188,93 @@ test asset_animation_updates_layout_and_paint
   let last = window.scene(model, ui::interaction())
   assert(last.frame.paint.any(|command| command.label == "<svg/>" and command.box == ui::rect(0, 0, 30, 8)))
   assert(not window.animation_requested.get())
+
+test auto_width_and_flex_basis_use_parent_axis
+  let plain = div().w(26.0).w_full().w_auto().h(10.0).flex_basis(30.0).probe("basis-row")
+  let stateful = div().id(element_id("basis-col")).w_full().w_auto().h(2.0).flex_basis(20.0)
+  assert(plain.as_node().width == -1 and plain.as_node().flow.width_fraction == None)
+  assert(stateful.as_node().width == -1 and stateful.as_node().flow.width_fraction == None)
+  let controls = ui::interaction()
+  let row = ui::frame(div().flex().child(plain).as_node(), 100, 50, controls)
+  assert(row.nodes.any(|node| node.id == "basis-row" and node.w == 30 and node.h == 10))
+  let column = ui::frame(div().flex_col().child(stateful).as_node(), 100, 50, controls)
+  assert(column.nodes.any(|node| node.id == "basis-col" and node.w == 100 and node.h == 20))
+
+test right_aligns_labels_on_div_and_stateful
+  let plain = div().h(20.0).text_center().text_right().child("plain")
+  let stateful = div().id(element_id("right")).h(20.0).text_right().child(div().child("stateful"))
+  let frame = ui::layout(div().child(plain).child(stateful).as_node(), 100, 40, ui::interaction(),
+    |value, _font| bytes(value).len() * 5)
+  assert(frame.paint.any(|ink| ink.kind == 2 and ink.label == "plain" and ink.box.x == 75))
+  assert(frame.paint.any(|ink| ink.kind == 2 and ink.label == "stateful" and ink.box.x == 60))
+
+struct MoveActionView
+  log: Ref<List<String>>
+
+impl Render for MoveActionView
+  fn render(self, cx: Context) -> AnyElement
+    let log = self.log
+    let plain = div().w(20.0).h(20.0).on_mouse_move(|event, cx| {
+      assert(event.position == position(3, 14) and cx.window().map_or(false, |window| window.modifiers().shift))
+      log.update(|items| items + ["plain move"])
+    }).on_action("activate", |_| log.update(|items| items + ["plain action"])).on_click("activate")
+    let stateful = div().id(element_id("stateful-move")).w(20.0).h(20.0)
+      .on_mouse_move(|event, cx| log.update(|items| items + ["stateful move"]))
+      .on_action("activate", |_| log.update(|items| items + ["stateful action"]))
+      .track_focus(focus_handle("stateful-move"))
+    div().flex().child(plain).child(stateful).into_any_element()
+
+test div_and_stateful_move_and_scoped_actions
+  let log = Ref::new<List<String>>([])
+  let model = app(MoveActionView { log }).on_action("activate", |_| log.update(|items| items + ["app action"]))
+    .bind(None, keystroke("enter"), "activate")
+  let view = desktop(model, 60, 40)
+  let view = view.pointer(3, 14, 1).pointer(23, 14, 0).pointer(50, 14, 0)
+  if log.get() != ["plain move", "stateful move"] { panic("moves: " + text::join(log.get(), ", ")) }
+  model.press(view.scene, 3, 14)
+  model.press(view.scene, 23, 14)
+  assert(model.dispatch_key(view.scene, KeyDownEvent::new(keystroke("enter"))))
+  if log.get() != ["plain move", "stateful move", "plain action", "stateful action"] { panic("actions: " + text::join(log.get(), ", ")) }
+
+struct HitboxInsertionView
+  behavior: HitboxBehavior
+  moves: Ref<Int>
+
+impl Render for HitboxInsertionView
+  fn render(self, cx: Context) -> AnyElement
+    let moves = self.moves
+    let window = cx.window().unwrap_or_else(|| panic("missing hitbox window"))
+    let mask = ContentMask { bounds: Bounds::from_corners(point(px(2.5), px(3.5)), position(12, 14)) }
+    let hit = window.with_content_mask(Some(mask), |window| {
+      window.insert_hitbox(Bounds::from_corners(position(0, 0), position(10, 20)), self.behavior)
+    })
+    assert(hit.bounds == Bounds::from_corners(position(3, 4), position(10, 14)))
+    assert(hit.content_mask().bounds == Bounds::from_corners(position(3, 4), position(12, 14)))
+    let empty = window.insert_hitbox(Bounds::from_corners(position(55, 5), position(60, 10)), HitboxNormal)
+    assert(empty.bounds.size.width == px(0.0) and not empty.is_hovered(window))
+    div().on_mouse_move(|event, cx| moves.update(|count| count + 1)).into_any_element()
+
+test inserted_hitboxes_clip_and_filter_pointer_events
+  for behavior in [HitboxNormal, HitboxBlockMouse, HitboxBlockMouseExceptScroll]
+    let moves = Ref::new(0)
+    let model = app(HitboxInsertionView { behavior, moves })
+    let view = desktop(model, 40, 30).pointer(5, 5, 0).pointer(15, 5, 0)
+    assert(moves.get() == (if behavior == HitboxNormal { 2 } else { 1 }))
+    let event = PointerScroll(ScrollEvent { position: position(5, 5), delta: position(0, 2), modifiers: Modifiers::default() })
+    let delivered = view.scene.dispatch_mouse(event, model, false, |_| true)
+    assert(delivered == (behavior != HitboxBlockMouse))
+
+test asset_transformation_survives_builders_and_animation
+  let rotation = Transformation::rotate(-1.25)
+  let asset = svg().with_transformation(Transformation::rotate(0.5)).svg_markup("<svg/>")
+    .with_animation(element_id("animated-transform"), Animation::new(Duration::ms(0)), |value, _progress| {
+      assert(element_options(value.animations).transformation == Some(rotation))
+      value.with_transformation(Transformation::rotate(2.0)).w(18.0)
+    }).with_transformation(rotation).h(8.0).object_fit(Cover)
+  assert(rotation.rotation == -1.25)
+  assert(element_options(asset.animations).transformation == Some(rotation))
+  asset.prepare(ui::interaction())
+  let rendered = asset.animations.and_then(|state| state.prepared.get()).unwrap_or_else(|| panic("missing animation value"))
+  assert(element_options(rendered.animations).transformation == Some(Transformation::rotate(2.0)))
+  let node = asset.as_node()
+  assert(node.width == 18 and node.height == 8 and rendered.source == "<svg/>" and rendered.fit == Cover)

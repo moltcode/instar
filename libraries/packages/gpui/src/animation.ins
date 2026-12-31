@@ -32,15 +32,34 @@ struct ElementAnimation<E>
   animation: Animation
   step: fn(E, Float) -> E
 
+// Div and AssetElement share this private storage for animation and builder options.
+struct ElementOptions
+  flex_basis: Option<Float>
+  text_right: Bool
+  transformation: Option<Transformation>
+
 struct ElementAnimations<E>
   steps: List<ElementAnimation<E>>
   prepared: Ref<Option<E>>
+  options: ElementOptions
+
+fn element_options<E>(state: Option<ElementAnimations<E>>) -> ElementOptions
+  state.map_or(ElementOptions { flex_basis: None, text_right: false, transformation: None }, |value| value.options)
+
+fn with_element_options<E>(state: Option<ElementAnimations<E>>, options: ElementOptions) -> Option<ElementAnimations<E>>
+  let steps = state.map_or([], |value| value.steps)
+  Some(ElementAnimations { steps, prepared: Ref::new<Option<E>>(None), options })
+
+fn without_animation_steps<E>(state: ElementAnimations<E>) -> Option<ElementAnimations<E>>
+  let options = state.options
+  if options.flex_basis == None and not options.text_right and options.transformation == None { return None }
+  with_element_options(None, options)
 
 fn append_animation<E>(prior: Option<ElementAnimations<E>>, id: ElementId, anim: Animation,
     step: fn(E, Float) -> E) -> ElementAnimations<E>
   let steps = prior.map_or([], |value| value.steps)
   ElementAnimations { steps: steps + [ElementAnimation { id, animation: anim, step }],
-    prepared: Ref::new<Option<E>>(None) }
+    prepared: Ref::new<Option<E>>(None), options: element_options(prior) }
 
 // Use a stable ID unique within the window for each animation.
 pub fn Div::with_animation(self, id: ElementId, anim: Animation, step: fn(Div, Float) -> Div) -> Div

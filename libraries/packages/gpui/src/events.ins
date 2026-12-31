@@ -299,6 +299,18 @@ pub fn Stateful<T>::tooltip(self, build: fn(Window, App) -> AnyView) -> Stateful
 pub fn Stateful<T>::map<U>(self, apply: fn(Stateful<T>) -> U) -> U
   apply(self)
 
+pub fn Stateful<T>::w_auto(self) -> Stateful<T>
+  Stateful { value: self.value.w_auto() }
+
+pub fn Stateful<T>::text_right(self) -> Stateful<T>
+  Stateful { value: self.value.text_right() }
+
+pub fn Stateful<T>::flex_basis(self, size: Float) -> Stateful<T>
+  Stateful { value: self.value.flex_basis(size) }
+
+pub fn Stateful<T>::on_mouse_move(self, handler: fn(MouseMoveEvent, Context) -> Unit) -> Stateful<T>
+  Stateful { value: self.value.on_mouse_move(handler) }
+
 pub fn Stateful<T>::on_action(self, id: String, handler: fn(Context) -> Unit) -> Stateful<T>
   Stateful { value: self.value.on_action(id, handler) }
 
@@ -324,6 +336,8 @@ pub fn Stateful<T>::into_any_element(self) -> AnyElement
 impl<T> Element for Stateful<T>
   fn as_node(self) -> ui::Node
     self.value.as_node()
+  fn as_flex_child(self, horizontal: Bool) -> ui::Node
+    self.value.as_flex_child(horizontal)
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.value.prepare(controls)
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
@@ -351,7 +365,7 @@ impl<T> Interactive for Stateful<T>
     Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, down: Some(handler) } } }
 
   fn on_mouse_move(self, handler: fn(MouseMoveEvent, Context) -> Unit) -> Stateful<Div>
-    Stateful { value: Div { ..self.value, events: Listeners { ..self.value.events, move: Some(handler) } } }
+    Stateful { value: self.value.on_mouse_move(handler) }
 
   fn on_key_down(self, handler: fn(KeyDownEvent, Context) -> Unit) -> Stateful<Div>
     Stateful { value: self.value.on_key_down(handler) }

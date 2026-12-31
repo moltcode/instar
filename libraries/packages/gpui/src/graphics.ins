@@ -42,6 +42,16 @@ pub struct AssetElement
   image: Option<RenderImage>
   animations: Option<ElementAnimations<AssetElement>>
 
+pub struct Transformation
+  rotation: Float
+
+pub fn Transformation::rotate(radians: Float) -> Transformation
+  Transformation { rotation: radians }
+
+pub fn AssetElement::with_transformation(self, transform: Transformation) -> AssetElement
+  let options = ElementOptions { ..element_options(self.animations), transformation: Some(transform) }
+  AssetElement { ..self, animations: with_element_options(self.animations, options) }
+
 pub type SharedUri = String
 
 pub trait AssetSource
@@ -132,18 +142,18 @@ impl Element for AssetElement
 
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     match self.animations
-      Some(animations) =>
-        let base = AssetElement { ..self, animations: None }
+      Some(animations) if animations.steps.len() > 0 =>
+        let base = AssetElement { ..self, animations: without_animation_steps(animations) }
         let value = animate_element(base, animations.steps, cx.and_then(|cx| cx.window()))
         animations.prepared.set(Some(value))
-      None => ()
+      _ => ()
 
   fn as_node(self) -> ui::Node
     let self = match self.animations
-      Some(animations) =>
-        let base = AssetElement { ..self, animations: None }
+      Some(animations) if animations.steps.len() > 0 =>
+        let base = AssetElement { ..self, animations: without_animation_steps(animations) }
         animations.prepared.get().unwrap_or_else(|| animate_element(base, animations.steps, None))
-      None => self
+      _ => self
     let (width, height) = match self.image
       Some(value) => (value.width, value.height)
       None => (0, 0)

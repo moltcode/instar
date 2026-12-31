@@ -20,7 +20,7 @@ bool rt_crypto_sodium_ready(void) {
 }
 
 typedef enum {
-    SHA256, SHA512, HMAC_SHA256, HKDF_SHA256, AEAD_SEAL, AEAD_OPEN,
+    SHA256, SHA512, HMAC_SHA256, HKDF_SHA256, AEAD,
     X25519_SHARED, ED25519_SIGN, ED25519_VERIFY
 } CryptoOp;
 
@@ -30,6 +30,8 @@ typedef struct {
     uint8_t nonce[12];
     uint8_t sig[64];
     bool sign_from_seed;
+    bool seal;
+    RtCryptoAead aead;
     uint8_t *mac_key; // of any length: the key of hmac, the salt of hkdf
     size_t mac_key_len;
     uint8_t *aad; // also the info of hkdf
@@ -111,13 +113,8 @@ static void run_crypto_job(void *ud) {
     case HKDF_SHA256:
         hkdf_sha256(j);
         break;
-    case AEAD_SEAL:
-        j->ok = crypto_aead_chacha20poly1305_ietf_encrypt(
-            j->out, NULL, j->in, j->in_len, j->aad, j->aad_len, NULL, j->nonce, j->key) == 0;
-        break;
-    case AEAD_OPEN:
-        j->ok = crypto_aead_chacha20poly1305_ietf_decrypt(
-            j->out, NULL, NULL, j->in, j->in_len, j->aad, j->aad_len, j->nonce, j->key) == 0;
+    case AEAD:
+        j->ok = j->aead(j->seal, j->key, j->nonce, j->aad, j->aad_len, j->in, j->in_len, j->out);
         break;
     case X25519_SHARED:
         // Sodium rejects small-order peer keys.
@@ -258,55 +255,52 @@ V instar_crypto_hkdf_sha256(int n, V *args) {
     return res;
 }
 
-V instar_crypto_aead_seal(int n, V *args) {
-    if (n < 4) return rt_err(vs("aead_seal requires key, nonce, aad, plaintext"));
+V rt_crypto_aead(int n, V *args, bool seal, RtCryptoAead aead) {
+    if (n < 4) return rt_err(vs(seal ? "aead_seal requires key, nonce, aad, plaintext"
+                                     : "aead_open requires key, nonce, aad, ciphertext"));
     if (v_bytes_len(args[0]) != 32) return rt_err(vs("key must be 32 bytes"));
     if (v_bytes_len(args[1]) != 12) return rt_err(vs("nonce must be 12 bytes"));
-    size_t alen = v_bytes_len(args[2]);
-    size_t plen = v_bytes_len(args[3]);
-    if (alen > RT_CRYPTO_MAX_BYTES || plen > RT_CRYPTO_MAX_BYTES) return rt_err(vs("aead input too large"));
+    size_t aad_len = v_bytes_len(args[2]);
+    size_t in_len = v_bytes_len(args[3]);
+    if (!seal && in_len < RT_CRYPTO_TAG_BYTES) return rt_err(vs("ciphertext truncated"));
+    size_t payload_len = seal ? in_len : in_len - RT_CRYPTO_TAG_BYTES;
+    if (aad_len > RT_CRYPTO_MAX_BYTES || payload_len > RT_CRYPTO_MAX_BYTES)
+        return rt_err(vs("aead input too large"));
 
     if (!rt_crypto_sodium_ready()) return rt_err(vs("libsodium initialization failed"));
-    CryptoJob *j = new_crypto_job(AEAD_SEAL);
+    CryptoJob *j = new_crypto_job(AEAD);
+    j->seal = seal;
+    j->aead = aead;
     memcpy(j->key, v_bytes_ptr(args[0]), 32);
     memcpy(j->nonce, v_bytes_ptr(args[1]), 12);
     job_copy(&j->aad, &j->aad_len, args[2]);
     job_copy(&j->in, &j->in_len, args[3]);
-    job_output(j, plen + 16);
+    job_output(j, seal ? payload_len + RT_CRYPTO_TAG_BYTES : payload_len);
 
-    if (!exec_crypto_job(j, alen + plen > RT_CRYPTO_DIRTY_BYTES))
+    if (!exec_crypto_job(j, aad_len + in_len > RT_CRYPTO_DIRTY_BYTES))
         return rt_err(vs("dirty pool overloaded"));
-    V res = j->ok ? rt_ok(v_bytes(j->out, j->out_len)) : rt_err(vs("encryption failed"));
+    V res = j->ok ? rt_ok(v_bytes(j->out, j->out_len))
+                  : rt_err(vs(seal ? "encryption failed" : "authentication failed"));
     rt_release();
     return res;
 }
 
+static bool chacha20_poly1305(bool seal, const uint8_t *key, const uint8_t *nonce,
+                             const uint8_t *aad, size_t aad_len, uint8_t *in, size_t in_len,
+                             uint8_t *out) {
+    if (seal)
+        return crypto_aead_chacha20poly1305_ietf_encrypt(
+            out, NULL, in, in_len, aad, aad_len, NULL, nonce, key) == 0;
+    return crypto_aead_chacha20poly1305_ietf_decrypt(
+        out, NULL, NULL, in, in_len, aad, aad_len, nonce, key) == 0;
+}
+
+V instar_crypto_aead_seal(int n, V *args) {
+    return rt_crypto_aead(n, args, true, chacha20_poly1305);
+}
+
 V instar_crypto_aead_open(int n, V *args) {
-    if (n < 4) return rt_err(vs("aead_open requires key, nonce, aad, ciphertext"));
-    if (v_bytes_len(args[0]) != 32) return rt_err(vs("key must be 32 bytes"));
-    if (v_bytes_len(args[1]) != 12) return rt_err(vs("nonce must be 12 bytes"));
-    size_t alen = v_bytes_len(args[2]);
-    size_t clen = v_bytes_len(args[3]);
-    if (clen < 16) return rt_err(vs("ciphertext truncated"));
-    if (alen > RT_CRYPTO_MAX_BYTES || clen > RT_CRYPTO_MAX_BYTES + 16) return rt_err(vs("aead input too large"));
-
-    if (!rt_crypto_sodium_ready()) return rt_err(vs("libsodium initialization failed"));
-    CryptoJob *j = new_crypto_job(AEAD_OPEN);
-    memcpy(j->key, v_bytes_ptr(args[0]), 32);
-    memcpy(j->nonce, v_bytes_ptr(args[1]), 12);
-    job_copy(&j->aad, &j->aad_len, args[2]);
-    job_copy(&j->in, &j->in_len, args[3]);
-    job_output(j, clen - 16);
-
-    if (!exec_crypto_job(j, alen + clen > RT_CRYPTO_DIRTY_BYTES))
-        return rt_err(vs("dirty pool overloaded"));
-    if (!j->ok) {
-        rt_release();
-        return rt_err(vs("authentication failed"));
-    }
-    V res = rt_ok(v_bytes(j->out, j->out_len));
-    rt_release();
-    return res;
+    return rt_crypto_aead(n, args, false, chacha20_poly1305);
 }
 
 // X25519: returns 64-byte concat (public[32] || secret[32]) so crypto.ins slices cleanly into KeyPair

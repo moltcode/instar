@@ -1,0 +1,29 @@
+import std::crypto
+
+fn aes_bytes(hex: String) -> Bytes
+  match crypto::from_hex(hex)
+    Ok(value) => value
+    Err(reason) => panic(reason)
+
+test aes256_gcm_vectors_and_rejection
+  // AES-256 GCM, zero key and IV, one zero block.
+  let key = aes_bytes("0000000000000000000000000000000000000000000000000000000000000000")
+  let nonce = aes_bytes("000000000000000000000000")
+  let plain = aes_bytes("00000000000000000000000000000000")
+  let sealed = aes_bytes("cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919")
+  assert(crypto::aes256_gcm_seal(key, nonce, bytes(""), plain) == Ok(sealed))
+  assert(crypto::aes256_gcm_open(key, nonce, bytes(""), sealed) == Ok(plain))
+
+  let bad = aes_bytes("cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab918")
+  assert(crypto::aes256_gcm_open(key, nonce, bytes(""), bad) == Err("authentication failed"))
+  assert(crypto::aes256_gcm_open(key, nonce, bytes("other"), sealed) == Err("authentication failed"))
+  assert(crypto::aes256_gcm_open(key, nonce, bytes(""), bytes("")) == Err("ciphertext truncated"))
+  assert(crypto::aes256_gcm_seal(bytes(""), nonce, bytes(""), plain) == Err("key must be 32 bytes"))
+  assert(crypto::aes256_gcm_open(key, bytes(""), bytes(""), sealed) == Err("nonce must be 12 bytes"))
+
+test aes256_gcm_accepts_empty_plaintext_and_aad
+  let key = aes_bytes("0000000000000000000000000000000000000000000000000000000000000000")
+  let nonce = aes_bytes("000000000000000000000000")
+  let tag = aes_bytes("530f8afbc74536b9a963b4f1c4cb738b")
+  assert(crypto::aes256_gcm_seal(key, nonce, bytes(""), bytes("")) == Ok(tag))
+  assert(crypto::aes256_gcm_open(key, nonce, bytes(""), tag) == Ok(bytes("")))

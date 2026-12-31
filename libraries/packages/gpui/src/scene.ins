@@ -43,8 +43,7 @@ fn tooltip_paint(frame: ui::Frame, scene_window: Option<Window>, app: App, handl
   let window = match scene_window
     Some(value) => value
     None => return []
-  for hit in list::reverse(frame.hits)
-    if not hit.box.contains(at.0, at.1) { continue }
+  for hit in ui::pointer_hits(frame, at.0, at.1)
     match handlers[hit.element]
       Some(listener) =>
         match listener.tooltip

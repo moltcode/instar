@@ -15,8 +15,8 @@ all: libinstarrt.a
 
 $(filter rt_crypto%.o,$(RT_OBJS)): rt_crypto_internal.h ../sodium-cc.sh
 $(filter rt_crypto%.o,$(RT_OBJS)): SODIUM_CC = sh ../sodium-cc.sh --compile
-rt_net_http_client.o rt_pg_tls.o: ../tls-cc.sh
-rt_net_http_client.o rt_pg_tls.o: TLS_CC = sh ../tls-cc.sh --compile
+rt_crypto_aes_gcm.o rt_net_http_client.o rt_pg_tls.o: ../tls-cc.sh
+rt_crypto_aes_gcm.o rt_net_http_client.o rt_pg_tls.o: TLS_CC = sh ../tls-cc.sh --compile
 rt_pg_tls.o: rt_net_internal.h rt_netpoll.h
 rt_csprng.o rt_net_ws_frame.o rt_net_ws_upgrade.o rt_sys_fs.o rt_sys_rand.o rt_sys_uuid.o: rt_csprng.h
 rt_os_builtin.o: capture.inc
@@ -26,6 +26,7 @@ $(filter rt_net%.o,$(RT_OBJS)) rt_sys_cli.o: rt_net_internal.h
 $(filter rt_net%.o,$(RT_OBJS)) rt_sys_cli.o test_rt: rt_netpoll.h
 rt_net_http_client.o rt_net_http_parse.o rt_net_http_server.o rt_net_http_multipart.o rt_net_http_pool.o rt_net_ws_upgrade.o: rt_net_http_internal.h
 rt_net_http_multipart.o: ../utf8.h
+rt_unicode_nfc.o: rt_unicode_nfc_data.inc
 rt_net_etf_decode.o rt_net_etf_encode.o rt_net_etf_phoenix.o: rt_net_etf_internal.h
 rt_net_http_parse.o rt_net_ws_upgrade.o: rt_net_ws_internal.h
 rt_sql.o rt_sql_exec.o rt_sql_query.o rt_sql_values.o: rt_sql_internal.h

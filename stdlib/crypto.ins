@@ -1,5 +1,6 @@
 // Cryptography primitives (CSPRNG, SHA-256/512, HMAC, HKDF, ChaCha20-Poly1305 AEAD,
-// X25519, Ed25519, constant-time compare, hex/base64url). Uses libsodium 1.0.18+.
+// X25519, Ed25519, constant-time compare, hex/base64url). Uses libsodium 1.0.18+
+// and OpenSSL EVP for AES-256-GCM.
 // Comparison is constant-time for equal-length inputs. Ed25519 signing accepts
 // a 32-byte seed or the 64-byte secret returned by key generation.
 
@@ -19,6 +20,8 @@ extern fn instar_crypto_hmac_sha256(key: Bytes, data: Bytes) -> Bytes
 extern fn instar_crypto_hkdf_sha256(ikm: Bytes, salt: Bytes, info: Bytes, len: Int) -> Result<Bytes, String>
 extern fn instar_crypto_aead_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, String>
 extern fn instar_crypto_aead_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_aes256_gcm_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, String>
+extern fn instar_crypto_aes256_gcm_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String>
 extern fn instar_crypto_x25519_keypair() -> Result<Bytes, String>
 extern fn instar_crypto_x25519_public(secret: Bytes) -> Result<Bytes, String>
 extern fn instar_crypto_x25519_shared(secret: Bytes, peer_public: Bytes) -> Result<Bytes, String>
@@ -75,6 +78,15 @@ fn crypto::aead_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> 
 
 fn crypto::aead_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String>
   instar_crypto_aead_open(key, nonce, aad, ciphertext)
+
+// Each 32-byte key must use a unique 12-byte nonce for every seal.
+// Returns ciphertext followed by the 16-byte tag. AAD is authenticated as supplied.
+fn crypto::aes256_gcm_seal(key: Bytes, nonce: Bytes, aad: Bytes, plaintext: Bytes) -> Result<Bytes, String>
+  instar_crypto_aes256_gcm_seal(key, nonce, aad, plaintext)
+
+// Returns plaintext only after the tag has been verified.
+fn crypto::aes256_gcm_open(key: Bytes, nonce: Bytes, aad: Bytes, ciphertext: Bytes) -> Result<Bytes, String>
+  instar_crypto_aes256_gcm_open(key, nonce, aad, ciphertext)
 
 fn crypto_split_pair(raw: Bytes, pub_len: Int, sec_len: Int) -> Result<KeyPair, String>
   match raw.slice(0, pub_len)

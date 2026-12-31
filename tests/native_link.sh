@@ -67,7 +67,13 @@ INS
 "$work/crypto"
 deps "$work/crypto" > "$work/crypto.deps"
 grep -q 'libsodium' "$work/crypto.deps"
+if grep -Eq 'lib(ssl|crypto)[.]' "$work/crypto.deps"; then
+    echo 'unexpected OpenSSL dependency for SHA-256' >&2
+    exit 1
+fi
 echo 'PASS native binaries link libsodium only for reachable crypto'
+./instar test tests/aes256_gcm.ins
+echo 'PASS standalone AES-256-GCM links OpenSSL'
 
 cat > "$work/http-client.ins" <<'INS'
 import std::http

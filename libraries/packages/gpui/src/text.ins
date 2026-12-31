@@ -116,7 +116,7 @@ fn styled_spans(self: StyledText) -> List<ui::TextSpan>
 impl Element for StyledText
   fn as_node(self) -> ui::Node
     let node = ui::text(self.value).size(pixel_int(self.style.font_size.f0))
-    ui::Node { ..node, spans: styled_spans(self) }
+    ui::Node { ..node, spans: styled_spans(self), decoration: ui::Decoration { ..node.decoration, text_wrap: true } }
 
 pub fn StyledText::into_any_element(self) -> AnyElement
   any_element(self)

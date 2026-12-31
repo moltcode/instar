@@ -147,3 +147,16 @@ test builders_charge_capacity_and_check_bounds
   assert(call(spawn vec_limit_worker(), GrowLarge, 2s) == Err(Exited(OutOfMemory)))
   assert(call(spawn vec_limit_worker(), AtOutside, 2s) == Err(Exited(Panic("vector index out of range"))))
   assert(call(spawn vec_limit_worker(), FinishTooLong, 2s) == Err(Exited(Panic("text builder exceeds size limit"))))
+
+test text_nfc_composes_and_preserves_unicode
+  assert(text::nfc("") == "")
+  assert(text::nfc("A\u0000Z") == "A\u0000Z")
+  assert(text::nfc("e\u0301") == "é")
+  assert(text::nfc("a\u0315\u0300") == "à\u0315")
+  assert(text::nfc("\u0315\u0300") == "\u0300\u0315")
+  assert(text::nfc("\u0344") == "\u0308\u0301")
+  assert(text::nfc("Åﬃ") == "Åﬃ")
+  assert(text::nfc("\u1100\u1161\u11a8") == "각")
+  let normalized = text::nfc("λ\u0000a\u0315\u0300각👋")
+  assert(normalized == "λ\u0000à\u0315각👋")
+  assert(text::nfc(normalized) == normalized)

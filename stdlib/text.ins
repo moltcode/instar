@@ -17,6 +17,7 @@ fn text::parse_int(s: String) -> Option<Int>
 fn text::blank(s: String) -> Bool
   trim_space(s).len() == 0
 
+extern fn instar_text_nfc(s: String) -> String
 extern fn instar_text_parse_float(s: String) -> Option<Float>
 extern fn instar_text_upper(s: String) -> String
 extern fn instar_text_repeat(s: String, n: Int) -> String
@@ -24,6 +25,10 @@ extern fn instar_text_slice(s: String, start: Int, len: Int) -> String
 extern fn instar_text_reverse(s: String) -> String
 extern fn instar_text_chars(s: String) -> List<String>
 extern fn instar_text_pad_left(s: String, width: Int, fill: String) -> String
+
+// Normalize to Unicode 18.0 canonical composition (NFC).
+fn text::nfc(s: String) -> String
+  instar_text_nfc(s)
 
 fn text::parse_float(s: String) -> Option<Float>
   instar_text_parse_float(s)

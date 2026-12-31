@@ -1278,3 +1278,87 @@ test asset_transformation_survives_builders_and_animation
   assert(element_options(rendered.animations).transformation == Some(Transformation::rotate(2.0)))
   let node = asset.as_node()
   assert(node.width == 18 and node.height == 8 and rendered.source == "<svg/>" and rendered.fit == Cover)
+
+test soft_wrap_uses_allocated_width_and_grows_ancestor
+  let font: fn(String, Int) -> Int = |value, _| text::chars(value).len() * 5
+  let words = "one two three four"
+  let line = div().id(element_id("wrap-copy")).flex_1().child(words)
+  let fixed = div().w(25.0).h(12.0).flex_none()
+  let row = div().flex().id(element_id("wrap-row")).child(line).child(fixed)
+  let marker = div().id(element_id("marker")).h(10.0).flex_none()
+  let root = div().child(row).child(marker)
+  let frame = ui::layout(root.as_node(), 60, 130, ui::interaction(), font)
+  let glyphs = frame.paint.filter(|command| command.kind == 2).map(|command| command.label)
+  assert(glyphs == ["one two", "three", "four"])
+  let tall = frame.nodes.find(|node| node.id == "wrap-row").unwrap_or_else(|| panic("missing flex row"))
+  let marker = frame.nodes.find(|node| node.id == "marker").unwrap_or_else(|| panic("missing marker"))
+  assert(tall.h == 3 * ui::line_height(15) and marker.y == tall.h)
+  assert(frame.nodes.any(|node| node.id == "wrap-copy" and node.w == 35))
+
+  let nowrap = div().flex().whitespace_nowrap().child(line).child(fixed)
+  let frame = ui::layout(nowrap.as_node(), 60, 60, ui::interaction(), font)
+  assert(frame.paint.filter(|command| command.kind == 2).map(|command| command.label) == [words])
+
+  let frame = ui::layout(div().child("élan漢字").as_node(), 10, 100, ui::interaction(), font)
+  assert(frame.paint.filter(|command| command.kind == 2).map(|command| command.label) == ["él", "an", "漢字"])
+
+test styled_soft_wrap_retains_run_colors
+  let highlight = HighlightStyle { ..highlight_style(), color: Some(hsla(0.0, 1.0, 0.5, 1.0)) }
+  let styled = asset_ok(StyledText::new("red blue").with_highlights([
+    TextHighlight { start_byte: 0, end_byte: 3, style: highlight },
+  ]))
+  let frame = ui::layout(div().child(styled).as_node(), 25, 80, ui::interaction(),
+    |value, _| text::chars(value).len() * 5)
+  let glyphs = frame.paint.filter(|command| command.kind == 2)
+  assert(glyphs.len() == 2 and glyphs[0].box.y < glyphs[1].box.y)
+  assert(glyphs[0].label.ends_with("red") and glyphs[0].fill == rgb(255, 0, 0).packed())
+  assert(glyphs[1].label.ends_with("blue") and glyphs[1].fill != glyphs[0].fill)
+
+test shrinking_tabs_keep_minimum_and_inherit_pointer_colors
+  let active = rgb(248, 248, 248)
+  let idle = rgb(166, 166, 166)
+  let badge_ink = rgb(235, 95, 61)
+  let caption = div().min_w_0().truncate().id(element_id("caption")).child("A long title")
+  let badge = div().flex_none().w(10.0).text_color(badge_ink).id(element_id("badge")).child("+")
+  let tab = div().flex().flex_none().flex_shrink_1().w(90.0).min_w(px(35.0))
+    .id(element_id("tab")).text_color(idle).group_hover("strip", |item| item.text_color(active))
+    .child(caption).child(badge)
+  let sibling = div().flex().w(60.0).min_w(px(15.0)).id(element_id("sibling"))
+  let root = div().flex().group("strip").child(tab).child(sibling)
+  let font: fn(String, Int) -> Int = |value, _| text::chars(value).len() * 5
+  let frame = ui::layout(root.as_node(), 50, 30, ui::interaction(), font)
+  assert(frame.nodes.any(|node| node.id == "tab" and node.w == 35))
+  assert(frame.nodes.any(|node| node.id == "sibling" and node.x == 35 and node.w == 15))
+  assert(frame.nodes.any(|node| node.id == "caption" and node.w == 25))
+  assert(frame.nodes.any(|node| node.id == "badge" and node.x == 25 and node.w == 10))
+  assert(frame.paint.any(|ink| ink.kind == 2 and ink.label == "A lo…" and ink.fill == idle.packed()))
+  let hovered = ui::layout(root.as_node(), 50, 30, ui::Interaction { ..ui::interaction(), mouse: Some((4, 4)) }, font)
+  assert(hovered.paint.any(|ink| ink.kind == 2 and ink.label == "A lo…" and ink.fill == active.packed()))
+  assert(hovered.paint.any(|ink| ink.kind == 2 and ink.label == "+" and ink.fill == badge_ink.packed()))
+
+struct PopupHitView
+  selected: Ref<List<String>>
+
+impl Render for PopupHitView
+  fn render(self, cx: Context) -> AnyElement
+    let selected = self.selected
+    let backdrop = div().absolute().inset_0().id(element_id("under-popup"))
+      .on_click_window(|_, _, _| selected.update(|items| items + ["background"]))
+    let item = div().h(14.0).id(element_id("menu-command"))
+      .on_click_window(|_, _, _| selected.update(|items| items + ["command"]))
+      .child("Menu")
+    let popup = div().absolute().left(px(8.0)).top(px(10.0)).w(45.0).h(30.0).occlude()
+      .id(element_id("popup")).on_mouse_down_out(|_, _, _| selected.update(|items| items + ["outside"]))
+      .child(item)
+    let clipped = div().w(20.0).h(12.0).overflow_hidden().child(deferred(popup))
+    div().child(backdrop).child(clipped).into_any_element()
+
+test deferred_popup_clicks_escape_clip_and_block_background_hits
+  let selected = Ref::new<List<String>>([])
+  let view = desktop(app(PopupHitView { selected }), 90, 65)
+  let view = view.button_down(35, 20, 1).button_up(35, 20, 1)
+  assert(selected.get() == ["command"])
+  let view = view.button_down(35, 35, 1).button_up(35, 35, 1)
+  assert(selected.get() == ["command"])
+  let _ = view.button_down(75, 20, 1).button_up(75, 20, 1)
+  assert(selected.get() == ["command", "outside", "background"])

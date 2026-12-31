@@ -223,6 +223,9 @@ pub trait Styled
   fn flex_none(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, grow_weight: 0, flow: ui::Flow { ..current.flow, flex_fixed: true, flex_zero: false } })
+  fn flex_shrink_1(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, flex_fixed: false } })
   fn flex_1(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, grow_weight: 1, flow: ui::Flow { ..current.flow, flex_fixed: false, flex_zero: true } })
@@ -355,6 +358,9 @@ pub trait Styled
   fn overflow_visible(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, clip_children: false, scroll_y: false, scroll_x: false } })
+  fn occlude(self) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, flow: ui::Flow { ..current.flow, occludes: true } })
   fn whitespace_nowrap(self) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, text_nowrap: true } })
@@ -670,6 +676,7 @@ fn hover_styles(value: Div) -> List<(String, fn(ui::Node) -> ui::Node)>
         stroke: if next.border_color == base.style.border_color { node.stroke } else { next.border_color.packed() },
         rounding: if next.radius_px == base.style.radius_px { node.rounding } else { pixel_int(next.radius_px) },
         decoration: ui::Decoration { ..node.decoration,
+          text_color: if refinement.text_color != local.text_color { refinement.text_color } else { node.decoration.text_color },
           opacity: if refinement.opacity != local.opacity { refinement.opacity } else { node.decoration.opacity } } }
     }
     return (entry.0, change)
@@ -787,7 +794,8 @@ pub fn TextElement::font_size(self, font_size: Int) -> TextElement
 
 impl Element for TextElement
   fn as_node(self) -> ui::Node
-    ui::text(self.value).fg(self.ink.packed()).size(self.font_size)
+    let node = ui::text(self.value).fg(self.ink.packed()).size(self.font_size)
+    ui::Node { ..node, decoration: ui::Decoration { ..node.decoration, text_wrap: true } }
 
 impl Element for String
   fn as_node(self) -> ui::Node

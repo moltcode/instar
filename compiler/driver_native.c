@@ -224,7 +224,7 @@ static int collect_target_runtime(const char *root, const char *t, bool need_sql
         bool is_sql = !strncmp(nm, "rt_sql", 6);
         bool is_crypto = !strncmp(nm, "rt_crypto", 9);
         bool is_pg = !strcmp(nm, "rt_pg_tls.c");
-        bool is_tls = !strcmp(nm, "rt_net_http_client.c");
+        bool is_tls = !strcmp(nm, "rt_net_http_client.c") || !strcmp(nm, "rt_crypto_aes_gcm.c");
         bool is_zlib = !strcmp(nm, "rt_sys_compress.c");
         if ((is_sql && !need_sql) || (is_crypto && !need_crypto) || (is_tls && !need_tls) ||
             (is_zlib && !need_zlib) || (is_pg && !need_pg))

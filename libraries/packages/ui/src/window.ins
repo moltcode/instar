@@ -36,12 +36,9 @@ fn focused(frame: Frame, id: String) -> Option<Hit>
 
 fn scroll_at(frame: Frame, state: Interaction, x: Int, y: Int, delta: Int, horizontal: Bool) -> Interaction
   let offsets = if horizontal { state.horizontal_offsets } else { state.offsets }
-  var i = frame.hits.len()
-  while i > 0
-    i = i - 1
-    let target = frame.hits[i]
+  for target in pointer_hits(frame, x, y)
     let limit = if horizontal { target.horizontal_limit } else { target.scroll_limit }
-    if target.scroll == "" or limit == 0 or not target.box.contains(x, y) { continue }
+    if target.scroll == "" or limit == 0 { continue }
     let before = math::clamp(offsets[target.scroll].unwrap_or(0), 0, limit)
     let offset = math::clamp(before + delta, 0, limit)
     if offset != before

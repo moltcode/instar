@@ -288,7 +288,7 @@ fn Scene::mouse_down_out(self, event: MouseDownEvent, cx: Context) -> Unit
   let hits = at_pointer(self, pixel_int(event.position.x.f0), pixel_int(event.position.y.f0))
   let app = cx.as_app()
   for listener in self.outside_listeners
-    if hits.any(|hit| hit.element == listener.id) { continue }
+    if hits.any(|hit| hit.path.contains(listener.id)) { continue }
     for handler in listener.mouse_down_out
       if not cx.propagating.get() { return () }
       handler(event, window, app)
@@ -314,15 +314,12 @@ fn position(x: Int, y: Int) -> Point<Pixels>
   point(px(x.to_float()), px(y.to_float()))
 
 fn at_pointer(scene: Scene, x: Int, y: Int) -> List<ui::Hit>
-  scene.frame.hits.filter(|hit| hit.box.contains(x, y))
+  ui::pointer_hits(scene.frame, x, y)
 
 fn focus_at(model: App, hits: List<ui::Hit>) -> Unit
-  var i = hits.len()
   var interactive = false
-  while i > 0
-    i = i - 1
-    let target = hits[i]
-    interactive = interactive or target.click != "" or target.element != ""
+  for target in hits
+    interactive = interactive or target.click != "" or target.element != "" or target.occludes
     if target.input != ""
       model.context.focus(Some(focus_handle(target.input)))
       return ()
@@ -330,10 +327,8 @@ fn focus_at(model: App, hits: List<ui::Hit>) -> Unit
     model.context.focus(None)
 
 fn mouse_down(model: App, scene: Scene, hits: List<ui::Hit>, event: MouseDownEvent) -> Unit
-  var i = hits.len()
-  while i > 0
-    i = i - 1
-    match scene.listeners[hits[i].element]
+  for hit in hits
+    match scene.listeners[hit.element]
       Some(listener) =>
         match model.context.window()
           Some(window) =>
@@ -349,10 +344,7 @@ fn mouse_down(model: App, scene: Scene, hits: List<ui::Hit>, event: MouseDownEve
       None => ()
 
 fn click_at(model: App, scene: Scene, hits: List<ui::Hit>, event: ClickEvent) -> Unit
-  var i = hits.len()
-  while i > 0
-    i = i - 1
-    let hit = hits[i]
+  for hit in hits
     match scene.listeners[hit.element]
       Some(listener) =>
         match listener.click
@@ -367,10 +359,8 @@ fn click_at(model: App, scene: Scene, hits: List<ui::Hit>, event: ClickEvent) ->
 
 fn move_at(model: App, scene: Scene, x: Int, y: Int, event: MouseMoveEvent) -> Unit
   let hits = at_pointer(scene, x, y)
-  var i = hits.len()
-  while i > 0
-    i = i - 1
-    match scene.listeners[hits[i].element]
+  for hit in hits
+    match scene.listeners[hit.element]
       Some(listener) =>
         match listener.move
           Some(handler) =>
@@ -388,7 +378,7 @@ pub fn App::press(self, scene: Scene, x: Int, y: Int) -> Unit
   let pressed = scene.dispatch_mouse(PointerDown(down), self, false, |model| {
     focus_at(model, hits)
     mouse_down(model, scene, hits, down)
-    true
+    model.context.propagating.get()
   })
   scene.dispatch_mouse(PointerUp(up), self, (), |model| {
     if pressed { click_at(model, scene, hits, ClickEvent { position: pos, button: Left, modifiers: mods, count: 1 }) }
@@ -507,7 +497,7 @@ fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
   let targets = self.scene.dispatch_mouse(PointerDown(event), self.app, [], |model| {
     focus_at(model, hits)
     mouse_down(model, self.scene, hits, event)
-    hits
+    if model.context.propagating.get() { hits } else { [] }
   })
   Desktop { ..self, pressed_targets: targets, pressed_button: Some(button_from_code(button)),
     controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: true } }.redraw()
@@ -574,11 +564,8 @@ fn Desktop::cursor(self) -> Int
   match self.controls.mouse
     None => 0
     Some((x, y)) =>
-      let hits = at_pointer(self.scene, x, y)
-      var i = hits.len()
-      while i > 0
-        i = i - 1
-        if hits[i].cursor != 0 { return hits[i].cursor }
+      for hit in at_pointer(self.scene, x, y)
+        if hit.cursor != 0 { return hit.cursor }
       0
 
 actor window_events(queue: List<PlatformEvent>) receives WindowMsg

@@ -1532,6 +1532,8 @@ extern V instar_crypto_hmac_sha256(int n, V *args);
 extern V instar_crypto_hkdf_sha256(int n, V *args);
 extern V instar_crypto_aead_seal(int n, V *args);
 extern V instar_crypto_aead_open(int n, V *args);
+extern V instar_crypto_aes256_gcm_seal(int n, V *args);
+extern V instar_crypto_aes256_gcm_open(int n, V *args);
 extern V instar_crypto_x25519_public(int n, V *args);
 extern V instar_crypto_x25519_shared(int n, V *args);
 extern V instar_crypto_ed25519_from_seed(int n, V *args);
@@ -1548,6 +1550,37 @@ static V hex_must(const char *h) {
 static bool hex_eq(V bytes_v, const char *expected_hex) {
     V enc = instar_crypto_hex_encode(1, &bytes_v);
     return strcmp(str(enc), expected_hex) == 0;
+}
+
+static V main_test_aes256_gcm(V *env, V *args) {
+    (void)env; (void)args;
+    V key = hex_must("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308");
+    V nonce = hex_must("cafebabefacedbaddecaf888");
+    V aad = hex_must("feedfacedeadbeeffeedfacedeadbeefabaddad2");
+    V plain = hex_must("d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a72"
+                  "1c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39");
+    V expected = hex_must("522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa"
+                     "8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f662"
+                     "76fc6ece0f4e1768cddf8853bb2d551b");
+    V sealed = instar_crypto_aes256_gcm_seal(4, (V[]){key, nonce, aad, plain});
+    CHECK(is_tag(sealed, "Ok") && equal(at(sealed, 0), expected));
+    V opened = instar_crypto_aes256_gcm_open(4, (V[]){key, nonce, aad, expected});
+    CHECK(is_tag(opened, "Ok") && equal(at(opened, 0), plain));
+    uint8_t tampered[76];
+    CHECK(v_bytes_len(expected) == sizeof(tampered));
+    memcpy(tampered, v_bytes_ptr(expected), sizeof(tampered));
+    tampered[0] ^= 1;
+    CHECK(is_tag(instar_crypto_aes256_gcm_open(4, (V[]){key, nonce, aad, v_bytes(tampered, sizeof(tampered))}), "Err"));
+
+    // The AEAD buffer also crosses the dirty-pool boundary on large payloads.
+    uint8_t block[8192] = {0x42};
+    plain = v_bytes(block, sizeof(block));
+    nonce = hex_must("000102030405060708090a0b");
+    sealed = instar_crypto_aes256_gcm_seal(4, (V[]){key, nonce, aad, plain});
+    CHECK(is_tag(sealed, "Ok"));
+    opened = instar_crypto_aes256_gcm_open(4, (V[]){key, nonce, aad, at(sealed, 0)});
+    CHECK(is_tag(opened, "Ok") && equal(at(opened, 0), plain));
+    return VUNIT;
 }
 
 static V main_test_crypto_rfcs(V *env, V *args) {
@@ -4753,6 +4786,7 @@ int main(void) {
     run_case("15 non-tail stack overflow isolates actor with stack too deep", main_test_stack_overflow, false, 2, 16);
     run_case("16a dirty FFI completion race with no active timers (real clock)", main_test_dirty_completion_no_false_deadlock, false, 4, 1024);
     run_case("16b dirty FFI completion race with no active timers (virtual clock)", main_test_dirty_completion_no_false_deadlock, true, 4, 1024);
+    run_case("AES-256-GCM vector, tampering and dirty jobs", main_test_aes256_gcm, false, 2, 16);
     run_case("17 crypto RFC vectors (SHA2/HMAC/HKDF/ChaCha20-Poly1305/X25519/Ed25519)", main_test_crypto_rfcs, false, 2, 16);
     run_case("18 sql WAL, params, transactions, readonly, close & C-ABI driver", main_test_sql_runtime, false, 2, 16);
     run_case("19 net ETF v131, listener close wakeup & RFC 6455 WS binary ETF", main_test_net_and_etf, false, 4, 32);

@@ -413,6 +413,7 @@ extern fn gpui::shell_select(id: Int) -> Bool
 extern fn gpui::shell_pump() -> Bool
 extern fn gpui::shell_close() -> Unit
 extern fn gpui::shell_activate(force: Bool) -> Unit
+extern fn gpui::shell_visibility(request: Int) -> Unit
 extern fn gpui::shell_configure(resizable: Bool, min_width: Int, min_height: Int) -> Unit
 extern fn gpui::shell_cursor(cursor: Int) -> Unit
 extern fn gpui::shell_clipboard(value: String) -> Unit
@@ -592,6 +593,14 @@ fn present_windows(model: App, live: Ref<List<LiveWindow>>) -> Result<Unit, Stri
         if gpui::shell_select(open_windows[0].handle.id)
           gpui::shell_activate(force)
       _ => ()
+    if open_windows.len() > 0
+      let requests = app.visibility_requests.get()
+      app.visibility_requests.set([])
+      for request in requests
+        match request
+          HideApp => gpui::shell_visibility(0)
+          HideOtherApps => gpui::shell_visibility(1)
+          UnhideOtherApps => gpui::shell_visibility(2)
     for window in open_windows
       let id = window.handle.id
       if not window.handle.snapshot().map_or(false, |_| true) or not gpui::shell_select(id) or not gpui::shell_pump()

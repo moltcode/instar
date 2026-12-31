@@ -48,14 +48,21 @@ impl gpui::Action for Refresh
   fn action_id(self) -> String
     "refresh"
 
-fn close_windows(app: gpui::App, main_drawn: Ref<Int>, child_drawn: Ref<Int>) -> Unit
-  assert(main_drawn.get() >= 2 and child_drawn.get() >= 2)
+fn close_windows(app: gpui::App, main_drawn: Ref<Int>, child_drawn: Ref<Int>, main_before: Int, child_before: Int) -> Unit
+  assert(main_drawn.get() > main_before and child_drawn.get() > child_before)
   let windows = app.windows()
   assert(windows.len() == 2 and windows[0].id != windows[1].id)
   app.quit()
 
+fn refresh_windows(app: gpui::App, main_drawn: Ref<Int>, child_drawn: Ref<Int>) -> Unit
+  let main_before = main_drawn.get()
+  let child_before = child_drawn.get()
+  assert(main_before >= 2 and child_before >= 2)
+  app.refresh_windows()
+  let _ = app.spawn_task(|async_app| async_app.update(|cx| close_windows(cx, main_drawn, child_drawn, main_before, child_before)))
+
 fn next_turn(app: gpui::App, main_drawn: Ref<Int>, child_drawn: Ref<Int>) -> Unit
-  let _ = app.spawn_task(|async_app| async_app.update(|cx| close_windows(cx, main_drawn, child_drawn)))
+  let _ = app.spawn_task(|async_app| async_app.update(|cx| refresh_windows(cx, main_drawn, child_drawn)))
 
 fn mouse_button_index(button: gpui::MouseButton) -> Int
   match button
@@ -106,7 +113,7 @@ fn main() -> Unit
     Ok(_) => ()
     Err(reason) => panic(reason)
   assert(not child.into_any().snapshot().map_or(false, |_| true) and app.window_handles().len() == 0)
-  print("PASS two native GPUI windows opened, presented and closed")
+  print("PASS two native GPUI windows opened, refreshed and closed")
 INSTAR
 ./instar pkg sync "$work"
 ./instar build "$work" -o "$work/windows"

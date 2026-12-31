@@ -48,3 +48,11 @@ V gpui_next_id(int argc, V *args) {
 // V is tagged at runtime. The typed GlobalKey owns the only access to its slot.
 V gpui_erase_global(int argc, V *args) { return argc == 1 ? args[0] : VUNIT; }
 V gpui_restore_global(int argc, V *args) { return gpui_erase_global(argc, args); }
+
+#ifndef __APPLE__
+V gpui_shell_visibility(int argc, V *args) {
+    (void)argc;
+    (void)args;
+    return VUNIT;
+}
+#endif

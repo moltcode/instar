@@ -182,6 +182,11 @@ pub fn Entity::into_any_element<T: Render>(self: Entity<T>) -> AnyElement
 pub struct App
   context: Context
 
+type AppVisibilityRequest
+  HideApp
+  HideOtherApps
+  UnhideOtherApps
+
 struct AppState
   root: AnyView
   keymap: Ref<Keymap>
@@ -193,6 +198,7 @@ struct AppState
   pending_windows: Ref<List<OpenWindow>>
   window_registry: Ref<List<AnyWindowHandle>>
   activation: Ref<Option<Bool>>
+  visibility_requests: Ref<List<AppVisibilityRequest>>
 
 fn context(window: Ref<Option<Window>>, app_state: AppState) -> Context
   Context { app_state, active: Ref::new<Option<FocusHandle>>(None), current_window: window,
@@ -203,7 +209,7 @@ pub fn app<R: Render>(root: R) -> App
   let app_state = AppState { root: any_view(root), keymap: Ref::new(keymap()), quitting: Ref::new(false), actions: {},
     globals: Ref::new<Map<Int, GlobalValue>>({}), global_revision: Ref::new(0), foreground: foreground_executor(),
     pending_windows: Ref::new<List<OpenWindow>>([]), window_registry: Ref::new<List<AnyWindowHandle>>([]),
-    activation: Ref::new<Option<Bool>>(None) }
+    activation: Ref::new<Option<Bool>>(None), visibility_requests: Ref::new<List<AppVisibilityRequest>>([]) }
   context(Ref::new<Option<Window>>(None), app_state).as_app()
 
 pub fn Context::as_app(self) -> App
@@ -214,6 +220,25 @@ pub fn App::as_context(self) -> Context
 
 pub fn App::notify(self) -> Unit
   self.context.notify()
+
+pub fn App::stop_propagation(self) -> Unit
+  self.context.stop_propagation()
+
+pub fn App::refresh_windows(self) -> Unit
+  for handle in self.window_handles()
+    match handle.snapshot()
+      Some(window) => window.request_animation_frame()
+      None => ()
+  self.notify()
+
+pub fn App::hide(self) -> Unit
+  self.context.app_state.visibility_requests.update(|requests| requests + [HideApp])
+
+pub fn App::hide_other_apps(self) -> Unit
+  self.context.app_state.visibility_requests.update(|requests| requests + [HideOtherApps])
+
+pub fn App::unhide_other_apps(self) -> Unit
+  self.context.app_state.visibility_requests.update(|requests| requests + [UnhideOtherApps])
 
 pub fn App::new<T>(self, build: fn(TypedContext<T>) -> T) -> Entity<T>
   let item = Entity { cell: Ref::new<Option<T>>(None), event_observers: Ref::new<List<EventObserver>>([]) }

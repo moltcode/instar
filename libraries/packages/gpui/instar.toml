@@ -7,3 +7,7 @@ ui = { path = "../ui" }
 
 [native]
 sources = ["native/window.c"]
+
+[native.darwin]
+sources = ["native/visibility.m"]
+frameworks = ["AppKit"]

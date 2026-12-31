@@ -35,6 +35,10 @@ test bounds_top_is_origin_y
   let area = bounds(point(px(3.0), px(-7.5)), size(px(21.0), px(30.0)))
   assert(area.top() == px(-7.5) and area.bottom() == px(22.5))
 
+test bounds_center_preserves_fractional_coordinates
+  let area = Bounds::new(point(px(-3.0), px(7.25)), size(px(9.0), px(5.5)))
+  assert(area.center() == point(px(1.5), px(10.0)))
+
 struct ClickWindowView
   key: GlobalKey<Int>
   title: String
@@ -122,7 +126,8 @@ impl Render for EntityChild
     assert(cx.window().map_or(false, |window| window.width == 120))
     let clicks = self.clicks
     div().id(element_id("entity-child")).on_click(|event, context| {
-      context.stop_propagation()
+      context.as_app().stop_propagation()
+      assert(not context.propagating.get())
       context.typed(entity(0)).propagate()
       assert(context.propagating.get())
       clicks.update(|n| n + 1)
@@ -152,6 +157,37 @@ test entity_children_render_and_dispatch
   assert(notifications.get() == 2)
   assert(next.frame.nodes.any(|entry| entry.text == "Second"))
   assert(not next.frame.nodes.any(|entry| entry.text == "First"))
+
+test refresh_windows_marks_open_windows_and_notifies
+  let model = app(InteractiveView { count: entity(0), focus: focus_handle("refresh") })
+  let first = model.open_window(window_options("First", 100, 60), |_, _| {
+    InteractiveView { count: entity(0), focus: focus_handle("first") }
+  })
+  let second = model.open_window(window_options("Second", 100, 60), |_, _| {
+    InteractiveView { count: entity(0), focus: focus_handle("second") }
+  })
+  let notifications = Ref::new(0)
+  let _ = model.context.observe(|| notifications.update(|n| n + 1))
+  model.refresh_windows()
+  assert(notifications.get() == 1)
+  assert(model.window_handles().len() == 2)
+  for handle in model.window_handles()
+    assert(handle.snapshot().map_or(false, |window| window.animation_requested.get()))
+  let closed_window = first.into_any().snapshot().unwrap_or_else(|| panic("missing first window"))
+  closed_window.animation_requested.set(false)
+  first.close()
+  second.into_any().context.as_app().refresh_windows()
+  assert(not closed_window.animation_requested.get())
+
+test app_visibility_requests_are_shared_and_ordered
+  let model = app(InteractiveView { count: entity(0), focus: focus_handle("visibility") })
+  let other = model.open_window(window_options("Other", 100, 60), |_, _| {
+    InteractiveView { count: entity(0), focus: focus_handle("other") }
+  })
+  model.hide_other_apps()
+  other.into_any().context.as_app().hide()
+  model.unhide_other_apps()
+  assert(model.context.app_state.visibility_requests.get() == [HideOtherApps, HideApp, UnhideOtherApps])
 
 test audit_pointer_button_and_click_count
   let count = entity(0)

@@ -29,6 +29,10 @@ fn rect_bounds(rect: ui::Rect) -> Bounds<Pixels>
 pub fn Bounds::new<T>(origin: Point<T>, size: Size<T>) -> Bounds<T>
   bounds(origin, size)
 
+pub fn Bounds::center(self: Bounds<Pixels>) -> Point<Pixels>
+  point(px(self.origin.x.as_float() + self.size.width.as_float() / 2.0),
+    px(self.origin.y.as_float() + self.size.height.as_float() / 2.0))
+
 pub fn Bounds::left(self: Bounds<Pixels>) -> Pixels
   self.origin.x
 

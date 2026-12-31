@@ -9,13 +9,17 @@ static void need_kind(V v, int kind) {
 static void buffer_replace(Obj *o, int index, V value) {
     V prev = o->buf->items[index];
     o->buf->items[index] = value;
-    lm_write_barrier(o, prev, value);
+    lm_write_barrier_idx(o, index, prev, value);
 }
 
 static void buffer_truncate(Obj *o, int length) {
     for (int i = length; i < o->n; i++)
         buffer_replace(o, i, VUNIT);
     o->n = length;
+    if (o->buf->dirty_items_hi > length)
+        o->buf->dirty_items_hi = length;
+    if (o->buf->dirty_items_lo >= o->buf->dirty_items_hi)
+        o->buf->dirty_items_lo = o->buf->dirty_items_hi = 0;
 }
 
 V B_text(V number) {
@@ -87,7 +91,8 @@ V B_recover(V state, V output, V operation, V detail, V tail) {
         for (int i = at.undo->n - 2; i >= checkpoint; i -= 2) {
             V key = at.undo->buf->items[i], old = at.undo->buf->items[i + 1];
             Entry *entry = bucket(at.state->buf, buffer_key(key));
-            lm_write_barrier(at.state, entry->val, old);
+            int idx = buffer_bin_index((int)(entry - at.state->buf->bins));
+            lm_write_barrier_idx(at.state, idx, entry->val, old);
             entry->val = old;
         }
         buffer_truncate(at.undo, checkpoint);
@@ -697,7 +702,7 @@ static V text_builder_append(V buf, V text, bool line) {
         push(o, text);
     if (line)
         push(o, lm_static_string(&lf));
-    o->buf->items[0] = vi((int64_t)(length + added));
+    buffer_replace(o, 0, vi((int64_t)(length + added)));
     return VUNIT;
 }
 
@@ -739,7 +744,7 @@ V instar_text_builder_clear(int n, V *args) {
     Obj *o = text_builder_buffer(args[0]);
     (void)text_builder_length(o);
     buffer_truncate(o, 1);
-    o->buf->items[0] = vi(0);
+    buffer_replace(o, 0, vi(0));
     return VUNIT;
 }
 

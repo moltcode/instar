@@ -59,12 +59,29 @@ typedef struct {
     V key, val;
     uint32_t hash;
 } Entry;
+
+#define BUFFER_CARD_BINS 64
+#define BUFFER_CARD_WORD_BINS (64 * BUFFER_CARD_BINS)
+
+typedef struct {
+    uint64_t bits;
+    int next; // One-based index of the next nonempty word, or zero.
+} BufferCardWord;
+
+static inline size_t buffer_card_words(int buckets) {
+    return (size_t)(buckets + BUFFER_CARD_WORD_BINS - 1) / BUFFER_CARD_WORD_BINS;
+}
+
 typedef struct {
     V *items;
     int (*spans)[3];
     int span_cap;
     Entry *bins;
     int cap, used, buckets;
+    int dirty_items_lo, dirty_items_hi;
+    BufferCardWord *dirty_bin_words;
+    int dirty_bin_head;
+    bool dirty_bins_all;
 #ifdef INSTAR_TOOL
     int64_t cursor;
 #endif

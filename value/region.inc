@@ -153,7 +153,9 @@ static uint16_t next_nonzero_region_id(LmHeap *h) {
 }
 
 // During minor GC, Old outer containers in dirty_outer may point into active
-// regions which in turn hold Young persistent heap objects; scan their children!
+// regions which in turn hold Young persistent heap objects. These edges can
+// remain live across minors, so scan them independently of the nursery's dirty
+// ranges and cards, which are cleared once the nursery survivors are promoted.
 static void region_scan_old_dirty_outer(LmHeap *h) {
     for (int i = 0; i < h->region_depth; i++) {
         LmRegion *reg = &h->regions[i];
@@ -616,7 +618,7 @@ static void evacuate_children(LmHeap *h, uint16_t exp_id, Obj *src) {
         V ov = b->items[i];
         V nv = evacuate_obj(h, exp_id, ov);
         b->items[i] = nv;
-        lm_write_barrier(dst, ov, nv);
+        lm_write_barrier_idx(dst, i, ov, nv);
     }
     for (int i = 0; i < b->buckets; i++) {
         if (b->bins[i].key.kind) {
@@ -624,8 +626,8 @@ static void evacuate_children(LmHeap *h, uint16_t exp_id, Obj *src) {
             V nv = evacuate_obj(h, exp_id, b->bins[i].val);
             b->bins[i].key = nk;
             b->bins[i].val = nv;
-            lm_write_barrier(dst, VUNIT, nk);
-            lm_write_barrier(dst, VUNIT, nv);
+            lm_write_barrier_idx(dst, buffer_bin_index(i), VUNIT, nk);
+            lm_write_barrier_idx(dst, buffer_bin_index(i), VUNIT, nv);
         }
     }
 }
@@ -652,7 +654,7 @@ static void evacuate_outer_container(LmHeap *h, uint16_t exp_id, Obj *c) {
             V new_v = evacuate_val(h, exp_id, old_v);
             if (new_v.ptr != old_v.ptr) {
                 b->items[i] = new_v;
-                lm_write_barrier(c, old_v, new_v);
+                lm_write_barrier_idx(c, i, old_v, new_v);
             }
         }
         for (int i = 0; i < b->buckets; i++) {
@@ -660,8 +662,8 @@ static void evacuate_outer_container(LmHeap *h, uint16_t exp_id, Obj *c) {
                 V ok = b->bins[i].key, ov = b->bins[i].val;
                 V nk = evacuate_val(h, exp_id, ok);
                 V nv = evacuate_val(h, exp_id, ov);
-                if (nk.ptr != ok.ptr) { b->bins[i].key = nk; lm_write_barrier(c, ok, nk); }
-                if (nv.ptr != ov.ptr) { b->bins[i].val = nv; lm_write_barrier(c, ov, nv); }
+                if (nk.ptr != ok.ptr) { b->bins[i].key = nk; lm_write_barrier_idx(c, buffer_bin_index(i), ok, nk); }
+                if (nv.ptr != ov.ptr) { b->bins[i].val = nv; lm_write_barrier_idx(c, buffer_bin_index(i), ov, nv); }
             }
         }
     } else if (obj_can_have_children(c)) {

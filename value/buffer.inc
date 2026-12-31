@@ -85,12 +85,22 @@ static void store(Obj *o, V k, V v) {
             lm_fail("buffer key limit exceeded");
         Entry *old = b->bins;
         b->buckets = n ? 2 * n : 16;
-        grow(o, (size_t)(b->buckets - n) * sizeof(Entry));
+        size_t words = buffer_card_words(b->buckets);
+        size_t old_words = buffer_card_words(n);
+        grow(o, (size_t)(b->buckets - n) * sizeof(Entry)
+                + (words - old_words) * sizeof(*b->dirty_bin_words));
+        free(b->dirty_bin_words);
+        b->dirty_bin_words = NULL;
+        b->dirty_bin_words = zalloc(words * sizeof(*b->dirty_bin_words));
+        b->dirty_bin_head = 0;
         b->bins = zalloc((size_t)b->buckets * sizeof(Entry));
         unsigned mask = (unsigned)(b->buckets - 1);
         for (int i = 0; i < n; i++) {
             if (old[i].key.kind) {
-                lm_write_barrier(o, old[i].key, old[i].val);
+                // Rehash can move a bin behind the major mark cursor. A young
+                // key or value also invalidates the old minor card positions.
+                lm_write_barrier_idx(o, -1, VUNIT, old[i].key);
+                lm_write_barrier_idx(o, -1, VUNIT, old[i].val);
                 unsigned j = old[i].hash & mask;
                 while (b->bins[j].key.kind)
                     j = (j + 1) & mask;
@@ -105,8 +115,9 @@ static void store(Obj *o, V k, V v) {
     if (!e->key.kind)
         b->used++;
     *e = (Entry){k, v, key.hash};
-    lm_write_barrier(o, prev_k, k);
-    lm_write_barrier(o, prev_v, v);
+    int idx = buffer_bin_index((int)(e - b->bins));
+    lm_write_barrier_idx(o, idx, prev_k, k);
+    lm_write_barrier_idx(o, idx, prev_v, v);
 }
 static void push(Obj *o, V v) {
     Buffer *b = o->buf;
@@ -127,6 +138,7 @@ static void push(Obj *o, V v) {
         b->cap = cap;
         b->items = p;
     }
-    b->items[o->n++] = v;
-    lm_write_barrier(o, VUNIT, v);
+    int i = o->n++;
+    b->items[i] = v;
+    lm_write_barrier_idx(o, i, VUNIT, v);
 }

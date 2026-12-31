@@ -4,6 +4,7 @@ import std::map
 import std::result
 import std::text
 import std::time
+import std::vec
 
 struct Packet
   title: String
@@ -1767,3 +1768,63 @@ test reused_slots_are_safe_across_arena_exits
   Alloc::collect()
   assert(saved == "again-escaped-outer!?")
   assert(Alloc::stats().region_bytes == 0)
+
+fn churn_nursery() -> Unit
+  // Exceed the default nursery size and reach a poll before returning.
+  4.times
+    assert("churn".repeat_text(70000).len() == 350000)
+
+test old_buffer_keeps_young_items_and_region_children
+  let v = vec::with_capacity<String>(65536)
+  65536.times { v.push("old") }
+  Alloc::collect()
+  let before = Alloc::stats().minor_gcs
+  v.set(1234, "replacement-{v.len()}")
+  v.push("truncated-{v.len()}")
+  v.truncate(65536)
+  v.push("appended-{v.len()}")
+  churn_nursery()
+  assert(Alloc::stats().minor_gcs > before)
+  assert(v.at(1234) == "replacement-65536" and v.at(65536) == "appended-65536")
+
+  let outer = vec::with_capacity<Vec<String>>(32768)
+  32768.times { outer.push(v) }
+  Alloc::collect()
+  with Arena
+    // The region builder is reachable only through the old outer buffer.
+    // The strings added through it live on the heap.
+    outer.set(8192, vec::new<String>())
+    let start = Alloc::stats().minor_gcs
+    with Heap
+      outer.at(8192).push("heap-one-{outer.len()}")
+      churn_nursery()
+      outer.at(8192).push("heap-two-{outer.len()}")
+      churn_nursery()
+    assert(Alloc::stats().minor_gcs > start)
+    assert(outer.at(8192).to_list() == ["heap-one-32768", "heap-two-32768"])
+
+  Alloc::collect()
+  assert(v.at(1234) == "replacement-65536" and v.at(65536) == "appended-65536")
+  assert(outer.at(8192).to_list() == ["heap-one-32768", "heap-two-32768"])
+
+fn time_sparse_buffer_writes(n: Int, rounds: Int) -> Int
+  let v = vec::with_capacity<String>(n)
+  n.times { v.push("old") }
+  Alloc::collect()
+  let before = Alloc::stats().minor_gcs
+  let start = time::mono_ms()
+  rounds.times |i|
+    let pos = i % n
+    v.set(pos, "new-{i}")
+    assert("churn".repeat_text(60000).len() == 300000)
+    assert(v.at(pos) == "new-{i}")
+  let elapsed = time::mono_ms() - start
+  assert(Alloc::stats().minor_gcs - before >= rounds / 2)
+  elapsed
+
+test sparse_old_buffer_writes_scale_with_write_count
+  let small = time_sparse_buffer_writes(32768, 512)
+  let large = time_sparse_buffer_writes(524288, 1024)
+  // Sixteen times the live slots, twice the writes and nursery collections.
+  // Allow headroom for scheduling and allocation noise on shared machines.
+  assert(large < 5 * small + 100)

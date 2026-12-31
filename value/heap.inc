@@ -289,6 +289,7 @@ static inline void blob_release(ArcBlob *b) {
 static inline void buffer_free_raw(Buffer *buf) {
     if (!buf) return;
     free(buf->spans);
+    free(buf->dirty_bin_words);
     free(buf->bins);
     free(buf->items);
     free(buf);
@@ -610,6 +611,14 @@ void lm_mark_stack(LmFrame *f) {
             mark_in(h, f->slots[i]);
 }
 
+static void scan_buffer_bins(LmHeap *h, const Buffer *b, int lo, int hi) {
+    if (hi > b->buckets) hi = b->buckets;
+    for (int i = lo; i < hi; i++) {
+        mark_in(h, b->bins[i].key);
+        mark_in(h, b->bins[i].val);
+    }
+}
+
 static void scan_obj_children(LmHeap *h, Obj *p) {
     switch (p->kind) {
     case V_TAG:
@@ -628,10 +637,7 @@ static void scan_obj_children(LmHeap *h, Obj *p) {
             Buffer *b = p->buf;
             for (int i = 0; i < p->n; i++)
                 mark_in(h, b->items[i]);
-            for (int i = 0; i < b->buckets; i++) {
-                mark_in(h, b->bins[i].key);
-                mark_in(h, b->bins[i].val);
-            }
+            scan_buffer_bins(h, b, 0, b->buckets);
         }
         break;
     default:
@@ -725,11 +731,56 @@ static inline void heap_add_old_bytes(LmHeap *h, size_t added) {
         h->old_debt_bytes += added;
 }
 
+static void clear_buffer_dirty(Buffer *b) {
+    b->dirty_items_lo = b->dirty_items_hi = 0;
+    b->dirty_bins_all = false;
+    while (b->dirty_bin_head) {
+        BufferCardWord *word = &b->dirty_bin_words[b->dirty_bin_head - 1];
+        b->dirty_bin_head = word->next;
+        word->bits = 0;
+    }
+}
+
+static void scan_buffer_dirty(LmHeap *h, Obj *o) {
+    Buffer *b = o->buf;
+    for (int i = b->dirty_items_lo; i < b->dirty_items_hi; i++)
+        mark_in(h, b->items[i]);
+    if (b->dirty_bins_all) {
+        scan_buffer_bins(h, b, 0, b->buckets);
+    } else {
+        for (int head = b->dirty_bin_head; head; ) {
+            const BufferCardWord *word = &b->dirty_bin_words[head - 1];
+            for (uint64_t bits = word->bits; bits; bits &= bits - 1) {
+                int lo = (head - 1) * BUFFER_CARD_WORD_BINS
+                         + __builtin_ctzll(bits) * BUFFER_CARD_BINS;
+                scan_buffer_bins(h, b, lo, lo + BUFFER_CARD_BINS);
+            }
+            head = word->next;
+        }
+    }
+    clear_buffer_dirty(b);
+}
+
+static void clear_remembered(LmHeap *h) {
+    for (size_t i = 0; i < h->rem_len; i++) {
+        Obj *o = h->rem_vec[i];
+        o->flags &= (uint8_t)~OBJ_REMEMBERED;
+        if (o->kind == V_BUFFER) {
+            clear_buffer_dirty(o->buf);
+        } else if (o->size_class == 0xFF) {
+            LmLargeHdr *lh = large_hdr(o);
+            lh->dirty_lo = INT32_MAX;
+            lh->dirty_hi = 0;
+        }
+    }
+    h->rem_len = 0;
+}
+
 // Fast non-moving Generational Minor GC: marks only Young objects reachable
 // from the current actor's stack, mailbox/runtime roots, and remembered set.
 static void collect_minor(LmHeap *h) {
     if (h->young_len == 0) {
-        h->rem_len = 0;
+        clear_remembered(h);
         return;
     }
 
@@ -745,7 +796,9 @@ static void collect_minor(LmHeap *h) {
     for (size_t i = 0; i < h->rem_len; i++) {
         Obj *ro = h->rem_vec[i];
         ro->flags &= (uint8_t)~OBJ_REMEMBERED;
-        if (ro->size_class == 0xFF && ro->kind != V_BUFFER) {
+        if (ro->kind == V_BUFFER) {
+            scan_buffer_dirty(h, ro);
+        } else if (ro->size_class == 0xFF) {
             LmLargeHdr *lh = large_hdr(ro);
             int32_t lo = lh->dirty_lo < 0 ? 0 : lh->dirty_lo;
             int32_t hi = lh->dirty_hi > ro->n ? ro->n : lh->dirty_hi;
@@ -879,17 +932,8 @@ static bool inc_transition_to_sweep(LmHeap *h, size_t edge_budget, size_t *edges
     if (h->region_depth > 0)
         region_prune_dead_dirty_outer(h, true);
 
-    // 4. Clear remembered set entries that might die during sweep (minor GC just ran so rem_len == 0)
-    for (size_t i = 0; i < h->rem_len; i++) {
-        Obj *ro = h->rem_vec[i];
-        ro->flags &= (uint8_t)~OBJ_REMEMBERED;
-        if (ro->size_class == 0xFF) {
-            LmLargeHdr *lh = large_hdr(ro);
-            lh->dirty_lo = INT32_MAX;
-            lh->dirty_hi = 0;
-        }
-    }
-    h->rem_len = 0;
+    // 4. Drop remembered entries before sweeping their containers.
+    clear_remembered(h);
 
     // 5. Detach pages & large list for incremental sweep; fresh allocations get clean lists
     h->sweep_pages = h->old_pages;
@@ -1095,6 +1139,7 @@ static void custom_heap_drain_young(LmHeap *h, bool mark_black) {
     h->young_ext_count = 0;
     h->young_large_count = 0;
     h->old_bytes += promoted;
+    clear_remembered(h);
 }
 
 // Incremental mark-and-sweep slice for dedicated data heaps (RtTable, RtRegistry).
@@ -1110,7 +1155,6 @@ bool lm_step_custom_heap(LmHeap *h, size_t work_units,
         custom_heap_drain_young(h, false);
         h->inc_phase = INC_MARK;
         h->gray_len = 0;
-        h->rem_len = 0;
     }
 
     if (h->inc_phase == INC_MARK) {
@@ -1242,6 +1286,30 @@ static inline void lm_check_escape_range(Obj *parent, const V *vals, int n) {
     }
 }
 
+// Buffer barrier indices >= 0 identify items, -1 covers a rehash, and
+// indices <= -2 identify bins. The metadata tracks only Old -> Young edges.
+static inline int buffer_bin_index(int bin) { return -2 - bin; }
+
+static inline void buffer_note_young_edge(Buffer *b, int idx) {
+    if (idx >= 0) {
+        if (b->dirty_items_hi == 0 || idx < b->dirty_items_lo)
+            b->dirty_items_lo = idx;
+        if (idx + 1 > b->dirty_items_hi)
+            b->dirty_items_hi = idx + 1;
+    } else if (idx == -1) {
+        b->dirty_bins_all = true;
+    } else if (!b->dirty_bins_all) {
+        int card = (-2 - idx) / BUFFER_CARD_BINS;
+        int word_idx = card / 64;
+        BufferCardWord *word = &b->dirty_bin_words[word_idx];
+        if (!word->bits) {
+            word->next = b->dirty_bin_head;
+            b->dirty_bin_head = word_idx + 1;
+        }
+        word->bits |= UINT64_C(1) << (card % 64);
+    }
+}
+
 // Unified write barrier for mutable containers (Buffer, set_at, multi-step init):
 //   1. Generational: records Old container pointing to Young child in rem_vec (+ dirty_lo/hi).
 //   2. Incremental Tri-Color: Yuasa SATB (old_val) + Dijkstra (new_val) during INC_MARK.
@@ -1258,7 +1326,9 @@ static inline void heap_write_barrier_idx(LmHeap *h, Obj *parent, int idx, V old
     if ((parent->flags & OBJ_OLD) && lm_is_managed(new_val) && new_val.ptr) {
         Obj *child = (Obj *)new_val.ptr;
         if (child->region_id == 0 && !(child->flags & OBJ_OLD)) {
-            if (parent->size_class == 0xFF && parent->kind != V_BUFFER) {
+            if (parent->kind == V_BUFFER) {
+                buffer_note_young_edge(parent->buf, idx);
+            } else if (parent->size_class == 0xFF) {
                 LmLargeHdr *lh = large_hdr(parent);
                 if (idx >= 0) {
                     if (idx < lh->dirty_lo) lh->dirty_lo = idx;
@@ -1283,10 +1353,6 @@ static inline void heap_write_barrier_idx(LmHeap *h, Obj *parent, int idx, V old
 
 static inline void lm_write_barrier_idx(Obj *parent, int idx, V old_val, V new_val) {
     heap_write_barrier_idx(cur_heap(), parent, idx, old_val, new_val);
-}
-
-static inline void lm_write_barrier(Obj *parent, V old_val, V new_val) {
-    lm_write_barrier_idx(parent, -1, old_val, new_val);
 }
 
 static inline void lm_init_slot(Obj *parent, int idx, V child) {
@@ -1730,7 +1796,9 @@ static V copy_shallow(CopyCtx *ctx, V v) {
             db->buckets = sb->buckets;
             db->used = sb->used;
             db->bins = (Entry *)calloc((size_t)db->buckets, sizeof(Entry));
-            extra += (size_t)db->buckets * sizeof(Entry);
+            size_t card_bytes = buffer_card_words(db->buckets) * sizeof(*db->dirty_bin_words);
+            db->dirty_bin_words = zalloc(card_bytes);
+            extra += (size_t)db->buckets * sizeof(Entry) + card_bytes;
         }
         if (sb->span_cap > 0) {
             db->span_cap = sb->span_cap;
@@ -1859,7 +1927,7 @@ LmCopyStatus lm_copy_to_heap_sliced(LmHeap *dst, V v, V *out_val, size_t *steps_
                     V child = copy_shallow(&ctx, sb->items[i]);
                     db->items[i] = child;
                     if (__builtin_expect(need_wb, 0) && lm_is_managed(child) && child.ptr)
-                        heap_write_barrier_idx(dst, dst_o, -1, VUNIT, child);
+                        heap_write_barrier_idx(dst, dst_o, i, VUNIT, child);
                     batch_steps++;
                     total_steps++;
                     if (ctx.work_len > task_idx + 1U ||
@@ -1878,9 +1946,9 @@ LmCopyStatus lm_copy_to_heap_sliced(LmHeap *dst, V v, V *out_val, size_t *steps_
                         db->bins[bi] = (Entry){ck, cv, sb->bins[bi].hash};
                         if (__builtin_expect(need_wb, 0)) {
                             if (lm_is_managed(ck) && ck.ptr)
-                                heap_write_barrier_idx(dst, dst_o, -1, VUNIT, ck);
+                                heap_write_barrier_idx(dst, dst_o, buffer_bin_index(bi), VUNIT, ck);
                             if (lm_is_managed(cv) && cv.ptr)
-                                heap_write_barrier_idx(dst, dst_o, -1, VUNIT, cv);
+                                heap_write_barrier_idx(dst, dst_o, buffer_bin_index(bi), VUNIT, cv);
                         }
                         batch_steps += 2U;
                         total_steps += 2U;

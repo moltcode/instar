@@ -1,0 +1,38 @@
+import std::list
+
+fn wave64t_option(opt: Option<Int>) -> Option<Int>
+  let g = || {
+    let x = opt?
+    Some(text(x + 1))
+  }
+  let result = g()
+  match result { Some(value) => Some(value.len()), None => None }
+
+fn wave64t_parse(x: Int) -> Result<Int, String>
+  if x < 0 { Err("negative") } else { Ok(x) }
+
+fn exercise_wave64t_try_closures() -> Unit {
+  assert(wave64t_option(Some(9)) == Some(2))
+  assert(wave64t_option(None) == None)
+
+  let results = [1, -1, 3].map(|x| {
+    let v = wave64t_parse(x)?
+    Ok(v + 1)
+  })
+  assert(results == [Ok(2), Err("negative"), Ok(4)])
+
+  let outer = || {
+    let inner = || {
+      let v = wave64t_parse(-1)?
+      Ok(v + 1)
+    }
+    assert(inner() == Err("negative"))
+    let opt: Option<Int> = Some(7)
+    let value = opt?
+    Some(value + 1)
+  }
+  assert(outer() == Some(8))
+}
+
+test try_in_inferred_closures
+  exercise_wave64t_try_closures()

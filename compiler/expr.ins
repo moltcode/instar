@@ -424,7 +424,13 @@ fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> St
   if eat(s,"[") {return index_expr(s,o,x);};
   if eat(s,"?") {
     if lookup(s,"guard")!="" {bad(s,"? is not a guard");};
-    let ret=resolve(s,lookup(s,"result"));
+    var ret=resolve(s,lookup(s,"result"));
+    if char_at(ret,0)=="?" && has("Option Result",outer(t)) {
+      var params=hole(s);
+      if outer(t)=="Result" {params=params+","+arg(t,1);};
+      fit(s,ret,combine(outer(t),params));
+      ret=resolve(s,ret);
+    };
     if outer(ret)!=outer(t) || !has("Option Result",outer(t)) {
       bad(s,"? requires a matching Option or Result function");
     };

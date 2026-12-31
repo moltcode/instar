@@ -39,6 +39,7 @@ printf '\nfn main() -> Unit { exercise_local_containers(); exercise_ordering(); 
 echo 'PASS local container inference and tuple ordering on native and JS with C frames below 48 KiB'
 
 sh tests/wave64q.sh "$work" "$NODE_BIN"
+sh tests/wave64t.sh "$work" "$NODE_BIN"
 
 cat > "$work/wave64o-unordered.ins" <<'INSTAR'
 fn main() -> Unit

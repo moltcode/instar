@@ -32,6 +32,7 @@ struct NativeBuild {
     const char *root;
     const char *target;
     bool release;
+    int jobs;
     const struct NativePackage *packages;
     int link_count;
     char (*link_inputs)[PATH_MAX];

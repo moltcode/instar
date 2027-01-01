@@ -208,6 +208,7 @@ static void program(const char *file) {
             .root = root,
             .target = target_spec,
             .release = release,
+            .jobs = jobs,
             .packages = native_packages,
             .link_count = link_count,
             .link_inputs = link_inputs,

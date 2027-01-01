@@ -41,11 +41,20 @@ void lm_found(const char *kind, const char *name, int line, int col) {
 
 static char root[PATH_MAX], tmp[PATH_MAX], executable[PATH_MAX];
 static bool release;
+static int jobs;
 static const char *target_spec = "";
 static char link_inputs[16][PATH_MAX];
 static int link_count;
 static const char *output;
 static char **program_args;
+static int parse_jobs(const char *s) {
+    if (!s || !*s || strspn(s, "0123456789") != strlen(s))
+        die("--jobs expects a nonnegative integer");
+    errno = 0;
+    unsigned long val = strtoul(s, NULL, 10);
+    if (errno || val > 64) die("--jobs must be between 0 and 64");
+    return (int)val;
+}
 static void add_link_input(const char *file) {
     if (link_count == 16) die("at most 16 linked inputs");
     if (!ends(file, ".c") && !ends(file, ".o") && !ends(file, ".a"))
@@ -217,6 +226,12 @@ static void workspace_test(int n) {
         if (lm_json) args[j++] = "--json";
         args[j++] = targets[i];
         if (release) args[j++] = "--release";
+        char jobs_buf[16];
+        if (jobs > 0) {
+            snprintf(jobs_buf, sizeof jobs_buf, "%d", jobs);
+            args[j++] = "--jobs";
+            args[j++] = jobs_buf;
+        }
         args[j++] = "--filter";
         args[j++] = (char *)lm_query;
         for (int k = 0; k < link_count; k++) {
@@ -258,9 +273,9 @@ static void usage(void) {
          "instar ui shot <APP> [--out frame.png] [--layout out.json] [--width W] [--height H] [--dark] [--click id] [--input id=text]\n"
          "instar find [--json] [--kind KIND] QUERY [FILE|DIRECTORY...]\n"
          "instar deps [INPUT]\ninstar api [PACKAGE|std::MODULE]\n"
-         "instar emit INPUT [--target js]\ninstar build INPUT [-o OUTPUT] [--release] [--target TARGET] [--link FILE] [--max-errors N]\n"
-         "instar run INPUT [--release] [--link FILE] [-- ARG...]\n"
-         "instar test [INPUT] [--filter TEXT] [--release] [--link FILE]\ninstar selfhost\n"
+         "instar emit INPUT [--target js]\ninstar build INPUT [-o OUTPUT] [--release] [--jobs N] [--target TARGET] [--link FILE] [--max-errors N]\n"
+         "instar run INPUT [--release] [--jobs N] [--link FILE] [-- ARG...]\n"
+         "instar test [INPUT] [--filter TEXT] [--release] [--jobs N] [--link FILE]\ninstar selfhost\n"
          "INPUT can be a file, a directory of .ins files or a project with src/ and tests/.");
 }
 int main(int argc, char **argv) {
@@ -408,6 +423,8 @@ int main(int argc, char **argv) {
                 output = argv[i++];
             } else if (build && !strcmp(arg, "--release")) {
                 release = true;
+            } else if (build && (!strcmp(arg, "--jobs") || !strcmp(arg, "-j")) && i < argc) {
+                jobs = parse_jobs(argv[i++]);
             } else if (build && !strcmp(arg, "--link") && i < argc) {
                 add_link_input(argv[i++]);
             } else if (!file && arg[0] != '-') {
@@ -453,6 +470,8 @@ int main(int argc, char **argv) {
         const char *flag = argv[i++];
         if (!strcmp(flag, "--release"))
             release = true;
+        else if ((!strcmp(flag, "--jobs") || !strcmp(flag, "-j")) && i < argc)
+            jobs = parse_jobs(argv[i++]);
         else if (!strcmp(flag, "--link") && i < argc) {
             add_link_input(argv[i++]);
         } else if (!strcmp(flag, "--filter") && i < argc && test)

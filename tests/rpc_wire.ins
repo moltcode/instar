@@ -1,5 +1,7 @@
 // How the RPC client, server and PubSub behave when a peer is slow, strict or wrong.
 
+import std::encoding
+import std::etf
 import std::http
 import std::json
 import std::list
@@ -58,7 +60,11 @@ test rpc_empty_query_token_leaves_the_header
   let client = rpc_ok(rpc::connect_json(url + "?token=", "secret123"))
   assert(rpc::heartbeat(client) == Ok(json::object()))
   rpc::close(client)
-  assert(rpc_error(rpc::connect_json(url + "?token=wrong", "secret123")) != "no error")
+  let alias_client = rpc_ok(rpc::connect_json(url + "?token=&auth_token=secret123", ""))
+  assert(rpc::heartbeat(alias_client) == Ok(json::object()))
+  rpc::close(alias_client)
+  assert(rpc_error(rpc::connect_json(url + "?token=wrong&auth_token=secret123", "secret123")) != "no error")
+  assert(rpc_error(rpc::connect_json(url + "?auth_token=wrong", "secret123")) != "no error")
   assert(rpc_error(rpc::connect_json(url + "?token=", "")) != "no error")
   rpc::shutdown(server)
   pubsub::shutdown(bus)
@@ -127,4 +133,223 @@ test pubsub_refuses_a_dead_subscriber
   assert(call(spawn dead_probe(target), |r| ProbeAwait(r), 5s) == Ok(true))
   assert(pubsub::subscribe(bus, "news", target) == Err("subscriber is not running"))
   assert(pubsub::subscriber_count(bus, "news") == 0)
+  pubsub::shutdown(bus)
+
+fn wire_rpc_frame(peer: WsConn) -> RpcFrame
+  match rpc_ok(ws::recv(peer, 2000))
+    WsBinary(raw) => rpc_ok(rpc_decode_etf_frame(raw))
+    _ => panic("expected a binary Phoenix reply")
+
+fn wire_rpc_response(frame: RpcFrame, ref: String, status: String) -> Json
+  assert(frame.event == "phx_reply")
+  assert(frame.msg_ref == Some(ref))
+  assert(json::string(frame.payload, "status") == Some(status))
+  match json::get(frame.payload, "response")
+    Some(payload) => payload
+    None => panic("missing Phoenix response")
+
+test rpc_custom_routes_and_binary_payloads
+  let bus = pubsub::start()
+  let opts = RpcServerOpts { auth_token: "route-token", ..rpc::default_opts(0, bus) }
+  let config = RpcServerConfig {
+    ws_routes: [
+      RpcWsRoute { path: "/api/socket/naive/websocket", etf_only: true },
+      RpcWsRoute { path: "/api/socket/websocket", etf_only: false },
+    ],
+    ..rpc::default_config(),
+  }
+  let original = rpc_ok(encoding::hex_decode("00ff80c328"))
+  let server = rpc_ok(rpc::serve_with(opts, config, |ctx, event, payload| {
+    match payload {
+      Text(encoded) => {
+        if rpc::decode_binary_payload(payload) == Ok(original) {
+          rpc::ok(json::object() |> json::put("bytes", Text(encoded)))
+        } else {
+          rpc::err("bad_binary", "unexpected bytes")
+        }
+      },
+      _ => rpc::err("bad_binary", "expected base64 text"),
+    }
+  }))
+  let base = "ws://127.0.0.1:{server.port}"
+  let headers = {"authorization": "Bearer route-token"}
+  assert(rpc_error(ws::connect(base + "/socket/websocket", headers, 2000)) != "no error")
+  let dual = rpc_ok(rpc::connect_json(base + "/api/socket/websocket", "route-token"))
+  assert(rpc::heartbeat(dual) == Ok(json::object()))
+  rpc::close(dual)
+
+  let peer = rpc_ok(ws::connect(base + "/api/socket/naive/websocket?auth_token=route-token", {}, 2000))
+  let topic = "rpc:dashboard"
+  let jr = Some("1")
+  assert(rpc_send_frame(peer, false, jr, jr, topic, "phx_join", json::object()) == Ok(()))
+  let denied = wire_rpc_frame(peer)
+  assert(denied.join_ref == jr and denied.topic == topic)
+  assert(json::string(wire_rpc_response(denied, "1", "error"), "reason") == Some("invalid_frame"))
+  assert(pubsub::subscriber_count(bus, topic) == 0)
+
+  assert(ws::send_text(peer, "not a Phoenix frame") == Ok(()))
+  let invalid = wire_rpc_frame(peer)
+  assert(invalid.event == "phx_reply" and invalid.msg_ref == None and invalid.topic == "phoenix")
+  assert(json::string(invalid.payload, "status") == Some("error"))
+
+  assert(rpc_send_frame(peer, true, jr, Some("2"), topic, "phx_join", json::object()) == Ok(()))
+  assert(wire_rpc_response(wire_rpc_frame(peer), "2", "ok") == json::object())
+  let binary = rpc_ok(etf::encode_phoenix_binary(jr, Some("3"), topic, "bytes", original))
+  assert(ws::send_binary(peer, binary) == Ok(()))
+  let reply_body = wire_rpc_response(wire_rpc_frame(peer), "3", "ok")
+  assert(json::string(reply_body, "bytes") == Some("AP+Awyg="))
+  let _ = ws::close(peer)
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+test rpc_explicit_token_validator
+  let bus = pubsub::start()
+  let opts = RpcServerOpts { auth_token: "default-token", ..rpc::default_opts(0, bus) }
+  let config = RpcServerConfig {
+    validate_token: Some(|token| token == Some("first") or token == Some("second") or token == None),
+    ..rpc::default_config(),
+  }
+  let server = rpc_ok(rpc::serve_with(opts, config, |ctx, event, payload| rpc::ok(payload)))
+  let url = "ws://127.0.0.1:{server.port}/socket/websocket"
+  for token in ["first", "second", ""]
+    let client = rpc_ok(rpc::connect_json(url, token))
+    assert(rpc::heartbeat(client) == Ok(json::object()))
+    rpc::close(client)
+  assert(rpc_error(rpc::connect_json(url, "default-token")) != "no error")
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+fn rpc_join_room(ctx: RpcCtx, payload: Json) -> Result<RpcJoin, Json>
+  match json::string(payload, "feed")
+    Some(feed) => Ok(RpcJoin { payload: payload, topics: ["feed:" + feed, "feed:shared"] })
+    None => Err(json::object() |> json::put("reason", Text("missing_feed")))
+
+test rpc_prefix_topics_and_join_subscriptions
+  let bus = pubsub::start()
+  let opts = RpcServerOpts { auth_token: "room-token", allowed_topics: ["room:*"], ..rpc::default_opts(0, bus) }
+  let config = RpcServerConfig { on_join: Some(rpc_join_room), ..rpc::default_config() }
+  let server = rpc_ok(rpc::serve_with(opts, config, |ctx, event, payload| rpc::ok(payload)))
+  let client = rpc_ok(rpc::connect_etf("ws://127.0.0.1:{server.port}/socket/websocket", "room-token"))
+  let first = json::object() |> json::put("feed", Text("first"))
+  let second = json::object() |> json::put("feed", Text("second"))
+
+  assert(rpc_error(rpc::join(client, "roomy:one", first)).contains("unsupported_topic"))
+  assert(rpc_error(rpc::join(client, "room:one", json::object())).contains("missing_feed"))
+  assert(pubsub::subscriber_count(bus, "room:one") == 0)
+  assert(rpc::join(client, "room:one", first) == Ok(first))
+  assert(pubsub::subscriber_count(bus, "room:one") == 1)
+  assert(pubsub::broadcast(bus, "feed:first", "changed", first) == 1)
+  match rpc_ok(rpc::recv(client, 2000))
+    Some(frame) =>
+      assert(frame.topic == "feed:first" and frame.event == "changed" and frame.payload == first)
+      assert(frame.join_ref == Some("3") and frame.msg_ref == None)
+    None => panic("expected a push on an extra topic")
+
+  assert(rpc::join(client, "room:one", second) == Ok(second))
+  assert(pubsub::subscriber_count(bus, "feed:first") == 0)
+  assert(pubsub::subscriber_count(bus, "feed:second") == 1)
+  assert(rpc::join(client, "room:two", first) == Ok(first))
+  assert(pubsub::subscriber_count(bus, "feed:shared") == 1)
+  assert(rpc::leave(client, "room:one") == Ok(json::object()))
+  assert(pubsub::subscriber_count(bus, "feed:second") == 0)
+  assert(pubsub::subscriber_count(bus, "feed:shared") == 1)
+  assert(rpc::leave(client, "room:two") == Ok(json::object()))
+  assert(pubsub::subscriber_count(bus, "feed:shared") == 0)
+  rpc::close(client)
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+fn rpc_custom_http(conn: TcpConn, req: HttpReq) -> Bool
+  match req.path
+    "/info" =>
+      let _ = http::send_text(conn, 200, "endpoint info")
+      true
+    "/events" =>
+      let _ = http::sse_start(conn, "")
+      let _ = http::sse_send(conn, "status", "ready")
+      true
+    _ => false
+
+test rpc_custom_http_and_health_routes
+  let bus = pubsub::start()
+  let opts = RpcServerOpts { auth_token: "http-fixture", ..rpc::default_opts(0, bus) }
+  let config = RpcServerConfig { on_http: Some(rpc_custom_http), ..rpc::default_config() }
+  let server = rpc_ok(rpc::serve_with(opts, config, |ctx, event, payload| rpc::ok(payload)))
+  let url = "http://127.0.0.1:{server.port}"
+  assert(rpc_ok(http::get(url + "/info")).body == "endpoint info")
+  let events = rpc_ok(http::get(url + "/events"))
+  assert(events.status == 200 and events.body.contains("event: status\ndata: ready\n\n"))
+  for path in ["/health", "/api/health"]
+    let health = rpc_ok(http::get(url + path))
+    assert(health.status == 200 and health.body.contains("phoenix-v2-etf"))
+  assert(rpc_ok(http::get(url + "/missing")).status == 404)
+  let client = rpc_ok(rpc::connect_etf("ws://127.0.0.1:{server.port}/api/socket/websocket", "http-fixture"))
+  assert(rpc::heartbeat(client) == Ok(json::object()))
+  rpc::close(client)
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+type RpcGateMsg
+  RpcGateWait(Reply<Unit>)
+  RpcGateStarted
+  RpcGateProbe(Reply<Unit>)
+  RpcGateRelease
+
+actor rpc_gate() receives RpcGateMsg
+  receive
+    RpcGateStarted => rpc_gate_started()
+    _ => defer
+
+actor rpc_gate_started() receives RpcGateMsg
+  receive
+    RpcGateProbe(r) =>
+      reply(r, ())
+      rpc_gate_started()
+    RpcGateRelease => rpc_gate_open()
+    _ => defer
+
+actor rpc_gate_open() receives RpcGateMsg
+  receive
+    RpcGateWait(r) =>
+      reply(r, ())
+      stop
+    _ => defer
+
+test rpc_slow_dispatch_leaves_the_socket_responsive
+  let bus = pubsub::start()
+  let gate = spawn rpc_gate()
+  let opts = RpcServerOpts { auth_token: "dispatch-fixture", ..rpc::default_opts(0, bus) }
+  let server = rpc_ok(rpc::serve(opts, |ctx, event, payload| {
+    if event == "slow" {
+      let _ = send(gate, RpcGateStarted);
+      match call(gate, |r| RpcGateWait(r), 10s) {
+        Ok(_) => rpc::ok(payload),
+        Err(_) => rpc::err("timeout", "slow worker was not released"),
+      }
+    } else {
+      rpc::ok(payload)
+    }
+  }))
+  let peer = rpc_ok(ws::connect("ws://127.0.0.1:{server.port}/socket/websocket", {"authorization": "Bearer dispatch-fixture"}, 2000))
+  let topic = "rpc:dashboard"
+  let jr = Some("1")
+  let payload = json::object()
+  assert(rpc_send_frame(peer, true, jr, jr, topic, "phx_join", payload) == Ok(()))
+  assert(wire_rpc_response(wire_rpc_frame(peer), "1", "ok") == payload)
+  assert(rpc_send_frame(peer, true, jr, Some("2"), topic, "slow", payload) == Ok(()))
+  assert(call(gate, |r| RpcGateProbe(r), 2s) == Ok(()))
+  assert(rpc_send_frame(peer, true, None, Some("3"), "phoenix", "heartbeat", payload) == Ok(()))
+  assert(rpc_send_frame(peer, true, jr, Some("4"), topic, "fast", payload) == Ok(()))
+  let heartbeat = wire_rpc_frame(peer)
+  let fast = wire_rpc_frame(peer)
+  assert(heartbeat.topic == "phoenix" and heartbeat.join_ref == None)
+  assert(wire_rpc_response(heartbeat, "3", "ok") == payload)
+  assert(fast.topic == topic and fast.join_ref == jr)
+  assert(wire_rpc_response(fast, "4", "ok") == payload)
+  let _ = send(gate, RpcGateRelease)
+  let slow = wire_rpc_frame(peer)
+  assert(slow.topic == topic and slow.join_ref == jr)
+  assert(wire_rpc_response(slow, "2", "ok") == payload)
+  let _ = ws::close(peer)
+  rpc::shutdown(server)
   pubsub::shutdown(bus)

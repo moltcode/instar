@@ -1,5 +1,6 @@
 // Phoenix v2 frames shared by JSON and ETF clients and servers.
 
+import std::encoding
 import std::etf
 import std::json
 import std::option
@@ -86,6 +87,12 @@ fn rpc_decode_etf_frame(raw: Bytes) -> Result<RpcFrame, String>
       })
       None => Err("missing event in ETF frame")
     None => Err("missing topic in ETF frame")
+
+// Decode the Base64 Text delivered to a handler for a top-level ETF binary.
+fn rpc::decode_binary_payload(payload: Json) -> Result<Bytes, String>
+  match payload
+    Text(encoded) => encoding::base64_decode(encoded)
+    _ => Err("expected a binary ETF payload")
 
 fn rpc_send_frame(
   conn: WsConn,

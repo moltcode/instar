@@ -439,6 +439,15 @@ fn main() -> Unit
 
 The [network and storage tests](tests/stdlib_net_sql_crypto.ins) run a Phoenix-compatible server from Instar and exercise both wire formats. The [system tests](tests/sys_stdlib.ins) exercise child ownership, PTYs and watch events.
 
+Use `rpc::serve_with(opts, config, handler)` with `rpc::default_config()` to configure the Phoenix listener.
+
+- Set `ws_routes` to a list of `RpcWsRoute { path, etf_only }` records. The defaults accept JSON and ETF at `/socket/websocket` and `/api/socket/websocket`. An ETF-only route replies to text frames with an ETF `phx_reply` error whose reason is `invalid_frame` and keeps the connection open.
+- The server takes the first nonempty credential from `?token=`, `?auth_token=`, and `Authorization: Bearer`, in that order. Set `validate_token` to a function that checks the selected credential to allow multiple tokens. It receives `None` when the request has no credential. A local development listener can explicitly accept `None` with this hook and bind to loopback.
+- Include patterns like `room:*` in `allowed_topics` to permit joins by prefix. An `on_join` hook can return `Ok(RpcJoin { payload, topics })` to set the join reply payload and add PubSub subscriptions, or `Err(payload)` to reject a join. Extra subscriptions remain active while any joined channel uses them. Pushes retain the broadcast topic.
+- Provide `on_http` to serve other requests on the same listener. Return `true` after writing a response or finishing an event stream, or `false` to let the listener send a 404. The built-in `/health` and `/api/health` routes run first.
+
+RPC handlers run concurrently and replies carry the initiating message ref. A top-level binary ETF payload reaches the handler as Base64 `Text`. Use `rpc::decode_binary_payload(payload)` to recover the bytes.
+
 Use `pg::connect(url)` with a `postgres://` or `postgresql://` URL, or `pg::connect_opts(opts)` with `pg::Options`. The default `sslmode=prefer` tries TLS first and allows plaintext if the server declines TLS. `require` requires TLS 1.2 or later and checks the server certificate and name. Both TLS modes use OpenSSL's trust store unless you supply a CA with `ca_file` or `SSL_CERT_FILE`. Cleartext password authentication requires TLS or an explicit `sslmode=disable`.
 
 PostgreSQL boolean, integer, float and JSON columns decode to the corresponding JSON values. Other column types, including exact-decimal `numeric`, use PostgreSQL's text representation. `pg::pool_with` runs its callback on the worker that owns the connection, then resets the session. Use a dedicated connection for subscriptions that stay active across calls. The [database tests](tests/pg.ins) show these APIs.

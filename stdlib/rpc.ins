@@ -15,6 +15,20 @@ struct RpcServer
   listener: TcpListener
   port: Int
 
+struct RpcWsRoute
+  path: String
+  etf_only: Bool
+
+struct RpcServerConfig
+  ws_routes: List<RpcWsRoute>
+  // When supplied, replaces the single-token check. None here means no
+  // validator. None passed to the validator means no request credential.
+  validate_token: Option<fn(Option<String>) -> Bool>
+  on_join: Option<fn(RpcCtx, Json) -> Result<RpcJoin, Json>>
+  // Return true after writing the response. The listener closes the
+  // connection when the handler returns, including after an SSE stream.
+  on_http: Option<fn(TcpConn, HttpReq) -> Bool>
+
 fn rpc::default_opts(port: Int, bus: PubSub) -> RpcServerOpts
   RpcServerOpts {
     host: "127.0.0.1",
@@ -26,6 +40,17 @@ fn rpc::default_opts(port: Int, bus: PubSub) -> RpcServerOpts
     pubsub: bus,
   }
 
+fn rpc::default_config() -> RpcServerConfig
+  RpcServerConfig {
+    ws_routes: [
+      RpcWsRoute { path: "/api/socket/websocket", etf_only: false },
+      RpcWsRoute { path: "/socket/websocket", etf_only: false },
+    ],
+    validate_token: None,
+    on_join: None,
+    on_http: None,
+  }
+
 fn rpc::err(reason: String, detail: String) -> RpcReply
   RpcErr(reason, detail)
 
@@ -34,16 +59,75 @@ fn rpc::ok(payload: Json) -> RpcReply
 
 fn rpc_extract_token(req: HttpReq) -> Option<String>
   match http::query_param(req.query, "token")
-    Some(tok) if tok.len() > 0 => Some(tok)
-    _ => match http::header(req, "authorization")
-      Some(hdr) =>
-        if hdr.starts_with("Bearer ")
-          match hdr.bytes().slice(7, hdr.len() - 7)
-            Some(b) => utf8(b)
-            None => None
-        else
-          None
-      None => None
+    Some(tok) if tok.len() > 0 => return Some(tok)
+    _ => {}
+  match http::query_param(req.query, "auth_token")
+    Some(tok) if tok.len() > 0 => return Some(tok)
+    _ => {}
+  match http::header(req, "authorization")
+    Some(hdr) if hdr.starts_with("Bearer ") and hdr.len() > 7 =>
+      text::slice_utf8(hdr, 7, hdr.len())
+    _ => None
+
+fn rpc_authorized(req: HttpReq, opts: RpcServerOpts, config: RpcServerConfig) -> Bool
+  let token = rpc_extract_token(req)
+  match config.validate_token
+    Some(validate) => validate(token)
+    None =>
+      match token
+        Some(tok) => opts.auth_token.len() > 0 and not tok.starts_with("mrt_") and crypto::secure_eq_str(tok, opts.auth_token)
+        None => false
+
+fn rpc_http_error(conn: TcpConn, status: Int, reason: String) -> Unit
+  let _ = http::send_json(conn, status, json::object() |> json::put("error", Text(reason)))
+
+fn rpc_serve_upgrade(
+  conn: TcpConn,
+  req: HttpReq,
+  opts: RpcServerOpts,
+  config: RpcServerConfig,
+  route: RpcWsRoute,
+  handler: fn(RpcCtx, String, Json) -> RpcReply,
+) -> Unit
+  if rpc_authorized(req, opts, config)
+    match ws::accept(conn, req)
+      Ok(ws_conn) =>
+        rpc_ws_session(ws_conn, opts, route.etf_only, config.on_join, handler)
+        return ()
+      Err(_) => ()
+  else
+    rpc_http_error(conn, 403, "unauthorized")
+  let _ = net::close(conn)
+
+fn rpc_handle_request(
+  conn: TcpConn,
+  req: HttpReq,
+  opts: RpcServerOpts,
+  config: RpcServerConfig,
+  handler: fn(RpcCtx, String, Json) -> RpcReply,
+) -> Unit
+  if req.method == "GET" and (req.path == "/health" or req.path == "/api/health")
+    let body = json::object()
+      |> json::put("status", Text("ok"))
+      |> json::put("engine", Text("instar"))
+      |> json::put("protocol", Text("phoenix-v2-etf"))
+    let _ = http::send_json(conn, 200, body)
+    let _ = net::close(conn)
+    return ()
+  if req.is_ws_upgrade
+    match config.ws_routes.find(|route| route.path == req.path)
+      Some(route) =>
+        rpc_serve_upgrade(conn, req, opts, config, route, handler)
+        return ()
+      None =>
+        if req.path == "/api/socket/local/websocket" or req.path == "/api/socket/run/websocket"
+          rpc_http_error(conn, 403, "forbidden")
+          let _ = net::close(conn)
+          return ()
+  match config.on_http
+    Some(on_http) if on_http(conn, req) => ()
+    _ => rpc_http_error(conn, 404, "not_found")
+  let _ = net::close(conn)
 
 type RpcActorMsg
   RpcActorStop
@@ -51,83 +135,41 @@ type RpcActorMsg
 actor rpc_conn_actor(
   conn: TcpConn,
   opts: RpcServerOpts,
+  config: RpcServerConfig,
   handler: fn(RpcCtx, String, Json) -> RpcReply,
 ) receives RpcActorMsg
   match http::read_request(conn, 15000)
-    Ok(opt) => match opt
-      Some(req) =>
-        if req.method == "GET" and (req.path == "/health" or req.path == "/api/health")
-          let body = json::object()
-            |> json::put("status", Text("ok"))
-            |> json::put("engine", Text("instar"))
-            |> json::put("protocol", Text("phoenix-v2-etf"))
-          let _ = http::send_json(conn, 200, body)
-          let _ = net::close(conn)
-          stop
-        else
-          if not req.is_ws_upgrade
-            let err_body = json::object() |> json::put("error", Text("not_found"))
-            let _ = http::send_json(conn, 404, err_body)
-            let _ = net::close(conn)
-            stop
-          else
-            if req.path == "/api/socket/local/websocket" or req.path == "/api/socket/run/websocket"
-              let err_body = json::object() |> json::put("error", Text("forbidden"))
-              let _ = http::send_json(conn, 403, err_body)
-              let _ = net::close(conn)
-              stop
-            else
-              if req.path == "/api/socket/websocket" or req.path == "/socket/websocket"
-                let authorized = if opts.auth_token.len() == 0
-                  false
-                else
-                  match rpc_extract_token(req)
-                    Some(tok) => not tok.starts_with("mrt_") and crypto::secure_eq_str(tok, opts.auth_token)
-                    None => false
-                if not authorized
-                  let err_body = json::object() |> json::put("error", Text("unauthorized"))
-                  let _ = http::send_json(conn, 403, err_body)
-                  let _ = net::close(conn)
-                  stop
-                else
-                  match ws::accept(conn, req)
-                    Ok(ws_conn) =>
-                      rpc_ws_session(ws_conn, opts, handler)
-                      stop
-                    Err(_) =>
-                      let _ = net::close(conn)
-                      stop
-              else
-                let err_body = json::object() |> json::put("error", Text("not_found"))
-                let _ = http::send_json(conn, 404, err_body)
-                let _ = net::close(conn)
-                stop
-      None =>
-        let _ = net::close(conn)
-        stop
-    Err(_) =>
+    Ok(Some(req)) => rpc_handle_request(conn, req, opts, config, handler)
+    _ =>
       let _ = net::close(conn)
-      stop
+  stop
 
 actor rpc_accept_loop(
   listener: TcpListener,
   opts: RpcServerOpts,
+  config: RpcServerConfig,
   handler: fn(RpcCtx, String, Json) -> RpcReply,
 ) receives RpcActorMsg
   match net::accept(listener, -1)
-    Ok(opt) => match opt
-      Some(conn) =>
-        let _ = spawn rpc_conn_actor(conn, opts, handler)
-        rpc_accept_loop(listener, opts, handler)
-      None => rpc_accept_loop(listener, opts, handler)
+    Ok(Some(conn)) =>
+      let _ = spawn rpc_conn_actor(conn, opts, config, handler)
+      rpc_accept_loop(listener, opts, config, handler)
+    Ok(None) => rpc_accept_loop(listener, opts, config, handler)
     Err(_) => stop
 
 fn rpc::serve(
   opts: RpcServerOpts,
   handler: fn(RpcCtx, String, Json) -> RpcReply,
 ) -> Result<RpcServer, String>
+  rpc::serve_with(opts, rpc::default_config(), handler)
+
+fn rpc::serve_with(
+  opts: RpcServerOpts,
+  config: RpcServerConfig,
+  handler: fn(RpcCtx, String, Json) -> RpcReply,
+) -> Result<RpcServer, String>
   let listener = net::listen(opts.host, opts.port)?
-  let _ = spawn rpc_accept_loop(listener, opts, handler)
+  let _ = spawn rpc_accept_loop(listener, opts, config, handler)
   Ok(RpcServer { listener: listener, port: listener.port })
 
 fn rpc::shutdown(server: RpcServer) -> Unit

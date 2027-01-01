@@ -1,8 +1,10 @@
 // Server-side Phoenix joins, dispatch, and outbound PubSub delivery.
 
 import std::json
+import std::list
 import std::pubsub
 import std::rpc_frame
+import std::text
 import std::ws
 
 struct RpcServerOpts
@@ -25,44 +27,50 @@ type RpcReply
   RpcError(Json)
   RpcErr(String, String)
 
+// A successful on_join hook supplies the response and extra PubSub topics.
+// The channel's own topic is always subscribed.
+struct RpcJoin
+  payload: Json
+  topics: List<String>
+
+struct RpcJoined
+  join_ref: Option<String>
+  topics: List<String>
+
 fn rpc_reply_payload(status: String, response: Json) -> Json
   json::object()
     |> json::put("status", Text(status))
     |> json::put("response", response)
 
-// Per-connection writer actor: owns all outbound WS writes so PubSub broadcasts
-// deliver immediately without colliding with concurrent RPC replies or stalling reads.
 type RpcWriterMsg
   RpcWriteSend(Bool, Option<String>, Option<String>, String, String, Json)
   RpcWriteSetEtf(Bool)
-  RpcWriteTrackJoin(String, Option<String>)
-  RpcWriteTrackLeave(String)
+  RpcWriteTrackJoins(Map<String, RpcJoined>)
   RpcWritePubSub(String, String, Json)
   RpcWriterStop
 
+// One writer serializes all replies and broadcasts for a connection.
 actor rpc_writer_loop(
   conn: WsConn,
   use_etf: Bool,
-  joins: Map<String, Option<String>>,
+  joins: Map<String, RpcJoined>,
 ) receives RpcWriterMsg
   receive
     RpcWriteSetEtf(mode) => rpc_writer_loop(conn, mode, joins)
-    RpcWriteTrackJoin(topic, jr) => rpc_writer_loop(conn, use_etf, joins.insert(topic, jr))
-    RpcWriteTrackLeave(topic) => rpc_writer_loop(conn, use_etf, joins.remove(topic))
+    RpcWriteTrackJoins(next) => rpc_writer_loop(conn, use_etf, next)
     RpcWriteSend(etf_mode, jr, rf, topic, event, payload) =>
       let _ = rpc_send_frame(conn, etf_mode, jr, rf, topic, event, payload)
-      rpc_writer_loop(conn, etf_mode, joins)
+      rpc_writer_loop(conn, use_etf, joins)
     RpcWritePubSub(topic, event, payload) =>
-      let jr = match joins.get(topic)
-        Some(x) => x
-        None => match joins.get("rpc:dashboard")
-          Some(x) => x
-          None => None
-      let _ = rpc_send_frame(conn, use_etf, jr, None, topic, event, payload)
+      let owner = rpc_subscription_owner(joins, topic)
+      match owner
+        Some(join) =>
+          let _ = rpc_send_frame(conn, use_etf, join.join_ref, None, topic, event, payload)
+        None => ()
       rpc_writer_loop(conn, use_etf, joins)
     RpcWriterStop => stop
 
-// Forwarder actor subscribing to PubSub; stops automatically when writer stops.
+// The reader kills this actor on disconnect so PubSub drops its subscriptions.
 actor rpc_pubsub_forwarder(writer: Pid<RpcWriterMsg>) receives PubSubEvent
   receive
     PubSubBroadcast(topic, event, payload) =>
@@ -70,10 +78,27 @@ actor rpc_pubsub_forwarder(writer: Pid<RpcWriterMsg>) receives PubSubEvent
         Ok(_) => rpc_pubsub_forwarder(writer)
         Err(_) => stop
 
+fn rpc_subscription_owner(joins: Map<String, RpcJoined>, topic: String) -> Option<RpcJoined>
+  match joins.get(topic)
+    Some(join) => return Some(join)
+    None => {}
+  for (_, join) in joins
+    if join.topics.any(|t| t == topic)
+      return Some(join)
+  None
+
+fn rpc_topic_matches(pattern: String, topic: String) -> Bool
+  if ends_with(pattern, ":*")
+    match text::slice_utf8(pattern, 0, pattern.len() - 1)
+      Some(prefix) => topic.starts_with(prefix)
+      None => false
+  else
+    pattern == topic
+
 fn rpc_topic_allowed(opts: RpcServerOpts, topic: String) -> Bool
   topic == "rpc:dashboard"
     or topic.starts_with("machine:")
-    or opts.allowed_topics.any(|t| t == topic)
+    or opts.allowed_topics.any(|pattern| rpc_topic_matches(pattern, topic))
 
 fn rpc_hydrated_payload(opts: RpcServerOpts) -> Json
   let machine = json::object()
@@ -81,22 +106,48 @@ fn rpc_hydrated_payload(opts: RpcServerOpts) -> Json
     |> json::put("name", Text(opts.machine_name))
   json::object() |> json::put("machine", machine)
 
-// Handles frames until the socket closes or sends a frame it cannot decode.
-fn rpc_ws_serve(
-  conn: WsConn,
-  opts: RpcServerOpts,
-  writer: Pid<RpcWriterMsg>,
-  bridge: Pid<PubSubEvent>,
-  joined: Map<String, Option<String>>,
-  handler: fn(RpcCtx, String, Json) -> RpcReply,
+struct RpcSession
+  opts: RpcServerOpts
+  etf_only: Bool
+  writer: Pid<RpcWriterMsg>
+  bridge: Pid<PubSubEvent>
+  on_join: Option<fn(RpcCtx, Json) -> Result<RpcJoin, Json>>
+  handler: fn(RpcCtx, String, Json) -> RpcReply
+
+fn rpc_send_reply(
+  writer: Pid<RpcWriterMsg>, frame: RpcFrame, is_etf: Bool, status: String, payload: Json,
 ) -> Unit
+  let _ = send(writer, RpcWriteSend(
+    is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply", rpc_reply_payload(status, payload),
+  ))
+
+fn rpc_reply_error(reason: String) -> Json
+  json::object() |> json::put("reason", Text(reason))
+
+// Reject text on ETF-only routes while preserving refs when the text contains
+// a Phoenix frame. An unparseable text frame gets an uncorrelated error.
+fn rpc_reject_text(writer: Pid<RpcWriterMsg>, raw: String) -> Unit
+  let payload = rpc_reply_error("invalid_frame")
+  match rpc_decode_json_frame(raw)
+    Ok(frame) => rpc_send_reply(writer, frame, true, "error", payload)
+    Err(_) =>
+      let _ = send(writer, RpcWriteSend(
+        true, None, None, "phoenix", "phx_reply", rpc_reply_payload("error", payload),
+      ))
+
+fn rpc_ws_serve(conn: WsConn, session: RpcSession, joined: Map<String, RpcJoined>) -> Unit
   let next = match ws::recv(conn, 30000)
     Ok(WsBinary(raw)) => match rpc_decode_etf_frame(raw)
-      Ok(frame) => Some(rpc_handle_frame(frame, true, opts, writer, bridge, joined, handler))
+      Ok(frame) => Some(rpc_handle_frame(frame, true, session, joined))
       Err(_) => None
-    Ok(WsText(raw)) => match rpc_decode_json_frame(raw)
-      Ok(frame) => Some(rpc_handle_frame(frame, false, opts, writer, bridge, joined, handler))
-      Err(_) => None
+    Ok(WsText(raw)) =>
+      if session.etf_only
+        rpc_reject_text(session.writer, raw)
+        Some(joined)
+      else
+        match rpc_decode_json_frame(raw)
+          Ok(frame) => Some(rpc_handle_frame(frame, false, session, joined))
+          Err(_) => None
     Ok(WsPing(p)) =>
       let _ = ws::send_pong(conn, p)
       Some(joined)
@@ -105,110 +156,134 @@ fn rpc_ws_serve(
     Ok(WsClosed) => None
     Err(_) => None
   match next
-    Some(still_joined) => rpc_ws_serve(conn, opts, writer, bridge, still_joined, handler)
+    Some(still_joined) => rpc_ws_serve(conn, session, still_joined)
     None => ()
 
-fn rpc_handle_frame(
+fn rpc_join_reply(session: RpcSession, ctx: RpcCtx, payload: Json) -> Result<RpcJoin, Json>
+  match session.on_join
+    Some(on_join) => on_join(ctx, payload)
+    None => Ok(RpcJoin { payload: json::object(), topics: [] })
+
+fn rpc_subscribe_join(
+  session: RpcSession, joined: Map<String, RpcJoined>, topics: List<String>,
+) -> Result<Unit, String>
+  let bus = session.opts.pubsub
+  var added: List<String> = []
+  for topic in topics
+    if rpc_subscription_owner(joined, topic) == None
+      match pubsub::subscribe(bus, topic, session.bridge)
+        Ok(_) =>
+          added = added.push(topic)
+        Err(why) =>
+          added.each { |t| pubsub::unsubscribe(bus, t, session.bridge) }
+          return Err(why)
+  Ok(())
+
+fn rpc_unsubscribe_join(
+  session: RpcSession, old: Option<RpcJoined>, still_joined: Map<String, RpcJoined>,
+) -> Unit
+  match old
+    Some(join) =>
+      for topic in join.topics
+        if rpc_subscription_owner(still_joined, topic) == None
+          pubsub::unsubscribe(session.opts.pubsub, topic, session.bridge)
+    None => ()
+
+fn rpc_handle_join(
+  frame: RpcFrame, is_etf: Bool, session: RpcSession, ctx: RpcCtx, joined: Map<String, RpcJoined>,
+) -> Map<String, RpcJoined>
+  if not rpc_topic_allowed(session.opts, frame.topic)
+    rpc_send_reply(session.writer, frame, is_etf, "error", rpc_reply_error("unsupported_topic"))
+    return joined
+  let old_join = joined.get(frame.topic)
+  if old_join == None and joined.len() >= 32
+    rpc_send_reply(session.writer, frame, is_etf, "error", rpc_reply_error("subscription_limit"))
+    return joined
+  match rpc_join_reply(session, ctx, frame.payload)
+    Err(payload) =>
+      rpc_send_reply(session.writer, frame, is_etf, "error", payload)
+      return joined
+    Ok(join) =>
+      let topics = join.topics.push(frame.topic)
+      let subscriptions = if frame.topic == "rpc:dashboard" { topics.push("invalidations_v1") } else { topics }
+      let subscriptions = list::unique(subscriptions)
+      match rpc_subscribe_join(session, joined, subscriptions)
+        Err(why) =>
+          let error_body = rpc_reply_error("subscribe_failed") |> json::put("detail", Text(why))
+          rpc_send_reply(session.writer, frame, is_etf, "error", error_body)
+          return joined
+        Ok(_) => ()
+      let next = joined.insert(frame.topic, RpcJoined { join_ref: frame.join_ref, topics: subscriptions })
+      let _ = send(session.writer, RpcWriteTrackJoins(next))
+      rpc_unsubscribe_join(session, old_join, next)
+      rpc_send_reply(session.writer, frame, is_etf, "ok", join.payload)
+      if frame.topic.starts_with("machine:")
+        let _ = send(session.writer, RpcWriteSend(
+          is_etf, frame.join_ref, None, frame.topic, "hydrated", rpc_hydrated_payload(session.opts),
+        ))
+      return next
+
+actor rpc_dispatch(
+  writer: Pid<RpcWriterMsg>,
+  handler: fn(RpcCtx, String, Json) -> RpcReply,
+  ctx: RpcCtx,
   frame: RpcFrame,
   is_etf: Bool,
-  opts: RpcServerOpts,
-  writer: Pid<RpcWriterMsg>,
-  bridge: Pid<PubSubEvent>,
-  joined: Map<String, Option<String>>,
-  handler: fn(RpcCtx, String, Json) -> RpcReply,
-) -> Map<String, Option<String>>
-  let _ = send(writer, RpcWriteSetEtf(is_etf))
+) receives RpcWriterMsg
+  match handler(ctx, frame.event, frame.payload)
+    RpcOk(resp) => rpc_send_reply(writer, frame, is_etf, "ok", resp)
+    RpcError(err_json) => rpc_send_reply(writer, frame, is_etf, "error", err_json)
+    RpcErr(reason, detail) =>
+      let body = rpc_reply_error(reason) |> json::put("detail", Text(detail))
+      rpc_send_reply(writer, frame, is_etf, "error", body)
+  stop
+
+fn rpc_handle_frame(
+  frame: RpcFrame, is_etf: Bool, session: RpcSession, joined: Map<String, RpcJoined>,
+) -> Map<String, RpcJoined>
+  let _ = send(session.writer, RpcWriteSetEtf(is_etf))
   if frame.topic == "phoenix" and frame.event == "heartbeat"
-    let _ = send(writer, RpcWriteSend(
-      is_etf, frame.join_ref, frame.msg_ref, "phoenix", "phx_reply",
-      rpc_reply_payload("ok", json::object()),
-    ))
-    return joined
-  if frame.event == "phx_join"
-    if not rpc_topic_allowed(opts, frame.topic)
-      let err_body = json::object() |> json::put("reason", Text("unsupported_topic"))
-      let _ = send(writer, RpcWriteSend(
-        is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply",
-        rpc_reply_payload("error", err_body),
-      ))
-      return joined
-    if not joined.contains(frame.topic) and joined.len() >= 32
-      let err_body = json::object() |> json::put("reason", Text("subscription_limit"))
-      let _ = send(writer, RpcWriteSend(
-        is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply",
-        rpc_reply_payload("error", err_body),
-      ))
-      return joined
-    // Without a subscription the client would wait for updates that never come.
-    match pubsub::subscribe(opts.pubsub, frame.topic, bridge)
-      Ok(_) => {}
-      Err(why) =>
-        let err_body = json::object() |> json::put("reason", Text("subscribe_failed")) |> json::put("detail", Text(why))
-        let _ = send(writer, RpcWriteSend(
-          is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply",
-          rpc_reply_payload("error", err_body),
-        ))
-        return joined
-    let next_joined = joined.insert(frame.topic, frame.join_ref)
-    let _ = send(writer, RpcWriteTrackJoin(frame.topic, frame.join_ref))
-    if frame.topic == "rpc:dashboard"
-      let _ = pubsub::subscribe(opts.pubsub, "invalidations_v1", bridge)
-    let _ = send(writer, RpcWriteSend(
-      is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply",
-      rpc_reply_payload("ok", json::object()),
-    ))
-    if frame.topic.starts_with("machine:")
-      let _ = send(writer, RpcWriteSend(
-        is_etf, frame.join_ref, None, frame.topic, "hydrated",
-        rpc_hydrated_payload(opts),
-      ))
-    return next_joined
-  if frame.event == "phx_leave"
-    let next_joined = joined.remove(frame.topic)
-    let _ = send(writer, RpcWriteTrackLeave(frame.topic))
-    pubsub::unsubscribe(opts.pubsub, frame.topic, bridge)
-    if frame.topic == "rpc:dashboard"
-      pubsub::unsubscribe(opts.pubsub, "invalidations_v1", bridge)
-    let _ = send(writer, RpcWriteSend(
-      is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply",
-      rpc_reply_payload("ok", json::object()),
-    ))
-    return next_joined
-  if not joined.contains(frame.topic)
-    let err_body = json::object() |> json::put("reason", Text("not_joined"))
-    let _ = send(writer, RpcWriteSend(
-      is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply",
-      rpc_reply_payload("error", err_body),
-    ))
+    rpc_send_reply(session.writer, frame, is_etf, "ok", json::object())
     return joined
   let ctx = RpcCtx {
     topic: frame.topic,
     join_ref: frame.join_ref,
     msg_ref: frame.msg_ref,
-    pubsub: opts.pubsub,
+    pubsub: session.opts.pubsub,
   }
-  let reply_body = match handler(ctx, frame.event, frame.payload)
-    RpcOk(resp) => rpc_reply_payload("ok", resp)
-    RpcError(err_json) => rpc_reply_payload("error", err_json)
-    RpcErr(reason, detail) =>
-      let eb = json::object()
-        |> json::put("reason", Text(reason))
-        |> json::put("detail", Text(detail))
-      rpc_reply_payload("error", eb)
-  let _ = send(writer, RpcWriteSend(
-    is_etf, frame.join_ref, frame.msg_ref, frame.topic, "phx_reply", reply_body,
-  ))
+  if frame.event == "phx_join"
+    return rpc_handle_join(frame, is_etf, session, ctx, joined)
+  if frame.event == "phx_leave"
+    let next = joined.remove(frame.topic)
+    let _ = send(session.writer, RpcWriteTrackJoins(next))
+    rpc_unsubscribe_join(session, joined.get(frame.topic), next)
+    rpc_send_reply(session.writer, frame, is_etf, "ok", json::object())
+    return next
+  if not joined.contains(frame.topic)
+    rpc_send_reply(session.writer, frame, is_etf, "error", rpc_reply_error("not_joined"))
+    return joined
+  let _ = spawn rpc_dispatch(session.writer, session.handler, ctx, frame, is_etf)
   joined
 
 fn rpc_ws_session(
   conn: WsConn,
   opts: RpcServerOpts,
+  etf_only: Bool,
+  on_join: Option<fn(RpcCtx, Json) -> Result<RpcJoin, Json>>,
   handler: fn(RpcCtx, String, Json) -> RpcReply,
 ) -> Unit
-  let empty_joins: Map<String, Option<String>> = Map::new()
+  let empty_joins: Map<String, RpcJoined> = Map::new()
   let writer = spawn_link rpc_writer_loop(conn, true, empty_joins)
   let bridge = spawn_link rpc_pubsub_forwarder(writer)
-  rpc_ws_serve(conn, opts, writer, bridge, empty_joins, handler)
+  let session = RpcSession {
+    opts: opts,
+    etf_only: etf_only,
+    writer: writer,
+    bridge: bridge,
+    on_join: on_join,
+    handler: handler,
+  }
+  rpc_ws_serve(conn, session, empty_joins)
   unlink(writer)
   unlink(bridge)
   let _ = send(writer, RpcWriterStop)

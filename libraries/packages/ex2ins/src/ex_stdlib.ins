@@ -1,336 +1,219 @@
 // SPDX-License-Identifier: MIT
-// Elixir stdlib and OTP call rewriter targeting ex_compat, otp_compat, and std::*.
+// Call routing is arity-aware. User functions take the shared runtime and Json
+// values. Native callbacks retain their function type at the compatibility edge.
+import std::encoding
+import std::json
 import std::list
 import std::map
 import std::option
 import std::text
 
-pub struct ExCallRewrite
-  expr: String
-  matched_compat: Bool
-  todo_note: String
+fn fn_arity(node: Json) -> Int
+  ex_json_int(node, "arity")
 
-pub fn ex_rewrite_remote_call(mod_name: String, fun_name: String, args: List<String>) -> ExCallRewrite
-  let joined = join(args, ", ")
-  let m = mod_name
-  let f = ex_snake_ident(fun_name)
+fn function_default_args(node: Json) -> List<Json>
+  for clause in ex_json_list(node, "clauses")
+    let args = ex_json_list(clause, "args")
+    if args.any { ex_json_kind(it) == "default" } { return args }
+  []
 
-  // Enum -> ex_enum (ex_compat)
-  if m == "Enum"
-    match fun_name
-      "map" => return ExCallRewrite { expr: "ex_compat::ex_enum::map({joined})", matched_compat: true, todo_note: "" }
-      "filter" => return ExCallRewrite { expr: "ex_compat::ex_enum::filter({joined})", matched_compat: true, todo_note: "" }
-      "reject" => return ExCallRewrite { expr: "ex_compat::ex_enum::reject({joined})", matched_compat: true, todo_note: "" }
-      "reduce" => return ExCallRewrite { expr: "ex_compat::ex_enum::reduce({joined})", matched_compat: true, todo_note: "" }
-      "find" if args.len() == 2 =>
-        let a0 = list::at(args, 0)
-        let a1 = list::at(args, 1)
-        return ExCallRewrite { expr: "ex_compat::ex_enum::find({a0}, None, {a1})", matched_compat: true, todo_note: "" }
-      "find" => return ExCallRewrite { expr: "ex_compat::ex_enum::find({joined})", matched_compat: true, todo_note: "" }
-      "find_value" if args.len() == 2 =>
-        let a0 = list::at(args, 0)
-        let a1 = list::at(args, 1)
-        return ExCallRewrite { expr: "ex_compat::ex_enum::find_value({a0}, None, {a1})", matched_compat: true, todo_note: "" }
-      "find_value" => return ExCallRewrite { expr: "ex_compat::ex_enum::find_value({joined})", matched_compat: true, todo_note: "" }
-      "any?" => return ExCallRewrite { expr: "ex_compat::ex_enum::any({joined})", matched_compat: true, todo_note: "" }
-      "all?" => return ExCallRewrite { expr: "ex_compat::ex_enum::all({joined})", matched_compat: true, todo_note: "" }
-      "member?" => return ExCallRewrite { expr: "ex_compat::ex_enum::member({joined})", matched_compat: true, todo_note: "" }
-      "count" if args.len() == 1 => return ExCallRewrite { expr: "ex_compat::ex_enum::count({joined})", matched_compat: true, todo_note: "" }
-      "count" => return ExCallRewrite { expr: "ex_compat::ex_enum::count_by({joined})", matched_compat: true, todo_note: "" }
-      "empty?" => return ExCallRewrite { expr: "ex_compat::ex_enum::empty({joined})", matched_compat: true, todo_note: "" }
-      "each" => return ExCallRewrite { expr: "ex_compat::ex_enum::each({joined})", matched_compat: true, todo_note: "" }
-      "at" if args.len() == 2 =>
-        let a0 = list::at(args, 0)
-        let a1 = list::at(args, 1)
-        return ExCallRewrite { expr: "ex_compat::ex_enum::at({a0}, {a1}, None)", matched_compat: true, todo_note: "" }
-      "at" => return ExCallRewrite { expr: "ex_compat::ex_enum::at({joined})", matched_compat: true, todo_note: "" }
-      "take" => return ExCallRewrite { expr: "ex_compat::ex_enum::take({joined})", matched_compat: true, todo_note: "" }
-      "drop" => return ExCallRewrite { expr: "ex_compat::ex_enum::drop({joined})", matched_compat: true, todo_note: "" }
-      "reverse" => return ExCallRewrite { expr: "ex_compat::ex_enum::reverse({joined})", matched_compat: true, todo_note: "" }
-      "uniq" => return ExCallRewrite { expr: "ex_compat::ex_enum::uniq({joined})", matched_compat: true, todo_note: "" }
-      "uniq_by" => return ExCallRewrite { expr: "ex_compat::ex_enum::uniq_by({joined})", matched_compat: true, todo_note: "" }
-      "flat_map" => return ExCallRewrite { expr: "ex_compat::ex_enum::flat_map({joined})", matched_compat: true, todo_note: "" }
-      "concat" => return ExCallRewrite { expr: "ex_compat::ex_enum::concat({joined})", matched_compat: true, todo_note: "" }
-      "with_index" => return ExCallRewrite { expr: "ex_compat::ex_enum::with_index({joined})", matched_compat: true, todo_note: "" }
-      "zip" => return ExCallRewrite { expr: "ex_compat::ex_enum::zip({joined})", matched_compat: true, todo_note: "" }
-      "join" if args.len() == 1 =>
-        let a0 = list::at(args, 0)
-        return ExCallRewrite { expr: "ex_compat::ex_enum::join({a0}, \"\")", matched_compat: true, todo_note: "" }
-      "join" => return ExCallRewrite { expr: "ex_compat::ex_enum::join({joined})", matched_compat: true, todo_note: "" }
-      "sum" => return ExCallRewrite { expr: "ex_compat::ex_enum::sum({joined})", matched_compat: true, todo_note: "" }
-      "sort" => return ExCallRewrite { expr: "ex_compat::ex_enum::sort_strings({joined})", matched_compat: true, todo_note: "" }
-      "sort_by" => return ExCallRewrite { expr: "ex_compat::ex_enum::sort_by_string({joined})", matched_compat: true, todo_note: "" }
-      "group_by" => return ExCallRewrite { expr: "ex_compat::ex_enum::group_by({joined})", matched_compat: true, todo_note: "" }
-      "frequencies" => return ExCallRewrite { expr: "ex_compat::ex_enum::frequencies({joined})", matched_compat: true, todo_note: "" }
-      "split_with" => return ExCallRewrite { expr: "ex_compat::ex_enum::split_with({joined})", matched_compat: true, todo_note: "" }
-      "chunk_every" => return ExCallRewrite { expr: "ex_compat::ex_enum::chunk_every({joined})", matched_compat: true, todo_note: "" }
-      "into" => return ExCallRewrite { expr: "ex_compat::ex_enum::into_map({joined})", matched_compat: true, todo_note: "" }
-      "reduce_while" => return ExCallRewrite { expr: "ex_compat::ex_enum::reduce({joined})", matched_compat: true, todo_note: "convert reduce_while halt/cont" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_enum::{f}({joined})", matched_compat: true, todo_note: "check Enum.{fun_name} arity" }
+fn function_defaults(node: Json) -> Int
+  function_default_args(node).count { ex_json_kind(it) == "default" }
 
-  // Map -> ex_map (ex_compat)
-  if m == "Map"
-    match fun_name
-      "new" => return ExCallRewrite { expr: "ex_compat::ex_map::new()", matched_compat: true, todo_note: "" }
-      "get" if args.len() == 2 =>
-        let a0 = list::at(args, 0)
-        let a1 = list::at(args, 1)
-        return ExCallRewrite { expr: "ex_compat::ex_map::get_opt({a0}, {a1})", matched_compat: true, todo_note: "" }
-      "get" => return ExCallRewrite { expr: "ex_compat::ex_map::get({joined})", matched_compat: true, todo_note: "" }
-      "fetch" => return ExCallRewrite { expr: "ex_compat::ex_map::fetch({joined})", matched_compat: true, todo_note: "" }
-      "fetch!" => return ExCallRewrite { expr: "ex_compat::ex_map::fetch({joined})", matched_compat: true, todo_note: "" }
-      "has_key?" => return ExCallRewrite { expr: "ex_compat::ex_map::has_key({joined})", matched_compat: true, todo_note: "" }
-      "put" => return ExCallRewrite { expr: "ex_compat::ex_map::put({joined})", matched_compat: true, todo_note: "" }
-      "put_new" => return ExCallRewrite { expr: "ex_compat::ex_map::put_new({joined})", matched_compat: true, todo_note: "" }
-      "delete" => return ExCallRewrite { expr: "ex_compat::ex_map::delete({joined})", matched_compat: true, todo_note: "" }
-      "pop" => return ExCallRewrite { expr: "ex_compat::ex_map::pop({joined})", matched_compat: true, todo_note: "" }
-      "update" => return ExCallRewrite { expr: "ex_compat::ex_map::update({joined})", matched_compat: true, todo_note: "" }
-      "merge" => return ExCallRewrite { expr: "ex_compat::ex_map::merge({joined})", matched_compat: true, todo_note: "" }
-      "keys" => return ExCallRewrite { expr: "ex_compat::ex_map::keys({joined})", matched_compat: true, todo_note: "" }
-      "values" => return ExCallRewrite { expr: "ex_compat::ex_map::values({joined})", matched_compat: true, todo_note: "" }
-      "to_list" => return ExCallRewrite { expr: "ex_compat::ex_map::to_list({joined})", matched_compat: true, todo_note: "" }
-      "from_struct" => return ExCallRewrite { expr: "{joined}", matched_compat: true, todo_note: "" }
-      "take" => return ExCallRewrite { expr: "ex_compat::ex_map::take({joined})", matched_compat: true, todo_note: "" }
-      "drop" => return ExCallRewrite { expr: "ex_compat::ex_map::drop({joined})", matched_compat: true, todo_note: "" }
-      "size" => return ExCallRewrite { expr: "ex_compat::ex_map::size({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_map::{f}({joined})", matched_compat: true, todo_note: "check Map.{fun_name} arity" }
+fn find_function(module_node: Json, name: String, arity: Int, public_only: Bool) -> Json
+  for item in ex_json_list(module_node, "functions")
+    if ex_json_str(item, "name") == name and fn_arity(item) >= arity and fn_arity(item) - function_defaults(item) <= arity
+      if not public_only or ex_json_str(item, "visibility") == "def"
+        return item
+  Null
 
-  // List -> ex_list (ex_compat)
-  if m == "List"
-    match fun_name
-      "first" => return ExCallRewrite { expr: "ex_compat::ex_list::first({joined})", matched_compat: true, todo_note: "" }
-      "last" => return ExCallRewrite { expr: "ex_compat::ex_list::last({joined})", matched_compat: true, todo_note: "" }
-      "wrap" => return ExCallRewrite { expr: "ex_compat::ex_list::wrap_val({joined})", matched_compat: true, todo_note: "" }
-      "flatten" => return ExCallRewrite { expr: "ex_compat::ex_list::flatten({joined})", matched_compat: true, todo_note: "" }
-      "insert_at" => return ExCallRewrite { expr: "ex_compat::ex_list::insert_at({joined})", matched_compat: true, todo_note: "" }
-      "delete_at" => return ExCallRewrite { expr: "ex_compat::ex_list::delete_at({joined})", matched_compat: true, todo_note: "" }
-      "replace_at" => return ExCallRewrite { expr: "ex_compat::ex_list::replace_at({joined})", matched_compat: true, todo_note: "" }
-      "delete" => return ExCallRewrite { expr: "ex_compat::ex_list::delete({joined})", matched_compat: true, todo_note: "" }
-      "duplicate" => return ExCallRewrite { expr: "ex_compat::ex_list::duplicate({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_list::{f}({joined})", matched_compat: true, todo_note: "check List.{fun_name} arity" }
+fn function_symbol(module_node: Json, name: String, arity: Int) -> String
+  let raw = ex_snake_ident(name)
+  let prefix = ex_mod_prefix(ex_json_str(module_node, "name"))
+  let same = ex_json_list(module_node, "functions").keep { ex_snake_ident(ex_json_str(it, "name")) == raw }
+  if same.any { ex_json_str(it, "name") != name }
+    return prefix + "_" + raw + "_ex_" + encoding::hex_encode(bytes(name)) + "_a" + text(arity)
+  if same.len() > 1 or same.any { function_defaults(it) > 0 }
+    return prefix + "_" + raw + "_a" + text(arity)
+  prefix + "_" + raw
 
-  // String -> ex_string (ex_compat)
-  if m == "String"
-    match fun_name
-      "trim" if args.len() == 2 => return ExCallRewrite { expr: "ex_compat::ex_string::trim(" + list::at(args, 0) + ")", matched_compat: true, todo_note: "" }
-      "trim" => return ExCallRewrite { expr: "ex_compat::ex_string::trim({joined})", matched_compat: true, todo_note: "" }
-      "trim_leading" => return ExCallRewrite { expr: "ex_compat::ex_string::trim_leading({joined})", matched_compat: true, todo_note: "" }
-      "trim_trailing" => return ExCallRewrite { expr: "ex_compat::ex_string::trim_trailing({joined})", matched_compat: true, todo_note: "" }
-      "split" => return ExCallRewrite { expr: "ex_compat::ex_string::split({joined})", matched_compat: true, todo_note: "" }
-      "replace" => return ExCallRewrite { expr: "ex_compat::ex_string::replace({joined})", matched_compat: true, todo_note: "" }
-      "downcase" => return ExCallRewrite { expr: "ex_compat::ex_string::downcase({joined})", matched_compat: true, todo_note: "" }
-      "upcase" => return ExCallRewrite { expr: "ex_compat::ex_string::upcase({joined})", matched_compat: true, todo_note: "" }
-      "contains?" => return ExCallRewrite { expr: "ex_compat::ex_string::contains({joined})", matched_compat: true, todo_note: "" }
-      "starts_with?" => return ExCallRewrite { expr: "ex_compat::ex_string::starts_with({joined})", matched_compat: true, todo_note: "" }
-      "ends_with?" => return ExCallRewrite { expr: "ex_compat::ex_string::ends_with({joined})", matched_compat: true, todo_note: "" }
-      "length" => return ExCallRewrite { expr: "ex_compat::ex_string::length({joined})", matched_compat: true, todo_note: "" }
-      "byte_size" => return ExCallRewrite { expr: "ex_compat::ex_string::byte_size({joined})", matched_compat: true, todo_note: "" }
-      "slice" => return ExCallRewrite { expr: "ex_compat::ex_string::slice({joined})", matched_compat: true, todo_note: "" }
-      "pad_leading" => return ExCallRewrite { expr: "ex_compat::ex_string::pad_leading({joined})", matched_compat: true, todo_note: "" }
-      "duplicate" => return ExCallRewrite { expr: "ex_compat::ex_string::duplicate({joined})", matched_compat: true, todo_note: "" }
-      "reverse" => return ExCallRewrite { expr: "ex_compat::ex_string::reverse({joined})", matched_compat: true, todo_note: "" }
-      "to_integer" => return ExCallRewrite { expr: "ex_compat::ex_string::to_integer({joined})", matched_compat: true, todo_note: "" }
-      "to_float" => return ExCallRewrite { expr: "ex_compat::ex_string::to_float({joined})", matched_compat: true, todo_note: "" }
-      "capitalize" => return ExCallRewrite { expr: "ex_compat::ex_string::capitalize({joined})", matched_compat: true, todo_note: "" }
-      "match?" =>
-        if args.len() == 2
-          let s = list::at(args, 0)
-          let r = list::at(args, 1)
-          return ExCallRewrite { expr: "ex_compat::ex_regex::match_p({r}, {s})", matched_compat: true, todo_note: "" }
-        return ExCallRewrite { expr: "ex_compat::ex_regex::match_p({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_string::{f}({joined})", matched_compat: true, todo_note: "check String.{fun_name} arity" }
+fn call_parts(code: String, parts: List<ExExprOut>, compat: Bool) -> ExExprOut
+  let output = out_merge(code, parts)
+  ExExprOut { ..output, compat_calls: output.compat_calls + (if compat { 1 } else { 0 }) }
 
-  // Keyword -> ex_keyword (ex_compat)
-  if m == "Keyword"
-    match fun_name
-      "get" if args.len() == 2 =>
-        let a0 = list::at(args, 0)
-        let a1 = list::at(args, 1)
-        return ExCallRewrite { expr: "ex_compat::ex_keyword::get_opt({a0}, {a1})", matched_compat: true, todo_note: "" }
-      "get" => return ExCallRewrite { expr: "ex_compat::ex_keyword::get({joined})", matched_compat: true, todo_note: "" }
-      "has_key?" => return ExCallRewrite { expr: "ex_compat::ex_keyword::has_key({joined})", matched_compat: true, todo_note: "" }
-      "put" => return ExCallRewrite { expr: "ex_compat::ex_keyword::put({joined})", matched_compat: true, todo_note: "" }
-      "put_new" => return ExCallRewrite { expr: "ex_compat::ex_keyword::put_new({joined})", matched_compat: true, todo_note: "" }
-      "delete" => return ExCallRewrite { expr: "ex_compat::ex_keyword::delete({joined})", matched_compat: true, todo_note: "" }
-      "merge" => return ExCallRewrite { expr: "ex_compat::ex_keyword::merge({joined})", matched_compat: true, todo_note: "" }
-      "keys" => return ExCallRewrite { expr: "ex_compat::ex_keyword::keys({joined})", matched_compat: true, todo_note: "" }
-      "values" => return ExCallRewrite { expr: "ex_compat::ex_keyword::values({joined})", matched_compat: true, todo_note: "" }
-      "validate!" => return ExCallRewrite { expr: "ex_compat::ex_keyword::to_map({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_keyword::{f}({joined})", matched_compat: true, todo_note: "check Keyword.{fun_name} arity" }
+fn qualified_dynamic(symbol: String, args: List<String>) -> String
+  symbol + "_ex_body(" + join(["ex_ctx"] + args, ", ") + ")"
 
-  // Path -> ex_path (ex_compat)
-  if m == "Path"
-    match fun_name
-      "join" if args.len() == 1 => return ExCallRewrite { expr: "ex_compat::ex_path::join_all({joined})", matched_compat: true, todo_note: "" }
-      "join" => return ExCallRewrite { expr: "ex_compat::ex_path::join({joined})", matched_compat: true, todo_note: "" }
-      "dirname" => return ExCallRewrite { expr: "ex_compat::ex_path::dirname({joined})", matched_compat: true, todo_note: "" }
-      "basename" if args.len() == 2 => return ExCallRewrite { expr: "ex_compat::ex_path::basename_strip({joined})", matched_compat: true, todo_note: "" }
-      "basename" => return ExCallRewrite { expr: "ex_compat::ex_path::basename({joined})", matched_compat: true, todo_note: "" }
-      "rootname" => return ExCallRewrite { expr: "ex_compat::ex_path::rootname({joined})", matched_compat: true, todo_note: "" }
-      "extname" => return ExCallRewrite { expr: "ex_compat::ex_path::extname({joined})", matched_compat: true, todo_note: "" }
-      "expand" if args.len() == 2 => return ExCallRewrite { expr: "ex_compat::ex_path::expand_from({joined})", matched_compat: true, todo_note: "" }
-      "expand" => return ExCallRewrite { expr: "ex_compat::ex_path::expand({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_path::{f}({joined})", matched_compat: true, todo_note: "check Path.{fun_name} arity" }
+fn native_runtime_call(name: String, fun: String, args: List<String>) -> String
+  dynamic_call(name, ["ex_ctx", ex_quote(fun), "[" + join(args, ", ") + "]"])
 
-  // File -> ex_file (ex_compat)
-  if m == "File"
-    match fun_name
-      "read" => return ExCallRewrite { expr: "ex_compat::ex_file::read({joined})", matched_compat: true, todo_note: "" }
-      "read!" => return ExCallRewrite { expr: "ex_compat::ex_file::read({joined})", matched_compat: true, todo_note: "" }
-      "write" => return ExCallRewrite { expr: "ex_compat::ex_file::write({joined})", matched_compat: true, todo_note: "" }
-      "write!" => return ExCallRewrite { expr: "ex_compat::ex_file::write({joined})", matched_compat: true, todo_note: "" }
-      "exists?" => return ExCallRewrite { expr: "ex_compat::ex_file::exists({joined})", matched_compat: true, todo_note: "" }
-      "regular?" => return ExCallRewrite { expr: "ex_compat::ex_file::regular({joined})", matched_compat: true, todo_note: "" }
-      "dir?" => return ExCallRewrite { expr: "ex_compat::ex_file::dir({joined})", matched_compat: true, todo_note: "" }
-      "ls" => return ExCallRewrite { expr: "ex_compat::ex_file::ls({joined})", matched_compat: true, todo_note: "" }
-      "ls!" => return ExCallRewrite { expr: "ex_compat::ex_file::ls({joined})", matched_compat: true, todo_note: "" }
-      "mkdir_p" => return ExCallRewrite { expr: "ex_compat::ex_file::mkdir_p({joined})", matched_compat: true, todo_note: "" }
-      "mkdir_p!" => return ExCallRewrite { expr: "ex_compat::ex_file::mkdir_p({joined})", matched_compat: true, todo_note: "" }
-      "rm" => return ExCallRewrite { expr: "ex_compat::ex_file::rm({joined})", matched_compat: true, todo_note: "" }
-      "rm_rf" => return ExCallRewrite { expr: "ex_compat::ex_file::rm_rf({joined})", matched_compat: true, todo_note: "" }
-      "rename" => return ExCallRewrite { expr: "ex_compat::ex_file::rename({joined})", matched_compat: true, todo_note: "" }
-      "copy" => return ExCallRewrite { expr: "ex_compat::ex_file::copy({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_file::{f}({joined})", matched_compat: true, todo_note: "check File.{fun_name} arity" }
+fn list_call_code(name: String, fun: String, args: List<String>) -> String
+  dynamic_call(name, [ex_quote(fun), "[" + join(args, ", ") + "]"])
 
-  // Jason / JSON -> ex_jason (ex_compat)
-  if m == "Jason" or m == "JSON"
-    match fun_name
-      "decode" => return ExCallRewrite { expr: "ex_compat::ex_jason::decode({joined})", matched_compat: true, todo_note: "" }
-      "decode!" => return ExCallRewrite { expr: "ex_compat::ex_jason::decode({joined})", matched_compat: true, todo_note: "" }
-      "encode" => return ExCallRewrite { expr: "ex_compat::ex_jason::encode({joined})", matched_compat: true, todo_note: "" }
-      "encode!" => return ExCallRewrite { expr: "ex_compat::ex_jason::encode({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_jason::{f}({joined})", matched_compat: true, todo_note: "" }
+fn enum_code(fun: String, args: List<String>) -> String
+  let arity = args.len()
+  if (fun == "reduce" or fun == "reduce_while") and arity == 3
+    return dynamic_call("enum_callback_reduce", ["ex_ctx", ex_quote(fun)] + args)
+  let callbacks = ["map", "filter", "reject", "any?", "all?", "count", "find", "find_value", "each", "flat_map", "sort_by", "uniq_by", "split_with", "group_by"]
+  if callbacks.contains(fun) and arity == 2
+    return dynamic_call("enum_callback", ["ex_ctx", ex_quote(fun), list::at(args, 0), "Null", list::at(args, 1)])
+  if (fun == "find" or fun == "find_value") and arity == 3
+    return dynamic_call("enum_callback", ["ex_ctx", ex_quote(fun)] + args)
+  if ["count", "empty?", "any?", "all?", "member?", "at", "take", "drop", "reverse", "uniq", "sum", "join", "concat", "with_index", "zip", "sort", "into", "frequencies", "chunk_every"].contains(fun)
+    return list_call_code("enum_call", fun, args)
+  ""
 
-  // System -> ex_system (ex_compat)
-  if m == "System"
-    match fun_name
-      "get_env" if args.len() == 1 => return ExCallRewrite { expr: "ex_compat::ex_system::get_env_opt({joined})", matched_compat: true, todo_note: "" }
-      "get_env" => return ExCallRewrite { expr: "ex_compat::ex_system::get_env({joined})", matched_compat: true, todo_note: "" }
-      "cmd" if args.len() == 2 =>
-        let a0 = list::at(args, 0)
-        let a1 = list::at(args, 1)
-        return ExCallRewrite { expr: "ex_compat::ex_system::cmd({a0}, {a1}, \".\")", matched_compat: true, todo_note: "" }
-      "cmd" => return ExCallRewrite { expr: "ex_compat::ex_system::cmd({joined})", matched_compat: true, todo_note: "" }
-      "monotonic_time" => return ExCallRewrite { expr: "ex_compat::ex_system::monotonic_time_ms()", matched_compat: true, todo_note: "" }
-      "system_time" => return ExCallRewrite { expr: "ex_compat::ex_system::system_time_ms()", matched_compat: true, todo_note: "" }
-      "find_executable" => return ExCallRewrite { expr: "ex_compat::ex_system::get_env_opt(\"PATH\")", matched_compat: true, todo_note: "implement executable lookup for System.find_executable" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_system::{f}({joined})", matched_compat: true, todo_note: "check System.{fun_name}" }
+fn compat_route(module_name: String, fun: String, args: List<String>) -> String
+  match module_name
+    "Enum" => enum_code(fun, args)
+    "Map" =>
+      if fun == "update" and args.len() == 4 { return dynamic_call("map_callback_update", ["ex_ctx"] + args) }
+      if fun == "update!" and args.len() == 3 { return dynamic_call("map_callback_update_bang", ["ex_ctx"] + args) }
+      list_call_code("map_call", fun, args)
+    "List" => list_call_code("list_call", fun, args)
+    "String" => list_call_code("string_call", fun, args)
+    "Keyword" => list_call_code("keyword_call", fun, args)
+    "Path" => list_call_code("path_call", fun, args)
+    "File" => list_call_code("file_call", fun, args)
+    "Base" => list_call_code("base_call", fun, args)
+    "Jason" | "JSON" => list_call_code("jason_call", fun, args)
+    "Regex" => list_call_code("regex_call", fun, args)
+    "System" => list_call_code("system_call", fun, args)
+    "Logger" => list_call_code("logger_call", fun, args)
+    "Kernel" =>
+      if starts_with(fun, "is_") or ["to_string", "inspect", "div", "rem", "hd", "tl", "length", "byte_size", "map_size", "tuple_size", "elem", "min", "max", "abs", "raise"].contains(fun)
+        return list_call_code("kernel_call", fun, args)
+      ""
+    "Access" =>
+      if fun == "get" { list_call_code("map_call", "get", args) } else { "" }
+    "Ecto.Changeset" => list_call_code("ecto_changeset", fun, args)
+    "Phoenix.PubSub" => native_runtime_call("phx_pubsub", fun, args)
+    "Phoenix.Channel" | "Phoenix.Component" =>
+      if fun == "assign" and args.len() == 3 { return dynamic_call("phx_assign", args) }
+      if (fun == "broadcast" or fun == "broadcast!") and args.len() == 3
+        return dynamic_call("phx_channel_broadcast", ["ex_ctx"] + args)
+      ""
+    "GenServer" =>
+      if ["call", "cast", "stop"].contains(fun) { return native_runtime_call("otp_server", fun, args) }
+      ""
+    "Agent" =>
+      if fun == "start_link" and args.len() > 0
+        let options = args.get(1).unwrap_or("Array([])")
+        return dynamic_call("otp_agent_initializer", ["ex_ctx", list::at(args, 0), options])
+      if ["get", "update", "get_and_update"].contains(fun) and args.len() == 2
+        return dynamic_call("otp_agent_function", ["ex_ctx", ex_quote(fun)] + args)
+      if fun == "stop" and args.len() == 1 { return dynamic_call("otp_stop_agent", ["ex_ctx"] + args) }
+      ""
+    "Supervisor" =>
+      if fun == "init" and args.len() == 2
+        return dynamic_call("tagged", ["\"ok\"", dynamic_call("tuple", ["[" + join(args, ", ") + "]"])])
+      if fun == "stop" and args.len() == 1 { return dynamic_call("otp_stop_supervisor", ["ex_ctx"] + args) }
+      ""
+    _ => ""
 
-  // Logger -> ex_logger (ex_compat)
-  if m == "Logger"
-    match fun_name
-      "debug" => return ExCallRewrite { expr: "ex_compat::ex_logger::debug({joined})", matched_compat: true, todo_note: "" }
-      "info" => return ExCallRewrite { expr: "ex_compat::ex_logger::info({joined})", matched_compat: true, todo_note: "" }
-      "warning" => return ExCallRewrite { expr: "ex_compat::ex_logger::warning({joined})", matched_compat: true, todo_note: "" }
-      "warn" => return ExCallRewrite { expr: "ex_compat::ex_logger::warning({joined})", matched_compat: true, todo_note: "" }
-      "error" => return ExCallRewrite { expr: "ex_compat::ex_logger::error({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_logger::info({joined})", matched_compat: true, todo_note: "" }
+fn use_target(module_node: Json, target: String) -> Json
+  for item in ex_json_list(module_node, "uses")
+    if ex_json_str(item, "module") == target { return item }
+  Null
 
-  // Regex -> ex_regex (ex_compat)
-  if m == "Regex"
-    match fun_name
-      "match?" => return ExCallRewrite { expr: "ex_compat::ex_regex::match_p({joined})", matched_compat: true, todo_note: "" }
-      "run" => return ExCallRewrite { expr: "ex_compat::ex_regex::run({joined})", matched_compat: true, todo_note: "" }
-      "replace" => return ExCallRewrite { expr: "ex_compat::ex_regex::replace({joined})", matched_compat: true, todo_note: "" }
-      "split" => return ExCallRewrite { expr: "ex_compat::ex_regex::split({joined})", matched_compat: true, todo_note: "" }
-      "scan" => return ExCallRewrite { expr: "ex_compat::ex_regex::scan({joined})", matched_compat: true, todo_note: "" }
-      "compile!" => return ExCallRewrite { expr: "{joined}", matched_compat: true, todo_note: "" }
-      "compile" => return ExCallRewrite { expr: "Ok({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_regex::{f}({joined})", matched_compat: true, todo_note: "check Regex.{fun_name}" }
+fn module_from_term(node: Json, ctx: ExExprCtx) -> String
+  match ex_json_kind(node)
+    "mod" => ex_module_name(ex_json_str(node, "name"), ctx)
+    "atom" => ex_json_str(node, "v")
+    _ => ""
 
-  // DateTime -> ex_datetime (ex_compat)
-  if m == "DateTime"
-    match fun_name
-      "utc_now" => return ExCallRewrite { expr: "ex_compat::ex_datetime::utc_now()", matched_compat: true, todo_note: "" }
-      "to_iso8601" => return ExCallRewrite { expr: "ex_compat::ex_datetime::to_iso8601({joined})", matched_compat: true, todo_note: "" }
-      "from_iso8601" => return ExCallRewrite { expr: "ex_compat::ex_datetime::from_iso8601({joined})", matched_compat: true, todo_note: "" }
-      "to_unix" => return ExCallRewrite { expr: "ex_compat::ex_datetime::to_unix({joined})", matched_compat: true, todo_note: "" }
-      "from_unix" => return ExCallRewrite { expr: "ex_compat::ex_datetime::from_unix({joined})", matched_compat: true, todo_note: "" }
-      "add" => return ExCallRewrite { expr: "ex_compat::ex_datetime::add_seconds({joined})", matched_compat: true, todo_note: "" }
-      "diff" => return ExCallRewrite { expr: "ex_compat::ex_datetime::diff_seconds({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "ex_compat::ex_datetime::{f}({joined})", matched_compat: true, todo_note: "check DateTime.{fun_name}" }
+fn startup(module_name: String, fun: String, arg_nodes: List<Json>, args: List<String>, ctx: ExExprCtx) -> String
+  if fun != "start_link" or args.len() < 2 or args.len() > 3 or arg_nodes.len() == 0 { return "" }
+  if module_name != "GenServer" and module_name != "Supervisor" { return "" }
+  let target = module_from_term(list::at(arg_nodes, 0), ctx)
+  let module_node = ctx.graph.get(target).unwrap_or(Null)
+  if use_target(module_node, module_name) == Null { return "" }
+  let suffix = if module_name == "GenServer" { "_ex_start_gen_server" } else { "_ex_start_supervisor" }
+  ex_mod_prefix(target) + suffix + "(ex_ctx, " + list::at(args, 1) + ", " + args.get(2).unwrap_or("Array([])") + ")"
 
-  // OTP modules -> otp_compat / std::*
-  if m == "GenServer"
-    match fun_name
-      "call" => return ExCallRewrite { expr: "otp_compat::gen_server::call({joined})", matched_compat: true, todo_note: "" }
-      "cast" => return ExCallRewrite { expr: "otp_compat::gen_server::cast({joined})", matched_compat: true, todo_note: "" }
-      "stop" => return ExCallRewrite { expr: "otp_compat::gen_server::shutdown({joined})", matched_compat: true, todo_note: "" }
-      "start_link" => return ExCallRewrite { expr: "otp_compat::gen_server::start({joined})", matched_compat: true, todo_note: "wire GenServer handlers" }
-      _ => return ExCallRewrite { expr: "otp_compat::gen_server::{f}({joined})", matched_compat: true, todo_note: "check GenServer.{fun_name}" }
+fn repo_code(module_node: Json, module_name: String, fun: String, args: List<String>, nodes: List<Json>, ctx: ExExprCtx) -> String
+  if use_target(module_node, "Ecto.Repo") == Null { return "" }
+  if not ["all", "one", "get", "get_by", "insert", "insert!"].contains(fun) { return "" }
+  let database = ex_mod_prefix(module_name) + "_ex_database(ex_ctx)"
+  var routed = args
+  if ["all", "one", "get", "get_by"].contains(fun) and args.len() >= 1 and nodes.len() == args.len()
+    let target = module_from_term(list::at(nodes, 0), ctx)
+    let schema = ex_json_str(ctx.graph.get(target).unwrap_or(Null), "schema")
+    if schema != ""
+      routed = ["Text(" + ex_quote(schema) + ")"] + list::drop(args, 1)
+  dynamic_call("ecto_repo", [database, ex_quote(fun), "[" + join(routed, ", ") + "]"])
 
-  if m == "Agent"
-    match fun_name
-      "start_link" => return ExCallRewrite { expr: "otp_compat::otp_agent::start({joined})", matched_compat: true, todo_note: "" }
-      "get" => return ExCallRewrite { expr: "otp_compat::otp_agent::get_with({joined}, 5s)", matched_compat: true, todo_note: "" }
-      "update" => return ExCallRewrite { expr: "otp_compat::otp_agent::update({joined})", matched_compat: true, todo_note: "" }
-      "get_and_update" => return ExCallRewrite { expr: "otp_compat::otp_agent::get_and_update({joined}, 5s)", matched_compat: true, todo_note: "" }
-      "stop" => return ExCallRewrite { expr: "otp_compat::otp_agent::shutdown({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "otp_compat::otp_agent::{f}({joined})", matched_compat: true, todo_note: "" }
+fn import_candidate(entry: Json, fun: String, arity: Int) -> String
+  match entry
+    Text(module_name) => module_name
+    _ =>
+      let signature = Text(fun + "/" + text(arity))
+      let only = ex_node(entry, "only")
+      let except = ex_json_list(entry, "except")
+      if only != Null and not ex_json_list(entry, "only").contains(signature) { return "" }
+      if except.contains(signature) { return "" }
+      ex_json_str(entry, "module")
 
-  if m == "Supervisor"
-    match fun_name
-      "start_link" =>
-        let children = if args.len() >= 1 { list::at(args, 0) } else { "[]" }
-        return ExCallRewrite { expr: "supervisor::start({children})", matched_compat: true, todo_note: "" }
-      "init" => return ExCallRewrite { expr: "Ok({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "supervisor::{f}({joined})", matched_compat: true, todo_note: "" }
+fn lower_resolved_remote(module_name: String, fun: String, nodes: List<Json>, args: List<String>, ctx: ExExprCtx) -> String
+  let own = module_name == ctx.mod_name
+  let module_node = ctx.graph.get(module_name).unwrap_or(Null)
+  if find_function(module_node, fun, args.len(), not own) != Null
+    return qualified_dynamic(function_symbol(module_node, fun, args.len()), args)
+  let otp = startup(module_name, fun, nodes, args, ctx)
+  if otp != "" { return otp }
+  if fun == "start_link" and args.len() == 1 and use_target(module_node, "GenServer") != Null
+    return ex_mod_prefix(module_name) + "_ex_start_gen_server(ex_ctx, " + list::at(args, 0) + ", Array([]))"
+  let repo = repo_code(module_node, module_name, fun, args, nodes, ctx)
+  if repo != "" { return repo }
+  compat_route(module_name, fun, args)
 
-  if m == "DynamicSupervisor"
-    match fun_name
-      "start_link" => return ExCallRewrite { expr: "otp_compat::dyn_sup::start(3, 5s)", matched_compat: true, todo_note: "" }
-      "start_child" => return ExCallRewrite { expr: "otp_compat::dyn_sup::start_child({joined})", matched_compat: true, todo_note: "" }
-      "terminate_child" => return ExCallRewrite { expr: "otp_compat::dyn_sup::shutdown({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "otp_compat::dyn_sup::{f}({joined})", matched_compat: true, todo_note: "" }
+fn lower_local_call(fun: String, nodes: List<Json>, args: List<String>, ctx: ExExprCtx) -> ExExprOut
+  let module_node = ctx.graph.get(ctx.mod_name).unwrap_or(Null)
+  if find_function(module_node, fun, args.len(), false) != Null
+    return out_ok(qualified_dynamic(function_symbol(module_node, fun, args.len()), args))
+  var imported: List<String> = []
+  for entry in ctx.imports
+    let candidate = import_candidate(entry, fun, args.len())
+    if candidate != ""
+      let module_name = ex_module_name(candidate, ctx)
+      let code = lower_resolved_remote(module_name, fun, nodes, args, ctx)
+      if code != "" and not imported.contains(code)
+        imported = imported.push(code)
+  if imported.len() > 1 { return out_unsupported("ambiguous imported call " + fun) }
+  if imported.len() == 1 { return call_parts(list::at(imported, 0), [], true) }
+  let kernel = compat_route("Kernel", fun, args)
+  if kernel != "" { return call_parts(kernel, [], true) }
+  out_unsupported("call " + fun + "/" + text(args.len()))
 
-  if m == "Registry"
-    match fun_name
-      "register" => return ExCallRewrite { expr: "otp_compat::otp_registry::register({joined})", matched_compat: true, todo_note: "" }
-      "unregister" => return ExCallRewrite { expr: "otp_compat::otp_registry::unregister({joined})", matched_compat: true, todo_note: "" }
-      "keys" => return ExCallRewrite { expr: "otp_compat::otp_registry::keys({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "otp_compat::otp_registry::{f}({joined})", matched_compat: true, todo_note: "" }
-
-  if m == ":ets"
-    match fun_name
-      "new" => return ExCallRewrite { expr: "otp_compat::ets::new(0)", matched_compat: true, todo_note: "set bounded max_entries" }
-      "insert" => return ExCallRewrite { expr: "otp_compat::ets::put({joined})", matched_compat: true, todo_note: "" }
-      "lookup" => return ExCallRewrite { expr: "otp_compat::ets::get({joined})", matched_compat: true, todo_note: "" }
-      "delete" => return ExCallRewrite { expr: "otp_compat::ets::delete({joined})", matched_compat: true, todo_note: "" }
-      "update_counter" => return ExCallRewrite { expr: "otp_compat::ets::update_counter({joined})", matched_compat: true, todo_note: "" }
-      _ => return ExCallRewrite { expr: "otp_compat::ets::{f}({joined})", matched_compat: true, todo_note: "check :ets.{fun_name}" }
-
-  if m == ":crypto" and fun_name == "hash"
-    if args.len() == 2
-      let data = list::at(args, 1)
-      return ExCallRewrite { expr: "crypto::sha256_hex({data})", matched_compat: true, todo_note: "" }
-
-  if m == "Base"
-    match fun_name
-      "encode16" if args.len() >= 1 =>
-        let a0 = list::at(args, 0)
-        return ExCallRewrite { expr: "encoding::hex_encode({a0})", matched_compat: true, todo_note: "" }
-      "decode16" if args.len() >= 1 =>
-        let a0 = list::at(args, 0)
-        return ExCallRewrite { expr: "encoding::hex_decode({a0})", matched_compat: true, todo_note: "" }
-      "encode64" => return ExCallRewrite { expr: "encoding::base64_encode({joined})", matched_compat: true, todo_note: "" }
-      "decode64" => return ExCallRewrite { expr: "encoding::base64_decode({joined})", matched_compat: true, todo_note: "" }
-      "url_encode64" => return ExCallRewrite { expr: "encoding::base64url_encode({joined})", matched_compat: true, todo_note: "" }
-      _ => ()
-
-  if m == "YamlElixir" and fun_name == "read_from_string"
-    return ExCallRewrite { expr: "yaml::parse({joined})", matched_compat: true, todo_note: "" }
-
-  if m == ":elixir.access_get" or m == "Access" or (m == "Elixir.Access" and fun_name == "get")
-    if args.len() == 2
-      let a0 = list::at(args, 0)
-      let a1 = list::at(args, 1)
-      return ExCallRewrite { expr: "ex_compat::ex_map::get_opt({a0}, {a1})", matched_compat: true, todo_note: "" }
-
-  if m == "Process"
-    match fun_name
-      "sleep" => return ExCallRewrite { expr: "time::sleep_ms({joined})", matched_compat: true, todo_note: "" }
-      "alive?" => return ExCallRewrite { expr: "is_alive({joined})", matched_compat: true, todo_note: "" }
-      _ => ()
-
-  let prefix = ex_mod_prefix(m)
-  ExCallRewrite { expr: "{prefix}_{f}({joined})", matched_compat: false, todo_note: "" }
+fn ex_lower_call(node: Json, leading: List<ExExprOut>, ctx: ExExprCtx) -> ExExprOut
+  let nodes = ex_json_list(node, "args")
+  let parts = leading + nodes.map { ex_lower_expr(it, ctx) }
+  let args = parts.map { it.code }
+  let fun = ex_json_str(node, "fun")
+  let kind = ex_json_kind(node)
+  if kind == "acall"
+    let callable = ex_lower_expr(ex_node(node, "target"), ctx)
+    return out_merge(dynamic_call("apply", ["ex_ctx", callable.code, "[" + join(args, ", ") + "]"]), [callable] + parts)
+  if kind == "rcall"
+    let target = ex_node(node, "target")
+    if ex_json_kind(target) == "var" or ex_json_kind(target) == "rcall"
+      if args.len() != 0
+        let missing = out_unsupported("dynamic remote call " + fun)
+        return out_merge(missing.code, parts.push(missing))
+      let object_value = ex_lower_expr(target, ctx)
+      return out_merge(dynamic_call("field", [object_value.code, ex_quote(fun)]), [object_value])
+    let module_name = ex_module_name(ex_json_str(node, "mod"), ctx)
+    let code = lower_resolved_remote(module_name, fun, nodes, args, ctx)
+    if code != ""
+      let app_call = ends_with(text::split(code, "(").get(0).unwrap_or(""), "_ex_body")
+      return call_parts(code, parts, not app_call)
+    let missing = out_unsupported("call " + module_name + "." + fun + "/" + text(args.len()))
+    return out_merge(missing.code, parts.push(missing))
+  if kind == "var"
+    let found = lower_local_call(ex_json_str(node, "name"), nodes, args, ctx)
+    return out_merge(found.code, parts.push(found))
+  if kind == "call"
+    let found = lower_local_call(fun, nodes, args, ctx)
+    return out_merge(found.code, parts.push(found))
+  let missing = out_unsupported("pipe target " + kind)
+  out_merge(missing.code, parts.push(missing))

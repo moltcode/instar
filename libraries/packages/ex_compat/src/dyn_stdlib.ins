@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::math
+import std::option
+import std::text
+import std::time
+
+pub fn dyn::kernel_call(op: String, args: List<Json>) -> Json
+  let first = dyn::arg(args, 0)
+  let second = dyn::arg(args, 1)
+  if op == "is_function" and args.len() == 2
+    return Boolean(json::integer(first, "$ex:arity") == Some(dyn::as_int(second)))
+  if starts_with(op, "is_")
+    let name = text::slice_utf8(op, 3, op.len()).unwrap_or("")
+    return Boolean(dyn::kind(first, name))
+  match op
+    "to_string" => Text(dyn::to_string(first))
+    "inspect" => Text(json::encode(dyn::plain_json(first)))
+    "div" | "rem" => dyn::op(op, first, second)
+    "hd" => dyn::list_head(first)
+    "tl" => dyn::list_tail(first)
+    "length" => Integer(dyn::items(first).len())
+    "byte_size" => Integer(dyn::as_binary(first).len())
+    "map_size" => Integer(dyn::map_pairs(first).len())
+    "tuple_size" => Integer(dyn::tuple_items(first).len())
+    "elem" => dyn::tuple_at(first, dyn::as_int(second))
+    "min" => if dyn::truthy(dyn::op("<=", first, second)) { first } else { second }
+    "max" => if dyn::truthy(dyn::op(">=", first, second)) { first } else { second }
+    "abs" =>
+      match first
+        Integer(i) => Integer(math::abs(i))
+        _ => Decimal(math::abs_f(dyn::as_float(first)))
+    "raise" => panic(dyn::to_string(first))
+    _ => panic("unsupported Elixir Kernel." + op)
+
+pub fn dyn::string_call(op: String, args: List<Json>) -> Json
+  let input = dyn::as_string(dyn::arg(args, 0))
+  let second = dyn::arg(args, 1)
+  let third = dyn::arg(args, 2)
+  match op
+    "trim" =>
+      if args.len() == 1 { return Text(ex_string::trim(input)) }
+      let pattern = dyn::as_string(second)
+      Text(ex_string::trim_trailing(ex_string::trim_leading(input, pattern), pattern))
+    "trim_leading" =>
+      if args.len() == 1 { return Text(ex_regex::replace_first("^\\s+", input, "")) }
+      Text(ex_string::trim_leading(input, dyn::as_string(second)))
+    "trim_trailing" =>
+      if args.len() == 1 { return Text(ex_regex::replace_first("\\s+$", input, "")) }
+      Text(ex_string::trim_trailing(input, dyn::as_string(second)))
+    "split" =>
+      if args.len() == 1 { return Array(text::words(input).map { Text(it) }) }
+      let delim = dyn::as_string(second)
+      let trim = args.len() == 3 and dyn::truthy(dyn::keyword_call("get", [third, dyn::box_atom("trim")]))
+      let parts = if trim { ex_string::split_trim(input, delim) } else { ex_string::split(input, delim) }
+      Array(parts.map { Text(it) })
+    "replace" => Text(ex_string::replace(input, dyn::as_string(second), dyn::as_string(third)))
+    "downcase" => Text(ex_string::downcase(input))
+    "upcase" => Text(ex_string::upcase(input))
+    "contains?" => Boolean(ex_string::contains(input, dyn::as_string(second)))
+    "starts_with?" => Boolean(ex_string::starts_with(input, dyn::as_string(second)))
+    "ends_with?" => Boolean(ex_string::ends_with(input, dyn::as_string(second)))
+    "match?" => Boolean(ex_regex::match_p(dyn::as_string(second), input))
+    "length" => Integer(ex_string::length(input))
+    "byte_size" => Integer(ex_string::byte_size(input))
+    "slice" => Text(ex_string::slice(input, dyn::as_int(second), dyn::as_int(third)))
+    "pad_leading" =>
+      let pad = if args.len() == 2 { " " } else { dyn::as_string(third) }
+      Text(ex_string::pad_leading(input, dyn::as_int(second), pad))
+    "duplicate" => Text(ex_string::duplicate(input, dyn::as_int(second)))
+    "reverse" => Text(ex_string::reverse(input))
+    "capitalize" => Text(ex_string::capitalize(input))
+    "to_integer" =>
+      match ex_string::to_integer(input)
+        Ok(number) => Integer(number)
+        Err(reason) => panic(reason)
+    "to_float" =>
+      match ex_string::to_float(input)
+        Ok(number) => Decimal(number)
+        Err(reason) => panic(reason)
+    _ => panic("unsupported Elixir String." + op)
+
+pub fn dyn::path_call(op: String, args: List<Json>) -> Json
+  let first = dyn::arg(args, 0)
+  let second = dyn::arg(args, 1)
+  if op == "join" and args.len() == 1
+    return Text(ex_path::join_all(dyn::strings(first)))
+  let path = dyn::as_string(first)
+  match op
+    "join" => Text(ex_path::join(path, dyn::as_string(second)))
+    "dirname" => Text(ex_path::dirname(path))
+    "basename" =>
+      if args.len() == 1 { Text(ex_path::basename(path)) } else { Text(ex_path::basename_strip(path, dyn::as_string(second))) }
+    "rootname" => Text(ex_path::rootname(path))
+    "extname" => Text(ex_path::extname(path))
+    "expand" =>
+      if args.len() == 1 { Text(ex_path::expand(path)) } else { Text(ex_path::expand_from(path, dyn::as_string(second))) }
+    _ => panic("unsupported Elixir Path." + op)
+
+fn file_unit(result: Result<Unit, String>, bang: Bool) -> Json
+  match result
+    Ok(_) => dyn::box_atom("ok")
+    Err(reason) =>
+      if bang { panic(reason) }
+      dyn::tagged("error", Text(reason))
+
+pub fn dyn::file_call(op: String, args: List<Json>) -> Json
+  let path = dyn::as_string(dyn::arg(args, 0))
+  let other = dyn::arg(args, 1)
+  match op
+    "read" | "read!" =>
+      let result = dyn::result(ex_file::read(path).map(|raw| Text(raw)))
+      if op == "read!" { dyn::unwrap(result) } else { result }
+    "write" | "write!" => file_unit(ex_file::write(path, dyn::as_string(other)), op == "write!")
+    "exists?" => Boolean(ex_file::exists(path))
+    "regular?" => Boolean(ex_file::regular(path))
+    "dir?" => Boolean(ex_file::dir(path))
+    "ls" | "ls!" =>
+      let result = dyn::result(ex_file::ls(path).map(|items| Array(items.map { Text(it) })))
+      if op == "ls!" { dyn::unwrap(result) } else { result }
+    "mkdir_p" | "mkdir_p!" => file_unit(ex_file::mkdir_p(path), op == "mkdir_p!")
+    "rm" | "rm!" => file_unit(ex_file::rm(path), op == "rm!")
+    "rename" | "rename!" => file_unit(ex_file::rename(path, dyn::as_string(other)), op == "rename!")
+    "cp" | "cp!" => file_unit(ex_file::copy(path, dyn::as_string(other)), op == "cp!")
+    _ => panic("unsupported Elixir File." + op)
+
+pub fn dyn::jason_call(op: String, args: List<Json>) -> Json
+  let value = dyn::arg(args, 0)
+  match op
+    "decode" | "decode!" =>
+      let parsed = ex_jason::decode(dyn::as_string(value)).map(dyn::decoded_json)
+      let result = dyn::result(parsed)
+      if op == "decode!" { dyn::unwrap(result) } else { result }
+    "encode" | "encode!" =>
+      let encoded = Text(ex_jason::encode(dyn::plain_json(value)))
+      if op == "encode!" { encoded } else { dyn::tagged("ok", encoded) }
+    _ => panic("unsupported Elixir JSON." + op)
+
+pub fn dyn::regex_call(op: String, args: List<Json>) -> Json
+  let pattern = dyn::as_string(dyn::arg(args, 0))
+  let input = dyn::as_string(dyn::arg(args, 1))
+  match op
+    "match?" => Boolean(ex_regex::match_p(pattern, input))
+    "replace" => Text(ex_regex::replace(pattern, input, dyn::as_string(dyn::arg(args, 2))))
+    "split" => Array(ex_regex::split(pattern, input).map { Text(it) })
+    "scan" => Array(ex_regex::scan(pattern, input).map { Array([Text(it)]) })
+    "run" =>
+      match ex_regex::run(pattern, input)
+        Some(groups) => Array(groups.map { match it { Some(raw) => Text(raw), None => Null } })
+        None => Null
+    _ => panic("unsupported Elixir Regex." + op)
+
+fn timestamp(ms: Int, unit: Json) -> Json
+  match dyn::to_string(unit)
+    "second" => Integer(ms / 1000)
+    "millisecond" => Integer(ms)
+    "microsecond" => Integer(ms * 1000)
+    "nanosecond" | "native" | "" => Integer(ms * 1000000)
+    _ => panic("unsupported Elixir time unit")
+
+pub fn dyn::system_call(op: String, args: List<Json>) -> Json
+  let first = dyn::arg(args, 0)
+  let second = dyn::arg(args, 1)
+  match op
+    "get_env" =>
+      match ex_system::get_env_opt(dyn::as_string(first))
+        Some(raw) => Text(raw)
+        None => second
+    "fetch_env!" =>
+      match ex_system::get_env_opt(dyn::as_string(first))
+        Some(raw) => Text(raw)
+        None => panic("missing environment variable")
+    "cmd" =>
+      let cwd = if args.len() == 2 { Text(".") } else { dyn::keyword_call("get", [dyn::arg(args, 2), dyn::box_atom("cd"), Text(".")]) }
+      let result = ex_system::cmd(dyn::as_string(first), dyn::strings(second), dyn::as_string(cwd))
+      dyn::tuple([Text(result.0), Integer(result.1)])
+    "monotonic_time" => timestamp(ex_system::monotonic_time_ms(), first)
+    "system_time" => timestamp(time::epoch_ms(), first)
+    _ => panic("unsupported Elixir System." + op)
+
+pub fn dyn::logger_call(op: String, args: List<Json>) -> Json
+  let message = dyn::to_string(dyn::arg(args, 0))
+  match op
+    "debug" => ex_logger::debug(message)
+    "info" => ex_logger::info(message)
+    "warning" | "warn" => ex_logger::warning(message)
+    "error" => ex_logger::error(message)
+    _ => panic("unsupported Elixir Logger." + op)
+  dyn::box_atom("ok")

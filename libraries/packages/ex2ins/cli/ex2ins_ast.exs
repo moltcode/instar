@@ -8,20 +8,27 @@ defmodule Ex2InsAst do
     {out_path, files} = parse_args(args, nil, [])
 
     case files do
-      [path] ->
-        src = File.read!(path)
-        json = src |> extract(path) |> encode_json()
+      ["--dir", dir] ->
+        paths = dir |> Path.join("lib/**/*.ex") |> Path.wildcard() |> Enum.sort()
+        if paths == [], do: raise(ArgumentError, "no lib/**/*.ex source files in #{dir}")
+        roots = Enum.map(paths, &extract_file/1)
+        write_json(%{"schema" => "ex2ins-app/v2", "files" => roots}, out_path)
 
-        if out_path do
-          File.write!(out_path, json)
-        else
-          IO.write(json)
-        end
+      [path] ->
+        write_json(extract_file(path), out_path)
+
 
       _ ->
-        IO.puts(:stderr, "usage: elixir ex2ins_ast.exs [--out PATH] FILE.ex")
+        IO.puts(:stderr, "usage: elixir ex2ins_ast.exs [--out PATH] FILE.ex | --dir APP")
         System.halt(2)
     end
+  end
+
+  defp extract_file(path), do: path |> File.read!() |> extract(path)
+
+  defp write_json(root, out_path) do
+    json = encode_json(root)
+    if out_path, do: File.write!(out_path, json), else: IO.write(json)
   end
 
   defp parse_args(["--out", path | rest], _out, files), do: parse_args(rest, path, files)
@@ -43,7 +50,7 @@ defmodule Ex2InsAst do
     modules = collect_modules(ast, path)
 
     %{
-      "schema" => "ex2ins-ast/v1",
+      "schema" => "ex2ins-ast/v2",
       "file" => path,
       "loc" => loc,
       "code_loc" => code_loc,
@@ -96,7 +103,7 @@ defmodule Ex2InsAst do
 
   defp collect_modules(_, _path), do: []
 
-  defp extract_module(name, body, meta, path) do
+  defp extract_module(name, body, meta, path, inherited \\ %{}) do
     stmts =
       case body do
         {:__block__, _, xs} when is_list(xs) -> xs
@@ -109,13 +116,14 @@ defmodule Ex2InsAst do
       kind: "module",
       line: line_of(meta),
       file: path,
-      aliases: [],
-      imports: [],
+      aliases: Map.get(inherited, :aliases, []),
+      imports: Map.get(inherited, :imports, []),
       requires: [],
       uses: [],
       behaviours: [],
       enforce_keys: [],
       structs: [],
+      schema: nil,
       types: [],
       specs: %{},
       attrs: [],
@@ -142,6 +150,7 @@ defmodule Ex2InsAst do
       "uses" => Enum.reverse(state.uses),
       "behaviours" => Enum.reverse(state.behaviours),
       "structs" => Enum.reverse(state.structs),
+      "schema" => state.schema,
       "types" => Enum.reverse(state.types),
       "attrs" => Enum.reverse(state.attrs),
       "functions" => functions,
@@ -177,8 +186,18 @@ defmodule Ex2InsAst do
     end
   end
 
-  defp scan_stmt({:import, _, [target | _]}, st) do
-    %{st | imports: [alias_name(target) | st.imports]}
+  defp scan_stmt({:import, _, [target | opts]}, st) do
+    opts = List.first(opts, [])
+    filter = fn option ->
+      case Keyword.fetch(opts, option) do
+        {:ok, entries} when is_list(entries) ->
+          Enum.map(entries, fn {name, arity} -> "#{name}/#{arity}" end)
+        _ ->
+          nil
+      end
+    end
+    entry = %{"module" => alias_name(target), "only" => filter.(:only), "except" => filter.(:except)}
+    %{st | imports: [entry | st.imports]}
   end
 
   defp scan_stmt({:require, _, [target | _]}, st) do
@@ -199,6 +218,12 @@ defmodule Ex2InsAst do
     parsed = parse_struct_fields(fields, st.pending_enforce)
     entry = %{"line" => line_of(meta), "fields" => parsed}
     %{st | structs: [entry | st.structs], pending_enforce: []}
+  end
+
+  defp scan_stmt({:schema, meta, [table, [do: body]]}, st) when is_binary(table) do
+    fields = [%{"name" => "id", "required" => false, "default" => nil} | schema_fields(body)]
+    entry = %{"line" => line_of(meta), "fields" => fields}
+    %{st | structs: [entry | st.structs], schema: table}
   end
 
   defp scan_stmt({:defexception, meta, _}, st) do
@@ -256,7 +281,7 @@ defmodule Ex2InsAst do
   end
 
   defp scan_stmt({kind, meta, [head]}, st) when kind in [:def, :defp] do
-    clause = parse_clause(Atom.to_string(kind), head, nil, line_of(meta))
+    clause = parse_clause(Atom.to_string(kind), head, :ex2ins_head_only, line_of(meta))
     %{st | fn_clauses: [clause | st.fn_clauses]}
   end
 
@@ -267,7 +292,7 @@ defmodule Ex2InsAst do
   end
 
   defp scan_stmt({:defmodule, meta, [alias_ast, [do: body]]}, st) do
-    nested = extract_module(alias_name(alias_ast), body, meta, st.file)
+    nested = extract_module(st.name <> "." <> alias_name(alias_ast), body, meta, st.file, st)
     %{st | nested_modules: [nested | st.nested_modules]}
   end
 
@@ -280,6 +305,16 @@ defmodule Ex2InsAst do
   end
 
   defp scan_stmt(_other, st), do: st
+
+  defp schema_fields({:__block__, _, fields}), do: Enum.flat_map(fields, &schema_fields/1)
+  defp schema_fields({:field, _, [name, _type | rest]}) when is_atom(name) do
+    opts = List.first(rest, [])
+    [%{"name" => Atom.to_string(name), "required" => false, "default" => enc_ast(Keyword.get(opts, :default))}]
+  end
+  defp schema_fields({:timestamps, _, _}) do
+    for name <- ["inserted_at", "updated_at"], do: %{"name" => name, "required" => false, "default" => nil}
+  end
+  defp schema_fields(_), do: []
 
   defp parse_struct_fields(fields, enforce) when is_list(fields) do
     Enum.map(fields, fn
@@ -344,7 +379,7 @@ defmodule Ex2InsAst do
       "line" => line,
       "args" => Enum.map(args, &enc_ast/1),
       "guard" => if(guard, do: enc_ast(guard), else: nil),
-      "body" => if(body != nil, do: enc_ast(body), else: nil)
+      "body" => if(body == :ex2ins_head_only, do: nil, else: enc_ast(body))
     }
   end
 
@@ -412,6 +447,10 @@ defmodule Ex2InsAst do
     end
   end
 
+  defp enc_ast({:&, _, [position]}) when is_integer(position) do
+    %{"k" => "var", "name" => "&#{position}"}
+  end
+
   defp enc_ast({:|, _, [head, tail]}) do
     %{"k" => "cons", "head" => enc_ast(head), "tail" => enc_ast(tail)}
   end
@@ -461,6 +500,10 @@ defmodule Ex2InsAst do
 
   defp enc_ast({:\\, _, [param, default_ast]}) do
     %{"k" => "default", "param" => enc_ast(param), "default" => enc_ast(default_ast)}
+  end
+
+  defp enc_ast({:when, _, [pat, guard]}) do
+    %{"k" => "guarded", "pat" => enc_ast(pat), "guard" => enc_ast(guard)}
   end
 
   defp enc_ast({:<-, _, [pat, expr]}) do
@@ -540,8 +583,22 @@ defmodule Ex2InsAst do
     %{"k" => "fn", "clauses" => enc_clauses(clauses)}
   end
 
+  defp enc_ast({:&, _, [{:/, _, [{name, _, context} = target, arity]}]})
+       when is_atom(name) and is_atom(context) and is_integer(arity) do
+    %{"k" => "capture_ref", "target" => enc_ast(target), "arity" => arity}
+  end
+
+  defp enc_ast({:&, _, [{:/, _, [{{:., _, [_, _]}, _, []} = target, arity]}]})
+       when is_integer(arity) do
+    %{"k" => "capture_ref", "target" => enc_ast(target), "arity" => arity}
+  end
+
   defp enc_ast({:&, _, [body]}) do
-    %{"k" => "capture", "body" => enc_ast(body)}
+    {_, arity} = Macro.prewalk(body, 0, fn
+      {:&, _, [position]} = node, acc when is_integer(position) -> {node, max(acc, position)}
+      node, acc -> {node, acc}
+    end)
+    %{"k" => "capture", "body" => enc_ast(body), "arity" => arity}
   end
 
   defp enc_ast({:<<>>, _, parts}) when is_list(parts) do
@@ -559,8 +616,6 @@ defmodule Ex2InsAst do
 
     %{"k" => "bin", "parts" => unwrapped}
   end
-
-  defp enc_ast({:<<>>, _, []}), do: %{"k" => "bin", "parts" => []}
 
   defp enc_ast({:sigil_r, _, [{:<<>>, _, parts}, mods]}) do
     pat =
@@ -595,7 +650,7 @@ defmodule Ex2InsAst do
   end
 
   defp enc_ast({op, _, [lhs, rhs]})
-       when op in [:+, :-, :*, :/, :++, :--, :<>, :==, :!=, :===, :!==, :<, :<=, :>, :>=, :and, :or, :&&, :||, :in, :not_in, :.. ] do
+       when op in [:+, :-, :*, :/, :**, :++, :--, :<>, :==, :!=, :===, :!==, :<, :<=, :>, :>=, :and, :or, :&&, :||, :in, :not_in, :.. ] do
     %{"k" => "binop", "op" => Atom.to_string(op), "lhs" => enc_ast(lhs), "rhs" => enc_ast(rhs)}
   end
 
@@ -620,7 +675,10 @@ defmodule Ex2InsAst do
   end
 
   defp enc_pairs(pairs) when is_list(pairs) do
-    Enum.map(pairs, fn {k, v} -> %{"key" => enc_ast(k), "val" => enc_ast(v)} end)
+    Enum.map(pairs, fn
+      {:|, _, [base, updates]} -> %{"update_base" => enc_ast(base), "updates" => enc_pairs(updates)}
+      {k, v} -> %{"key" => enc_ast(k), "val" => enc_ast(v)}
+    end)
   end
 
   defp enc_clauses(clauses) when is_list(clauses) do

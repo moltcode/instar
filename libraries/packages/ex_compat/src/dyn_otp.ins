@@ -1,0 +1,177 @@
+// SPDX-License-Identifier: MIT
+import otp_compat
+import std::json
+import std::list
+import std::map
+import std::option
+import std::pubsub
+import std::supervisor
+import std::uuid
+
+// A generated entry point owns its process names and handles. JSON carries
+// only the names. Native process types stay in this context.
+pub struct ExRuntime
+  servers: Registry<String, otp_compat::GenServerMsg>
+  agents: Registry<String, otp_compat::AgentMsg>
+  supervisors: Registry<String, SupervisorMsg>
+  buses: Registry<String, PubSubCmd>
+  callbacks: Ref<Map<String, fn(List<Json>) -> Json>>
+  channel_bus: Option<PubSub>
+  join_topics: Ref<List<String>>
+
+pub fn dyn::runtime() -> ExRuntime
+  ExRuntime {
+    servers: Registry::new("elixir_gen_servers"),
+    agents: Registry::new("elixir_agents"),
+    supervisors: Registry::new("elixir_supervisors"),
+    buses: Registry::new("elixir_pubsub"),
+    callbacks: Ref::new(Map::new()),
+    channel_bus: None,
+    join_topics: Ref::new([])
+  }
+
+fn runtime_name(opts: Json) -> String
+  let name = dyn::keyword_call("get", [opts, dyn::box_atom("name")])
+  if name != Null { return dyn::to_string(name) }
+  "$ex:handle:" + uuid::v4()
+
+pub fn dyn::otp_bind_server(ctx: ExRuntime, options: Json, server: otp_compat::GenServer) -> Json
+  let name = runtime_name(options)
+  match ctx.servers.register(name, server.pid)
+    Ok(_) => dyn::tagged("ok", dyn::box_atom(name))
+    Err(AlreadyRegistered) =>
+      let _ = otp_compat::gen_server::shutdown(server)
+      dyn::tagged("error", dyn::tagged("already_started", dyn::box_atom(name)))
+    Err(_) => dyn::tagged("error", dyn::box_atom("noproc"))
+
+pub fn dyn::otp_reply(response: Json, previous: Json) -> (Result<Json, String>, Json)
+  if dyn::is_tuple_tag(response, "reply") and dyn::tuple_size(response, 3)
+    return (Ok(dyn::tuple_at(response, 1)), dyn::tuple_at(response, 2))
+  (Err("expected an Elixir {:reply, reply, state} callback result"), previous)
+
+pub fn dyn::otp_noreply(response: Json, previous: Json) -> Json
+  if dyn::is_tuple_tag(response, "noreply") and dyn::tuple_size(response, 2)
+    return dyn::tuple_at(response, 1)
+  previous
+
+pub fn dyn::otp_server(ctx: ExRuntime, op: String, args: List<Json>) -> Json
+  let name = dyn::to_string(dyn::arg(args, 0))
+  let message = dyn::arg(args, 1)
+  match ctx.servers.lookup(name)
+    None => dyn::tagged("error", dyn::box_atom("noproc"))
+    Some(pid) =>
+      let server = otp_compat::GenServer { pid }
+      match op
+        "call" =>
+          let timeout = if args.len() == 3 { Duration::ms(dyn::as_int(dyn::arg(args, 2))) } else { 5s }
+          match otp_compat::gen_server::call(server, "", message, timeout)
+            Ok(Ok(value)) => value
+            Ok(Err(reason)) => dyn::tagged("error", Text(reason))
+            Err(_) => dyn::tagged("error", dyn::box_atom("call_failed"))
+        "cast" =>
+          let sent = otp_compat::gen_server::cast(server, "", message)
+          if let Err(_) = sent { return dyn::tagged("error", dyn::box_atom("send_failed")) }
+          dyn::box_atom("ok")
+        "stop" =>
+          let _ = otp_compat::gen_server::shutdown(server)
+          ctx.servers.unregister(name)
+          dyn::box_atom("ok")
+        _ => panic("unsupported GenServer." + op)
+
+pub fn dyn::otp_start_agent(ctx: ExRuntime, initial: fn() -> Json, opts: Json) -> Json
+  let name = runtime_name(opts)
+  let agent = otp_compat::otp_agent::start(initial())
+  match ctx.agents.register(name, agent.pid)
+    Ok(_) => dyn::tagged("ok", dyn::box_atom(name))
+    Err(AlreadyRegistered) =>
+      let _ = otp_compat::otp_agent::shutdown(agent)
+      dyn::tagged("error", dyn::tagged("already_started", dyn::box_atom(name)))
+    Err(_) => dyn::tagged("error", dyn::box_atom("noproc"))
+
+pub fn dyn::otp_agent_callback(ctx: ExRuntime, op: String, handle: Json, callback: fn(Json) -> Json) -> Json
+  match ctx.agents.lookup(dyn::to_string(handle))
+    None => dyn::tagged("error", dyn::box_atom("noproc"))
+    Some(pid) =>
+      let agent = otp_compat::Agent { pid }
+      match op
+        "get" =>
+          match otp_compat::otp_agent::get_with(agent, callback, 5s)
+            Ok(value) => value
+            Err(_) => dyn::tagged("error", dyn::box_atom("call_failed"))
+        "update" =>
+          match otp_compat::otp_agent::update(agent, callback)
+            Ok(_) => dyn::box_atom("ok")
+            Err(_) => dyn::tagged("error", dyn::box_atom("send_failed"))
+        "get_and_update" =>
+          let change: fn(Json) -> (Json, Json) = |value| {
+            let step = callback(value);
+            (dyn::tuple_at(step, 0), dyn::tuple_at(step, 1))
+          }
+          match otp_compat::otp_agent::get_and_update(agent, change, 5s)
+            Ok(value) => value
+            Err(_) => dyn::tagged("error", dyn::box_atom("call_failed"))
+        _ => panic("unsupported Agent." + op)
+
+pub fn dyn::otp_stop_agent(ctx: ExRuntime, handle: Json) -> Json
+  let name = dyn::to_string(handle)
+  if let Some(pid) = ctx.agents.lookup(name)
+    let _ = otp_compat::otp_agent::shutdown(otp_compat::Agent { pid })
+    ctx.agents.unregister(name)
+    return dyn::box_atom("ok")
+  dyn::tagged("error", dyn::box_atom("noproc"))
+
+pub fn dyn::otp_start_supervisor(ctx: ExRuntime, children: List<ChildSpec>, opts: Json) -> Json
+  let name = runtime_name(opts)
+  if ctx.supervisors.lookup(name) != None
+    return dyn::tagged("error", dyn::tagged("already_started", dyn::box_atom(name)))
+  let strategy = match dyn::to_string(dyn::keyword_call("get", [opts, dyn::box_atom("strategy")]))
+    "rest_for_one" => RestForOne
+    "one_for_all" => OneForAll
+    _ => OneForOne
+  let max_restarts = dyn::keyword_call("get", [opts, dyn::box_atom("max_restarts"), Integer(3)])
+  let max_seconds = dyn::keyword_call("get", [opts, dyn::box_atom("max_seconds"), Integer(5)])
+  let config = SupervisorOpts { strategy, max_restarts: dyn::as_int(max_restarts), within: Duration::ms(1000 * dyn::as_int(max_seconds)) }
+  match Supervisor::start(config, children)
+    Ok(pid) =>
+      match ctx.supervisors.register(name, pid)
+        Ok(_) => dyn::tagged("ok", dyn::box_atom(name))
+        Err(_) =>
+          Supervisor::stop(pid)
+          dyn::tagged("error", dyn::box_atom("supervisor_registration_failed"))
+    Err(_) => dyn::tagged("error", dyn::box_atom("supervisor_start_failed"))
+
+pub fn dyn::otp_stop_supervisor(ctx: ExRuntime, handle: Json) -> Json
+  let name = dyn::to_string(handle)
+  if let Some(pid) = ctx.supervisors.lookup(name)
+    Supervisor::stop(pid)
+    ctx.supervisors.unregister(name)
+    return dyn::box_atom("ok")
+  dyn::tagged("error", dyn::box_atom("noproc"))
+
+pub fn dyn::otp_start_result(initial: Json, start: fn(Json) -> otp_compat::GenServer, ctx: ExRuntime, opts: Json) -> Json
+  if dyn::is_tuple_tag(initial, "ok") and dyn::tuple_size(initial, 2)
+    return dyn::otp_bind_server(ctx, opts, start(dyn::tuple_at(initial, 1)))
+  initial
+
+pub fn dyn::otp_child_pid(ctx: ExRuntime, result: Json) -> AnyPid
+  let handle = dyn::unwrap(result)
+  let name = dyn::to_string(handle)
+  if let Some(pid) = ctx.servers.lookup(name) { return any(pid) }
+  if let Some(pid) = ctx.agents.lookup(name) { return any(pid) }
+  if let Some(pid) = ctx.supervisors.lookup(name) { return any(pid) }
+  if let Some(pid) = ctx.buses.lookup(name) { return any(pid) }
+  panic("child start did not return a process")
+
+pub fn dyn::otp_child_spec(value: Json, start: fn(String, Json) -> AnyPid) -> ChildSpec
+  let entry = if dyn::tuple_size(value, 2) { dyn::tuple_at(value, 0) } else { value }
+  let options = if dyn::tuple_size(value, 2) { dyn::tuple_at(value, 1) } else { Array([]) }
+  let module_name = dyn::to_string(entry)
+  ChildSpec::permanent(module_name, || start(module_name, options))
+
+pub fn dyn::otp_supervisor_options(init: Json, options: Json) -> Json
+  let spec = dyn::unwrap(init)
+  let embedded = dyn::tuple_at(spec, 1)
+  dyn::keyword_call("merge", [embedded, options])
+
+pub fn dyn::otp_supervisor_children(init: Json) -> List<Json>
+  dyn::items(dyn::tuple_at(dyn::unwrap(init), 0))

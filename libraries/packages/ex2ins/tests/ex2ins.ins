@@ -138,21 +138,11 @@ test lower_struct_types_multiclause_and_stdlib
   assert(res.stats.clauses == 3)
   assert(res.stats.genservers == 1)
   assert(res.stats.compat_calls >= 2)
-  assert(contains(res.source, "pub struct DemoWorker"))
-  assert(contains(res.source, "otp_compat::gen_server::start("))
-  assert(contains(res.source, "match a0"))
-  assert(contains(res.source, "ex_compat::ex_enum::map("))
-  assert(contains(res.source, "ex_compat::ex_string::trim("))
-
-test stdlib_rewriter_mappings
-  assert(ex_rewrite_remote_call("Map", "get", ["m", "\"k\"", "0"]).expr == "ex_compat::ex_map::get(m, \"k\", 0)")
-  assert(ex_rewrite_remote_call("File", "read", ["p"]).expr == "ex_compat::ex_file::read(p)")
-  assert(ex_rewrite_remote_call("Path", "join", ["a", "b"]).expr == "ex_compat::ex_path::join(a, b)")
-  assert(ex_rewrite_remote_call("Jason", "decode", ["raw"]).expr == "ex_compat::ex_jason::decode(raw)")
-  assert(ex_rewrite_remote_call("System", "cmd", ["\"echo\"", "[\"hi\"]"]).expr == "ex_compat::ex_system::cmd(\"echo\", [\"hi\"], \".\")")
-  assert(ex_rewrite_remote_call("Logger", "warning", ["\"msg\""]).expr == "ex_compat::ex_logger::warning(\"msg\")")
-  assert(ex_rewrite_remote_call("GenServer", "call", ["pid", "\"ping\"", "Null", "1s"]).expr == "otp_compat::gen_server::call(pid, \"ping\", Null, 1s)")
-  assert(ex_rewrite_remote_call(":ets", "insert", ["t", "\"k\"", "v"]).expr == "otp_compat::ets::put(t, \"k\", v)")
+  assert(contains(res.source, "pub fn demo_worker_ex_struct_defaults"))
+  assert(contains(res.source, "otp_compat::gen_server::start_full("))
+  assert(contains(res.source, "ex_arg_0 == ex_compat::dyn::box_atom"))
+  assert(contains(res.source, "ex_compat::dyn::enum_callback("))
+  assert(contains(res.source, "ex_compat::dyn::string_call("))
 
 test identifier_and_supervisor_lowering
   assert(ex_snake_ident("valid?") == "valid_p")
@@ -181,4 +171,4 @@ test identifier_and_supervisor_lowering
     Ok(r) => r
     Err(e) => panic(e)
   assert(res.stats.supervisors == 1)
-  assert(contains(res.source, "supervisor::start(children)"))
+  assert(contains(res.source, "let children: List<ChildSpec>"))

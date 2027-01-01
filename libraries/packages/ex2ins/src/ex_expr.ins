@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-// Expression, pattern, pipe, with, case, cond, for, try/rescue, and capture lowering for ex2ins.
+// Dynamic Elixir expression lowering. Only callback positions use native closures.
 import std::json
 import std::list
 import std::map
@@ -11,7 +11,10 @@ pub struct ExExprCtx
   mod_prefix: String
   mod_name: String
   attrs: Map<String, String>
-  local_fns: Map<String, Int>
+  bound: Map<String, Bool>
+  graph: Map<String, Json>
+  imports: List<Json>
+  serial: Ref<Int>
 
 pub struct ExExprOut
   code: String
@@ -32,541 +35,339 @@ fn out_merge(code: String, parts: List<ExExprOut>) -> ExExprOut
     notes = notes + p.notes
   ExExprOut { code, todos, compat_calls: compat, notes }
 
-pub fn ex_lower_pattern(node: Json, ctx: ExExprCtx) -> String
-  let k = ex_json_kind(node)
-  match k
-    "nil" => "None"
-    "bool" =>
-      if ex_json_bool(node, "v") { "true" } else { "false" }
-    "int" => text(ex_json_int(node, "v"))
-    "float" => "0.0"
-    "str" => "\"" + ex_escape_str(ex_json_str(node, "v")) + "\""
-    "atom" =>
-      let a = ex_json_str(node, "v")
-      if a == "ok" { return "Ok(())" }
-      if a == "error" { return "Err(_)" }
-      if a == "nil" { return "None" }
-      if a == "true" { return "true" }
-      if a == "false" { return "false" }
-      "\"{a}\""
-    "var" => ex_snake_ident(ex_json_str(node, "name"))
-    "pin" =>
-      match json::get(node, "arg")
-        Some(inner) => ex_lower_pattern(inner, ctx)
-        None => "_"
-    "tuple" =>
-      let items = ex_json_list(node, "items")
-      if items.len() == 2
-        let first = list::at(items, 0)
-        let second = list::at(items, 1)
-        if ex_json_kind(first) == "atom"
-          let tag = ex_json_str(first, "v")
-          if tag == "ok"
-            return "Ok(" + ex_lower_pattern(second, ctx) + ")"
-          if tag == "error"
-            return "Err(" + ex_lower_pattern(second, ctx) + ")"
-      var rendered: List<String> = []
-      for it in items
-        rendered = rendered + [ex_lower_pattern(it, ctx)]
-      "(" + join(rendered, ", ") + ")"
-    "list" =>
-      let items = ex_json_list(node, "items")
-      var rendered: List<String> = []
-      for it in items
-        rendered = rendered + [ex_lower_pattern(it, ctx)]
-      "[" + join(rendered, ", ") + "]"
-    "cons" =>
-      let head = match json::get(node, "head")
-        Some(h) => ex_lower_pattern(h, ctx)
-        None => "head"
-      let tail = match json::get(node, "tail")
-        Some(t) => ex_lower_pattern(t, ctx)
-        None => "rest"
-      "[{head}, ..{tail}]"
-    "map" => "_"
-    "struct" => "_"
+fn out_unsupported(description: String) -> ExExprOut
+  let message = "unsupported Elixir " + description
+  ExExprOut { code: "panic(" + ex_quote(message) + ")", todos: 1, compat_calls: 0, notes: [message] }
+
+fn ex_node(node: Json, key: String) -> Json
+  json::get(node, key).unwrap_or(Null)
+
+fn ex_quote(value: String) -> String
+  "\"" + ex_escape_str(value) + "\""
+
+fn ex_var_name(raw: String) -> String
+  if starts_with(raw, "&")
+    return "ex_capture_" + text::slice_utf8(raw, 1, raw.len()).unwrap_or("0")
+  "ex_v_" + ex_snake_ident(raw)
+
+fn ex_module_name(raw: String, ctx: ExExprCtx) -> String
+  if raw == "__MODULE__" { return ctx.mod_name }
+  if starts_with(raw, "__MODULE__.")
+    return ctx.mod_name + text::slice_utf8(raw, 10, raw.len()).unwrap_or("")
+  if starts_with(raw, "Elixir.")
+    return text::slice_utf8(raw, 7, raw.len()).unwrap_or(raw)
+  let resolved = ex_resolve_alias(raw, ctx.aliases)
+  if resolved != raw { return resolved }
+  let nested = ctx.mod_name + "." + raw
+  if ctx.graph.contains(nested) { return nested }
+  raw
+
+fn fresh(ctx: ExExprCtx) -> String
+  let id = ctx.serial.get()
+  ctx.serial.set(id + 1)
+  "ex_tmp_" + text(id)
+
+fn as_block(code: String) -> String
+  r"{ " + code + r" }"
+
+fn bind_once(name: String, value: String, code: String) -> String
+  "match (" + value + r") { " + name + " => " + as_block(code) + r" }"
+
+fn dynamic_call(name: String, args: List<String>) -> String
+  "ex_compat::dyn::" + name + "(" + join(args, ", ") + ")"
+
+fn lower_sequence(kind: String, nodes: List<Json>, ctx: ExExprCtx) -> ExExprOut
+  let parts = nodes.map { ex_lower_expr(it, ctx) }
+  let values = parts.map { it.code }
+  let items = "[" + join(values, ", ") + "]"
+  let code = if kind == "tuple" { dynamic_call("tuple", [items]) } else { "Array(" + items + ")" }
+  out_merge(code, parts)
+
+fn map_entries(base: ExExprOut, pairs: List<Json>, update_only: Bool, ctx: ExExprCtx) -> ExExprOut
+  var next = base
+  for pair in pairs
+    let updated_base = ex_node(pair, "update_base")
+    if updated_base != Null
+      let value = ex_lower_expr(updated_base, ctx)
+      next = map_entries(value, ex_json_list(pair, "updates"), true, ctx)
+    else
+      let key = ex_lower_expr(ex_node(pair, "key"), ctx)
+      let value = ex_lower_expr(ex_node(pair, "val"), ctx)
+      let method = if update_only { "replace_key" } else { "put" }
+      let call_code = dynamic_call(method, [next.code, key.code, value.code])
+      next = out_merge(call_code, [next, key, value])
+  next
+
+fn lower_struct(node: Json, ctx: ExExprCtx) -> ExExprOut
+  let name = ex_module_name(ex_json_str(node, "mod"), ctx)
+  let pairs = ex_json_list(node, "pairs")
+  var use_default = false
+  if let Some(module_node) = ctx.graph.get(name)
+    use_default = ex_json_list(module_node, "structs").len() > 0
+  let base = if use_default
+    ex_mod_prefix(name) + "_ex_struct_defaults(ex_ctx)"
+  else
+    dynamic_call("struct_value", [ex_quote(name), "json::object()"])
+  map_entries(out_ok(base), pairs, false, ctx)
+
+struct ExAssignment
+  part: ExExprOut
+  scope: ExExprCtx
+  result: String
+
+fn lower_assignment(node: Json, ctx: ExExprCtx) -> ExAssignment
+  let subject = fresh(ctx)
+  let value = ex_lower_expr(ex_node(node, "rhs"), ctx)
+  let plan = plan_pattern(ex_node(node, "lhs"), subject, ctx, empty_pattern())
+  var lines = ["let " + subject + " = " + value.code]
+  if plan.checks.len() > 0
+    lines = lines.push("if not (" + join(plan.checks, " and ") + ") " + as_block("panic(\"Elixir match failed\")"))
+  let part = out_merge(join(lines + plan.bindings, "; "), [value] + plan.parts)
+  ExAssignment { part, scope: pattern_scope(ctx, plan), result: subject }
+
+fn lower_block(nodes: List<Json>, ctx: ExExprCtx) -> ExExprOut
+  var scope = ctx
+  var lines: List<String> = []
+  var parts: List<ExExprOut> = []
+  var i = 0
+  for node in nodes
+    let last = i == nodes.len() - 1
+    if ex_json_kind(node) == "assign"
+      let assignment = lower_assignment(node, scope)
+      lines = lines.push(assignment.part.code)
+      parts = parts.push(assignment.part)
+      scope = assignment.scope
+      if last { lines = lines.push(assignment.result) }
+    else
+      let item = ex_lower_expr(node, scope)
+      let prefix = if last { "" } else { "let _ = " }
+      lines = lines.push(prefix + item.code)
+      parts = parts.push(item)
+    i = i + 1
+  if lines.len() == 0 { return out_ok("Null") }
+  out_merge("if true " + as_block(join(lines, "; ")) + r" else { Null }", parts)
+
+fn lower_with(gens: List<Json>, index: Int, body: Json, failure: String, ctx: ExExprCtx) -> ExExprOut
+  if index >= gens.len() { return ex_lower_expr(body, ctx) }
+  let gen = list::at(gens, index)
+  match ex_json_kind(gen)
+    "bind" =>
+      let subject = fresh(ctx)
+      let rhs = ex_lower_expr(ex_node(gen, "expr"), ctx)
+      let pat = ex_node(gen, "pat")
+      let guarded = ex_json_kind(pat) == "guarded"
+      let plan = plan_pattern(if guarded { ex_node(pat, "pat") } else { pat }, subject, ctx, empty_pattern())
+      let scope = pattern_scope(ctx, plan)
+      let guard = guard_check(ex_node(pat, "guard"), plan, scope)
+      let rest = lower_with(gens, index + 1, body, failure, scope)
+      let failed = if failure == "" { subject } else { failure + "(" + subject + ")" }
+      let branch = "if " + guard.code + " " + as_block(bound_body(plan, rest.code)) + " else " + as_block(failed)
+      out_merge(bind_once(subject, rhs.code, branch), [rhs, guard, rest])
     "assign" =>
-      match json::get(node, "lhs")
-        Some(lhs) => ex_lower_pattern(lhs, ctx)
-        None => "_"
-    "default" =>
-      match json::get(node, "param")
-        Some(p) => ex_lower_pattern(p, ctx)
-        None => "_"
-    _ => "_"
+      let step = lower_assignment(gen, ctx)
+      let rest = lower_with(gens, index + 1, body, failure, step.scope)
+      out_merge("if true " + as_block(step.part.code + "; " + rest.code) + r" else { Null }", [step.part, rest])
+    _ =>
+      let step = ex_lower_expr(gen, ctx)
+      let rest = lower_with(gens, index + 1, body, failure, ctx)
+      out_merge("if true " + as_block("let _ = " + step.code + "; " + rest.code) + r" else { Null }", [step, rest])
 
-fn lower_op(op: String, lhs: String, rhs: String) -> String
-  match op
-    "<>" => "{lhs} + {rhs}"
-    "++" => "{lhs} + {rhs}"
-    "===" => "{lhs} == {rhs}"
-    "!==" => "{lhs} != {rhs}"
-    "&&" => "{lhs} and {rhs}"
-    "||" => "{lhs} or {rhs}"
-    "in" => "ex_compat::ex_enum::member({rhs}, {lhs})"
-    "not_in" => "not ex_compat::ex_enum::member({rhs}, {lhs})"
-    ".." => "{lhs}..{rhs}"
-    _ => "{lhs} {op} {rhs}"
+fn lower_cond(clauses: List<Json>, ctx: ExExprCtx) -> ExExprOut
+  var code = "panic(\"no Elixir cond clause matched\")"
+  var parts: List<ExExprOut> = []
+  var i = clauses.len() - 1
+  while i >= 0
+    let clause = list::at(clauses, i)
+    let test_node = ex_json_list(clause, "pats").get(0).unwrap_or(Null)
+    let condition = ex_lower_expr(test_node, ctx)
+    let body = ex_lower_expr(ex_node(clause, "body"), ctx)
+    code = "if " + dynamic_call("truthy", [condition.code]) + " " + as_block(body.code) + " else " + as_block(code)
+    parts = parts + [condition, body]
+    i = i - 1
+  out_merge(code, parts)
 
-fn lower_capture(body: Json, ctx: ExExprCtx) -> ExExprOut
-  let k = ex_json_kind(body)
-  if k == "binop" and ex_json_str(body, "op") == "/"
-    match json::get(body, "lhs")
-      Some(lhs) =>
-        let name = ex_lower_expr(lhs, ctx)
-        return out_merge(name.code, [name])
-      None => ()
-  let inner = ex_lower_expr(body, ctx)
-  let expr = text::replace(inner.code, "&1", "x")
-  let expr2 = text::replace(expr, "&2", "y")
-  if expr2 != inner.code
-    let has_y = match expr2.find("y")
-      Some(_) => true
-      None => false
-    if has_y
-      return ExExprOut { code: "|x, y| {expr2}", todos: inner.todos, compat_calls: inner.compat_calls, notes: inner.notes }
-    return ExExprOut { code: "|x| {expr2}", todos: inner.todos, compat_calls: inner.compat_calls, notes: inner.notes }
-  ExExprOut { code: "|x| {expr2}", todos: inner.todos, compat_calls: inner.compat_calls, notes: inner.notes }
+fn box_lambda(args: List<String>, body: ExExprOut, ctx: ExExprCtx) -> ExExprOut
+  let input = fresh(ctx)
+  var bindings: List<String> = []
+  var index = 0
+  for param in args
+    bindings = bindings.push("let " + param + " = ex_compat::dyn::arg(" + input + ", " + text(index) + ")")
+    index = index + 1
+  let invoke = "|" + input + "| " + as_block(join(bindings.push(body.code), "; "))
+  out_merge(dynamic_call("function_value", ["ex_ctx", text(args.len()), invoke]), [body])
+
+fn lower_lambda(clauses: List<Json>, ctx: ExExprCtx) -> ExExprOut
+  let first = clauses.get(0).unwrap_or(Null)
+  let args = List::build(ex_json_list(first, "pats").len(), |_i| fresh(ctx))
+  let body = lower_dispatch(clauses, "pats", args, "panic(\"no Elixir callback clause matched\")", ctx)
+  box_lambda(args, body, ctx)
+
+fn capture_var_arity(body: Json) -> Int
+  let name = ex_json_str(body, "name")
+  if ex_json_kind(body) == "var" and starts_with(name, "&")
+    return text::parse_int(text::slice_utf8(name, 1, name.len()).unwrap_or("")).unwrap_or(0)
+  if ex_json_kind(body) == "capture" and ex_json_kind(ex_node(body, "body")) == "int"
+    return ex_json_int(ex_node(body, "body"), "v")
+  let children = match body
+    Array(items) => items
+    Object(fields) => map::values(fields)
+    _ => []
+  var arity = 0
+  for child in children
+    let found = capture_var_arity(child)
+    if found > arity { arity = found }
+  arity
+
+fn lower_capture(node: Json, ctx: ExExprCtx) -> ExExprOut
+  let body_node = ex_node(node, "body")
+  let left = ex_node(body_node, "lhs")
+  let right = ex_node(body_node, "rhs")
+  let legacy_ref = ex_json_kind(body_node) == "binop" and ex_json_str(body_node, "op") == "/" and ex_json_kind(right) == "int" and
+    (ex_json_kind(left) == "rcall" or (ex_json_kind(left) == "var" and not starts_with(ex_json_str(left, "name"), "&")))
+  let explicit_ref = ex_json_kind(node) == "capture_ref"
+  let declared = ex_json_int(node, "arity")
+  let arity = if legacy_ref { ex_json_int(right, "v") } else if explicit_ref or declared > 0 { declared } else { capture_var_arity(body_node) }
+  let args = List::build(arity, |i| ex_var_name("&" + text(i + 1)))
+  let body = if explicit_ref or legacy_ref
+    let target = if legacy_ref { left } else { ex_node(node, "target") }
+    ex_lower_call(target, args.map { out_ok(it) }, ctx)
+  else
+    ex_lower_expr(body_node, ctx)
+  box_lambda(args, body, ctx)
+
+fn lower_binop(node: Json, ctx: ExExprCtx) -> ExExprOut
+  let op = ex_json_str(node, "op")
+  let left = ex_lower_expr(ex_node(node, "lhs"), ctx)
+  let right = ex_lower_expr(ex_node(node, "rhs"), ctx)
+  if op == "and" or op == "or" or op == "&&" or op == "||"
+    let subject = fresh(ctx)
+    let then_code = if op == "or" or op == "||" { subject } else { right.code }
+    let else_code = if op == "or" or op == "||" { right.code } else { subject }
+    let predicate = if op == "and" or op == "or" { "as_bool" } else { "truthy" }
+    let branch = "if " + dynamic_call(predicate, [subject]) + " " + as_block(then_code) + " else " + as_block(else_code)
+    return out_merge(bind_once(subject, left.code, branch), [left, right])
+  out_merge(dynamic_call("op", [ex_quote(op), left.code, right.code]), [left, right])
+
+fn lower_keyword(node: Json, ctx: ExExprCtx) -> ExExprOut
+  var items: List<ExExprOut> = []
+  for entry in ex_json_list(node, "pairs")
+    let key = dynamic_call("box_atom", [ex_quote(ex_json_str(entry, "k"))])
+    let value = ex_lower_expr(ex_node(entry, "v"), ctx)
+    items = items.push(out_merge(dynamic_call("tuple", ["[" + key + ", " + value.code + "]"]), [value]))
+  out_merge("Array([" + join(items.map { it.code }, ", ") + "])", items)
+
+fn lower_list(node: Json, ctx: ExExprCtx) -> ExExprOut
+  let items = ex_json_list(node, "items")
+  let tail = list::last(items).unwrap_or(Null)
+  if ex_json_kind(tail) != "cons" { return lower_sequence("list", items, ctx) }
+  let cons = ex_lower_expr(tail, ctx)
+  let prefix = lower_sequence("list", list::take(items, items.len() - 1), ctx)
+  out_merge(dynamic_call("op", ["\"++\"", prefix.code, cons.code]), [prefix, cons])
+
+fn lower_for(gens: List<Json>, index: Int, body: Json, ctx: ExExprCtx) -> ExExprOut
+  if index == gens.len()
+    let lowered = ex_lower_expr(body, ctx)
+    return out_merge("Array([" + lowered.code + "])", [lowered])
+  let step = list::at(gens, index)
+  if ex_json_kind(step) == "bind"
+    let subject = fresh(ctx)
+    let values = ex_lower_expr(ex_node(step, "expr"), ctx)
+    let plan = plan_pattern(ex_node(step, "pat"), subject, ctx, empty_pattern())
+    let scope = pattern_scope(ctx, plan)
+    let guard = guard_check(Null, plan, scope)
+    let rest = lower_for(gens, index + 1, body, scope)
+    let selected = "if " + guard.code + " " + as_block(bound_body(plan, rest.code)) + r" else { Array([]) }"
+    let code = dynamic_call("enum_fun", ["\"flat_map\"", values.code, "Null", "|" + subject + "| " + as_block(selected)])
+    return out_merge(code, [values, guard, rest])
+  let predicate = ex_lower_expr(step, ctx)
+  let rest = lower_for(gens, index + 1, body, ctx)
+  out_merge("if " + dynamic_call("truthy", [predicate.code]) + " " + as_block(rest.code) + r" else { Array([]) }", [predicate, rest])
 
 pub fn ex_lower_expr(node: Json, ctx: ExExprCtx) -> ExExprOut
-  let k = ex_json_kind(node)
-  match k
-    "nil" => out_ok("None")
-    "bool" =>
-      if ex_json_bool(node, "v") { out_ok("true") } else { out_ok("false") }
-    "int" => out_ok(text(ex_json_int(node, "v")))
-    "float" => out_ok("0.0")
-    "str" => out_ok("\"" + ex_escape_str(ex_json_str(node, "v")) + "\"")
-    "atom" =>
-      let a = ex_json_str(node, "v")
-      if a == "ok" { return out_ok("Ok(())") }
-      if a == "error" { return out_ok("Err(\"error\")") }
-      if a == "nil" { return out_ok("None") }
-      if a == "true" { return out_ok("true") }
-      if a == "false" { return out_ok("false") }
-      out_ok("\"" + ex_escape_str(a) + "\"")
+  let kind = ex_json_kind(node)
+  match kind
+    "" | "nil" => out_ok("Null")
+    "bool" => out_ok(if ex_json_bool(node, "v") { "Boolean(true)" } else { "Boolean(false)" })
+    "int" => out_ok("Integer(" + text(ex_json_int(node, "v")) + ")")
+    "float" => out_ok("Decimal(" + json::encode(ex_node(node, "v")) + ")")
+    "str" => out_ok("Text(" + ex_quote(ex_json_str(node, "v")) + ")")
+    "atom" => out_ok(dynamic_call("box_atom", [ex_quote(ex_json_str(node, "v"))]))
     "var" =>
       let name = ex_json_str(node, "name")
-      if starts_with(name, "&")
-        return out_ok(name)
-      out_ok(ex_snake_ident(name))
+      if starts_with(name, "&") or ctx.bound.contains(name)
+        return out_ok(ex_var_name(name))
+      lower_local_call(name, [], [], ctx)
     "attr" =>
       let name = ex_json_str(node, "name")
-      match ctx.attrs[name]
-        Some(v) => out_ok(v)
-        None => out_ok(ex_snake_ident("attr_" + name))
-    "mod" =>
-      let name = ex_json_str(node, "name")
-      if name == "__MODULE__"
-        return out_ok("\"" + ctx.mod_name + "\"")
-      let resolved = ex_resolve_alias(name, ctx.aliases)
-      out_ok("\"" + resolved + "\"")
+      match ctx.attrs.get(name)
+        Some(value) => out_ok(value)
+        None => out_unsupported("module attribute @" + name)
+    "mod" => out_ok(dynamic_call("box_atom", [ex_quote(ex_module_name(ex_json_str(node, "name"), ctx))]))
     "regex" =>
-      let pat = ex_json_str(node, "pattern")
-      out_ok("r\"" + pat + "\"")
-    "tuple" =>
-      let items = ex_json_list(node, "items")
-      if items.len() == 2
-        let first = list::at(items, 0)
-        let second = ex_json_list(node, "items")
-        if ex_json_kind(first) == "atom"
-          let tag = ex_json_str(first, "v")
-          let rhs = ex_lower_expr(list::at(second, 1), ctx)
-          if tag == "ok"
-            return out_merge("Ok(" + rhs.code + ")", [rhs])
-          if tag == "error"
-            return out_merge("Err(" + rhs.code + ")", [rhs])
-      var parts: List<ExExprOut> = []
-      var codes: List<String> = []
-      for it in items
-        let r = ex_lower_expr(it, ctx)
-        parts = parts + [r]
-        codes = codes + [r.code]
-      out_merge("(" + join(codes, ", ") + ")", parts)
-    "list" =>
-      let items = ex_json_list(node, "items")
-      var parts: List<ExExprOut> = []
-      var codes: List<String> = []
-      for it in items
-        let r = ex_lower_expr(it, ctx)
-        parts = parts + [r]
-        codes = codes + [r.code]
-      out_merge("[" + join(codes, ", ") + "]", parts)
+      let pattern = ex_json_str(node, "pattern")
+      let mods = ex_json_str(node, "mods")
+      out_ok(dynamic_call("regex_pattern", [ex_quote(pattern), ex_quote(mods)]))
+    "tuple" => lower_sequence(kind, ex_json_list(node, "items"), ctx)
+    "list" => lower_list(node, ctx)
     "cons" =>
-      let head = match json::get(node, "head")
-        Some(h) => ex_lower_expr(h, ctx)
-        None => out_ok("head")
-      let tail = match json::get(node, "tail")
-        Some(t) => ex_lower_expr(t, ctx)
-        None => out_ok("[]")
-      out_merge("[" + head.code + "] + " + tail.code, [head, tail])
-    "kw" =>
-      let pairs = ex_json_list(node, "pairs")
-      var parts: List<ExExprOut> = []
-      var codes: List<String> = []
-      for p in pairs
-        let key = ex_json_str(p, "k")
-        let val = match json::get(p, "v")
-          Some(v) => ex_lower_expr(v, ctx)
-          None => out_ok("None")
-        parts = parts + [val]
-        codes = codes + ["(\"" + ex_escape_str(key) + "\", " + val.code + ")"]
-      out_merge("[" + join(codes, ", ") + "]", parts)
-    "map" =>
-      let pairs = ex_json_list(node, "pairs")
-      if pairs.len() == 0
-        return out_ok("Map::new()")
-      var parts: List<ExExprOut> = []
-      var expr = "Map::new()"
-      for p in pairs
-        match json::get(p, "update_base")
-          Some(base_node) =>
-            let base = ex_lower_expr(base_node, ctx)
-            parts = parts + [base]
-            expr = base.code
-            for u in ex_json_list(p, "updates")
-              let uk = match json::get(u, "key")
-                Some(kn) => ex_lower_expr(kn, ctx)
-                None => out_ok("\"\"")
-              let uv = match json::get(u, "val")
-                Some(vn) => ex_lower_expr(vn, ctx)
-                None => out_ok("None")
-              parts = parts + [uk, uv]
-              expr = expr + ".insert(" + uk.code + ", " + uv.code + ")"
-          None =>
-            let mk = match json::get(p, "key")
-              Some(kn) => ex_lower_expr(kn, ctx)
-              None => out_ok("\"\"")
-            let mv = match json::get(p, "val")
-              Some(vn) => ex_lower_expr(vn, ctx)
-              None => out_ok("None")
-            parts = parts + [mk, mv]
-            expr = expr + ".insert(" + mk.code + ", " + mv.code + ")"
-      out_merge(expr, parts)
-    "struct" =>
-      let mod_name = ex_json_str(node, "mod")
-      let sname = if mod_name == "__MODULE__" { ex_pascal_ident(ctx.mod_prefix) } else { ex_pascal_ident(ex_resolve_alias(mod_name, ctx.aliases)) }
-      let pairs = ex_json_list(node, "pairs")
-      var parts: List<ExExprOut> = []
-      var fields: List<String> = []
-      for p in pairs
-        let fname = match json::get(p, "key")
-          Some(kn) => ex_snake_ident(ex_json_str(kn, "v"))
-          None => "field"
-        let fval = match json::get(p, "val")
-          Some(vn) => ex_lower_expr(vn, ctx)
-          None => out_ok("None")
-        parts = parts + [fval]
-        fields = fields + [fname + ": " + fval.code]
-      out_merge(sname + " { " + join(fields, ", ") + " }", parts)
+      let head = ex_lower_expr(ex_node(node, "head"), ctx)
+      let tail = ex_lower_expr(ex_node(node, "tail"), ctx)
+      out_merge(dynamic_call("cons", [head.code, tail.code]), [head, tail])
+    "kw" => lower_keyword(node, ctx)
+    "map" => map_entries(out_ok("json::object()"), ex_json_list(node, "pairs"), false, ctx)
+    "struct" => lower_struct(node, ctx)
     "pipe" =>
-      let lhs = match json::get(node, "lhs")
-        Some(l) => ex_lower_expr(l, ctx)
-        None => out_ok("()")
-      match json::get(node, "rhs")
-        Some(rhs) =>
-          let rk = ex_json_kind(rhs)
-          if rk == "rcall"
-            let raw_mod = ex_json_str(rhs, "mod")
-            let resolved = ex_resolve_alias(raw_mod, ctx.aliases)
-            let fun_name = ex_json_str(rhs, "fun")
-            var arg_outs: List<ExExprOut> = [lhs]
-            var arg_codes: List<String> = [lhs.code]
-            for a in ex_json_list(rhs, "args")
-              let ao = ex_lower_expr(a, ctx)
-              arg_outs = arg_outs + [ao]
-              arg_codes = arg_codes + [ao.code]
-            let rw = ex_rewrite_remote_call(resolved, fun_name, arg_codes)
-            var res = out_merge(rw.expr, arg_outs)
-            if rw.matched_compat
-              res = ExExprOut { ..res, compat_calls: res.compat_calls + 1 }
-            if rw.todo_note != ""
-              res = ExExprOut { ..res, todos: res.todos + 1, notes: res.notes + [rw.todo_note] }
-            return res
-          if rk == "call"
-            let fun_name = ex_snake_ident(ex_json_str(rhs, "fun"))
-            var arg_outs: List<ExExprOut> = [lhs]
-            var arg_codes: List<String> = [lhs.code]
-            for a in ex_json_list(rhs, "args")
-              let ao = ex_lower_expr(a, ctx)
-              arg_outs = arg_outs + [ao]
-              arg_codes = arg_codes + [ao.code]
-            let resolved_fn = match ctx.local_fns[fun_name]
-              Some(1) => "{ctx.mod_prefix}_{fun_name}"
-              Some(cnt) if cnt > 1 => "{ctx.mod_prefix}_{fun_name}_a" + text(arg_codes.len())
-              _ => fun_name
-            return out_merge("{resolved_fn}(" + join(arg_codes, ", ") + ")", arg_outs)
-          let r = ex_lower_expr(rhs, ctx)
-          out_merge(lhs.code + " |> " + r.code, [lhs, r])
-        None => lhs
-    "binop" =>
-      let op = ex_json_str(node, "op")
-      let lhs = match json::get(node, "lhs")
-        Some(l) => ex_lower_expr(l, ctx)
-        None => out_ok("0")
-      let rhs = match json::get(node, "rhs")
-        Some(r) => ex_lower_expr(r, ctx)
-        None => out_ok("0")
-      if op == "in" or op == "not_in"
-        let res = out_merge(lower_op(op, lhs.code, rhs.code), [lhs, rhs])
-        return ExExprOut { ..res, compat_calls: res.compat_calls + 1 }
-      out_merge(lower_op(op, lhs.code, rhs.code), [lhs, rhs])
+      let first = ex_lower_expr(ex_node(node, "lhs"), ctx)
+      ex_lower_call(ex_node(node, "rhs"), [first], ctx)
+    "binop" => lower_binop(node, ctx)
     "unop" =>
       let op = ex_json_str(node, "op")
-      let arg = match json::get(node, "arg")
-        Some(a) => ex_lower_expr(a, ctx)
-        None => out_ok("false")
-      let sym = if op == "!" { "not " } else if op == "not" { "not " } else { op }
-      out_merge(sym + arg.code, [arg])
-    "assign" =>
-      let lhs = match json::get(node, "lhs")
-        Some(l) => ex_lower_pattern(l, ctx)
-        None => "_"
-      let rhs = match json::get(node, "rhs")
-        Some(r) => ex_lower_expr(r, ctx)
-        None => out_ok("()")
-      out_merge("let {lhs} = " + rhs.code, [rhs])
-    "block" =>
-      let exprs = ex_json_list(node, "exprs")
-      var parts: List<ExExprOut> = []
-      var lines: List<String> = []
-      for e in exprs
-        let r = ex_lower_expr(e, ctx)
-        parts = parts + [r]
-        lines = lines + [r.code]
-      out_merge(join(lines, "; "), parts)
-    "if" =>
-      let cond_o = match json::get(node, "cond")
-        Some(c) => ex_lower_expr(c, ctx)
-        None => out_ok("true")
-      let then_o = match json::get(node, "then")
-        Some(t) => ex_lower_expr(t, ctx)
-        None => out_ok("()")
-      let else_o = match json::get(node, "else")
-        Some(Null) => out_ok("()")
-        Some(e) => ex_lower_expr(e, ctx)
-        None => out_ok("()")
-      out_merge("if " + cond_o.code + " { " + then_o.code + " } else { " + else_o.code + " }", [cond_o, then_o, else_o])
-    "unless" =>
-      let cond_o = match json::get(node, "cond")
-        Some(c) => ex_lower_expr(c, ctx)
-        None => out_ok("false")
-      let then_o = match json::get(node, "then")
-        Some(t) => ex_lower_expr(t, ctx)
-        None => out_ok("()")
-      let else_o = match json::get(node, "else")
-        Some(Null) => out_ok("()")
-        Some(e) => ex_lower_expr(e, ctx)
-        None => out_ok("()")
-      out_merge("if not (" + cond_o.code + ") { " + then_o.code + " } else { " + else_o.code + " }", [cond_o, then_o, else_o])
+      let value = ex_lower_expr(ex_node(node, "arg"), ctx)
+      match op
+        "+" => value
+        "-" => out_merge(dynamic_call("op", ["\"-\"", "Integer(0)", value.code]), [value])
+        "not" => out_merge("Boolean(not " + dynamic_call("as_bool", [value.code]) + ")", [value])
+        _ => out_merge("Boolean(not " + dynamic_call("truthy", [value.code]) + ")", [value])
+    "assign" => lower_block([node], ctx)
+    "block" => lower_block(ex_json_list(node, "exprs"), ctx)
+    "if" | "unless" =>
+      let test_value = ex_lower_expr(ex_node(node, "cond"), ctx)
+      let yes = ex_lower_expr(ex_node(node, "then"), ctx)
+      let no = ex_lower_expr(ex_node(node, "else"), ctx)
+      let negative = if kind == "unless" { "not " } else { "" }
+      let code = "if " + negative + dynamic_call("truthy", [test_value.code]) + " " + as_block(yes.code) + " else " + as_block(no.code)
+      out_merge(code, [test_value, yes, no])
     "case" =>
-      let subj = match json::get(node, "subj")
-        Some(s) => ex_lower_expr(s, ctx)
-        None => out_ok("()")
-      let clauses = ex_json_list(node, "clauses")
-      var parts: List<ExExprOut> = [subj]
-      var arms: List<String> = []
-      for c in clauses
-        let pats = ex_json_list(c, "pats")
-        let pat_str = if pats.len() > 0 { ex_lower_pattern(list::at(pats, 0), ctx) } else { "_" }
-        let body = match json::get(c, "body")
-          Some(b) => ex_lower_expr(b, ctx)
-          None => out_ok("()")
-        parts = parts + [body]
-        arms = arms + ["{pat_str} => " + body.code]
-      out_merge("match " + subj.code + " { " + join(arms, ", ") + " }", parts)
-    "cond" =>
-      let clauses = ex_json_list(node, "clauses")
-      var parts: List<ExExprOut> = []
-      var expr = "()"
-      var i = clauses.len() - 1
-      while i >= 0
-        let c = list::at(clauses, i)
-        let pats = ex_json_list(c, "pats")
-        let test_o = if pats.len() > 0 { ex_lower_expr(list::at(pats, 0), ctx) } else { out_ok("true") }
-        let body_o = match json::get(c, "body")
-          Some(b) => ex_lower_expr(b, ctx)
-          None => out_ok("()")
-        parts = parts + [test_o, body_o]
-        if test_o.code == "true"
-          expr = body_o.code
-        else
-          expr = "if " + test_o.code + " { " + body_o.code + " } else { " + expr + " }"
-        i = i - 1
-      out_merge(expr, parts)
+      let subject = fresh(ctx)
+      let value = ex_lower_expr(ex_node(node, "subj"), ctx)
+      let branch = lower_dispatch(ex_json_list(node, "clauses"), "pats", [subject], "panic(\"no Elixir case clause matched\")", ctx)
+      out_merge(bind_once(subject, value.code, branch.code), [value, branch])
+    "cond" => lower_cond(ex_json_list(node, "clauses"), ctx)
     "with" =>
+      let body = ex_node(node, "body")
       let gens = ex_json_list(node, "gens")
-      let body = match json::get(node, "body")
-        Some(b) => ex_lower_expr(b, ctx)
-        None => out_ok("()")
-      let else_clauses = ex_json_list(node, "else")
-      var parts: List<ExExprOut> = [body]
-      var else_arm = "Err(e) => Err(e)"
-      if else_clauses.len() > 0
-        let ec = list::at(else_clauses, 0)
-        let epats = ex_json_list(ec, "pats")
-        let epat = if epats.len() > 0 { ex_lower_pattern(list::at(epats, 0), ctx) } else { "other" }
-        let ebody = match json::get(ec, "body")
-          Some(eb) => ex_lower_expr(eb, ctx)
-          None => out_ok("Err(\"with failed\")")
-        parts = parts + [ebody]
-        else_arm = "{epat} => " + ebody.code
-      var expr = body.code
-      var i = gens.len() - 1
-      while i >= 0
-        let g = list::at(gens, i)
-        let gk = ex_json_kind(g)
-        if gk == "bind"
-          let pat = match json::get(g, "pat")
-            Some(pn) => ex_lower_pattern(pn, ctx)
-            None => "v"
-          let rhs = match json::get(g, "expr")
-            Some(rn) => ex_lower_expr(rn, ctx)
-            None => out_ok("Ok(())")
-          parts = parts + [rhs]
-          expr = "match " + rhs.code + " { {pat} => " + expr + ", {else_arm} }"
-        else
-          let step = ex_lower_expr(g, ctx)
-          parts = parts + [step]
-          expr = step.code + "; " + expr
-        i = i - 1
-      out_merge(expr, parts)
+      let clauses = ex_json_list(node, "else")
+      if clauses.len() == 0 { return lower_with(gens, 0, body, "", ctx) }
+      let handler = fresh(ctx)
+      let subject = fresh(ctx)
+      let dispatch = lower_dispatch(clauses, "pats", [subject], "panic(\"no Elixir with clause matched\")", ctx)
+      let chain = lower_with(gens, 0, body, handler, ctx)
+      let build = "let {handler}: fn(Json) -> Json = |{subject}| " + as_block(dispatch.code)
+      out_merge("if true " + as_block(build + "; " + chain.code) + r" else { Null }", [dispatch, chain])
     "for" =>
-      let gens = ex_json_list(node, "gens")
-      let body = match json::get(node, "body")
-        Some(b) => ex_lower_expr(b, ctx)
-        None => out_ok("()")
-      var parts: List<ExExprOut> = [body]
-      if gens.len() > 0
-        let g = list::at(gens, 0)
-        let pat = match json::get(g, "pat")
-          Some(pn) => ex_lower_pattern(pn, ctx)
-          None => "x"
-        let coll = match json::get(g, "expr")
-          Some(cn) => ex_lower_expr(cn, ctx)
-          None => out_ok("[]")
-        parts = parts + [coll]
-        return out_merge("ex_compat::ex_enum::map(" + coll.code + ", |" + pat + "| " + body.code + ")", parts)
-      out_merge("[]", parts)
-    "try" =>
-      let body = match json::get(node, "body")
-        Some(b) => ex_lower_expr(b, ctx)
-        None => out_ok("()")
-      let rescues = ex_json_list(node, "rescue")
-      if rescues.len() > 0
-        let r0 = list::at(rescues, 0)
-        let rbody = match json::get(r0, "body")
-          Some(rb) => ex_lower_expr(rb, ctx)
-          None => out_ok("Err(\"rescued\")")
-        return ExExprOut {
-          code: "match (" + body.code + ") { Ok(v) => Ok(v), Err(_e) => " + rbody.code + " }",
-          todos: body.todos + rbody.todos + 1,
-          compat_calls: body.compat_calls + rbody.compat_calls,
-          notes: body.notes + rbody.notes + ["verify try/rescue Result conversion"]
-        }
-      body
-    "fn" =>
-      let clauses = ex_json_list(node, "clauses")
-      if clauses.len() == 0
-        return out_ok("|| ()")
-      let c0 = list::at(clauses, 0)
-      var args: List<String> = []
-      for p in ex_json_list(c0, "pats")
-        args = args + [ex_lower_pattern(p, ctx)]
-      let body = match json::get(c0, "body")
-        Some(b) => ex_lower_expr(b, ctx)
-        None => out_ok("()")
-      out_merge("|" + join(args, ", ") + "| " + body.code, [body])
-    "capture" =>
-      match json::get(node, "body")
-        Some(b) => lower_capture(b, ctx)
-        None => out_ok("|x| x")
+      if ex_node(node, "into") != Null or ex_node(node, "reduce") != Null
+        return out_unsupported("comprehension options")
+      lower_for(ex_json_list(node, "gens"), 0, ex_node(node, "body"), ctx)
+    "fn" => lower_lambda(ex_json_list(node, "clauses"), ctx)
+    "capture" | "capture_ref" =>
+      if ex_json_kind(ex_node(node, "body")) == "int" and ex_node(node, "arity") == Null
+        return out_ok(ex_var_name("&" + text(ex_json_int(ex_node(node, "body"), "v"))))
+      lower_capture(node, ctx)
     "interp" =>
-      match json::get(node, "expr")
-        Some(inner) =>
-          let io = ex_lower_expr(inner, ctx)
-          out_merge("text(" + io.code + ")", [io])
-        None => out_ok("\"\"")
+      let value = ex_lower_expr(ex_node(node, "expr"), ctx)
+      out_merge("Text(" + dynamic_call("to_string", [value.code]) + ")", [value])
     "bin" =>
-      let parts = ex_json_list(node, "parts")
-      var outs: List<ExExprOut> = []
-      var segs: List<String> = []
-      for p in parts
-        let pk = ex_json_kind(p)
-        if pk == "str"
-          segs = segs + ["\"" + ex_escape_str(ex_json_str(p, "v")) + "\""]
-        else
-          let o = ex_lower_expr(p, ctx)
-          outs = outs + [o]
-          segs = segs + [o.code]
-      if segs.len() == 0
-        return out_ok("\"\"")
-      if segs.len() == 1
-        return out_merge(list::at(segs, 0), outs)
-      out_merge(join(segs, " + "), outs)
-    "rcall" =>
-      let raw_mod = ex_json_str(node, "mod")
-      let resolved = ex_resolve_alias(raw_mod, ctx.aliases)
-      let fun_name = ex_json_str(node, "fun")
-      if resolved == "Access" and fun_name == "get"
-        var arg_outs: List<ExExprOut> = []
-        var arg_codes: List<String> = []
-        for a in ex_json_list(node, "args")
-          let ao = ex_lower_expr(a, ctx)
-          arg_outs = arg_outs + [ao]
-          arg_codes = arg_codes + [ao.code]
-        if arg_codes.len() == 2
-          return out_merge("ex_compat::ex_map::get_opt(" + list::at(arg_codes, 0) + ", " + list::at(arg_codes, 1) + ")", arg_outs)
-      var arg_outs: List<ExExprOut> = []
-      var arg_codes: List<String> = []
-      for a in ex_json_list(node, "args")
-        let ao = ex_lower_expr(a, ctx)
-        arg_outs = arg_outs + [ao]
-        arg_codes = arg_codes + [ao.code]
-      let rw = ex_rewrite_remote_call(resolved, fun_name, arg_codes)
-      var res = out_merge(rw.expr, arg_outs)
-      if rw.matched_compat
-        res = ExExprOut { ..res, compat_calls: res.compat_calls + 1 }
-      if rw.todo_note != ""
-        res = ExExprOut { ..res, todos: res.todos + 1, notes: res.notes + [rw.todo_note] }
-      res
-    "call" =>
-      let fun_name = ex_json_str(node, "fun")
-      var arg_outs: List<ExExprOut> = []
-      var arg_codes: List<String> = []
-      for a in ex_json_list(node, "args")
-        let ao = ex_lower_expr(a, ctx)
-        arg_outs = arg_outs + [ao]
-        arg_codes = arg_codes + [ao.code]
-      let joined = join(arg_codes, ", ")
-      if fun_name == "is_binary" or fun_name == "is_atom" or fun_name == "is_map" or fun_name == "is_list" or fun_name == "is_integer" or fun_name == "is_boolean" or fun_name == "is_nil" or fun_name == "is_function"
-        return out_merge("true", arg_outs)
-      if fun_name == "to_string" or fun_name == "inspect"
-        return out_merge("text({joined})", arg_outs)
-      if fun_name == "div" and arg_codes.len() == 2
-        return out_merge("(" + list::at(arg_codes, 0) + " / " + list::at(arg_codes, 1) + ")", arg_outs)
-      if fun_name == "rem" and arg_codes.len() == 2
-        return out_merge("(" + list::at(arg_codes, 0) + " % " + list::at(arg_codes, 1) + ")", arg_outs)
-      let safe = ex_snake_ident(fun_name)
-      let resolved_fn = match ctx.local_fns[safe]
-        Some(1) => "{ctx.mod_prefix}_{safe}"
-        Some(cnt) if cnt > 1 => "{ctx.mod_prefix}_{safe}_a" + text(arg_codes.len())
-        _ => safe
-      out_merge("{resolved_fn}({joined})", arg_outs)
-    "acall" =>
-      let target = match json::get(node, "target")
-        Some(t) => ex_lower_expr(t, ctx)
-        None => out_ok("f")
-      var arg_outs: List<ExExprOut> = [target]
-      var arg_codes: List<String> = []
-      for a in ex_json_list(node, "args")
-        let ao = ex_lower_expr(a, ctx)
-        arg_outs = arg_outs + [ao]
-        arg_codes = arg_codes + [ao.code]
-      out_merge(target.code + "(" + join(arg_codes, ", ") + ")", arg_outs)
-    "receive" =>
-      ExExprOut { code: "Null", todos: 1, compat_calls: 0, notes: ["lower receive block into actor mailbox"] }
-    "raw" =>
-      let src = ex_json_str(node, "src")
-      ExExprOut { code: "Null", todos: 1, compat_calls: 0, notes: ["manual lowering needed: {src}"] }
-    _ => out_ok("()")
+      let parts = ex_json_list(node, "parts").map { ex_lower_expr(it, ctx) }
+      out_merge(dynamic_call("bitstring", ["[" + join(parts.map { it.code }, ", ") + "]"]), parts)
+    "rcall" | "call" | "acall" => ex_lower_call(node, [], ctx)
+    _ => out_unsupported(kind)

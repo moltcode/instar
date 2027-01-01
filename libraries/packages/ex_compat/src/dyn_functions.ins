@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::map
+import std::option
+import std::uuid
+
+pub fn dyn::function_value(ctx: ExRuntime, arity: Int, invoke: fn(List<Json>) -> Json) -> Json
+  let handle = uuid::v4()
+  ctx.callbacks.set(ctx.callbacks.get().insert(handle, invoke))
+  json::put(json::put(json::object(), "$ex:function", Text(handle)), "$ex:arity", Integer(arity))
+
+pub fn dyn::apply(ctx: ExRuntime, callback: Json, args: List<Json>) -> Json
+  if json::integer(callback, "$ex:arity") != Some(args.len())
+    panic("incorrect arity for an Elixir function")
+  let handle = json::string(callback, "$ex:function").unwrap_or("")
+  match ctx.callbacks.get().get(handle)
+    Some(invoke) => invoke(args)
+    None => panic("Elixir function belongs to a different runtime context")
+
+pub fn dyn::enum_callback(ctx: ExRuntime, op: String, value: Json, default_value: Json, callback: Json) -> Json
+  dyn::enum_fun(op, value, default_value, |item| dyn::apply(ctx, callback, [item]))
+
+pub fn dyn::enum_callback_reduce(ctx: ExRuntime, op: String, value: Json, initial: Json, callback: Json) -> Json
+  dyn::enum_reduce(op, value, initial, |item, acc| dyn::apply(ctx, callback, [item, acc]))
+
+pub fn dyn::map_callback_update(ctx: ExRuntime, value: Json, key: Json, initial: Json, callback: Json) -> Json
+  dyn::map_update(value, key, initial, |item| dyn::apply(ctx, callback, [item]))
+
+pub fn dyn::map_callback_update_bang(ctx: ExRuntime, value: Json, key: Json, callback: Json) -> Json
+  dyn::map_update_bang(value, key, |item| dyn::apply(ctx, callback, [item]))
+
+pub fn dyn::otp_agent_initializer(ctx: ExRuntime, callback: Json, opts: Json) -> Json
+  dyn::otp_start_agent(ctx, || dyn::apply(ctx, callback, []), opts)
+
+pub fn dyn::otp_agent_function(ctx: ExRuntime, op: String, handle: Json, callback: Json) -> Json
+  dyn::otp_agent_callback(ctx, op, handle, |item| dyn::apply(ctx, callback, [item]))

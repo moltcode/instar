@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::text
+
+// Instar's regex engine has no inline mode switches. Expand ASCII letters
+// and ranges for Elixir's case-insensitive sigils while preserving input.
+fn other_case(character: String) -> String
+  let lower = text::lower_ascii(character)
+  if lower != character { return lower }
+  if character >= "a" and character <= "z" { return text::upper(character) }
+  character
+
+fn fold_regex_ascii(pattern: String) -> String
+  var result = ""
+  var extra = ""
+  var escaped = false
+  var in_class = false
+  var has_letter = false
+  for character in text::chars(pattern)
+    if escaped
+      result = result + character
+      if in_class { extra = extra + "\\" + character }
+      escaped = false
+    else if character == "\\"
+      result = result + character
+      escaped = true
+    else if character == "[" and not in_class
+      result = result + character
+      in_class = true
+      has_letter = false
+      extra = ""
+    else if character == "]" and in_class
+      if has_letter { result = result + extra }
+      result = result + character
+      in_class = false
+    else
+      let alternate = other_case(character)
+      if in_class
+        result = result + character
+        if character != "^" and character != "["
+          extra = extra + alternate
+        has_letter = has_letter or alternate != character
+      else if alternate == character
+        result = result + character
+      else
+        result = result + "[" + character + alternate + "]"
+  result
+
+pub fn dyn::regex_pattern(pattern: String, modes: String) -> Json
+  var ignore_case = false
+  for mode in text::chars(modes)
+    if mode == "i"
+      ignore_case = true
+    else if mode != "u"
+      panic("unsupported Elixir regex modifier: " + mode)
+  if ignore_case { Text(fold_regex_ascii(pattern)) } else { Text(pattern) }

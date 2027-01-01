@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Shared types, identifier sanitization, and JSON AST helpers for ex2ins.
+import std::encoding
 import std::json
 import std::list
 import std::map
@@ -130,6 +131,17 @@ pub fn ex_is_reserved(name: String) -> Bool
     "keep" => true
     _ => false
 
+fn ex_ascii_identifier(raw: String) -> String
+  var name = ""
+  for character in text::chars(raw)
+    let letter = (character >= "a" and character <= "z") or (character >= "A" and character <= "Z")
+    let digit = character >= "0" and character <= "9"
+    if letter or character == "_" or (digit and name != "")
+      name = name + character
+    else
+      name = name + "_x" + encoding::hex_encode(bytes(character)) + "_"
+  name
+
 pub fn ex_snake_ident(raw: String) -> String
   var s = raw
   if ends_with(s, "!")
@@ -140,6 +152,7 @@ pub fn ex_snake_ident(raw: String) -> String
   s = text::replace(s, ".", "_")
   s = text::replace(s, ":", "")
   s = text::replace(s, " ", "_")
+  s = ex_ascii_identifier(s)
   if s == ""
     return "item"
   if s == "_"
@@ -167,7 +180,7 @@ pub fn ex_mod_prefix(mod_name: String) -> String
   var out: List<String> = []
   for p in parts
     if p != ""
-      out = out + [text::lower_ascii(p)]
+      out = out + [ex_ascii_identifier(text::lower_ascii(p))]
   if out.len() == 0
     return "ex_mod"
   join(out, "_")

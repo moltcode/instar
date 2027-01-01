@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+import std::bytes
+import std::encoding
+import std::json
+import std::option
+
+pub fn dyn::box_binary(data: Bytes) -> Json
+  match utf8(data)
+    Some(raw) => Text(raw)
+    None => json::put(json::object(), "$ex:binary", Text(encoding::base64_encode(data)))
+
+pub fn dyn::as_binary(value: Json) -> Bytes
+  match value
+    Text(raw) => bytes(raw)
+    _ =>
+      let encoded = json::string(value, "$ex:binary").unwrap_or("")
+      if encoded == "" { panic("expected an Elixir binary") }
+      match encoding::base64_decode(encoded)
+        Ok(data) => data
+        Err(reason) => panic(reason)
+
+pub fn dyn::bitstring(parts: List<Json>) -> Json
+  let buffer = bytes::builder()
+  for part in parts
+    match part
+      Integer(byte) => bytes::push_u8(buffer, byte & 255)
+      _ => bytes::push(buffer, dyn::as_binary(part))
+  dyn::box_binary(bytes::finish(buffer))
+
+pub fn dyn::base_call(op: String, args: List<Json>) -> Json
+  let value = dyn::arg(args, 0)
+  match op
+    "encode16" => Text(encoding::hex_encode(dyn::as_binary(value)))
+    "encode64" => Text(encoding::base64_encode(dyn::as_binary(value)))
+    "url_encode64" => Text(encoding::base64url_encode(dyn::as_binary(value)))
+    "decode16" | "decode16!" | "decode64" | "decode64!" | "url_decode64" | "url_decode64!" =>
+      let raw = dyn::as_string(value)
+      let decoded = if starts_with(op, "decode16")
+        encoding::hex_decode(raw)
+      else if starts_with(op, "url_decode64")
+        encoding::base64url_decode(raw)
+      else
+        encoding::base64_decode(raw)
+      match decoded
+        Ok(data) =>
+          let boxed = dyn::box_binary(data)
+          if ends_with(op, "!") { boxed } else { dyn::tagged("ok", boxed) }
+        Err(reason) =>
+          if ends_with(op, "!") { panic(reason) }
+          dyn::box_atom("error")
+    _ => panic("unsupported Elixir Base." + op)

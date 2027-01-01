@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: MIT
+import ex_compat
+import phx_wire
+import std::json
+import std::pubsub
+import std::rpc
+import std::sql
+
+test otp_callbacks_and_children
+  assert(services_counter_run() == Integer(9))
+  assert(services_supervisor_run() == Integer(10))
+  assert(services_agent() == Integer(10))
+
+test ecto_validation_and_repo
+  let params = ex_compat::dyn::put(json::object(), ex_compat::dyn::box_atom("name"), Text("Violet"))
+  let valid = services_changeset(params)
+  assert(ex_compat::dyn::field(valid, "valid?") == Boolean(true))
+  let invalid = services_changeset(json::object())
+  assert(ex_compat::dyn::field(invalid, "valid?") == Boolean(false))
+  let database = env::get("EX2INS_SQLITE_DATABASE").unwrap_or("")
+  let db = match sql::open(database)
+    Ok(value) => value
+    Err(reason) => panic(reason)
+  assert(sql::exec_batch(db, "CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)") == Ok(()))
+  assert(sql::close(db) == Ok(()))
+  let row = services_insert(params)
+  assert(ex_compat::dyn::field(row, "name") == Text("Violet"))
+
+test phoenix_channel_and_pubsub
+  assert(services_channel_pubsub() == ex_compat::dyn::box_atom("ok"))
+  let bus = pubsub::start()
+  let ctx = RpcCtx { topic: "public", join_ref: None, msg_ref: None, pubsub: bus }
+  let router = phx_wire::ChannelRouter::new().channel(services_channel_channel("public"))
+  let payload = json::put(json::object(), "note", Text("hello"))
+  let joined = match router.join(ctx, payload)
+    Ok(value) => value
+    Err(_) => panic("channel join failed")
+  assert(joined.payload == payload)
+  assert(joined.topics == ["updates"])
+  assert(router.dispatch(ctx, "echo", payload) == RpcOk(payload))
+  pubsub::shutdown(bus)

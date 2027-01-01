@@ -1,0 +1,216 @@
+// SPDX-License-Identifier: MIT
+// Dynamic Elixir values. Reserved object keys distinguish terms that JSON lacks.
+import std::json
+import std::list
+import std::map
+import std::option
+import std::text
+
+pub fn dyn::box_int(value: Int) -> Json
+  Integer(value)
+
+pub fn dyn::box_float(value: Float) -> Json
+  Decimal(value)
+
+pub fn dyn::box_bool(value: Bool) -> Json
+  Boolean(value)
+
+pub fn dyn::box_str(value: String) -> Json
+  Text(value)
+
+pub fn dyn::box_atom(value: String) -> Json
+  match value
+    "nil" => Null
+    "true" => Boolean(true)
+    "false" => Boolean(false)
+    _ => json::put(json::object(), "$ex:atom", Text(value))
+
+pub fn dyn::tuple(items: List<Json>) -> Json
+  json::put(json::object(), "$ex:tuple", Array(items))
+
+pub fn dyn::tuple_items(value: Json) -> List<Json>
+  match json::get(value, "$ex:tuple")
+    Some(Array(items)) => items
+    _ => []
+
+pub fn dyn::tuple_size(value: Json, size: Int) -> Bool
+  match json::get(value, "$ex:tuple")
+    Some(Array(items)) => items.len() == size
+    _ => false
+
+pub fn dyn::tuple_at(value: Json, index: Int) -> Json
+  dyn::tuple_items(value).get(index).unwrap_or(Null)
+
+pub fn dyn::is_tuple_tag(value: Json, tag_name: String) -> Bool
+  dyn::tuple_at(value, 0) == dyn::box_atom(tag_name)
+
+pub fn dyn::tagged(tag_name: String, value: Json) -> Json
+  dyn::tuple([dyn::box_atom(tag_name), value])
+
+pub fn dyn::result(value: Result<Json, String>) -> Json
+  match value
+    Ok(item) => dyn::tagged("ok", item)
+    Err(reason) => dyn::tagged("error", Text(reason))
+
+pub fn dyn::unwrap(value: Json) -> Json
+  if dyn::is_tuple_tag(value, "ok")
+    return dyn::tuple_at(value, 1)
+  panic("Elixir operation failed: " + json::encode(value))
+
+pub fn dyn::items(value: Json) -> List<Json>
+  match value
+    Array(items) => items
+    _ => panic("expected an Elixir list")
+
+pub fn dyn::list_head(value: Json) -> Json
+  dyn::items(value).get(0).unwrap_or(Null)
+
+pub fn dyn::list_tail(value: Json) -> Json
+  Array(list::drop(dyn::items(value), 1))
+
+pub fn dyn::list_at(value: Json, index: Int) -> Json
+  dyn::items(value).get(index).unwrap_or(Null)
+
+pub fn dyn::list_size(value: Json, size: Int, allow_tail: Bool) -> Bool
+  match value
+    Array(items) => if allow_tail { items.len() >= size } else { items.len() == size }
+    _ => false
+
+pub fn dyn::cons(head: Json, tail: Json) -> Json
+  Array([head] + dyn::items(tail))
+
+pub fn dyn::truthy(value: Json) -> Bool
+  value != Null and value != Boolean(false)
+
+pub fn dyn::as_int(value: Json) -> Int
+  match value
+    Integer(number) => number
+    _ => panic("expected an Elixir integer")
+
+pub fn dyn::as_float(value: Json) -> Float
+  match value
+    Decimal(number) => number
+    Integer(number) => text::parse_float(text(number)).unwrap_or(0.0)
+    _ => panic("expected an Elixir number")
+
+pub fn dyn::as_bool(value: Json) -> Bool
+  match value
+    Boolean(flag) => flag
+    _ => panic("expected an Elixir boolean")
+
+pub fn dyn::as_string(value: Json) -> String
+  match value
+    Text(raw) => raw
+    _ => panic("expected an Elixir binary")
+
+pub fn dyn::to_string(value: Json) -> String
+  match value
+    Null => ""
+    Text(raw) => raw
+    Object(_) => json::string(value, "$ex:atom").unwrap_or(json::encode(value))
+    _ => json::encode(value)
+
+pub fn dyn::strings(value: Json) -> List<String>
+  dyn::items(value).map { dyn::to_string(it) }
+
+fn term_key(key: Json) -> String
+  match key
+    Text(raw) if not starts_with(raw, "$ex:") => raw
+    _ => "$ex:key:" + json::encode(key)
+
+fn decode_key(key: String) -> Json
+  if starts_with(key, "$ex:key:")
+    let raw = text::slice_utf8(key, 8, key.len()).unwrap_or("")
+    return json::decode(raw).unwrap_or(Null)
+  Text(key)
+
+pub fn dyn::lookup(value: Json, key: Json) -> Option<Json>
+  json::get(value, term_key(key))
+
+pub fn dyn::get(value: Json, key: Json) -> Json
+  dyn::lookup(value, key).unwrap_or(Null)
+
+pub fn dyn::field(value: Json, name: String) -> Json
+  dyn::lookup(value, dyn::box_atom(name)).unwrap_or(json::get(value, name).unwrap_or(Null))
+
+pub fn dyn::put(value: Json, key: Json, item: Json) -> Json
+  json::put(value, term_key(key), item)
+
+pub fn dyn::has_key(value: Json, key: Json) -> Bool
+  match dyn::lookup(value, key)
+    Some(_) => true
+    None => false
+
+pub fn dyn::delete(value: Json, key: Json) -> Json
+  match value
+    Object(fields) => Object(fields.remove(term_key(key)))
+    _ => panic("expected an Elixir map")
+
+pub fn dyn::struct_value(name: String, fields: Json) -> Json
+  json::put(fields, "$ex:struct", Text(name))
+
+pub fn dyn::is_struct(value: Json, name: String) -> Bool
+  json::string(value, "$ex:struct") == Some(name)
+
+pub fn dyn::map_pairs(value: Json) -> List<Json>
+  match value
+    Object(fields) =>
+      var pairs: List<Json> = []
+      for entry in map::entries(fields)
+        if not starts_with(entry.key, "$ex:") or starts_with(entry.key, "$ex:key:")
+          pairs = pairs.push(dyn::tuple([decode_key(entry.key), entry.value]))
+      pairs
+    _ => panic("expected an Elixir map")
+
+pub fn dyn::enumerable(value: Json) -> List<Json>
+  match value
+    Array(items) => items
+    Object(_) => dyn::map_pairs(value)
+    _ => panic("expected an Elixir enumerable")
+
+pub fn dyn::plain_json(value: Json) -> Json
+  match value
+    Array(items) => Array(items.map { dyn::plain_json(it) })
+    Object(_) =>
+      if let Some(atom) = json::string(value, "$ex:atom")
+        return Text(atom)
+      if let Some(Array(items)) = json::get(value, "$ex:tuple")
+        return Array(items.map { dyn::plain_json(it) })
+      var result = json::object()
+      for pair in dyn::map_pairs(value)
+        let key = dyn::to_string(dyn::tuple_at(pair, 0))
+        result = json::put(result, key, dyn::plain_json(dyn::tuple_at(pair, 1)))
+      result
+    _ => value
+
+pub fn dyn::decoded_json(value: Json) -> Json
+  match value
+    Array(items) => Array(items.map { dyn::decoded_json(it) })
+    Object(fields) =>
+      var result = json::object()
+      for entry in map::entries(fields)
+        result = dyn::put(result, Text(entry.key), dyn::decoded_json(entry.value))
+      result
+    _ => value
+
+pub fn dyn::kind(value: Json, name: String) -> Bool
+  match value
+    Null => name == "nil" or name == "atom"
+    Boolean(_) => name == "boolean" or name == "atom"
+    Integer(_) => name == "integer" or name == "number"
+    Decimal(_) => name == "float" or name == "number"
+    Text(_) => name == "binary" or name == "bitstring"
+    Array(_) => name == "list"
+    Object(_) =>
+      if json::get(value, "$ex:atom") != None { return name == "atom" }
+      if json::get(value, "$ex:function") != None { return name == "function" }
+      if json::get(value, "$ex:binary") != None { return name == "binary" or name == "bitstring" }
+      if json::get(value, "$ex:tuple") != None { return name == "tuple" }
+      name == "map" or (name == "struct" and json::get(value, "$ex:struct") != None)
+
+pub fn dyn::list_drop(value: Json, count: Int) -> Json
+  Array(list::drop(dyn::items(value), count))
+
+pub fn dyn::replace_key(value: Json, key: Json, item: Json) -> Json
+  if not dyn::has_key(value, key) { panic("missing Elixir map key") }
+  dyn::put(value, key, item)

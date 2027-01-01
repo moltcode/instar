@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+import phx_wire
+import std::json
+import std::option
+import std::pubsub
+import std::rpc
+
+pub fn dyn::phx_socket(ctx: RpcCtx) -> Json
+  let socket = json::put(json::put(json::object(), "topic", Text(ctx.topic)), "assigns", json::object())
+  dyn::struct_value("Phoenix.Socket", socket)
+
+pub fn dyn::phx_join(response: Json, ctx: ExRuntime) -> Result<RpcJoin, Json>
+  if dyn::is_tuple_tag(response, "ok")
+    let payload = if dyn::tuple_size(response, 3) { dyn::tuple_at(response, 1) } else { json::object() }
+    return Ok(RpcJoin { payload: dyn::plain_json(payload), topics: ctx.join_topics.get() })
+  Err(dyn::plain_json(dyn::tuple_at(response, 1)))
+
+pub fn dyn::phx_reply(response: Json) -> RpcReply
+  if dyn::is_tuple_tag(response, "reply")
+    let reply_value = dyn::tuple_at(response, 1)
+    if dyn::is_tuple_tag(reply_value, "ok")
+      return rpc::ok(dyn::plain_json(dyn::tuple_at(reply_value, 1)))
+    if dyn::is_tuple_tag(reply_value, "error")
+      return rpc::err("channel_error", dyn::to_string(dyn::tuple_at(reply_value, 1)))
+    if reply_value == dyn::box_atom("ok") { return rpc::ok(json::object()) }
+  if dyn::is_tuple_tag(response, "noreply") { return rpc::ok(json::object()) }
+  rpc::err("invalid_reply", "expected an Elixir Channel reply")
+
+pub fn dyn::phx_assign(socket: Json, key: Json, value: Json) -> Json
+  let assigned = dyn::field(socket, "assigns")
+  json::put(socket, "assigns", dyn::put(assigned, key, value))
+
+fn encode_phx(value: Json) -> Json
+  dyn::plain_json(value)
+
+fn decode_phx(value: Json) -> Result<Json, String>
+  Ok(dyn::decoded_json(value))
+
+pub fn dyn::phx_pubsub(ctx: ExRuntime, op: String, args: List<Json>) -> Json
+  let first = dyn::arg(args, 0)
+  let name = if op == "start_link"
+    dyn::to_string(dyn::keyword_call("get", [first, dyn::box_atom("name")]))
+  else
+    dyn::to_string(first)
+  if op == "start_link"
+    if name == "" { return dyn::tagged("error", Text("PubSub requires a name")) }
+    let bus = pubsub::start()
+    match ctx.buses.register(name, bus.pid)
+      Ok(_) => return dyn::tagged("ok", dyn::box_atom(name))
+      Err(_) =>
+        pubsub::shutdown(bus)
+        return dyn::tagged("error", dyn::box_atom("already_started"))
+  if op == "subscribe" and ctx.channel_bus != None
+    let topic = dyn::as_string(dyn::arg(args, 1))
+    let subscribed = ctx.join_topics.get()
+    if not subscribed.contains(topic)
+      ctx.join_topics.set(subscribed.push(topic))
+    return dyn::box_atom("ok")
+  if op == "broadcast" and ctx.buses.lookup(name) == None
+    if let Some(bus) = ctx.channel_bus
+      let topic = phx_wire::Topic::new(dyn::as_string(dyn::arg(args, 1)), "message", encode_phx, decode_phx)
+      let _ = topic.broadcast(bus, dyn::arg(args, 2))
+      return dyn::box_atom("ok")
+  match ctx.buses.lookup(name)
+    None => dyn::tagged("error", dyn::box_atom("noproc"))
+    Some(pid) =>
+      let bus = PubSub { pid }
+      match op
+        "broadcast" =>
+          let topic = phx_wire::Topic::new(dyn::as_string(dyn::arg(args, 1)), "message", encode_phx, decode_phx)
+          let _ = topic.broadcast(bus, dyn::arg(args, 2))
+          dyn::box_atom("ok")
+        "stop" =>
+          pubsub::shutdown(bus)
+          ctx.buses.unregister(name)
+          dyn::box_atom("ok")
+        _ => panic("unsupported Phoenix.PubSub." + op)
+
+pub fn dyn::phx_runtime(ctx: RpcCtx) -> ExRuntime
+  let runtime = dyn::runtime()
+  ExRuntime { ..runtime, channel_bus: Some(ctx.pubsub) }
+
+pub fn dyn::phx_channel_broadcast(ctx: ExRuntime, socket: Json, event: Json, payload: Json) -> Json
+  match ctx.channel_bus
+    Some(bus) =>
+      let topic = phx_wire::Topic::new(dyn::as_string(dyn::field(socket, "topic")), dyn::as_string(event), encode_phx, decode_phx)
+      let _ = topic.broadcast(bus, payload)
+      dyn::box_atom("ok")
+    None => dyn::tagged("error", dyn::box_atom("noproc"))

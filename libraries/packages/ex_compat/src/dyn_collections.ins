@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::option
+import std::text
+
+pub fn dyn::arg(args: List<Json>, position: Int) -> Json
+  args.get(position).unwrap_or(Null)
+
+fn from_pairs(base: Json, pairs: List<Json>) -> Json
+  var value = base
+  for pair in pairs
+    if not dyn::tuple_size(pair, 2) { panic("expected a key/value tuple") }
+    value = dyn::put(value, dyn::tuple_at(pair, 0), dyn::tuple_at(pair, 1))
+  value
+
+pub fn dyn::map_call(op: String, args: List<Json>) -> Json
+  let value = dyn::arg(args, 0)
+  let key = dyn::arg(args, 1)
+  let item = dyn::arg(args, 2)
+  match op
+    "new" =>
+      if args.len() == 0 { json::object() } else { from_pairs(json::object(), dyn::enumerable(value)) }
+    "get" => dyn::lookup(value, key).unwrap_or(item)
+    "fetch" =>
+      match dyn::lookup(value, key)
+        Some(found) => dyn::tagged("ok", found)
+        None => dyn::box_atom("error")
+    "fetch!" =>
+      match dyn::lookup(value, key)
+        Some(found) => found
+        None => panic("missing Elixir map key")
+    "has_key?" => Boolean(dyn::has_key(value, key))
+    "put" => dyn::put(value, key, item)
+    "put_new" =>
+      if dyn::has_key(value, key) { value } else { dyn::put(value, key, item) }
+    "delete" => dyn::delete(value, key)
+    "pop" => dyn::tuple([dyn::lookup(value, key).unwrap_or(item), dyn::delete(value, key)])
+    "merge" => from_pairs(value, dyn::map_pairs(key))
+    "keys" => Array(dyn::map_pairs(value).map { dyn::tuple_at(it, 0) })
+    "values" => Array(dyn::map_pairs(value).map { dyn::tuple_at(it, 1) })
+    "to_list" => Array(dyn::map_pairs(value))
+    "from_struct" => from_pairs(json::object(), dyn::map_pairs(value))
+    "size" => Integer(dyn::map_pairs(value).len())
+    "take" =>
+      var result = json::object()
+      for entry in dyn::items(key)
+        if let Some(found) = dyn::lookup(value, entry)
+          result = dyn::put(result, entry, found)
+      result
+    "drop" =>
+      var result = value
+      for entry in dyn::items(key)
+        result = dyn::delete(result, entry)
+      result
+    _ => panic("unsupported Elixir Map." + op)
+
+pub fn dyn::map_update(value: Json, key: Json, initial: Json, update: fn(Json) -> Json) -> Json
+  match dyn::lookup(value, key)
+    Some(found) => dyn::put(value, key, update(found))
+    None => dyn::put(value, key, initial)
+
+pub fn dyn::map_update_bang(value: Json, key: Json, update: fn(Json) -> Json) -> Json
+  dyn::put(value, key, update(dyn::map_call("fetch!", [value, key])))
+
+fn keyword_lookup(items: List<Json>, key: Json) -> Option<Json>
+  for pair in items
+    if dyn::tuple_at(pair, 0) == key
+      return Some(dyn::tuple_at(pair, 1))
+  None
+
+pub fn dyn::keyword_call(op: String, args: List<Json>) -> Json
+  let items = dyn::items(dyn::arg(args, 0))
+  let key = dyn::arg(args, 1)
+  let item = dyn::arg(args, 2)
+  match op
+    "get" => keyword_lookup(items, key).unwrap_or(item)
+    "fetch" =>
+      match keyword_lookup(items, key)
+        Some(found) => dyn::tagged("ok", found)
+        None => dyn::box_atom("error")
+    "fetch!" =>
+      match keyword_lookup(items, key)
+        Some(found) => found
+        None => panic("missing Elixir keyword key")
+    "has_key?" => Boolean(keyword_lookup(items, key) != None)
+    "put" => Array([dyn::tuple([key, item])] + items.keep { dyn::tuple_at(it, 0) != key })
+    "put_new" =>
+      if keyword_lookup(items, key) != None { Array(items) } else { Array([dyn::tuple([key, item])] + items) }
+    "delete" => Array(items.keep { dyn::tuple_at(it, 0) != key })
+    "keys" => Array(items.map { dyn::tuple_at(it, 0) })
+    "values" => Array(items.map { dyn::tuple_at(it, 1) })
+    "merge" =>
+      let extra = dyn::items(key)
+      Array(items.keep { keyword_lookup(extra, dyn::tuple_at(it, 0)) == None } + extra)
+    _ => panic("unsupported Elixir Keyword." + op)
+
+fn flattened(items: List<Json>) -> List<Json>
+  var result: List<Json> = []
+  for item in items
+    match item
+      Array(nested) =>
+        result = result + flattened(nested)
+      _ =>
+        result = result.push(item)
+  result
+
+pub fn dyn::list_call(op: String, args: List<Json>) -> Json
+  let value = dyn::arg(args, 0)
+  let index = dyn::arg(args, 1)
+  if op == "wrap"
+    match value
+      Null => return Array([])
+      Array(_) => return value
+      _ => return Array([value])
+  if op == "duplicate"
+    let count = dyn::as_int(index)
+    return Array(List::build(count, |_i| value))
+  let items = dyn::items(value)
+  match op
+    "first" => items.get(0).unwrap_or(index)
+    "last" => list::last(items).unwrap_or(index)
+    "flatten" => Array(flattened(items))
+    "delete" => dyn::op("--", value, Array([index]))
+    "insert_at" =>
+      let i = dyn::as_int(index)
+      let offset = if i < 0 { items.len() + i + 1 } else { i }
+      Array(list::take(items, offset) + [dyn::arg(args, 2)] + list::drop(items, offset))
+    "delete_at" | "replace_at" =>
+      let i = dyn::as_int(index)
+      let offset = if i < 0 { items.len() + i } else { i }
+      if offset < 0 or offset >= items.len() { return value }
+      let middle = if op == "replace_at" { [dyn::arg(args, 2)] } else { [] }
+      Array(list::take(items, offset) + middle + list::drop(items, offset + 1))
+    _ => panic("unsupported Elixir List." + op)
+
+pub fn dyn::enum_call(op: String, args: List<Json>) -> Json
+  let items = dyn::enumerable(dyn::arg(args, 0))
+  let other = dyn::arg(args, 1)
+  match op
+    "count" => Integer(items.len())
+    "empty?" => Boolean(items.len() == 0)
+    "any?" => Boolean(items.any { dyn::truthy(it) })
+    "all?" => Boolean(items.all { dyn::truthy(it) })
+    "member?" => Boolean(items.any { it == other })
+    "at" =>
+      let i = dyn::as_int(other)
+      let offset = if i < 0 { items.len() + i } else { i }
+      items.get(offset).unwrap_or(dyn::arg(args, 2))
+    "take" =>
+      let n = dyn::as_int(other)
+      Array(if n < 0 { list::drop(items, items.len() + n) } else { list::take(items, n) })
+    "drop" =>
+      let n = dyn::as_int(other)
+      Array(if n < 0 { list::take(items, items.len() + n) } else { list::drop(items, n) })
+    "reverse" => Array(list::reverse(items))
+    "uniq" => Array(ex_enum::uniq_by(items, json::encode))
+    "sum" => items.fold(Integer(0), |acc, value| dyn::op("+", acc, value))
+    "join" =>
+      let sep = if args.len() == 1 { "" } else { dyn::as_string(other) }
+      Text(text::join(items.map { dyn::to_string(it) }, sep))
+    "concat" =>
+      if args.len() == 2 { return Array(items + dyn::enumerable(other)) }
+      Array(items.fold([], |acc, value| acc + dyn::enumerable(value)))
+    "with_index" =>
+      let offset = if args.len() == 1 { 0 } else { dyn::as_int(other) }
+      Array(List::build(items.len(), |i| dyn::tuple([list::at(items, i), Integer(i + offset)])))
+    "zip" => Array(ex_enum::zip(items, dyn::enumerable(other)).map { dyn::tuple([it.0, it.1]) })
+    "sort" => Array(enum_sort(items, |value| value))
+    "into" =>
+      match other
+        Array(initial) => Array(initial + items)
+        Object(_) => from_pairs(other, items)
+        _ => panic("unsupported Elixir Enum.into target")
+    "frequencies" =>
+      var counts = json::object()
+      for item in items
+        let count = dyn::lookup(counts, item).unwrap_or(Integer(0))
+        counts = dyn::put(counts, item, dyn::op("+", count, Integer(1)))
+      counts
+    "chunk_every" =>
+      let size = dyn::as_int(other)
+      if size <= 0 { panic("expected a positive chunk size") }
+      Array(ex_enum::chunk_every(items, size).map { Array(it) })
+    _ => panic("unsupported Elixir Enum." + op)
+
+fn enum_insert(sorted: List<(Json, Json)>, entry: (Json, Json)) -> List<(Json, Json)>
+  var i = 0
+  while i < sorted.len()
+    let current = list::at(sorted, i)
+    if dyn::truthy(dyn::op("<", entry.0, current.0))
+      break
+    i = i + 1
+  list::take(sorted, i) + [entry] + list::drop(sorted, i)
+
+fn enum_sort(items: List<Json>, key: fn(Json) -> Json) -> List<Json>
+  var result: List<(Json, Json)> = []
+  for item in items
+    result = enum_insert(result, (key(item), item))
+  result.map { it.1 }
+
+pub fn dyn::enum_fun(op: String, value: Json, default_value: Json, f: fn(Json) -> Json) -> Json
+  let items = dyn::enumerable(value)
+  match op
+    "map" => Array(items.map(f))
+    "filter" => Array(items.keep { dyn::truthy(f(it)) })
+    "reject" => Array(items.keep { not dyn::truthy(f(it)) })
+    "any?" => Boolean(items.any { dyn::truthy(f(it)) })
+    "all?" => Boolean(items.all { dyn::truthy(f(it)) })
+    "count" => Integer(items.count { dyn::truthy(f(it)) })
+    "find" | "find_value" =>
+      for item in items
+        let candidate = f(item)
+        if dyn::truthy(candidate)
+          return if op == "find" { item } else { candidate }
+      default_value
+    "each" =>
+      for item in items
+        let _ = f(item)
+      dyn::box_atom("ok")
+    "flat_map" =>
+      Array(items.fold([], |acc, item| acc + dyn::enumerable(f(item))))
+    "sort_by" => Array(enum_sort(items, f))
+    "uniq_by" => Array(ex_enum::uniq_by(items, |item| json::encode(f(item))))
+    "split_with" =>
+      let split = ex_enum::split_with(items, |item| dyn::truthy(f(item)))
+      dyn::tuple([Array(split.0), Array(split.1)])
+    "group_by" =>
+      var result = json::object()
+      for item in items
+        let key = f(item)
+        let previous = dyn::lookup(result, key).unwrap_or(Array([]))
+        result = dyn::put(result, key, Array(dyn::items(previous).push(item)))
+      result
+    _ => panic("unsupported Elixir Enum callback: " + op)
+
+pub fn dyn::enum_reduce(op: String, value: Json, initial: Json, f: fn(Json, Json) -> Json) -> Json
+  let items = dyn::enumerable(value)
+  var result = initial
+  for item in items
+    let step = f(item, result)
+    if op == "reduce_while"
+      result = dyn::tuple_at(step, 1)
+      if dyn::is_tuple_tag(step, "halt") { return result }
+      if not dyn::is_tuple_tag(step, "cont") { panic("expected a reduce_while tag") }
+    else
+      result = step
+  result

@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: MIT
+import ecto_sql
+import std::json
+import std::option
+
+fn atomize_fields(value: Json) -> Json
+  var result = json::object()
+  for pair in dyn::map_pairs(value)
+    let key = dyn::box_atom(dyn::to_string(dyn::tuple_at(pair, 0)))
+    result = dyn::put(result, key, dyn::tuple_at(pair, 1))
+  result
+
+fn changeset_term(changeset: ecto_sql::Changeset, data: Json) -> Json
+  let native = json::from(changeset)
+  let record = json::put(json::object(), "$ex:changeset", native)
+  let tagged = dyn::struct_value("Ecto.Changeset", record)
+  let with_data = dyn::put(tagged, dyn::box_atom("data"), data)
+  let with_fields = dyn::put(with_data, dyn::box_atom("changes"), atomize_fields(json::get(native, "changes").unwrap_or(json::object())))
+  let with_valid = dyn::put(with_fields, dyn::box_atom("valid?"), Boolean(changeset.valid()))
+  dyn::put(with_valid, dyn::box_atom("errors"), json::from(changeset.errors()))
+
+fn read_changeset(value: Json) -> ecto_sql::Changeset
+  match json::into<ecto_sql::Changeset>(json::get(value, "$ex:changeset").unwrap_or(Null))
+    Ok(changeset) => changeset
+    Err(reason) => panic(reason)
+
+fn apply_changes(value: Json) -> Json
+  var data = dyn::field(value, "data")
+  for pair in dyn::map_pairs(dyn::field(value, "changes"))
+    data = dyn::put(data, dyn::tuple_at(pair, 0), dyn::tuple_at(pair, 1))
+  data
+
+pub fn dyn::ecto_changeset(op: String, args: List<Json>) -> Json
+  let first = dyn::arg(args, 0)
+  let second = dyn::arg(args, 1)
+  let third = dyn::arg(args, 2)
+  if op == "cast"
+    let changeset = ecto_sql::Changeset::cast(dyn::plain_json(first), dyn::plain_json(second), dyn::strings(third))
+    return changeset_term(changeset, first)
+  if op == "change"
+    let values = if args.len() == 1 { json::object() } else { dyn::plain_json(second) }
+    let fields = dyn::map_pairs(values).map { dyn::to_string(dyn::tuple_at(it, 0)) }
+    return changeset_term(ecto_sql::Changeset::cast(dyn::plain_json(first), values, fields), first)
+  let changeset = read_changeset(first)
+  let data = dyn::field(first, "data")
+  match op
+    "validate_required" => changeset_term(changeset.validate_required(dyn::strings(second)), data)
+    "validate_inclusion" => changeset_term(changeset.validate_inclusion(dyn::to_string(second), dyn::items(dyn::plain_json(third))), data)
+    "validate_length" =>
+      let minimum = dyn::keyword_call("get", [third, dyn::box_atom("min"), Integer(0)])
+      let maximum = dyn::keyword_call("get", [third, dyn::box_atom("max"), Integer(9223372036854775807)])
+      changeset_term(changeset.validate_length(dyn::to_string(second), dyn::as_int(minimum), dyn::as_int(maximum)), data)
+    "get_field" => dyn::lookup(apply_changes(first), second).unwrap_or(third)
+    "apply_changes" => apply_changes(first)
+    _ => panic("unsupported Ecto.Changeset." + op)
+
+fn repo_query(table: Json) -> ecto_sql::Query
+  ecto_sql::Query::from(dyn::to_string(table))
+
+fn insert_schema(repo: ecto_sql::Repo, changeset: Json) -> Result<Json, String>
+  let data = dyn::field(changeset, "data")
+  match json::string(data, "$ex:schema")
+    Some(table) =>
+      let row = repo.insert(table, read_changeset(changeset))?
+      let name = json::string(data, "$ex:struct").unwrap_or("")
+      Ok(dyn::struct_value(name, json::put(atomize_fields(row), "$ex:schema", Text(table))))
+    None => Err("Repo.insert requires an Ecto schema changeset")
+
+fn run_repo(repo: ecto_sql::Repo, op: String, args: List<Json>) -> Result<Json, String>
+  let table = dyn::arg(args, 0)
+  let second = dyn::arg(args, 1)
+  match op
+    "all" => repo.all(repo_query(table)).map(|rows| Array(rows))
+    "one" => repo.one(repo_query(table)).map(|row| row.unwrap_or(Null))
+    "get" => repo.one(repo_query(table).where_eq("id", second)).map(|row| row.unwrap_or(Null))
+    "get_by" =>
+      var query = repo_query(table)
+      for pair in dyn::enumerable(second)
+        query = query.where_eq(dyn::to_string(dyn::tuple_at(pair, 0)), dyn::plain_json(dyn::tuple_at(pair, 1)))
+      repo.one(query).map(|row| row.unwrap_or(Null))
+    "insert" | "insert!" => insert_schema(repo, table)
+    _ => Err("unsupported Ecto Repo operation: " + op)
+
+pub fn dyn::ecto_repo(database: Json, op: String, args: List<Json>) -> Json
+  let path = dyn::as_string(database)
+  if path == "" { panic("set EX2INS_SQLITE_DATABASE or configure the Repo database") }
+  let result = match ecto_sql::Repo::open(path)
+    Err(reason) => Err(reason)
+    Ok(repo) =>
+      let value = run_repo(repo, op, args)
+      let closed = repo.close()
+      match value
+        Err(reason) => Err(reason)
+        Ok(found) => closed.map(|_unit| found)
+  if op == "insert" { dyn::result(result) } else { dyn::unwrap(dyn::result(result)) }

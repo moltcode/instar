@@ -1,0 +1,8 @@
+[package]
+name = "ex_compat"
+version = "0.2.0"
+
+[dependencies]
+otp_compat = { path = "../otp_compat" }
+ecto_sql = { path = "../ecto_sql" }
+phx_wire = { path = "../phx_wire" }

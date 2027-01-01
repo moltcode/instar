@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: MIT
+// Typed adapters surrounding dynamic Elixir callbacks and configuration.
+import std::json
+import std::list
+import std::map
+import std::option
+import std::text
+
+fn append_gen_server(out: TextBuilder, node: Json, ctx: ExExprCtx, report: ExReport) -> Unit
+  let stats = report.stats.get()
+  report.stats.set(ExLowerStats { ..stats, genservers: stats.genservers + 1 })
+  let prefix = ctx.mod_prefix
+  let has_init = find_function(node, "init", 1, false) != Null
+  let initial = if has_init
+    qualified_dynamic(function_symbol(node, "init", 1), ["input"])
+  else
+    dynamic_call("tagged", ["\"ok\"", "input"])
+  let handle_call = if find_function(node, "handle_call", 3, false) != Null
+    let response = qualified_dynamic(function_symbol(node, "handle_call", 3), ["message", "Null", "state"])
+    "|_tag, message, state| " + dynamic_call("otp_reply", [response, "state"])
+  else
+    "|_tag, _message, state| (Err(\"unsupported GenServer call\"), state)"
+  let handle_cast = if find_function(node, "handle_cast", 2, false) != Null
+    let response = qualified_dynamic(function_symbol(node, "handle_cast", 2), ["message", "state"])
+    "|_tag, message, state| " + dynamic_call("otp_noreply", [response, "state"])
+  else
+    "|_tag, _message, state| state"
+  let handle_info = if find_function(node, "handle_info", 2, false) != Null
+    let response = qualified_dynamic(function_symbol(node, "handle_info", 2), ["message", "state"])
+    "|message, state| " + dynamic_call("otp_noreply", [response, "state"])
+  else
+    "|_message, state| state"
+  text::push_line(out, "pub fn " + prefix + "_ex_start_gen_server(ex_ctx: ex_compat::ExRuntime, input: Json, options: Json) -> Json")
+  let handlers = r"otp_compat::GenServerHandlers { on_call: " + handle_call + ", on_cast: " + handle_cast + ", on_info: " + handle_info + r" }"
+  text::push_line(out, "  let handlers = " + handlers)
+  let start = "|state| otp_compat::gen_server::start_full(state, handlers)"
+  text::push_line(out, "  " + dynamic_call("otp_start_result", [initial, start, "ex_ctx", "options"]))
+  text::push_line(out, "")
+
+fn append_supervisor(out: TextBuilder, node: Json, ctx: ExExprCtx, report: ExReport) -> Unit
+  let stats = report.stats.get()
+  report.stats.set(ExLowerStats { ..stats, supervisors: stats.supervisors + 1 })
+  let prefix = ctx.mod_prefix
+  text::push_line(out, "pub fn " + prefix + "_ex_start_supervisor(ex_ctx: ex_compat::ExRuntime, input: Json, options: Json) -> Json")
+  let init_call = if find_function(node, "init", 1, false) != Null
+    qualified_dynamic(function_symbol(node, "init", 1), ["input"])
+  else
+    dynamic_call("tagged", ["\"ok\"", dynamic_call("tuple", ["[input, options]"])])
+  text::push_line(out, "  let spec = " + init_call)
+  text::push_line(out, "  if not " + dynamic_call("is_tuple_tag", ["spec", "\"ok\""]) + r" { return spec }")
+  text::push_line(out, "  let start: fn(String, Json) -> AnyPid = |child, arg|")
+  text::push_line(out, "    match child")
+  let names = map::keys(ctx.graph).sort { it }
+  for name in names
+    let module_node = ctx.graph.get(name).unwrap_or(Null)
+    let starter = if find_function(module_node, "start_link", 1, true) != Null
+      qualified_dynamic(function_symbol(module_node, "start_link", 1), ["arg"])
+    else if use_target(module_node, "GenServer") != Null
+      ex_mod_prefix(name) + "_ex_start_gen_server(ex_ctx, arg, Array([]))"
+    else
+      ""
+    if starter != ""
+      text::push_line(out, "      " + ex_quote(name) + " => " + dynamic_call("otp_child_pid", ["ex_ctx", starter]))
+  let pubsub = dynamic_call("phx_pubsub", ["ex_ctx", "\"start_link\"", "[arg]"])
+  text::push_line(out, "      \"Phoenix.PubSub\" => " + dynamic_call("otp_child_pid", ["ex_ctx", pubsub]))
+  text::push_line(out, "      _ => panic(\"unknown Elixir supervisor child: \" + child)")
+  text::push_line(out, "  let children: List<ChildSpec> = " + dynamic_call("otp_supervisor_children", ["spec"]) + r".map { " + dynamic_call("otp_child_spec", ["it", "start"]) + r" }")
+  let opts = dynamic_call("otp_supervisor_options", ["spec", "options"])
+  text::push_line(out, "  " + dynamic_call("otp_start_supervisor", ["ex_ctx", "children", opts]))
+  text::push_line(out, "")
+
+fn append_repo(out: TextBuilder, repo: Json, ctx: ExExprCtx, report: ExReport) -> Unit
+  let opts = ex_json_list(repo, "opts").get(0).unwrap_or(Null)
+  var database = Null
+  for pair in ex_json_list(opts, "pairs")
+    if ex_json_str(pair, "k") == "database"
+      database = ex_node(pair, "v")
+  let code = if database != Null { ex_lower_expr(database, ctx) } else { out_ok("Text(env::get(\"EX2INS_SQLITE_DATABASE\").unwrap_or(\"\"))") }
+  text::push_line(out, "pub fn " + ctx.mod_prefix + "_ex_database(ex_ctx: ex_compat::ExRuntime) -> Json")
+  report_notes(report, out, code, ex_json_int(repo, "line"))
+  text::push_line(out, "  " + code.code)
+  text::push_line(out, "")
+
+fn channel_events(node: Json) -> List<String>
+  var events: List<String> = []
+  let handler = find_function(node, "handle_in", 3, false)
+  for clause in ex_json_list(handler, "clauses")
+    let event = ex_json_list(clause, "args").get(0).unwrap_or(Null)
+    if ex_json_kind(event) == "str"
+      let name = ex_json_str(event, "v")
+      if not events.contains(name) { events = events.push(name) }
+  events
+
+fn append_channel(out: TextBuilder, node: Json, ctx: ExExprCtx) -> Unit
+  let prefix = ctx.mod_prefix
+  text::push_line(out, "pub fn " + prefix + "_channel(topic_pattern: String) -> phx_wire::Channel")
+  text::push_line(out, "  var channel = phx_wire::Channel::new(topic_pattern)")
+  if find_function(node, "join", 3, false) != Null
+    let init = "let ex_ctx = " + dynamic_call("phx_runtime", ["rpc_ctx"])
+    let args = ["Text(rpc_ctx.topic)", dynamic_call("decoded_json", ["payload"]), dynamic_call("phx_socket", ["rpc_ctx"])]
+    let join_result = qualified_dynamic(function_symbol(node, "join", 3), args)
+    let body = as_block(init + "; " + dynamic_call("phx_join", [join_result, "ex_ctx"]))
+    text::push_line(out, "  channel = channel.on_join(|rpc_ctx, payload| " + body + ")")
+  for event in channel_events(node)
+    let event_name = ex_quote(event)
+    let init = "let ex_ctx = " + dynamic_call("phx_runtime", ["rpc_ctx"])
+    let args = ["Text(" + event_name + ")", dynamic_call("decoded_json", ["payload"]), dynamic_call("phx_socket", ["rpc_ctx"])]
+    let reply_value = qualified_dynamic(function_symbol(node, "handle_in", 3), args)
+    let body = as_block(init + "; " + dynamic_call("phx_reply", [reply_value]))
+    text::push_line(out, "  channel = channel.on(" + event_name + ", |rpc_ctx, payload| " + body + ")")
+  text::push_line(out, "  channel")
+  text::push_line(out, "")
+
+fn append_integrations(out: TextBuilder, node: Json, ctx: ExExprCtx, report: ExReport) -> Unit
+  if use_target(node, "GenServer") != Null
+    append_gen_server(out, node, ctx, report)
+  if use_target(node, "Supervisor") != Null
+    append_supervisor(out, node, ctx, report)
+  if use_target(node, "Phoenix.Channel") != Null
+    append_channel(out, node, ctx)
+  let repo = use_target(node, "Ecto.Repo")
+  if repo != Null
+    append_repo(out, repo, ctx, report)

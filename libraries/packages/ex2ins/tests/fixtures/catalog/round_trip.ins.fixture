@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: MIT
+import ex_compat
+import std::json
+
+test native_spec_and_imported_defaults
+  assert(catalog_total(Array([Integer(1), Integer(2), Integer(3)])) == 12)
+  assert(catalog_item_inc_a1(5) == 7)
+  assert(catalog_item_inc_a2(5, 1) == 6)
+  assert(catalog_nested() == Integer(13))
+
+test patterns_and_branch_values
+  let names = ex_compat::dyn::box_atom("names")
+  let picked = catalog_select(names)
+  assert(ex_compat::dyn::is_tuple_tag(picked, "ok"))
+  assert(ex_compat::dyn::tuple_at(picked, 1) == Integer(3))
+  assert(catalog_select(Text("names")) == Null)
+  assert(catalog_flow(Array([Integer(1), Integer(2), Integer(3)])) == Array([Integer(1), Integer(3)]))
+  assert(catalog_flow(Boolean(false)) == Boolean(false))
+  assert(catalog_flow(Integer(0)) == Text("unknown"))
+  assert(catalog_match_nested(ex_compat::dyn::tagged("ok", Array([Null, Integer(1)]))) == Array([Null, Integer(1)]))
+  assert(catalog_match_nested(ex_compat::dyn::tagged("ok", Array([Null]))) == Null)
+  assert(catalog_pinned(Integer(3), Array([Integer(3), Integer(2)])) == Boolean(true))
+  assert(catalog_pinned(Integer(3), Array([Integer(2)])) == Boolean(false))
+
+test dynamic_collections_and_stdlib_calls
+  assert(catalog_summarize_a0() == Text("violet,sage"))
+  assert(catalog_record() == Text("item: unknown"))
+  let record = catalog_item_default()
+  assert(catalog_bind_values(record) == Text("unknown"))
+  assert(catalog_map_lookup() == Text("binary"))
+  assert(catalog_numeric() == Decimal(3.25))
+  assert(ex_compat::dyn::is_tuple_tag(catalog_malformed_json(), "error"))
+  assert(catalog_native_paths() == Text("top/middle/last"))
+  assert(catalog_regex_match(Text("VIOLET")) == Boolean(true))
+  assert(catalog_quoted() == Text(r"literal {braces}"))
+  let callbacks = catalog_callbacks()
+  assert(ex_compat::dyn::tuple_at(callbacks, 0) == ex_compat::dyn::box_atom("zero"))
+  assert(ex_compat::dyn::tuple_at(callbacks, 1) == Array([Integer(3), Integer(4)]))
+  assert(catalog_comprehension() == Array([Integer(2), Integer(4), Integer(3), Integer(6)]))
+  assert(catalog_bare_call() == Text("value: 2"))
+  assert(catalog_unsigned(Integer(2)) == Integer(3))
+  assert(catalog_division() == Array([Decimal(2.0), Decimal(4.0)]))
+  assert(catalog_binary() == Text("/wBB"))

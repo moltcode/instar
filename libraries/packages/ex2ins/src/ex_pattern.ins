@@ -1,0 +1,137 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::map
+import std::option
+
+struct ExPattern
+  checks: List<String>
+  bindings: List<String>
+  seen: Map<String, String>
+  parts: List<ExExprOut>
+
+fn empty_pattern() -> ExPattern
+  ExPattern { checks: [], bindings: [], seen: Map::new(), parts: [] }
+
+fn check_pattern(plan: ExPattern, check: String) -> ExPattern
+  ExPattern { ..plan, checks: plan.checks.push(check) }
+
+fn bind_pattern_arg(plan: ExPattern, name: String, subject: String) -> ExPattern
+  if name == "_" { return plan }
+  if let Some(earlier) = plan.seen.get(name)
+    return check_pattern(plan, "{earlier} == {subject}")
+  let ident = ex_var_name(name)
+  ExPattern { ..plan, bindings: plan.bindings.push("let {ident} = {subject}"), seen: plan.seen.insert(name, subject) }
+
+fn plan_sequence(nodes: List<Json>, subject: String, access: String, ctx: ExExprCtx, plan: ExPattern) -> ExPattern
+  var result = plan
+  var i = 0
+  for node in nodes
+    result = plan_pattern(node, "ex_compat::dyn::{access}({subject}, {i})", ctx, result)
+    i = i + 1
+  result
+
+fn plan_map(pairs: List<Json>, subject: String, ctx: ExExprCtx, plan: ExPattern) -> ExPattern
+  var result = plan
+  for pair in pairs
+    let key_node = ex_node(pair, "key")
+    let key = ex_lower_expr(if ex_json_kind(key_node) == "pin" { ex_node(key_node, "arg") } else { key_node }, ctx)
+    let present = "ex_compat::dyn::has_key({subject}, {key.code})"
+    let selected = "ex_compat::dyn::get({subject}, {key.code})"
+    result = check_pattern(result, present)
+    result = ExPattern { ..result, parts: result.parts.push(key) }
+    result = plan_pattern(ex_node(pair, "val"), selected, ctx, result)
+  result
+
+fn plan_pattern(node: Json, subject: String, ctx: ExExprCtx, plan: ExPattern) -> ExPattern
+  match ex_json_kind(node)
+    "var" => bind_pattern_arg(plan, ex_json_str(node, "name"), subject)
+    "default" => plan_pattern(ex_node(node, "param"), subject, ctx, plan)
+    "pin" | "nil" | "bool" | "int" | "float" | "str" | "atom" | "mod" | "unop" =>
+      let value = ex_lower_expr(if ex_json_kind(node) == "pin" { ex_node(node, "arg") } else { node }, ctx)
+      let next = check_pattern(plan, "{subject} == {value.code}")
+      ExPattern { ..next, parts: next.parts.push(value) }
+    "tuple" =>
+      let items = ex_json_list(node, "items")
+      let checked = check_pattern(plan, "ex_compat::dyn::tuple_size({subject}, {items.len()})")
+      plan_sequence(items, subject, "tuple_at", ctx, checked)
+    "list" | "cons" =>
+      let items = if ex_json_kind(node) == "cons" { [node] } else { ex_json_list(node, "items") }
+      let tail = list::last(items).unwrap_or(Null)
+      let cons = ex_json_kind(tail) == "cons"
+      let size = items.len()
+      let check = "ex_compat::dyn::list_size({subject}, {size}, " + (if cons { "true" } else { "false" }) + ")"
+      let checked = check_pattern(plan, check)
+      if not cons
+        return plan_sequence(items, subject, "list_at", ctx, checked)
+      let prefix = list::take(items, size - 1).push(ex_node(tail, "head"))
+      let head_plan = plan_sequence(prefix, subject, "list_at", ctx, checked)
+      plan_pattern(ex_node(tail, "tail"), "ex_compat::dyn::list_drop({subject}, {size})", ctx, head_plan)
+    "kw" =>
+      let pairs = ex_json_list(node, "pairs")
+      var plan_value = check_pattern(plan, "ex_compat::dyn::list_size({subject}, {pairs.len()}, false)")
+      var index = 0
+      for pair in pairs
+        let item = "ex_compat::dyn::list_at({subject}, {index})"
+        let key = dynamic_call("box_atom", [ex_quote(ex_json_str(pair, "k"))])
+        plan_value = check_pattern(plan_value, "ex_compat::dyn::tuple_size({item}, 2)")
+        plan_value = check_pattern(plan_value, "ex_compat::dyn::tuple_at({item}, 0) == {key}")
+        plan_value = plan_pattern(ex_node(pair, "v"), "ex_compat::dyn::tuple_at({item}, 1)", ctx, plan_value)
+        index = index + 1
+      plan_value
+    "map" =>
+      let checked = check_pattern(plan, "ex_compat::dyn::kind({subject}, \"map\")")
+      plan_map(ex_json_list(node, "pairs"), subject, ctx, checked)
+    "struct" =>
+      let name = ex_quote(ex_module_name(ex_json_str(node, "mod"), ctx))
+      let checked = check_pattern(plan, "ex_compat::dyn::is_struct({subject}, {name})")
+      plan_map(ex_json_list(node, "pairs"), subject, ctx, checked)
+    "assign" =>
+      let left = plan_pattern(ex_node(node, "lhs"), subject, ctx, plan)
+      plan_pattern(ex_node(node, "rhs"), subject, ctx, left)
+    _ =>
+      let result = check_pattern(plan, "false")
+      ExPattern { ..result, parts: result.parts.push(out_unsupported("pattern " + ex_json_kind(node))) }
+
+fn bound_body(plan: ExPattern, body: String) -> String
+  join(plan.bindings.push(body), "; ")
+
+fn pattern_scope(ctx: ExExprCtx, plan: ExPattern) -> ExExprCtx
+  var bound = ctx.bound
+  for name in map::keys(plan.seen)
+    bound = bound.insert(name, true)
+  ExExprCtx { ..ctx, bound }
+
+fn guard_check(guard_node: Json, plan: ExPattern, ctx: ExExprCtx) -> ExExprOut
+  let checks = if plan.checks.len() == 0 { "true" } else { join(plan.checks, " and ") }
+  if guard_node == Null
+    return out_merge(checks, plan.parts)
+  let guard_out = ex_lower_expr(guard_node, ctx)
+  let condition = "ex_compat::dyn::truthy(" + guard_out.code + ")"
+  let bound = if plan.bindings.len() == 0 { condition } else { "if true { " + bound_body(plan, condition) + r" } else { false }" }
+  let check = checks + " and (" + bound + ")"
+  out_merge(check, plan.parts.push(guard_out))
+
+fn lower_dispatch(clauses: List<Json>, patterns_key: String, subjects: List<String>, fallback: String, ctx: ExExprCtx) -> ExExprOut
+  var code = fallback
+  var parts: List<ExExprOut> = []
+  var index = clauses.len() - 1
+  while index >= 0
+    let clause = list::at(clauses, index)
+    let patterns = ex_json_list(clause, patterns_key)
+    var plan = empty_pattern()
+    var i = 0
+    for pattern in patterns
+      plan = plan_pattern(pattern, list::at(subjects, i), ctx, plan)
+      i = i + 1
+    let scope = pattern_scope(ctx, plan)
+    let guard = guard_check(ex_node(clause, "guard"), plan, scope)
+    let body = ex_lower_expr(ex_node(clause, "body"), scope)
+    let bound = bound_body(plan, body.code)
+    if guard.code == "true"
+      code = "if true { " + bound + r" } else { " + fallback + r" }"
+    else
+      code = "if " + guard.code + r" { " + bound + r" } else { " + code + r" }"
+    parts = parts + [guard, body]
+    index = index - 1
+  out_merge(code, parts)

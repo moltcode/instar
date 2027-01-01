@@ -1,62 +1,180 @@
 // SPDX-License-Identifier: MIT
-// CLI wrapper for ex2ins: converts Elixir AST JSON (from ex2ins_ast.exs) to Instar .ins.
 import ex2ins
+import std::cli
 import std::fs
 import std::json
 import std::list
 import std::option
+import std::path
+import std::process
+import std::text
 
 struct CliArgs
-  input_json: String
-  out_file: String
-  report_file: String
-  error: String
+  input: String
+  directory: String
+  output: String
+  report: String
+  extractor: String
+  packages: String
+  compiler: String
 
-fn parse_args(argv: List<String>) -> CliArgs
-  var cfg = CliArgs { input_json: "", out_file: "", report_file: "", error: "" }
-  var i = 1
-  while i < argv.len()
-    let a = list::at(argv, i)
-    if a == "--input" or a == "-i"
-      if i + 1 >= argv.len()
-        return CliArgs { ..cfg, error: "missing path after --input" }
-      cfg = CliArgs { ..cfg, input_json: list::at(argv, i + 1) }
-      i = i + 2
-    else if a == "--out" or a == "-o"
-      if i + 1 >= argv.len()
-        return CliArgs { ..cfg, error: "missing path after --out" }
-      cfg = CliArgs { ..cfg, out_file: list::at(argv, i + 1) }
-      i = i + 2
-    else if a == "--report"
-      if i + 1 >= argv.len()
-        return CliArgs { ..cfg, error: "missing path after --report" }
-      cfg = CliArgs { ..cfg, report_file: list::at(argv, i + 1) }
-      i = i + 2
-    else
-      cfg = CliArgs { ..cfg, input_json: a }
-      i = i + 1
-  cfg
+fn parse_args(argv: List<String>) -> Result<CliArgs, String>
+  var cfg = CliArgs { input: "", directory: "", output: "", report: "", extractor: "", packages: "", compiler: "" }
+  var index = 1
+  while index < argv.len()
+    let flag = list::at(argv, index)
+    if not starts_with(flag, "-")
+      if cfg.input != "" { return Err("expected one input") }
+      cfg = CliArgs { ..cfg, input: flag }
+      index = index + 1
+      continue
+    let value = argv.get(index + 1).unwrap_or("")
+    if value == "" { return Err("missing value after " + flag) }
+    match flag
+      "--input" | "-i" =>
+        cfg = CliArgs { ..cfg, input: value }
+      "--dir" =>
+        cfg = CliArgs { ..cfg, directory: value }
+      "--out" | "-o" =>
+        cfg = CliArgs { ..cfg, output: value }
+      "--report" =>
+        cfg = CliArgs { ..cfg, report: value }
+      "--extractor" =>
+        cfg = CliArgs { ..cfg, extractor: value }
+      "--packages" =>
+        cfg = CliArgs { ..cfg, packages: value }
+      "--instar" =>
+        cfg = CliArgs { ..cfg, compiler: value }
+      _ => return Err("unknown option " + flag)
+    index = index + 2
+  if (cfg.input == "") == (cfg.directory == "")
+    return Err("pass one of --input FILE.ast.json or --dir APP")
+  if cfg.directory != "" and cfg.output == ""
+    return Err("--dir requires --out DIRECTORY")
+  Ok(cfg)
+
+fn absolute(file_path: String) -> String
+  if path::is_abs(file_path) { path::normalize(file_path) } else { path::join(os::cwd(), file_path) }
+
+fn search_checkout(root: String) -> String
+  if fs::exists(path::join(root, "libraries/packages/ex2ins/cli/ex2ins_ast.exs")) and fs::exists(path::join(root, "instar"))
+    return root
+  let parent = path::dirname(root)
+  if parent == root or parent == "" { return "" }
+  search_checkout(parent)
+
+fn checkout() -> String
+  let configured = env::get("INSTAR_HOME").unwrap_or("")
+  if configured != "" { return absolute(configured) }
+  search_checkout(os::cwd())
+
+fn warn_unsupported(count: Int) -> Unit
+  if count > 0
+    eprint("ex2ins: emitted " + text(count) + " compatibility diagnostics. Use --report for details.")
+
+fn write_report(file_path: String, stats: ex2ins::ExLowerStats, diagnostics: List<ex2ins::ExDiagnostic>) -> Result<Unit, String>
+  if file_path == "" { return Ok(()) }
+  let report = json::put(json::put(json::object(), "stats", json::from(stats)), "diagnostics", json::from(diagnostics))
+  fs::write_atomic(file_path, json::encode(report))
+
+fn write_single(cfg: CliArgs) -> Result<Unit, String>
+  let result = ex2ins::lower_ast_file(cfg.input, ex2ins::default_options())?
+  if cfg.output != ""
+    fs::write_atomic(cfg.output, result.source)?
+  else
+    print(result.source)
+  warn_unsupported(result.diagnostics.len())
+  write_report(cfg.report, result.stats, result.diagnostics)
+
+fn checked_command(executable: String, arguments: List<String>, cwd: String) -> Result<String, String>
+  let output = process::run(executable, arguments, cwd)?
+  if output.code != 0
+    return Err(executable + " exited " + text(output.code) + "\n" + output.stderr + output.stdout)
+  Ok(output.stdout)
+
+fn write_vendored_package(source: String, destination: String, name: String) -> Result<Unit, String>
+  let src = path::join(source, "src")
+  let out = path::join(destination, "src")
+  fs::mkdir_all(out)?
+  for filename in fs::list_dir(src)?
+    if ends_with(filename, ".ins")
+      fs::copy(path::join(src, filename), path::join(out, filename))?
+  let manifest = path::join(source, "instar.toml")
+  let target = path::join(destination, "instar.toml")
+  if fs::exists(manifest)
+    return fs::copy(manifest, target)
+  fs::write_file(target, "[package]\nname = \"" + name + "\"\nversion = \"0.2.0\"\n")
+
+fn portable_links(stage: String) -> Result<Unit, String>
+  let deps = path::join(stage, ".instar/deps")
+  for entry in fs::list_dir(deps)?
+    let link = path::join(deps, entry)
+    let target = fs::readlink(link)?
+    let relative = "../../vendor/" + path::basename(target)
+    fs::remove(link)?
+    fs::symlink(relative, link)?
+  Ok(())
+
+fn write_package(stage: String, packages: String, compiler: String, app: ex2ins::ExAppResult) -> Result<Unit, String>
+  let source = path::join(stage, "src")
+  fs::mkdir_all(source)?
+  for module_node in app.modules
+    fs::write_file(path::join(source, module_node.name + ".ins"), module_node.source)?
+  let package_names = ["ex_compat", "otp_compat", "ecto_sql", "phx_wire"]
+  var manifest = "[package]\nname = \"elixir_app\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+  for name in package_names
+    let target = "vendor/" + name
+    write_vendored_package(path::join(packages, name), path::join(stage, target), name)?
+    manifest = manifest + name + r" = { path = " + "\"" + target + "\"" + r" }" + "\n"
+  fs::copy(path::join(path::dirname(path::dirname(packages)), "LICENSE"), path::join(stage, "vendor/LICENSE"))?
+  fs::write_file(path::join(stage, "instar.toml"), manifest)?
+  let _ = checked_command(compiler, ["pkg", "sync", stage], os::cwd())?
+  portable_links(stage)
+
+fn directory_path(explicit: String, root: String, relative: String) -> String
+  if explicit == "" { path::join(root, relative) } else { absolute(explicit) }
+
+fn write_directory(cfg: CliArgs) -> Result<Unit, String>
+  let root = checkout()
+  if root == "" and (cfg.packages == "" or cfg.extractor == "" or cfg.compiler == "")
+    return Err("set INSTAR_HOME or supply --packages, --extractor and --instar")
+  let packages = directory_path(cfg.packages, root, "libraries/packages")
+  let extractor = directory_path(cfg.extractor, root, "libraries/packages/ex2ins/cli/ex2ins_ast.exs")
+  let compiler = directory_path(cfg.compiler, root, "instar")
+  let destination = absolute(cfg.output)
+  if fs::exists(destination)
+    if not fs::is_dir(destination) { return Err("output path already exists") }
+    let existing = fs::list_dir(destination)?
+    if existing.len() != 0 { return Err("output directory must be empty") }
+  let input = checked_command("elixir", [extractor, "--dir", absolute(cfg.directory)], os::cwd())?
+  let app = ex2ins::lower_app_json(input, ex2ins::default_options())?
+  let parent = path::dirname(destination)
+  fs::mkdir_all(parent)?
+  let stage = path::join(parent, "." + path::basename(destination) + ".ex2ins-" + text(cli::pid()))
+  fs::mkdir(stage, 448)?
+  let emitted = write_package(stage, packages, compiler, app).and_then(|_unit| fs::rename(stage, destination))
+  if let Err(reason) = emitted
+    let _ = fs::remove_all(stage)
+    return Err(reason)
+  warn_unsupported(app.diagnostics.len())
+  write_report(cfg.report, app.stats, app.diagnostics)
+
+fn execute(argv: List<String>) -> Result<Unit, String>
+  let cfg = parse_args(argv)?
+  if cfg.directory != "" { write_directory(cfg) } else { write_single(cfg) }
+
+fn usage() -> String
+  "usage: ex2ins_cli --input FILE.ast.json [--out FILE.ins] [--report FILE.json]\n" +
+    "       ex2ins_cli --dir ELIXIR_APP --out DIRECTORY [--report FILE.json]\n" +
+    "Directory mode reads lib/**/*.ex with Elixir and vendors the Instar compatibility packages.\n" +
+    "Use INSTAR_HOME or override paths with --packages DIRECTORY, --extractor FILE and --instar FILE."
 
 fn main() -> Unit
-  let cfg = parse_args(args())
-  if cfg.error != ""
-    eprint("ex2ins: " + cfg.error)
+  let argv = args()
+  if argv.get(1) == Some("--help") or argv.get(1) == Some("-h")
+    print(usage())
     return ()
-  if cfg.input_json == ""
-    eprint("usage: ex2ins_cli --input FILE.ast.json [--out FILE.ins] [--report REPORT.json]")
-    return ()
-  match ex2ins::lower_ast_file(cfg.input_json, ex2ins::default_options())
-    Ok(res) =>
-      if cfg.out_file != ""
-        match fs::write_file(cfg.out_file, res.source)
-          Ok(_) => ()
-          Err(e) => eprint("write failed: {e}")
-      else
-        print(res.source)
-      if cfg.report_file != ""
-        var obj = json::object()
-        obj = json::put(obj, "stats", json::from(res.stats))
-        obj = json::put(obj, "diagnostics", json::from(res.diagnostics))
-        let _ = fs::write_file(cfg.report_file, json::encode(obj))
-    Err(e) =>
-      eprint("ex2ins failed: {e}")
+  if let Err(reason) = execute(argv)
+    eprint("ex2ins: " + reason)
+    eprint(usage())
+    cli::exit(1)

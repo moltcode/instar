@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: MIT
+import std::bytes
+import std::json
+import std::list
+import std::math
+import std::text
+
+pub fn dyn::equal(left: Json, right: Json) -> Bool
+  if dyn::kind(left, "number") and dyn::kind(right, "number")
+    match (left, right)
+      (Integer(a), Integer(b)) => a == b
+      _ => dyn::as_float(left) == dyn::as_float(right)
+  else
+    left == right
+
+fn term_rank(value: Json) -> Int
+  match value
+    Integer(_) | Decimal(_) => 0
+    Null | Boolean(_) => 1
+    Object(_) =>
+      if dyn::kind(value, "atom") { return 1 }
+      if dyn::kind(value, "tuple") { return 2 }
+      3
+    Array(_) => 4
+    Text(_) => 5
+
+fn less(left: Json, right: Json) -> Bool
+  let left_rank = term_rank(left)
+  let right_rank = term_rank(right)
+  if left_rank != right_rank { return left_rank < right_rank }
+  match (left, right)
+    (Integer(a), Integer(b)) => a < b
+    _ =>
+      if left_rank == 0 { return dyn::as_float(left) < dyn::as_float(right) }
+      let left_text = dyn::to_string(left)
+      let right_text = dyn::to_string(right)
+      left_text < right_text
+
+fn arithmetic(op: String, left: Json, right: Json) -> Json
+  match (left, right)
+    (Integer(a), Integer(b)) =>
+      match op
+        "+" => return Integer(a + b)
+        "-" => return Integer(a - b)
+        "*" => return Integer(a * b)
+        "div" => return Integer(a / b)
+        "rem" => return Integer(a % b)
+        _ => ()
+    _ => ()
+  let a = dyn::as_float(left)
+  let b = dyn::as_float(right)
+  match op
+    "+" => Decimal(a + b)
+    "-" => Decimal(a - b)
+    "*" => Decimal(a * b)
+    "/" => Decimal(a / b)
+    "**" => Decimal(math::pow(a, b))
+    _ => panic("unsupported arithmetic operator: " + op)
+
+fn subtract_list(left: List<Json>, right: List<Json>) -> Json
+  var result = left
+  for item in right
+    var i = 0
+    while i < result.len()
+      if list::at(result, i) == item
+        result = list::take(result, i) + list::drop(result, i + 1)
+        break
+      i = i + 1
+  Array(result)
+
+pub fn dyn::op(op: String, left: Json, right: Json) -> Json
+  match op
+    "==" => Boolean(dyn::equal(left, right))
+    "!=" => Boolean(not dyn::equal(left, right))
+    "===" => Boolean(left == right)
+    "!==" => Boolean(left != right)
+    "<" => Boolean(less(left, right))
+    ">" => Boolean(less(right, left))
+    "<=" => Boolean(not less(right, left))
+    ">=" => Boolean(not less(left, right))
+    "<>" => dyn::box_binary(bytes::concat(dyn::as_binary(left), dyn::as_binary(right)))
+    "++" => Array(dyn::items(left) + dyn::items(right))
+    "--" => subtract_list(dyn::items(left), dyn::items(right))
+    "in" => Boolean(dyn::enumerable(right).any(|item| item == left))
+    "not_in" => Boolean(not dyn::enumerable(right).any(|item| item == left))
+    ".." =>
+      let first = dyn::as_int(left)
+      let last = dyn::as_int(right)
+      if first <= last
+        Array(list::range(first, last + 1).map { Integer(it) })
+      else
+        Array(list::reverse(list::range(last, first + 1)).map { Integer(it) })
+    _ => arithmetic(op, left, right)

@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: MIT
+// Generic Elixir Path, File, Jason, Logger, Regex, DateTime, and System compatibility helpers.
+import std::fs
+import std::json
+import std::log
+import std::option
+import std::path
+import std::process
+import std::regex
+import std::text
+import std::time
+
+// --- Path ---
+
+pub fn ex_path::join(a: String, b: String) -> String
+  path::join(a, b)
+
+pub fn ex_path::join_all(parts: List<String>) -> String
+  path::join_all(parts)
+
+pub fn ex_path::dirname(p: String) -> String
+  path::dirname(p)
+
+pub fn ex_path::basename(p: String) -> String
+  path::basename(p)
+
+pub fn ex_path::basename_strip(p: String, ext: String) -> String
+  let base = path::basename(p)
+  if ext != "" and ends_with(base, ext)
+    return text::slice_utf8(base, 0, base.len() - ext.len()).unwrap_or(base)
+  base
+
+pub fn ex_path::rootname(p: String) -> String
+  let dir = path::dirname(p)
+  let stem = path::stem(p)
+  if dir == "." or dir == ""
+    return stem
+  path::join(dir, stem)
+
+pub fn ex_path::extname(p: String) -> String
+  path::ext(p)
+
+pub fn ex_path::expand(p: String) -> String
+  if path::is_abs(p)
+    return path::normalize(p)
+  path::normalize(path::join(os::cwd(), p))
+
+pub fn ex_path::expand_from(p: String, base: String) -> String
+  if path::is_abs(p)
+    return path::normalize(p)
+  path::normalize(path::join(base, p))
+
+// --- File ---
+
+pub fn ex_file::read(p: String) -> Result<String, String>
+  fs::read_file(p)
+
+pub fn ex_file::read_bytes(p: String) -> Result<Bytes, String>
+  fs::read_bytes(p)
+
+pub fn ex_file::write(p: String, content: String) -> Result<Unit, String>
+  fs::write_file(p, content)
+
+pub fn ex_file::write_atomic(p: String, content: String) -> Result<Unit, String>
+  fs::write_atomic(p, content)
+
+pub fn ex_file::exists(p: String) -> Bool
+  fs::exists(p)
+
+pub fn ex_file::regular(p: String) -> Bool
+  match fs::stat(p)
+    Ok(info) => info.kind == "file"
+    Err(_) => false
+
+pub fn ex_file::dir(p: String) -> Bool
+  fs::is_dir(p)
+
+pub fn ex_file::ls(p: String) -> Result<List<String>, String>
+  fs::list_dir(p)
+
+pub fn ex_file::mkdir_p(p: String) -> Result<Unit, String>
+  fs::mkdir_all(p)
+
+pub fn ex_file::rm(p: String) -> Result<Unit, String>
+  fs::remove(p)
+
+pub fn ex_file::rm_rf(p: String) -> Result<Unit, String>
+  fs::remove_all(p)
+
+pub fn ex_file::rename(src: String, dst: String) -> Result<Unit, String>
+  fs::rename(src, dst)
+
+pub fn ex_file::copy(src: String, dst: String) -> Result<Unit, String>
+  fs::copy(src, dst)
+
+// --- Jason ---
+
+pub fn ex_jason::decode(input: String) -> Result<Json, String>
+  json::decode(input)
+
+pub fn ex_jason::encode(value: Json) -> String
+  json::encode(value)
+
+pub fn ex_jason::parse<T>(input: String) -> Result<T, String>
+  json::parse<T>(input)
+
+pub fn ex_jason::to_json<T>(value: T) -> Json
+  json::from(value)
+
+pub fn ex_jason::encode_typed<T>(value: T) -> String
+  json::encode(json::from(value))
+
+// --- Logger ---
+
+pub fn ex_logger::debug(msg: String) -> Unit
+  log::write(log::logger(), Debug, msg, Map::new())
+
+pub fn ex_logger::info(msg: String) -> Unit
+  log::write(log::logger(), Info, msg, Map::new())
+
+pub fn ex_logger::warning(msg: String) -> Unit
+  log::write(log::logger(), Warn, msg, Map::new())
+
+pub fn ex_logger::error(msg: String) -> Unit
+  log::write(log::logger(), Error, msg, Map::new())
+
+pub fn ex_logger::log_with(level: String, msg: String, fields: Map<String, Json>) -> Unit
+  match level
+    "debug" => log::write(log::logger(), std::log::LogLevel::Debug, msg, fields)
+    "warning" => log::write(log::logger(), std::log::LogLevel::Warn, msg, fields)
+    "warn" => log::write(log::logger(), std::log::LogLevel::Warn, msg, fields)
+    "error" => log::write(log::logger(), std::log::LogLevel::Error, msg, fields)
+    _ => log::write(log::logger(), std::log::LogLevel::Info, msg, fields)
+
+// --- Regex ---
+
+pub fn ex_regex::match_p(pattern: String, input: String) -> Bool
+  regex::is_match(pattern, input).unwrap_or(false)
+
+pub fn ex_regex::run(pattern: String, input: String) -> Option<List<Option<String>>>
+  match regex::captures(pattern, input)
+    Ok(found) => found
+    Err(_) => None
+
+pub fn ex_regex::replace(pattern: String, input: String, replacement: String) -> String
+  regex::replace_all(pattern, input, replacement).unwrap_or(input)
+
+pub fn ex_regex::replace_first(pattern: String, input: String, replacement: String) -> String
+  regex::replace(pattern, input, replacement).unwrap_or(input)
+
+pub fn ex_regex::split(pattern: String, input: String) -> List<String>
+  regex::split(pattern, input).unwrap_or([input])
+
+pub fn ex_regex::scan(pattern: String, input: String) -> List<String>
+  match regex::find_all(pattern, input)
+    Ok(items) =>
+      var out: List<String> = []
+      for m in items
+        out = out + [m.text]
+      out
+    Err(_) => []
+
+// --- DateTime ---
+
+pub fn ex_datetime::utc_now() -> Result<DateTime, String>
+  time::to_utc(time::now_ms())
+
+pub fn ex_datetime::utc_now_ms() -> Int
+  time::now_ms()
+
+pub fn ex_datetime::to_iso8601(ms: Int) -> String
+  time::format_iso(ms)
+
+pub fn ex_datetime::from_iso8601(iso: String) -> Result<Int, String>
+  match time::parse_iso(iso)
+    Some(ms) => Ok(ms)
+    None => Err("invalid ISO8601 timestamp: {iso}")
+
+pub fn ex_datetime::to_unix(ms: Int) -> Int
+  ms / 1000
+
+pub fn ex_datetime::from_unix(seconds: Int) -> Int
+  seconds * 1000
+
+pub fn ex_datetime::add_seconds(ms: Int, seconds: Int) -> Int
+  ms + seconds * 1000
+
+pub fn ex_datetime::diff_seconds(later_ms: Int, earlier_ms: Int) -> Int
+  time::diff_ms(later_ms, earlier_ms) / 1000
+
+// --- System ---
+
+pub fn ex_system::get_env(name: String, default_val: String) -> String
+  env::get(name).unwrap_or(default_val)
+
+pub fn ex_system::get_env_opt(name: String) -> Option<String>
+  env::get(name)
+
+pub fn ex_system::cmd(exe: String, args: List<String>, cwd: String) -> (String, Int)
+  match process::run(exe, args, cwd)
+    Ok(out) => (out.stdout, out.code)
+    Err(err) => (err, 127)
+
+pub fn ex_system::monotonic_time_ms() -> Int
+  time::mono_ms()
+
+pub fn ex_system::system_time_ms() -> Int
+  time::now_ms()

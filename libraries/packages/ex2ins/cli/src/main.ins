@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: MIT
+// CLI wrapper for ex2ins: converts Elixir AST JSON (from ex2ins_ast.exs) to Instar .ins.
+import ex2ins
+import std::fs
+import std::json
+import std::list
+import std::option
+
+struct CliArgs
+  input_json: String
+  out_file: String
+  report_file: String
+  error: String
+
+fn parse_args(argv: List<String>) -> CliArgs
+  var cfg = CliArgs { input_json: "", out_file: "", report_file: "", error: "" }
+  var i = 1
+  while i < argv.len()
+    let a = list::at(argv, i)
+    if a == "--input" or a == "-i"
+      if i + 1 >= argv.len()
+        return CliArgs { ..cfg, error: "missing path after --input" }
+      cfg = CliArgs { ..cfg, input_json: list::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--out" or a == "-o"
+      if i + 1 >= argv.len()
+        return CliArgs { ..cfg, error: "missing path after --out" }
+      cfg = CliArgs { ..cfg, out_file: list::at(argv, i + 1) }
+      i = i + 2
+    else if a == "--report"
+      if i + 1 >= argv.len()
+        return CliArgs { ..cfg, error: "missing path after --report" }
+      cfg = CliArgs { ..cfg, report_file: list::at(argv, i + 1) }
+      i = i + 2
+    else
+      cfg = CliArgs { ..cfg, input_json: a }
+      i = i + 1
+  cfg
+
+fn main() -> Unit
+  let cfg = parse_args(args())
+  if cfg.error != ""
+    eprint("ex2ins: " + cfg.error)
+    return ()
+  if cfg.input_json == ""
+    eprint("usage: ex2ins_cli --input FILE.ast.json [--out FILE.ins] [--report REPORT.json]")
+    return ()
+  match ex2ins::lower_ast_file(cfg.input_json, ex2ins::default_options())
+    Ok(res) =>
+      if cfg.out_file != ""
+        match fs::write_file(cfg.out_file, res.source)
+          Ok(_) => ()
+          Err(e) => eprint("write failed: {e}")
+      else
+        print(res.source)
+      if cfg.report_file != ""
+        var obj = json::object()
+        obj = json::put(obj, "stats", json::from(res.stats))
+        obj = json::put(obj, "diagnostics", json::from(res.diagnostics))
+        let _ = fs::write_file(cfg.report_file, json::encode(obj))
+    Err(e) =>
+      eprint("ex2ins failed: {e}")

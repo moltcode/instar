@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: MIT
+// Generic OTP compatibility actors: GenServer, Agent, DynamicSupervisor, Registry, bounded EtsTable.
+import std::json
+import std::list
+import std::map
+import std::option
+import std::supervisor
+
+// --- GenServer ---
+// Instar actors require closed (non-generic) union mailboxes; Json carries arbitrary typed payloads.
+
+pub type GenServerMsg
+  GsCall(String, Json, Reply<Result<Json, String>>)
+  GsCast(String, Json)
+  GsInfo(Json)
+  GsStop
+
+pub struct GenServer
+  pid: Pid<GenServerMsg>
+
+pub struct GenServerHandlers
+  on_call: fn(String, Json, Json) -> (Result<Json, String>, Json)
+  on_cast: fn(String, Json, Json) -> Json
+  on_info: fn(Json, Json) -> Json
+
+actor gen_server_loop(state: Json, handlers: GenServerHandlers) receives GenServerMsg
+  receive
+    GsCall(tag, payload, r) =>
+      let f = handlers.on_call
+      let (resp, next_state) = f(tag, payload, state)
+      reply(r, resp)
+      gen_server_loop(next_state, handlers)
+    GsCast(tag, payload) =>
+      let f = handlers.on_cast
+      let next_state = f(tag, payload, state)
+      gen_server_loop(next_state, handlers)
+    GsInfo(info) =>
+      let f = handlers.on_info
+      let next_state = f(info, state)
+      gen_server_loop(next_state, handlers)
+    GsStop => stop
+
+fn noop_info(_info: Json, s: Json) -> Json
+  s
+
+pub fn gen_server::start(
+  initial: Json,
+  on_call: fn(String, Json, Json) -> (Result<Json, String>, Json),
+  on_cast: fn(String, Json, Json) -> Json
+) -> GenServer
+  let handlers = GenServerHandlers { on_call, on_cast, on_info: noop_info }
+  GenServer { pid: spawn gen_server_loop(initial, handlers) }
+
+pub fn gen_server::start_full(initial: Json, handlers: GenServerHandlers) -> GenServer
+  GenServer { pid: spawn gen_server_loop(initial, handlers) }
+
+pub fn gen_server::call(
+  server: GenServer,
+  tag: String,
+  payload: Json,
+  timeout: Duration
+) -> Result<Result<Json, String>, CallError>
+  call(server.pid, |r| GsCall(tag, payload, r), timeout)
+
+pub fn gen_server::cast(
+  server: GenServer,
+  tag: String,
+  payload: Json
+) -> Result<Unit, SendError>
+  send(server.pid, GsCast(tag, payload))
+
+pub fn gen_server::info(server: GenServer, payload: Json) -> Result<Unit, SendError>
+  send(server.pid, GsInfo(payload))
+
+pub fn gen_server::shutdown(server: GenServer) -> Result<Unit, SendError>
+  send(server.pid, GsStop)
+
+// --- Agent ---
+
+pub type AgentMsg
+  AgentRead(Reply<Json>)
+  AgentGet(fn(Json) -> Json, Reply<Json>)
+  AgentUpdate(fn(Json) -> Json)
+  AgentGetAndUpdate(fn(Json) -> (Json, Json), Reply<Json>)
+  AgentStop
+
+pub struct Agent
+  pid: Pid<AgentMsg>
+
+actor agent_loop(state: Json) receives AgentMsg
+  receive
+    AgentRead(r) =>
+      reply(r, state)
+      agent_loop(state)
+    AgentGet(f, r) =>
+      reply(r, f(state))
+      agent_loop(state)
+    AgentUpdate(f) =>
+      agent_loop(f(state))
+    AgentGetAndUpdate(f, r) =>
+      let (res, next_state) = f(state)
+      reply(r, res)
+      agent_loop(next_state)
+    AgentStop => stop
+
+pub fn otp_agent::start(initial: Json) -> Agent
+  Agent { pid: spawn agent_loop(initial) }
+
+pub fn otp_agent::get(agent: Agent, timeout: Duration) -> Result<Json, CallError>
+  call(agent.pid, AgentRead, timeout)
+
+pub fn otp_agent::get_with(agent: Agent, f: fn(Json) -> Json, timeout: Duration) -> Result<Json, CallError>
+  call(agent.pid, |r| AgentGet(f, r), timeout)
+
+pub fn otp_agent::update(agent: Agent, f: fn(Json) -> Json) -> Result<Unit, SendError>
+  send(agent.pid, AgentUpdate(f))
+
+pub fn otp_agent::get_and_update(
+  agent: Agent,
+  f: fn(Json) -> (Json, Json),
+  timeout: Duration
+) -> Result<Json, CallError>
+  call(agent.pid, |r| AgentGetAndUpdate(f, r), timeout)
+
+pub fn otp_agent::shutdown(agent: Agent) -> Result<Unit, SendError>
+  send(agent.pid, AgentStop)
+
+// --- DynamicSupervisor ---
+
+pub fn dyn_sup::start(max_restarts: Int, within: Duration) -> Result<Pid<DynamicSupMsg>, SupError>
+  DynamicSupervisor::start(max_restarts, within)
+
+pub fn dyn_sup::start_child<M>(
+  sup: Pid<DynamicSupMsg>,
+  start: fn() -> Pid<M>
+) -> Result<Pid<M>, SupError>
+  DynamicSupervisor::start_child(sup, start)
+
+pub fn dyn_sup::shutdown(sup: Pid<DynamicSupMsg>) -> Unit
+  kill(sup)
+
+// --- Registry ---
+
+pub fn otp_registry::new<K, M>(name: String) -> Registry<K, M>
+  Registry::new(name)
+
+pub fn otp_registry::register<K, M>(
+  reg: Registry<K, M>,
+  key: K,
+  pid: Pid<M>
+) -> Result<Unit, RegError>
+  reg.register(key, pid)
+
+pub fn otp_registry::unregister<K, M>(reg: Registry<K, M>, key: K) -> Unit
+  reg.unregister(key)
+
+pub fn otp_registry::keys<K, M>(reg: Registry<K, M>) -> List<K>
+  reg.list()
+
+pub fn otp_registry::match_prefix<M>(reg: Registry<String, M>, prefix: String) -> List<String>
+  reg.match_prefix(prefix)
+
+// --- Bounded EtsTable actor (LRU eviction) ---
+
+pub type EtsMsg
+  EtsPut(String, Json, Reply<Unit>)
+  EtsPutNew(String, Json, Reply<Bool>)
+  EtsGet(String, Reply<Option<Json>>)
+  EtsDelete(String, Reply<Option<Json>>)
+  EtsHas(String, Reply<Bool>)
+  EtsUpdateCounter(String, Int, Reply<Int>)
+  EtsKeys(Reply<List<String>>)
+  EtsSize(Reply<Int>)
+  EtsClear(Reply<Unit>)
+  EtsStop
+
+pub struct EtsState
+  max_entries: Int
+  entries: Map<String, Json>
+  order: List<String>
+
+pub struct EtsTable
+  pid: Pid<EtsMsg>
+
+fn remove_key_order(order: List<String>, target: String) -> List<String>
+  var out: List<String> = []
+  for k in order
+    if k != target
+      out = out + [k]
+  out
+
+fn evict_if_full(state: EtsState) -> EtsState
+  if state.max_entries <= 0
+    return state
+  var entries = state.entries
+  var order = state.order
+  while order.len() > state.max_entries
+    let oldest = list::at(order, 0)
+    order = list::drop(order, 1)
+    entries = entries.remove(oldest)
+  EtsState { max_entries: state.max_entries, entries, order }
+
+actor ets_loop(state: EtsState) receives EtsMsg
+  receive
+    EtsPut(key, val, r) =>
+      let next_entries = state.entries.insert(key, val)
+      let next_order = remove_key_order(state.order, key) + [key]
+      let next_state = evict_if_full(EtsState {
+        max_entries: state.max_entries,
+        entries: next_entries,
+        order: next_order
+      })
+      reply(r, ())
+      ets_loop(next_state)
+    EtsPutNew(key, val, r) =>
+      match state.entries[key]
+        Some(_) =>
+          reply(r, false)
+          ets_loop(state)
+        None =>
+          let next_state = evict_if_full(EtsState {
+            max_entries: state.max_entries,
+            entries: state.entries.insert(key, val),
+            order: state.order + [key]
+          })
+          reply(r, true)
+          ets_loop(next_state)
+    EtsGet(key, r) =>
+      let found = state.entries[key]
+      let next_state = match found
+        Some(_) =>
+          EtsState {
+            max_entries: state.max_entries,
+            entries: state.entries,
+            order: remove_key_order(state.order, key) + [key]
+          }
+        None => state
+      reply(r, found)
+      ets_loop(next_state)
+    EtsDelete(key, r) =>
+      let found = state.entries[key]
+      let next_state = EtsState {
+        max_entries: state.max_entries,
+        entries: state.entries.remove(key),
+        order: remove_key_order(state.order, key)
+      }
+      reply(r, found)
+      ets_loop(next_state)
+    EtsHas(key, r) =>
+      let present = match state.entries[key]
+        Some(_) => true
+        None => false
+      reply(r, present)
+      ets_loop(state)
+    EtsUpdateCounter(key, delta, r) =>
+      let cur = match state.entries[key]
+        Some(Integer(n)) => n
+        _ => 0
+      let next_val = cur + delta
+      let next_state = evict_if_full(EtsState {
+        max_entries: state.max_entries,
+        entries: state.entries.insert(key, json::from(next_val)),
+        order: remove_key_order(state.order, key) + [key]
+      })
+      reply(r, next_val)
+      ets_loop(next_state)
+    EtsKeys(r) =>
+      reply(r, state.order)
+      ets_loop(state)
+    EtsSize(r) =>
+      reply(r, state.order.len())
+      ets_loop(state)
+    EtsClear(r) =>
+      reply(r, ())
+      ets_loop(EtsState { max_entries: state.max_entries, entries: Map::new(), order: [] })
+    EtsStop => stop
+
+pub fn ets::new(max_entries: Int) -> EtsTable
+  let state = EtsState {
+    max_entries,
+    entries: Map::new(),
+    order: []
+  }
+  EtsTable { pid: spawn ets_loop(state) }
+
+pub fn ets::put(tbl: EtsTable, key: String, value: Json) -> Result<Unit, CallError>
+  call(tbl.pid, |r| EtsPut(key, value, r), 5s)
+
+pub fn ets::put_new(tbl: EtsTable, key: String, value: Json) -> Result<Bool, CallError>
+  call(tbl.pid, |r| EtsPutNew(key, value, r), 5s)
+
+pub fn ets::put_typed<T>(tbl: EtsTable, key: String, value: T) -> Result<Unit, CallError>
+  call(tbl.pid, |r| EtsPut(key, json::from(value), r), 5s)
+
+pub fn ets::get(tbl: EtsTable, key: String) -> Result<Option<Json>, CallError>
+  call(tbl.pid, |r| EtsGet(key, r), 5s)
+
+pub fn ets::get_typed<T>(tbl: EtsTable, key: String) -> Result<Option<T>, String>
+  match call(tbl.pid, |r| EtsGet(key, r), 5s)
+    Ok(Some(v)) =>
+      match json::into<T>(v)
+        Ok(typed) => Ok(Some(typed))
+        Err(e) => Err(e)
+    Ok(None) => Ok(None)
+    Err(_) => Err("ets call failed")
+
+pub fn ets::delete(tbl: EtsTable, key: String) -> Result<Option<Json>, CallError>
+  call(tbl.pid, |r| EtsDelete(key, r), 5s)
+
+pub fn ets::has_key(tbl: EtsTable, key: String) -> Result<Bool, CallError>
+  call(tbl.pid, |r| EtsHas(key, r), 5s)
+
+pub fn ets::update_counter(tbl: EtsTable, key: String, delta: Int) -> Result<Int, CallError>
+  call(tbl.pid, |r| EtsUpdateCounter(key, delta, r), 5s)
+
+pub fn ets::keys(tbl: EtsTable) -> Result<List<String>, CallError>
+  call(tbl.pid, EtsKeys, 5s)
+
+pub fn ets::size(tbl: EtsTable) -> Result<Int, CallError>
+  call(tbl.pid, EtsSize, 5s)
+
+pub fn ets::clear(tbl: EtsTable) -> Result<Unit, CallError>
+  call(tbl.pid, EtsClear, 5s)
+
+pub fn ets::shutdown(tbl: EtsTable) -> Result<Unit, SendError>
+  send(tbl.pid, EtsStop)

@@ -1,0 +1,141 @@
+// SPDX-License-Identifier: MIT
+// Generic Elixir Map and List compatibility helpers over Instar stdlib.
+import std::list
+import std::map
+import std::option
+
+pub fn ex_map::new<K, V>() -> Map<K, V>
+  Map::new()
+
+pub fn ex_map::get<K, V>(m: Map<K, V>, key: K, default_val: V) -> V
+  m[key].unwrap_or(default_val)
+
+pub fn ex_map::get_opt<K, V>(m: Map<K, V>, key: K) -> Option<V>
+  m[key]
+
+pub fn ex_map::fetch<K, V>(m: Map<K, V>, key: K) -> Result<V, String>
+  match m[key]
+    Some(v) => Ok(v)
+    None => Err("error")
+
+pub fn ex_map::has_key<K, V>(m: Map<K, V>, key: K) -> Bool
+  match m[key]
+    Some(_) => true
+    None => false
+
+pub fn ex_map::put<K, V>(m: Map<K, V>, key: K, value: V) -> Map<K, V>
+  m.insert(key, value)
+
+pub fn ex_map::put_new<K, V>(m: Map<K, V>, key: K, value: V) -> Map<K, V>
+  match m[key]
+    Some(_) => m
+    None => m.insert(key, value)
+
+pub fn ex_map::delete<K, V>(m: Map<K, V>, key: K) -> Map<K, V>
+  m.remove(key)
+
+pub fn ex_map::pop<K, V>(m: Map<K, V>, key: K, default_val: V) -> (V, Map<K, V>)
+  match m[key]
+    Some(v) => (v, m.remove(key))
+    None => (default_val, m)
+
+pub fn ex_map::update<K, V>(m: Map<K, V>, key: K, default_val: V, f: fn(V) -> V) -> Map<K, V>
+  match m[key]
+    Some(v) => m.insert(key, f(v))
+    None => m.insert(key, default_val)
+
+pub fn ex_map::merge<K, V>(left: Map<K, V>, right: Map<K, V>) -> Map<K, V>
+  map::merge(left, right)
+
+pub fn ex_map::keys<K, V>(m: Map<K, V>) -> List<K>
+  map::keys(m)
+
+pub fn ex_map::values<K, V>(m: Map<K, V>) -> List<V>
+  map::values(m)
+
+pub fn ex_map::to_list<K, V>(m: Map<K, V>) -> List<(K, V)>
+  var out: List<(K, V)> = []
+  for (k, v) in m
+    out = out + [(k, v)]
+  out
+
+pub fn ex_map::from_list<K, V>(pairs: List<(K, V)>) -> Map<K, V>
+  var out: Map<K, V> = Map::new()
+  for (k, v) in pairs
+    out = out.insert(k, v)
+  out
+
+pub fn ex_map::take<K, V>(m: Map<K, V>, wanted: List<K>) -> Map<K, V>
+  var out: Map<K, V> = Map::new()
+  for k in wanted
+    match m[k]
+      Some(v) =>
+        out = out.insert(k, v)
+      None => ()
+  out
+
+pub fn ex_map::drop<K, V>(m: Map<K, V>, dropped: List<K>) -> Map<K, V>
+  var out = m
+  for k in dropped
+    out = out.remove(k)
+  out
+
+pub fn ex_map::size<K, V>(m: Map<K, V>) -> Int
+  map::keys(m).len()
+
+pub fn ex_list::first<T>(xs: List<T>) -> Option<T>
+  list::first(xs)
+
+pub fn ex_list::last<T>(xs: List<T>) -> Option<T>
+  list::last(xs)
+
+pub fn ex_list::wrap<T>(item: Option<T>) -> List<T>
+  match item
+    Some(v) => [v]
+    None => []
+
+pub fn ex_list::wrap_val<T>(item: T) -> List<T>
+  [item]
+
+pub fn ex_list::flatten<T>(xs: List<List<T>>) -> List<T>
+  list::flatten(xs)
+
+pub fn ex_list::insert_at<T>(xs: List<T>, index: Int, value: T) -> List<T>
+  let len = xs.len()
+  let idx = if index < 0 { len + index + 1 } else { index }
+  let clamped = if idx < 0 { 0 } else if idx > len { len } else { idx }
+  list::take(xs, clamped) + [value] + list::drop(xs, clamped)
+
+pub fn ex_list::delete_at<T>(xs: List<T>, index: Int) -> List<T>
+  let len = xs.len()
+  let idx = if index < 0 { len + index } else { index }
+  if idx < 0 or idx >= len
+    return xs
+  list::take(xs, idx) + list::drop(xs, idx + 1)
+
+pub fn ex_list::replace_at<T>(xs: List<T>, index: Int, value: T) -> List<T>
+  let len = xs.len()
+  let idx = if index < 0 { len + index } else { index }
+  if idx < 0 or idx >= len
+    return xs
+  list::take(xs, idx) + [value] + list::drop(xs, idx + 1)
+
+pub fn ex_list::delete<T>(xs: List<T>, target: T) -> List<T>
+  var out: List<T> = []
+  var removed = false
+  for x in xs
+    if not removed and x == target
+      removed = true
+    else
+      out = out + [x]
+  out
+
+pub fn ex_list::duplicate<T>(item: T, n: Int) -> List<T>
+  if n <= 0
+    return []
+  var out: List<T> = []
+  var i = 0
+  while i < n
+    out = out + [item]
+    i = i + 1
+  out

@@ -1,0 +1,188 @@
+// SPDX-License-Identifier: MIT
+// Shared types, identifier sanitization, and JSON AST helpers for ex2ins.
+import std::json
+import std::list
+import std::map
+import std::option
+import std::text
+
+pub struct ExLowerOptions
+  emit_compat_imports: Bool
+  emit_todos: Bool
+  emit_module_header: Bool
+  emit_default_builders: Bool
+
+pub struct ExDiagnostic
+  severity: String
+  code: String
+  line: Int
+  message: String
+
+pub struct ExLowerStats
+  loc: Int
+  code_loc: Int
+  modules: Int
+  structs: Int
+  types: Int
+  functions: Int
+  multi_clause_fns: Int
+  clauses: Int
+  genservers: Int
+  supervisors: Int
+  macros: Int
+  todos: Int
+  compat_calls: Int
+
+pub struct ExLowerResult
+  source: String
+  diagnostics: List<ExDiagnostic>
+  stats: ExLowerStats
+
+pub fn ex2ins::default_options() -> ExLowerOptions
+  ExLowerOptions {
+    emit_compat_imports: true,
+    emit_todos: true,
+    emit_module_header: true,
+    emit_default_builders: true
+  }
+
+pub fn ex2ins::empty_stats() -> ExLowerStats
+  ExLowerStats {
+    loc: 0,
+    code_loc: 0,
+    modules: 0,
+    structs: 0,
+    types: 0,
+    functions: 0,
+    multi_clause_fns: 0,
+    clauses: 0,
+    genservers: 0,
+    supervisors: 0,
+    macros: 0,
+    todos: 0,
+    compat_calls: 0
+  }
+
+pub fn ex_json_str(node: Json, key: String) -> String
+  json::string(node, key).unwrap_or("")
+
+pub fn ex_json_int(node: Json, key: String) -> Int
+  json::integer(node, key).unwrap_or(0)
+
+pub fn ex_json_bool(node: Json, key: String) -> Bool
+  json::bool(node, key).unwrap_or(false)
+
+pub fn ex_json_list(node: Json, key: String) -> List<Json>
+  match json::get(node, key)
+    Some(Array(items)) => items
+    _ => []
+
+pub fn ex_json_kind(node: Json) -> String
+  ex_json_str(node, "k")
+
+pub fn ex_escape_str(s: String) -> String
+  var out = text::replace(s, "\\", "\\\\")
+  out = text::replace(out, "\"", "\\\"")
+  out = text::replace(out, "\n", "\\n")
+  out = text::replace(out, "\r", "\\r")
+  out = text::replace(out, "\t", "\\t")
+  out = text::replace(out, "{", "{{")
+  out = text::replace(out, "}", "}}")
+  out
+
+pub fn ex_is_reserved(name: String) -> Bool
+  match name
+    "fn" => true
+    "let" => true
+    "var" => true
+    "struct" => true
+    "type" => true
+    "trait" => true
+    "impl" => true
+    "actor" => true
+    "receive" => true
+    "after" => true
+    "stop" => true
+    "spawn" => true
+    "send" => true
+    "call" => true
+    "reply" => true
+    "match" => true
+    "if" => true
+    "else" => true
+    "while" => true
+    "for" => true
+    "in" => true
+    "break" => true
+    "continue" => true
+    "return" => true
+    "pub" => true
+    "import" => true
+    "extern" => true
+    "test" => true
+    "as" => true
+    "dyn" => true
+    "and" => true
+    "or" => true
+    "not" => true
+    "true" => true
+    "false" => true
+    "keep" => true
+    _ => false
+
+pub fn ex_snake_ident(raw: String) -> String
+  var s = raw
+  if ends_with(s, "!")
+    s = text::slice_utf8(s, 0, s.len() - 1).unwrap_or(s) + "_bang"
+  else if ends_with(s, "?")
+    s = text::slice_utf8(s, 0, s.len() - 1).unwrap_or(s) + "_p"
+  s = text::replace(s, "-", "_")
+  s = text::replace(s, ".", "_")
+  s = text::replace(s, ":", "")
+  s = text::replace(s, " ", "_")
+  if s == ""
+    return "item"
+  if s == "_"
+    return "_"
+  if ex_is_reserved(s)
+    return s + "_val"
+  s
+
+pub fn ex_pascal_ident(raw: String) -> String
+  let cleaned = text::replace(text::replace(raw, ":", ""), ".", "_")
+  let parts = text::split(cleaned, "_")
+  var out = ""
+  for p in parts
+    if p != ""
+      let first = text::upper(text::slice(p, 0, 1))
+      let plen = text::chars(p).len()
+      let rest = if plen > 1 { text::slice(p, 1, plen - 1) } else { "" }
+      out = out + first + rest
+  if out == ""
+    return "Item"
+  out
+
+pub fn ex_mod_prefix(mod_name: String) -> String
+  let parts = text::split(mod_name, ".")
+  var out: List<String> = []
+  for p in parts
+    if p != ""
+      out = out + [text::lower_ascii(p)]
+  if out.len() == 0
+    return "ex_mod"
+  join(out, "_")
+
+pub fn ex_resolve_alias(mod_name: String, aliases: Map<String, String>) -> String
+  match aliases[mod_name]
+    Some(full) => full
+    None =>
+      let parts = text::split(mod_name, ".")
+      if parts.len() > 1
+        let head = list::at(parts, 0)
+        match aliases[head]
+          Some(full_head) =>
+            let tail = list::drop(parts, 1)
+            full_head + "." + join(tail, ".")
+          None => mod_name
+      else
+        mod_name

@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: MIT
+import std::fs
+import std::json
+import std::option
+import std::text
+
+test ex_enum_core_ops
+  let xs = [3, 1, 4, 1, 5, 9]
+  assert(ex_enum::map(xs, |x| x * 2) == [6, 2, 8, 2, 10, 18])
+  assert(ex_enum::filter(xs, |x| x >= 4) == [4, 5, 9])
+  assert(ex_enum::reject(xs, |x| x >= 4) == [3, 1, 1])
+  assert(ex_enum::reduce(xs, 0, |x, acc| acc + x) == 23)
+  assert(ex_enum::find(xs, None, |x| x > 4) == Some(5))
+  assert(ex_enum::find_value(xs, None, |x| if x == 4 { Some(40) } else { None }) == Some(40))
+  assert(ex_enum::any(xs, |x| x == 9))
+  assert(not ex_enum::all(xs, |x| x > 2))
+  assert(ex_enum::member(xs, 4))
+  assert(ex_enum::count_by(xs, |x| x == 1) == 2)
+  assert(ex_enum::at(xs, -1, None) == Some(9))
+  assert(ex_enum::uniq(xs) == [3, 1, 4, 5, 9])
+  assert(ex_enum::chunk_every([1, 2, 3, 4, 5], 2) == [[1, 2], [3, 4], [5]])
+  let (yes, no) = ex_enum::split_with([1, 2, 3, 4], |x| x % 2 == 0)
+  assert(yes == [2, 4])
+  assert(no == [1, 3])
+  let sorted = ex_enum::sort_by_string(["pear", "fig", "apple"], |s| s)
+  assert(sorted == ["apple", "fig", "pear"])
+  let groups = ex_enum::group_by(["aa", "b", "cc"], |s| s.len())
+  assert(groups[2] == Some(["aa", "cc"]))
+  assert(groups[1] == Some(["b"]))
+
+test ex_map_and_list_ops
+  let m = ex_map::from_list([("a", 1), ("b", 2)])
+  assert(ex_map::get(m, "a", 0) == 1)
+  assert(ex_map::get(m, "missing", 9) == 9)
+  assert(ex_map::has_key(m, "b"))
+  let m2 = ex_map::put_new(m, "a", 99)
+  assert(ex_map::get(m2, "a", 0) == 1)
+  let m3 = ex_map::update(m2, "b", 0, |v| v + 10)
+  assert(ex_map::get(m3, "b", 0) == 12)
+  let (popped, m4) = ex_map::pop(m3, "a", 0)
+  assert(popped == 1)
+  assert(not ex_map::has_key(m4, "a"))
+  assert(ex_map::size(ex_map::take(m3, ["a"])) == 1)
+  assert(ex_map::size(ex_map::drop(m3, ["a"])) == 1)
+
+  assert(ex_list::insert_at(["a", "c"], 1, "b") == ["a", "b", "c"])
+  assert(ex_list::delete_at(["a", "b", "c"], 1) == ["a", "c"])
+  assert(ex_list::replace_at(["a", "b", "c"], 1, "z") == ["a", "z", "c"])
+  assert(ex_list::delete([1, 2, 1, 3], 1) == [2, 1, 3])
+  assert(ex_list::duplicate("x", 3) == ["x", "x", "x"])
+
+test ex_string_and_keyword_ops
+  assert(ex_string::trim("  hi  ") == "hi")
+  assert(ex_string::trim_leading("pre_val", "pre_") == "val")
+  assert(ex_string::trim_trailing("foo.ex", ".ex") == "foo")
+  assert(ex_string::split_trim("a,,b,", ",") == ["a", "b"])
+  assert(ex_string::contains("hello world", "world"))
+  assert(ex_string::starts_with_any("foo.ex", ["bar", "foo"]))
+  assert(ex_string::capitalize("hELLO") == "Hello")
+  assert(ex_string::slice("abcdef", 1, 3) == "bcd")
+  assert(ex_string::to_integer("42") == Ok(42))
+  assert(ex_string::blank("   "))
+
+  let kw = ex_keyword::put([("timeout", 5)], "retries", 3)
+  assert(ex_keyword::get(kw, "retries", 0) == 3)
+  assert(ex_keyword::get(kw, "timeout", 0) == 5)
+  let kw2 = ex_keyword::merge(kw, [("timeout", 10)])
+  assert(ex_keyword::get(kw2, "timeout", 0) == 10)
+  assert(ex_keyword::get(ex_keyword::delete(kw2, "retries"), "retries", -1) == -1)
+
+test ex_path_file_json_regex_datetime_system
+  assert(ex_path::join_all(["a", "b", "c.ex"]) == "a/b/c.ex")
+  assert(ex_path::basename_strip("/tmp/demo.ex", ".ex") == "demo")
+  assert(ex_path::rootname("/tmp/demo.ex") == "/tmp/demo")
+  assert(ex_path::extname("/tmp/demo.ex") == ".ex")
+
+  let dir = match fs::temp_dir("ex-compat")
+    Ok(d) => d
+    Err(e) => panic(e)
+  let file_path = ex_path::join(dir, "sample.txt")
+  assert(ex_file::write_atomic(file_path, "hello") == Ok(()))
+  assert(ex_file::exists(file_path))
+  assert(ex_file::regular(file_path))
+  assert(ex_file::dir(dir))
+  assert(ex_file::read(file_path) == Ok("hello"))
+  assert(ex_file::rm_rf(dir) == Ok(()))
+
+  let obj = json::put(json::object(), "ok", json::from(true))
+  let enc = ex_jason::encode(obj)
+  match ex_jason::decode(enc)
+    Ok(parsed) => assert(json::bool(parsed, "ok") == Some(true))
+    Err(e) => panic(e)
+
+  assert(ex_regex::match_p(r"^[a-z]+_\d+$", "item_42"))
+  assert(ex_regex::replace(r"\d+", "a1b22", "#") == "a#b#")
+  assert(ex_regex::scan(r"[0-9]+", "x10y20z") == ["10", "20"])
+
+  let ms = ex_datetime::from_unix(1_700_000_000)
+  let iso = ex_datetime::to_iso8601(ms)
+  assert(ex_datetime::from_iso8601(iso) == Ok(ms))
+  assert(ex_datetime::diff_seconds(ex_datetime::add_seconds(ms, 30), ms) == 30)
+
+  let (out, code) = ex_system::cmd("echo", ["ok"], ".")
+  assert(code == 0)
+  assert(text::trim(out) == "ok")
+  ex_logger::debug("ex_compat test completed")

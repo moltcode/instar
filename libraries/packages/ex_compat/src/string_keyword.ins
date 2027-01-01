@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: MIT
+// Generic Elixir String and Keyword compatibility helpers over Instar stdlib.
+import std::list
+import std::option
+import std::text
+
+pub fn ex_string::trim(s: String) -> String
+  text::trim(s)
+
+pub fn ex_string::trim_leading(s: String, prefix: String) -> String
+  if prefix != "" and starts_with(s, prefix)
+    return text::slice_utf8(s, prefix.len(), s.len()).unwrap_or("")
+  s
+
+pub fn ex_string::trim_trailing(s: String, suffix: String) -> String
+  if suffix != "" and ends_with(s, suffix)
+    return text::slice_utf8(s, 0, s.len() - suffix.len()).unwrap_or("")
+  s
+
+pub fn ex_string::split(s: String, sep: String) -> List<String>
+  text::split(s, sep)
+
+pub fn ex_string::split_trim(s: String, sep: String) -> List<String>
+  var out: List<String> = []
+  for part in text::split(s, sep)
+    if part != ""
+      out = out + [part]
+  out
+
+pub fn ex_string::replace(s: String, pattern: String, replacement: String) -> String
+  text::replace(s, pattern, replacement)
+
+pub fn ex_string::downcase(s: String) -> String
+  text::lower_ascii(s)
+
+pub fn ex_string::upcase(s: String) -> String
+  text::upper(s)
+
+pub fn ex_string::contains(s: String, substr: String) -> Bool
+  if substr == ""
+    return true
+  match s.find(substr)
+    Some(_) => true
+    None => false
+
+pub fn ex_string::starts_with(s: String, prefix: String) -> Bool
+  starts_with(s, prefix)
+
+pub fn ex_string::ends_with(s: String, suffix: String) -> Bool
+  ends_with(s, suffix)
+
+pub fn ex_string::starts_with_any(s: String, prefixes: List<String>) -> Bool
+  for p in prefixes
+    if starts_with(s, p)
+      return true
+  false
+
+pub fn ex_string::length(s: String) -> Int
+  text::chars(s).len()
+
+pub fn ex_string::byte_size(s: String) -> Int
+  s.len()
+
+pub fn ex_string::slice(s: String, start: Int, len: Int) -> String
+  if len <= 0
+    return ""
+  let chars = text::chars(s)
+  let total = chars.len()
+  let idx = if start < 0 { total + start } else { start }
+  if idx < 0 or idx >= total
+    return ""
+  let actual = if idx + len > total { total - idx } else { len }
+  text::slice(s, idx, actual)
+
+pub fn ex_string::pad_leading(s: String, count: Int, pad: String) -> String
+  text::pad_left(s, count, pad)
+
+pub fn ex_string::duplicate(s: String, n: Int) -> String
+  text::repeat_text(s, n)
+
+pub fn ex_string::reverse(s: String) -> String
+  text::reverse(s)
+
+pub fn ex_string::to_integer(s: String) -> Result<Int, String>
+  match text::parse_int(s)
+    Some(n) => Ok(n)
+    None => Err("invalid integer: {s}")
+
+pub fn ex_string::to_float(s: String) -> Result<Float, String>
+  match text::parse_float(s)
+    Some(f) => Ok(f)
+    None => Err("invalid float: {s}")
+
+pub fn ex_string::capitalize(s: String) -> String
+  if s == ""
+    return ""
+  let first = text::slice(s, 0, 1)
+  let rest = if text::chars(s).len() > 1 { text::slice(s, 1, text::chars(s).len() - 1) } else { "" }
+  text::upper(first) + text::lower_ascii(rest)
+
+pub fn ex_string::blank(s: String) -> Bool
+  text::blank(s)
+
+pub fn ex_keyword::get<V>(kw: List<(String, V)>, key: String, default_val: V) -> V
+  for (k, v) in kw
+    if k == key
+      return v
+  default_val
+
+pub fn ex_keyword::get_opt<V>(kw: List<(String, V)>, key: String) -> Option<V>
+  for (k, v) in kw
+    if k == key
+      return Some(v)
+  None
+
+pub fn ex_keyword::has_key<V>(kw: List<(String, V)>, key: String) -> Bool
+  for (k, _) in kw
+    if k == key
+      return true
+  false
+
+pub fn ex_keyword::put<V>(kw: List<(String, V)>, key: String, value: V) -> List<(String, V)>
+  var out: List<(String, V)> = [(key, value)]
+  for (k, v) in kw
+    if k != key
+      out = out + [(k, v)]
+  out
+
+pub fn ex_keyword::put_new<V>(kw: List<(String, V)>, key: String, value: V) -> List<(String, V)>
+  if ex_keyword::has_key(kw, key)
+    return kw
+  [(key, value)] + kw
+
+pub fn ex_keyword::delete<V>(kw: List<(String, V)>, key: String) -> List<(String, V)>
+  var out: List<(String, V)> = []
+  for (k, v) in kw
+    if k != key
+      out = out + [(k, v)]
+  out
+
+pub fn ex_keyword::merge<V>(base: List<(String, V)>, extra: List<(String, V)>) -> List<(String, V)>
+  var out = base
+  for (k, v) in extra
+    out = ex_keyword::put(out, k, v)
+  out
+
+pub fn ex_keyword::keys<V>(kw: List<(String, V)>) -> List<String>
+  var out: List<String> = []
+  for (k, _) in kw
+    out = out + [k]
+  out
+
+pub fn ex_keyword::values<V>(kw: List<(String, V)>) -> List<V>
+  var out: List<V> = []
+  for (_, v) in kw
+    out = out + [v]
+  out
+
+pub fn ex_keyword::to_map<V>(kw: List<(String, V)>) -> Map<String, V>
+  var out: Map<String, V> = Map::new()
+  for (k, v) in kw
+    out = out.insert(k, v)
+  out

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::option
+
+fn as_int(v: Json) -> Int
+  match v
+    Integer(n) => n
+    _ => 0
+
+fn srv_call(tag: String, payload: Json, s: Json) -> (Result<Json, String>, Json)
+  let next = as_int(s) + as_int(payload)
+  if tag == "add"
+    return (Ok(json::from(next)), json::from(next))
+  (Err("unknown"), s)
+
+fn srv_cast(_tag: String, payload: Json, s: Json) -> Json
+  json::from(as_int(s) + as_int(payload))
+
+fn ag_inc(x: Json) -> Json
+  json::from(as_int(x) + 4)
+
+fn ag_double(x: Json) -> Json
+  json::from(as_int(x) * 2)
+
+fn ag_get_add(x: Json) -> (Json, Json)
+  (x, json::from(as_int(x) + 3))
+
+test gen_server_call_cast_info_shutdown
+  let srv = gen_server::start(json::from(10), srv_call, srv_cast)
+  assert(gen_server::cast(srv, "inc", json::from(5)) == Ok(()))
+  assert(gen_server::call(srv, "add", json::from(7), 1s) == Ok(Ok(json::from(22))))
+  assert(gen_server::shutdown(srv) == Ok(()))
+
+test agent_get_update_shutdown
+  let ag = otp_agent::start(json::from(1))
+  assert(otp_agent::get(ag, 1s) == Ok(json::from(1)))
+  assert(otp_agent::update(ag, ag_inc) == Ok(()))
+  assert(otp_agent::get_with(ag, ag_double, 1s) == Ok(json::from(10)))
+  assert(otp_agent::get_and_update(ag, ag_get_add, 1s) == Ok(json::from(5)))
+  assert(otp_agent::get(ag, 1s) == Ok(json::from(8)))
+  assert(otp_agent::shutdown(ag) == Ok(()))
+
+test dynamic_supervisor_and_registry
+  let sup = match dyn_sup::start(3, 5s)
+    Ok(s) => s
+    Err(_) => panic("dyn_sup failed")
+  let child = match dyn_sup::start_child(sup, || spawn agent_loop(json::from(99)))
+    Ok(p) => p
+    Err(_) => panic("start_child failed")
+  let reg: Registry<String, AgentMsg> = otp_registry::new("otp_compat_test")
+  assert(otp_registry::register(reg, "worker:1", child) == Ok(()))
+  assert(otp_registry::match_prefix(reg, "worker:") == ["worker:1"])
+  assert(call(child, AgentRead, 1s) == Ok(json::from(99)))
+  otp_registry::unregister(reg, "worker:1")
+  assert(otp_registry::keys(reg) == [])
+  dyn_sup::shutdown(sup)
+
+test bounded_ets_lru_eviction_and_counters
+  let tbl = ets::new(2)
+  assert(ets::put_typed(tbl, "a", 1) == Ok(()))
+  assert(ets::put_new(tbl, "a", json::from(99)) == Ok(false))
+  assert(ets::put_typed(tbl, "b", 2) == Ok(()))
+  // Touch "a" so "b" becomes least recently used.
+  assert(ets::get_typed<Int>(tbl, "a") == Ok(Some(1)))
+  assert(ets::put_typed(tbl, "c", 3) == Ok(()))
+  assert(ets::size(tbl) == Ok(2))
+  assert(ets::has_key(tbl, "b") == Ok(false))
+  assert(ets::get_typed<Int>(tbl, "a") == Ok(Some(1)))
+  assert(ets::get_typed<Int>(tbl, "c") == Ok(Some(3)))
+  assert(ets::delete(tbl, "a") == Ok(Some(json::from(1))))
+  assert(ets::update_counter(tbl, "hits", 2) == Ok(2))
+  assert(ets::update_counter(tbl, "hits", 5) == Ok(7))
+  assert(ets::clear(tbl) == Ok(()))
+  assert(ets::size(tbl) == Ok(0))
+  assert(ets::shutdown(tbl) == Ok(()))

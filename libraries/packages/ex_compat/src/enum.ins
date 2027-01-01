@@ -1,0 +1,240 @@
+// SPDX-License-Identifier: MIT
+// Generic Elixir Enum compatibility helpers over Instar List and Map.
+import std::list
+import std::option
+
+pub fn ex_enum::map<T, U>(xs: List<T>, f: fn(T) -> U) -> List<U>
+  list::map(xs, f)
+
+pub fn ex_enum::filter<T>(xs: List<T>, pred: fn(T) -> Bool) -> List<T>
+  var out: List<T> = []
+  for x in xs
+    if pred(x)
+      out = out + [x]
+  out
+
+pub fn ex_enum::reject<T>(xs: List<T>, pred: fn(T) -> Bool) -> List<T>
+  var out: List<T> = []
+  for x in xs
+    if not pred(x)
+      out = out + [x]
+  out
+
+pub fn ex_enum::reduce<T, Acc>(xs: List<T>, acc: Acc, f: fn(T, Acc) -> Acc) -> Acc
+  var state = acc
+  for x in xs
+    state = f(x, state)
+  state
+
+pub fn ex_enum::find<T>(xs: List<T>, default_val: Option<T>, pred: fn(T) -> Bool) -> Option<T>
+  for x in xs
+    if pred(x)
+      return Some(x)
+  default_val
+
+pub fn ex_enum::find_value<T, U>(xs: List<T>, default_val: Option<U>, f: fn(T) -> Option<U>) -> Option<U>
+  for x in xs
+    match f(x)
+      Some(v) => return Some(v)
+      None => ()
+  default_val
+
+pub fn ex_enum::any<T>(xs: List<T>, pred: fn(T) -> Bool) -> Bool
+  for x in xs
+    if pred(x)
+      return true
+  false
+
+pub fn ex_enum::all<T>(xs: List<T>, pred: fn(T) -> Bool) -> Bool
+  for x in xs
+    if not pred(x)
+      return false
+  true
+
+pub fn ex_enum::member<T>(xs: List<T>, target: T) -> Bool
+  for x in xs
+    if x == target
+      return true
+  false
+
+pub fn ex_enum::count<T>(xs: List<T>) -> Int
+  xs.len()
+
+pub fn ex_enum::count_by<T>(xs: List<T>, pred: fn(T) -> Bool) -> Int
+  var n = 0
+  for x in xs
+    if pred(x)
+      n = n + 1
+  n
+
+pub fn ex_enum::empty<T>(xs: List<T>) -> Bool
+  xs.len() == 0
+
+pub fn ex_enum::each<T>(xs: List<T>, f: fn(T) -> Unit) -> Unit
+  for x in xs
+    f(x)
+
+pub fn ex_enum::at<T>(xs: List<T>, index: Int, default_val: Option<T>) -> Option<T>
+  let len = xs.len()
+  let idx = if index < 0 { len + index } else { index }
+  if idx >= 0 and idx < len
+    return Some(list::at(xs, idx))
+  default_val
+
+pub fn ex_enum::take<T>(xs: List<T>, n: Int) -> List<T>
+  if n <= 0
+    return []
+  list::take(xs, n)
+
+pub fn ex_enum::drop<T>(xs: List<T>, n: Int) -> List<T>
+  if n <= 0
+    return xs
+  list::drop(xs, n)
+
+pub fn ex_enum::reverse<T>(xs: List<T>) -> List<T>
+  list::reverse(xs)
+
+pub fn ex_enum::uniq<T>(xs: List<T>) -> List<T>
+  list::unique(xs)
+
+pub fn ex_enum::uniq_by<T, K>(xs: List<T>, key_fn: fn(T) -> K) -> List<T>
+  var seen: Map<K, Bool> = Map::new()
+  var out: List<T> = []
+  for x in xs
+    let k = key_fn(x)
+    match seen[k]
+      Some(_) => ()
+      None =>
+        seen = seen.insert(k, true)
+        out = out + [x]
+  out
+
+pub fn ex_enum::flat_map<T, U>(xs: List<T>, f: fn(T) -> List<U>) -> List<U>
+  var out: List<U> = []
+  for x in xs
+    out = out + f(x)
+  out
+
+pub fn ex_enum::concat<T>(lists: List<List<T>>) -> List<T>
+  list::flatten(lists)
+
+pub fn ex_enum::with_index<T>(xs: List<T>) -> List<(T, Int)>
+  var out: List<(T, Int)> = []
+  var i = 0
+  for x in xs
+    out = out + [(x, i)]
+    i = i + 1
+  out
+
+pub fn ex_enum::zip<A, B>(xs: List<A>, ys: List<B>) -> List<(A, B)>
+  let n = if xs.len() < ys.len() { xs.len() } else { ys.len() }
+  var out: List<(A, B)> = []
+  var i = 0
+  while i < n
+    out = out + [(list::at(xs, i), list::at(ys, i))]
+    i = i + 1
+  out
+
+pub fn ex_enum::join(xs: List<String>, sep: String) -> String
+  join(xs, sep)
+
+pub fn ex_enum::sum(xs: List<Int>) -> Int
+  list::sum(xs)
+
+pub fn ex_enum::sort_strings(xs: List<String>) -> List<String>
+  ex_enum::sort_by_string(xs, |s| s)
+
+pub fn ex_enum::sort_ints(xs: List<Int>) -> List<Int>
+  ex_enum::sort_by_int(xs, |n| n)
+
+pub fn ex_enum::sort_by_string<T>(xs: List<T>, key_fn: fn(T) -> String) -> List<T>
+  // Insertion sort preserves stability for Elixir Enum.sort_by semantics.
+  var out: List<T> = []
+  var keys: List<String> = []
+  for x in xs
+    let k = key_fn(x)
+    var inserted = false
+    var next_out: List<T> = []
+    var next_keys: List<String> = []
+    var i = 0
+    while i < out.len()
+      let ok = list::at(keys, i)
+      if not inserted and k < ok
+        next_out = next_out + [x]
+        next_keys = next_keys + [k]
+        inserted = true
+      next_out = next_out + [list::at(out, i)]
+      next_keys = next_keys + [ok]
+      i = i + 1
+    if not inserted
+      next_out = next_out + [x]
+      next_keys = next_keys + [k]
+    out = next_out
+    keys = next_keys
+  out
+
+pub fn ex_enum::sort_by_int<T>(xs: List<T>, key_fn: fn(T) -> Int) -> List<T>
+  var out: List<T> = []
+  var keys: List<Int> = []
+  for x in xs
+    let k = key_fn(x)
+    var inserted = false
+    var next_out: List<T> = []
+    var next_keys: List<Int> = []
+    var i = 0
+    while i < out.len()
+      let ok = list::at(keys, i)
+      if not inserted and k < ok
+        next_out = next_out + [x]
+        next_keys = next_keys + [k]
+        inserted = true
+      next_out = next_out + [list::at(out, i)]
+      next_keys = next_keys + [ok]
+      i = i + 1
+    if not inserted
+      next_out = next_out + [x]
+      next_keys = next_keys + [k]
+    out = next_out
+    keys = next_keys
+  out
+
+pub fn ex_enum::group_by<T, K>(xs: List<T>, key_fn: fn(T) -> K) -> Map<K, List<T>>
+  var out: Map<K, List<T>> = Map::new()
+  for x in xs
+    let k = key_fn(x)
+    let cur = out[k].unwrap_or([])
+    out = out.insert(k, cur + [x])
+  out
+
+pub fn ex_enum::frequencies<T>(xs: List<T>) -> Map<T, Int>
+  list::tally(xs)
+
+pub fn ex_enum::split_with<T>(xs: List<T>, pred: fn(T) -> Bool) -> (List<T>, List<T>)
+  var yes: List<T> = []
+  var no: List<T> = []
+  for x in xs
+    if pred(x)
+      yes = yes + [x]
+    else
+      no = no + [x]
+  (yes, no)
+
+pub fn ex_enum::chunk_every<T>(xs: List<T>, size: Int) -> List<List<T>>
+  if size <= 0
+    return []
+  var out: List<List<T>> = []
+  var cur: List<T> = []
+  for x in xs
+    cur = cur + [x]
+    if cur.len() == size
+      out = out + [cur]
+      cur = []
+  if cur.len() > 0
+    out = out + [cur]
+  out
+
+pub fn ex_enum::into_map<K, V>(pairs: List<(K, V)>) -> Map<K, V>
+  var out: Map<K, V> = Map::new()
+  for (k, v) in pairs
+    out = out.insert(k, v)
+  out

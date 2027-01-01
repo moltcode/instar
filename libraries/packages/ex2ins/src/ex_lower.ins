@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: MIT
+// Top-level Elixir module, struct, type, multi-clause fn, GenServer, and Supervisor lowerer.
+import std::fs
+import std::json
+import std::list
+import std::map
+import std::option
+import std::text
+
+fn add_stats(a: ExLowerStats, b: ExLowerStats) -> ExLowerStats
+  ExLowerStats {
+    loc: a.loc + b.loc,
+    code_loc: a.code_loc + b.code_loc,
+    modules: a.modules + b.modules,
+    structs: a.structs + b.structs,
+    types: a.types + b.types,
+    functions: a.functions + b.functions,
+    multi_clause_fns: a.multi_clause_fns + b.multi_clause_fns,
+    clauses: a.clauses + b.clauses,
+    genservers: a.genservers + b.genservers,
+    supervisors: a.supervisors + b.supervisors,
+    macros: a.macros + b.macros,
+    todos: a.todos + b.todos,
+    compat_calls: a.compat_calls + b.compat_calls
+  }
+
+fn has_use(mod_json: Json, target: String) -> Bool
+  for u in ex_json_list(mod_json, "uses")
+    if ex_json_str(u, "module") == target
+      return true
+  false
+
+fn comment_block(prefix: String, body: String) -> String
+  let lines = text::split(body, "\n")
+  var out: List<String> = []
+  for ln in lines
+    out = out + [prefix + ln]
+  join(out, "\n")
+
+fn lower_function(fn_json: Json, ctx: ExExprCtx, opts: ExLowerOptions, diags: Ref<List<ExDiagnostic>>, stats: Ref<ExLowerStats>, overloaded: Map<String, Int>) -> String
+  let raw_name = ex_json_str(fn_json, "name")
+  let base_name = ex_snake_ident(raw_name)
+  let arity = ex_json_int(fn_json, "arity")
+  let name = match overloaded[base_name]
+    Some(cnt) if cnt > 1 => "{base_name}_a{arity}"
+    _ => base_name
+  let vis = ex_json_str(fn_json, "visibility")
+  let pub_kw = if vis == "def" { "pub " } else { "" }
+  let line = ex_json_int(fn_json, "line")
+  let clauses = ex_json_list(fn_json, "clauses")
+  let clause_count = clauses.len()
+
+  let s0 = stats.get()
+  let extra_mc = if clause_count > 1 { 1 } else { 0 }
+  stats.set(ExLowerStats {
+    ..s0,
+    functions: s0.functions + 1,
+    multi_clause_fns: s0.multi_clause_fns + extra_mc,
+    clauses: s0.clauses + clause_count
+  })
+
+  let out = text::builder()
+  match json::get(fn_json, "spec")
+    Some(spec) =>
+      let ret = ex_json_str(spec, "ret")
+      let arg_list = ex_json_list(spec, "args")
+      var sargs: List<String> = []
+      for a in arg_list
+        match a
+          Text(s) =>
+            sargs = sargs + [s]
+          _ => ()
+      text::push_line(out, comment_block("// ", "@spec {raw_name}(" + join(sargs, ", ") + ") :: {ret}"))
+    _ => ()
+
+  if clause_count == 0
+    return text::finish(out)
+
+  // Single-clause fast path preserves clean parameter names.
+  if clause_count == 1
+    let c = list::at(clauses, 0)
+    var params: List<String> = []
+    var idx = 0
+    for arg in ex_json_list(c, "args")
+      let pat = ex_lower_pattern(arg, ctx)
+      let pname = if pat == "_" { "_a{idx}" } else if ex_json_kind(arg) == "var" { pat } else { "a{idx}" }
+      params = params + ["{pname}: Json"]
+      idx = idx + 1
+    text::push_line(out, "{pub_kw}fn {ctx.mod_prefix}_{name}(" + join(params, ", ") + ") -> Json")
+    match json::get(c, "guard")
+      Some(Null) => ()
+      Some(g) =>
+        let go = ex_lower_expr(g, ctx)
+        text::push_line(out, "  // guard: " + go.code)
+      None => ()
+    let body_o = match json::get(c, "body")
+      Some(b) => ex_lower_expr(b, ctx)
+      None => out_ok("Null")
+    let st = stats.get()
+    stats.set(ExLowerStats { ..st, todos: st.todos + body_o.todos, compat_calls: st.compat_calls + body_o.compat_calls })
+    for n in body_o.notes
+      if opts.emit_todos
+        text::push_line(out, comment_block("  // TODO(ex2ins): ", n))
+      diags.set(diags.get() + [ExDiagnostic { severity: "warning", code: "EX201", line, message: n }])
+    text::push_line(out, "  " + body_o.code)
+    return text::finish(out)
+
+  // Multi-clause merger: synthesize single fn dispatching on match (a0, a1, ...).
+  var params: List<String> = []
+  var scrut_items: List<String> = []
+  var i = 0
+  while i < arity
+    params = params + ["a{i}: Json"]
+    scrut_items = scrut_items + ["a{i}"]
+    i = i + 1
+  let scrut = if arity == 0 { "()" } else if arity == 1 { "a0" } else { "(" + join(scrut_items, ", ") + ")" }
+  text::push_line(out, "{pub_kw}fn {ctx.mod_prefix}_{name}(" + join(params, ", ") + ") -> Json")
+  text::push_line(out, "  match {scrut}")
+  var todo_add = 0
+  var compat_add = 0
+  for c in clauses
+    var pats: List<String> = []
+    for arg in ex_json_list(c, "args")
+      pats = pats + [ex_lower_pattern(arg, ctx)]
+    let pat_str = if arity == 0 { "()" } else if arity == 1 { if pats.len() > 0 { list::at(pats, 0) } else { "_" } } else { "(" + join(pats, ", ") + ")" }
+    let guard_str = match json::get(c, "guard")
+      Some(Null) => ""
+      Some(g) =>
+        let go = ex_lower_expr(g, ctx)
+        todo_add = todo_add + go.todos
+        compat_add = compat_add + go.compat_calls
+        " if " + go.code
+      None => ""
+    let body_o = match json::get(c, "body")
+      Some(b) => ex_lower_expr(b, ctx)
+      None => out_ok("Null")
+    todo_add = todo_add + body_o.todos
+    compat_add = compat_add + body_o.compat_calls
+    for n in body_o.notes
+      if opts.emit_todos
+        text::push_line(out, comment_block("    // TODO(ex2ins): ", n))
+      diags.set(diags.get() + [ExDiagnostic { severity: "warning", code: "EX201", line, message: n }])
+    text::push_line(out, "    {pat_str}{guard_str} => " + body_o.code)
+  text::push_line(out, "    _ => Null")
+  let st = stats.get()
+  stats.set(ExLowerStats { ..st, todos: st.todos + todo_add, compat_calls: st.compat_calls + compat_add })
+  text::finish(out)
+
+fn lower_module(mod_json: Json, opts: ExLowerOptions, diags: Ref<List<ExDiagnostic>>, stats: Ref<ExLowerStats>) -> String
+  let mod_name = ex_json_str(mod_json, "name")
+  let mod_kind = ex_json_str(mod_json, "kind")
+  let mod_prefix = ex_mod_prefix(mod_name)
+  let line = ex_json_int(mod_json, "line")
+
+  let st0 = stats.get()
+  stats.set(ExLowerStats { ..st0, modules: st0.modules + 1 })
+
+  let out = text::builder()
+  if opts.emit_module_header
+    text::push_line(out, "// Lowered from Elixir module {mod_name}")
+
+  if mod_kind == "protocol" or mod_kind == "impl"
+    text::push_line(out, "// TODO(ex2ins): unsupported {mod_kind} {mod_name}")
+    diags.set(diags.get() + [ExDiagnostic { severity: "warning", code: "EX301", line, message: "unsupported {mod_kind}: {mod_name}" }])
+    let st = stats.get()
+    stats.set(ExLowerStats { ..st, todos: st.todos + 1 })
+    return text::finish(out)
+
+  var aliases: Map<String, String> = Map::new()
+  for al in ex_json_list(mod_json, "aliases")
+    let as_name = ex_json_str(al, "as")
+    let full = ex_json_str(al, "full")
+    if as_name != "" and full != ""
+      aliases = aliases.insert(as_name, full)
+
+  var name_counts: Map<String, Int> = Map::new()
+  for f in ex_json_list(mod_json, "functions")
+    let bn = ex_snake_ident(ex_json_str(f, "name"))
+    let cur = name_counts[bn].unwrap_or(0)
+    name_counts = name_counts.insert(bn, cur + 1)
+
+  var attrs: Map<String, String> = Map::new()
+  let tmp_ctx = ExExprCtx { aliases, mod_prefix, mod_name, attrs, local_fns: name_counts }
+  for attr in ex_json_list(mod_json, "attrs")
+    let aname = ex_json_str(attr, "name")
+    if aname != "enforce_keys"
+      match json::get(attr, "value")
+        Some(v) =>
+          let vo = ex_lower_expr(v, tmp_ctx)
+          attrs = attrs.insert(aname, vo.code)
+        None => ()
+
+  let ctx = ExExprCtx { aliases, mod_prefix, mod_name, attrs, local_fns: name_counts }
+
+  // Types (Instar type alias names must be PascalCase)
+  for t in ex_json_list(mod_json, "types")
+    let tname = ex_pascal_ident(ex_json_str(t, "name"))
+    let alias_name = ex_pascal_ident(mod_prefix) + tname
+    let texpr = ex_json_str(t, "expr")
+    text::push_line(out, comment_block("// ", "@type {tname} :: {texpr}"))
+    text::push_line(out, "type {alias_name} = Json")
+    let st = stats.get()
+    stats.set(ExLowerStats { ..st, types: st.types + 1 })
+
+  // Structs
+  for s in ex_json_list(mod_json, "structs")
+    let sname = ex_pascal_ident(mod_prefix)
+    text::push_line(out, "pub struct {sname}")
+    let fields = ex_json_list(s, "fields")
+    var default_fields: List<String> = []
+    for f in fields
+      let fname = ex_snake_ident(ex_json_str(f, "name"))
+      text::push_line(out, "  {fname}: Json")
+      let dval = match json::get(f, "default")
+        Some(Null) => "Null"
+        Some(d) => ex_lower_expr(d, ctx).code
+        None => "Null"
+      default_fields = default_fields + ["{fname}: {dval}"]
+    if opts.emit_default_builders
+      text::push_line(out, "")
+      text::push_line(out, "pub fn {mod_prefix}_default() -> {sname}")
+      let lb = r"{"
+      let rb = r"}"
+      text::push_line(out, "  " + sname + " " + lb + " " + join(default_fields, ", ") + " " + rb)
+    text::push_line(out, "")
+    let st = stats.get()
+    stats.set(ExLowerStats { ..st, structs: st.structs + 1 })
+
+  // OTP GenServer / Supervisor skeletons
+  if has_use(mod_json, "GenServer")
+    let st = stats.get()
+    stats.set(ExLowerStats { ..st, genservers: st.genservers + 1 })
+    text::push_line(out, "// Lowered from `use GenServer` via otp_compat::gen_server")
+    text::push_line(out, "pub fn {mod_prefix}_gs_start_link(initial: Json) -> otp_compat::GenServer")
+    text::push_line(out, "  otp_compat::gen_server::start(initial, {mod_prefix}_gs_call, {mod_prefix}_gs_cast)")
+    text::push_line(out, "")
+    text::push_line(out, "fn {mod_prefix}_gs_call(_tag: String, _payload: Json, state: Json) -> (Result<Json, String>, Json)")
+    text::push_line(out, "  (Ok(Null), state)")
+    text::push_line(out, "")
+    text::push_line(out, "fn {mod_prefix}_gs_cast(_tag: String, _payload: Json, state: Json) -> Json")
+    text::push_line(out, "  state")
+    text::push_line(out, "")
+
+  if has_use(mod_json, "Supervisor") or has_use(mod_json, "DynamicSupervisor")
+    let st = stats.get()
+    stats.set(ExLowerStats { ..st, supervisors: st.supervisors + 1 })
+    if has_use(mod_json, "DynamicSupervisor")
+      text::push_line(out, "// Lowered from `use DynamicSupervisor` via otp_compat::dyn_sup")
+      text::push_line(out, "pub fn {mod_prefix}_start_supervisor() -> Result<Pid<DynamicSupMsg>, SupError>")
+      text::push_line(out, "  otp_compat::dyn_sup::start(3, 5s)")
+      text::push_line(out, "")
+    else
+      text::push_line(out, "// Lowered from `use Supervisor` via std::supervisor")
+      text::push_line(out, "pub fn {mod_prefix}_start_supervisor(children: List<ChildSpec>) -> Result<Pid<SupervisorMsg>, SupError>")
+      text::push_line(out, "  supervisor::start(children)")
+      text::push_line(out, "")
+
+  // Flag macros
+  for mac in ex_json_list(mod_json, "macros")
+    let mname = ex_json_str(mac, "name")
+    let marity = ex_json_int(mac, "arity")
+    let mline = ex_json_int(mac, "line")
+    text::push_line(out, "// TODO(ex2ins): macro {mname}/{marity} requires manual lowering")
+    diags.set(diags.get() + [ExDiagnostic { severity: "warning", code: "EX302", line: mline, message: "macro {mname}/{marity} skipped" }])
+    let st = stats.get()
+    stats.set(ExLowerStats { ..st, macros: st.macros + 1, todos: st.todos + 1 })
+
+  // Lower functions (disambiguate same-name multi-arity functions)
+  for f in ex_json_list(mod_json, "functions")
+    text::push_line(out, lower_function(f, ctx, opts, diags, stats, name_counts))
+
+  // Lower nested modules
+  for nested in ex_json_list(mod_json, "nested_modules")
+    text::push_line(out, lower_module(nested, opts, diags, stats))
+
+  text::finish(out)
+
+pub fn ex2ins::lower_json(ast_json: String, opts: ExLowerOptions) -> Result<ExLowerResult, String>
+  let root = match json::decode(ast_json)
+    Ok(v) => v
+    Err(e) => return Err("invalid AST JSON: {e}")
+
+  let diags: Ref<List<ExDiagnostic>> = Ref::new([])
+  let stats: Ref<ExLowerStats> = Ref::new(ExLowerStats {
+    ..ex2ins::empty_stats(),
+    loc: ex_json_int(root, "loc"),
+    code_loc: ex_json_int(root, "code_loc")
+  })
+
+  let out = text::builder()
+  text::push_line(out, "// SPDX-License-Identifier: MIT")
+  text::push_line(out, "// Generated by ex2ins from " + ex_json_str(root, "file"))
+  if opts.emit_compat_imports
+    text::push_line(out, "import ex_compat")
+    text::push_line(out, "import otp_compat")
+    text::push_line(out, "import std::crypto")
+    text::push_line(out, "import std::encoding")
+    text::push_line(out, "import std::json")
+    text::push_line(out, "import std::supervisor")
+    text::push_line(out, "import std::time")
+    text::push_line(out, "import std::yaml")
+  text::push_line(out, "")
+
+  for m in ex_json_list(root, "modules")
+    text::push_line(out, lower_module(m, opts, diags, stats))
+
+  Ok(ExLowerResult {
+    source: text::finish(out),
+    diagnostics: diags.get(),
+    stats: stats.get()
+  })
+
+pub fn ex2ins::lower_ast_file(ast_path: String, opts: ExLowerOptions) -> Result<ExLowerResult, String>
+  let content = fs::read_file(ast_path)?
+  ex2ins::lower_json(content, opts)

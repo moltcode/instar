@@ -1,0 +1,184 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::option
+
+fn contains(haystack: String, needle: String) -> Bool
+  match haystack.find(needle)
+    Some(_) => true
+    None => false
+
+test lower_struct_types_multiclause_and_stdlib
+  var s = json::object()
+  s = json::put(s, "schema", json::from("ex2ins-ast/v1"))
+  s = json::put(s, "file", json::from("sample.ex"))
+  s = json::put(s, "loc", json::from(42))
+  s = json::put(s, "code_loc", json::from(35))
+
+  var f_name = json::object()
+  f_name = json::put(f_name, "name", json::from("name"))
+  f_name = json::put(f_name, "required", json::from(true))
+  f_name = json::put(f_name, "default", Null)
+
+  var f_count = json::object()
+  f_count = json::put(f_count, "name", json::from("count"))
+  f_count = json::put(f_count, "required", json::from(false))
+  var zero_node = json::object()
+  zero_node = json::put(zero_node, "k", json::from("int"))
+  zero_node = json::put(zero_node, "v", json::from(0))
+  f_count = json::put(f_count, "default", zero_node)
+
+  var st = json::object()
+  st = json::put(st, "line", json::from(2))
+  st = json::put(st, "fields", json::array([f_name, f_count]))
+
+  // Multi-clause classify/1
+  var ok_atom = json::object()
+  ok_atom = json::put(ok_atom, "k", json::from("atom"))
+  ok_atom = json::put(ok_atom, "v", json::from("ok"))
+
+  var err_atom = json::object()
+  err_atom = json::put(err_atom, "k", json::from("atom"))
+  err_atom = json::put(err_atom, "v", json::from("error"))
+
+  var c1_body = json::object()
+  c1_body = json::put(c1_body, "k", json::from("int"))
+  c1_body = json::put(c1_body, "v", json::from(1))
+
+  var c2_body = json::object()
+  c2_body = json::put(c2_body, "k", json::from("int"))
+  c2_body = json::put(c2_body, "v", json::from(0))
+
+  var c1 = json::object()
+  c1 = json::put(c1, "args", json::array([ok_atom]))
+  c1 = json::put(c1, "guard", Null)
+  c1 = json::put(c1, "body", c1_body)
+
+  var c2 = json::object()
+  c2 = json::put(c2, "args", json::array([err_atom]))
+  c2 = json::put(c2, "guard", Null)
+  c2 = json::put(c2, "body", c2_body)
+
+  var fn_mc = json::object()
+  fn_mc = json::put(fn_mc, "name", json::from("classify"))
+  fn_mc = json::put(fn_mc, "arity", json::from(1))
+  fn_mc = json::put(fn_mc, "visibility", json::from("def"))
+  fn_mc = json::put(fn_mc, "line", json::from(10))
+  fn_mc = json::put(fn_mc, "spec", Null)
+  fn_mc = json::put(fn_mc, "clauses", json::array([c1, c2]))
+
+  // Pipe Enum.map call
+  var xs_var = json::object()
+  xs_var = json::put(xs_var, "k", json::from("var"))
+  xs_var = json::put(xs_var, "name", json::from("xs"))
+
+  var cap_body = json::object()
+  cap_body = json::put(cap_body, "k", json::from("rcall"))
+  cap_body = json::put(cap_body, "mod", json::from("String"))
+  cap_body = json::put(cap_body, "fun", json::from("trim"))
+  var arg1 = json::object()
+  arg1 = json::put(arg1, "k", json::from("var"))
+  arg1 = json::put(arg1, "name", json::from("&1"))
+  cap_body = json::put(cap_body, "args", json::array([arg1]))
+
+  var cap = json::object()
+  cap = json::put(cap, "k", json::from("capture"))
+  cap = json::put(cap, "body", cap_body)
+
+  var rcall = json::object()
+  rcall = json::put(rcall, "k", json::from("rcall"))
+  rcall = json::put(rcall, "mod", json::from("Enum"))
+  rcall = json::put(rcall, "fun", json::from("map"))
+  rcall = json::put(rcall, "args", json::array([cap]))
+
+  var pipe_node = json::object()
+  pipe_node = json::put(pipe_node, "k", json::from("pipe"))
+  pipe_node = json::put(pipe_node, "lhs", xs_var)
+  pipe_node = json::put(pipe_node, "rhs", rcall)
+
+  var fn_pipe_c = json::object()
+  fn_pipe_c = json::put(fn_pipe_c, "args", json::array([xs_var]))
+  fn_pipe_c = json::put(fn_pipe_c, "guard", Null)
+  fn_pipe_c = json::put(fn_pipe_c, "body", pipe_node)
+
+  var fn_pipe = json::object()
+  fn_pipe = json::put(fn_pipe, "name", json::from("clean_all"))
+  fn_pipe = json::put(fn_pipe, "arity", json::from(1))
+  fn_pipe = json::put(fn_pipe, "visibility", json::from("def"))
+  fn_pipe = json::put(fn_pipe, "line", json::from(20))
+  fn_pipe = json::put(fn_pipe, "spec", Null)
+  fn_pipe = json::put(fn_pipe, "clauses", json::array([fn_pipe_c]))
+
+  var use_gs = json::object()
+  use_gs = json::put(use_gs, "module", json::from("GenServer"))
+  use_gs = json::put(use_gs, "line", json::from(2))
+
+  var mod_obj = json::object()
+  mod_obj = json::put(mod_obj, "name", json::from("Demo.Worker"))
+  mod_obj = json::put(mod_obj, "kind", json::from("module"))
+  mod_obj = json::put(mod_obj, "line", json::from(1))
+  mod_obj = json::put(mod_obj, "aliases", json::array([]))
+  mod_obj = json::put(mod_obj, "uses", json::array([use_gs]))
+  mod_obj = json::put(mod_obj, "attrs", json::array([]))
+  mod_obj = json::put(mod_obj, "types", json::array([]))
+  mod_obj = json::put(mod_obj, "structs", json::array([st]))
+  mod_obj = json::put(mod_obj, "macros", json::array([]))
+  mod_obj = json::put(mod_obj, "functions", json::array([fn_mc, fn_pipe]))
+  mod_obj = json::put(mod_obj, "nested_modules", json::array([]))
+
+  s = json::put(s, "modules", json::array([mod_obj]))
+
+  let res = match ex2ins::lower_json(json::encode(s), ex2ins::default_options())
+    Ok(r) => r
+    Err(e) => panic(e)
+
+  assert(res.stats.modules == 1)
+  assert(res.stats.structs == 1)
+  assert(res.stats.functions == 2)
+  assert(res.stats.multi_clause_fns == 1)
+  assert(res.stats.clauses == 3)
+  assert(res.stats.genservers == 1)
+  assert(res.stats.compat_calls >= 2)
+  assert(contains(res.source, "pub struct DemoWorker"))
+  assert(contains(res.source, "otp_compat::gen_server::start("))
+  assert(contains(res.source, "match a0"))
+  assert(contains(res.source, "ex_compat::ex_enum::map("))
+  assert(contains(res.source, "ex_compat::ex_string::trim("))
+
+test stdlib_rewriter_mappings
+  assert(ex_rewrite_remote_call("Map", "get", ["m", "\"k\"", "0"]).expr == "ex_compat::ex_map::get(m, \"k\", 0)")
+  assert(ex_rewrite_remote_call("File", "read", ["p"]).expr == "ex_compat::ex_file::read(p)")
+  assert(ex_rewrite_remote_call("Path", "join", ["a", "b"]).expr == "ex_compat::ex_path::join(a, b)")
+  assert(ex_rewrite_remote_call("Jason", "decode", ["raw"]).expr == "ex_compat::ex_jason::decode(raw)")
+  assert(ex_rewrite_remote_call("System", "cmd", ["\"echo\"", "[\"hi\"]"]).expr == "ex_compat::ex_system::cmd(\"echo\", [\"hi\"], \".\")")
+  assert(ex_rewrite_remote_call("Logger", "warning", ["\"msg\""]).expr == "ex_compat::ex_logger::warning(\"msg\")")
+  assert(ex_rewrite_remote_call("GenServer", "call", ["pid", "\"ping\"", "Null", "1s"]).expr == "otp_compat::gen_server::call(pid, \"ping\", Null, 1s)")
+  assert(ex_rewrite_remote_call(":ets", "insert", ["t", "\"k\"", "v"]).expr == "otp_compat::ets::put(t, \"k\", v)")
+
+test identifier_and_supervisor_lowering
+  assert(ex_snake_ident("valid?") == "valid_p")
+  assert(ex_snake_ident("read!") == "read_bang")
+  assert(ex_snake_ident("stop") == "stop_val")
+  assert(ex_pascal_ident("my_worker") == "MyWorker")
+
+  var use_sup = json::object()
+  use_sup = json::put(use_sup, "module", json::from("Supervisor"))
+  var mod_obj = json::object()
+  mod_obj = json::put(mod_obj, "name", json::from("App.Sup"))
+  mod_obj = json::put(mod_obj, "kind", json::from("module"))
+  mod_obj = json::put(mod_obj, "aliases", json::array([]))
+  mod_obj = json::put(mod_obj, "uses", json::array([use_sup]))
+  mod_obj = json::put(mod_obj, "attrs", json::array([]))
+  mod_obj = json::put(mod_obj, "types", json::array([]))
+  mod_obj = json::put(mod_obj, "structs", json::array([]))
+  mod_obj = json::put(mod_obj, "macros", json::array([]))
+  mod_obj = json::put(mod_obj, "functions", json::array([]))
+  mod_obj = json::put(mod_obj, "nested_modules", json::array([]))
+  var root = json::object()
+  root = json::put(root, "file", json::from("sup.ex"))
+  root = json::put(root, "modules", json::array([mod_obj]))
+
+  let res = match ex2ins::lower_json(json::encode(root), ex2ins::default_options())
+    Ok(r) => r
+    Err(e) => panic(e)
+  assert(res.stats.supervisors == 1)
+  assert(contains(res.source, "supervisor::start(children)"))

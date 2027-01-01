@@ -1,0 +1,165 @@
+// SPDX-License-Identifier: MIT
+import std::http
+import std::json
+import std::net
+import std::option
+import std::text
+
+fn mcp_ok<T>(result: Result<T, String>) -> T
+  match result { Ok(value) => value, Err(error) => panic(error) }
+
+fn greet(params: Json) -> Result<McpToolResult, String>
+  match json::string(params, "name")
+    Some(name) => Ok(mcp_server::text_result("Hello, " + name))
+    None => Err("name is required")
+
+fn mcp_fixture(config: McpConfig) -> McpServer
+  let tool = McpTool {
+    name: "greet",
+    description: "Say hello",
+    input_schema: Object({ "type": Text("object") }),
+    run: greet,
+  }
+  let tools = mcp_ok(McpTools::new().register(tool))
+  let info = McpInfo { name: "Example server", version: "1.0.0" }
+  mcp_ok(McpServer::new(tools, info, config))
+
+fn mcp_headers() -> Map<String, String>
+  {
+    "Accept": "application/json, text/event-stream",
+    "Content-Type": "application/json",
+    "MCP-Protocol-Version": "2025-06-18",
+  }
+
+fn request_body(id: Json, method: String, params: Json) -> Json
+  Object({ "jsonrpc": Text("2.0"), "id": id, "method": Text(method), "params": params })
+
+fn mcp_post(url: String, headers: Map<String, String>, body: Json) -> HttpResp
+  mcp_ok(http::request("POST", url, headers, json::encode(body), 3000))
+
+fn result_body(response: HttpResp) -> Json
+  assert(response.status == 200)
+  let body = mcp_ok(json::decode(response.body))
+  assert(json::string(body, "jsonrpc") == Some("2.0"))
+  json::get(body, "result").unwrap_or(Null)
+
+test streamable_http_initializes_lists_and_calls_tools
+  let server = mcp_fixture(mcp_server::default_config())
+  let listener = mcp_ok(server.serve("127.0.0.1", 0))
+  let url = "http://127.0.0.1:{listener.port}/mcp"
+  let headers = mcp_headers()
+  let init = request_body(Integer(1), "initialize", Object({ "protocolVersion": Text("2099-01-01") }))
+  let init_result = result_body(mcp_post(url, headers, init))
+  assert(json::string(init_result, "protocolVersion") == Some("2025-06-18"))
+  assert(json::string(json::get(init_result, "serverInfo").unwrap_or(Null), "name") == Some("Example server"))
+  let tools = result_body(mcp_post(url, headers, request_body(Integer(2), "tools/list", json::object())))
+  match json::get(tools, "tools")
+    Some(Array(entries)) => assert(entries.len() == 1 and json::string(entries[0], "name") == Some("greet"))
+    _ => panic("expected tool list")
+  let params = Object({ "name": Text("greet"), "arguments": Object({ "name": Text("Ada") }) })
+  let called = mcp_post(url, headers, request_body(Text("abc"), "tools/call", params))
+  assert(json::string(mcp_ok(json::decode(called.body)), "id") == Some("abc"))
+  match json::get(result_body(called), "content")
+    Some(Array(entries)) => assert(json::string(entries[0], "text") == Some("Hello, Ada"))
+    _ => panic("expected text tool output")
+  let errors = result_body(mcp_post(url, headers, request_body(Integer(4), "tools/call", Object({ "name": Text("greet") }))))
+  assert(json::bool(errors, "isError") == Some(true))
+  let note = Object({ "jsonrpc": Text("2.0"), "method": Text("notifications/initialized") })
+  let accepted = mcp_post(url, headers, note)
+  assert(accepted.status == 202 and accepted.body == "")
+  assert(result_body(mcp_post(url, headers, request_body(Integer(5), "ping", json::object()))) == json::object())
+  assert(mcp_ok(http::get(url)).status == 405)
+  let _ = net::close_listener(listener)
+  server.shutdown()
+
+fn rpc_code(response: HttpResp) -> Option<Int>
+  let body = mcp_ok(json::decode(response.body))
+  json::integer(json::get(body, "error").unwrap_or(Null), "code")
+
+test streamable_http_validates_json_rpc_framing_and_headers
+  let server = mcp_fixture(mcp_server::default_config())
+  let listener = mcp_ok(server.serve("127.0.0.1", 0))
+  let url = "http://127.0.0.1:{listener.port}/mcp"
+  let headers = mcp_headers()
+  let ping = request_body(Integer(1), "ping", json::object())
+  let unsupported = headers.insert("MCP-Protocol-Version", "2024-11-05")
+  assert(mcp_post(url, unsupported, ping).status == 400)
+  let wrong_content = headers.insert("Content-Type", "text/plain")
+  assert(mcp_post(url, wrong_content, ping).status == 415)
+  let wrong_accept = headers.insert("Accept", "application/json, text/event-stream;q=0, */*")
+  assert(mcp_post(url, wrong_accept, ping).status == 406)
+  assert(rpc_code(mcp_ok(http::request("POST", url, headers, "{", 3000))) == Some(-32700))
+  assert(rpc_code(mcp_post(url, headers, Array([ping]))) == Some(-32600))
+  assert(rpc_code(mcp_post(url, headers, request_body(Null, "ping", json::object()))) == Some(-32600))
+  assert(rpc_code(mcp_post(url, headers, request_body(Integer(2), "unknown", json::object()))) == Some(-32601))
+  let response = Object({ "jsonrpc": Text("2.0"), "id": Integer(3), "result": json::object() })
+  assert(mcp_post(url, headers, response).status == 202)
+  let _ = net::close_listener(listener)
+  server.shutdown()
+
+fn read_event(conn: TcpConn, acc: String, needle: String) -> String
+  if acc.contains(needle) { return acc }
+  if acc.len() > 16384 { panic("SSE fixture read too much data") }
+  match mcp_ok(net::read(conn, 4096, 3000))
+    Some(data) => read_event(conn, acc + utf8(data).unwrap_or(""), needle)
+    None => panic("SSE connection ended before " + needle)
+
+fn endpoint_from(events: String) -> String
+  let line = text::lines(events).find(|it| it.starts_with("data: ")).unwrap_or("")
+  text::slice_utf8(line, 6, line.len()).unwrap_or("")
+
+test legacy_sse_returns_responses_on_the_advertised_session_stream
+  let server = mcp_fixture(mcp_server::default_config())
+  let listener = mcp_ok(server.serve("127.0.0.1", 0))
+  let base = "http://127.0.0.1:{listener.port}"
+  let conn = mcp_ok(net::connect("127.0.0.1", listener.port, 3000))
+  let head = "GET /sse HTTP/1.1\r\nHost: localhost\r\nAccept: text/event-stream\r\n\r\n"
+  mcp_ok(net::write_all(conn, bytes(head)))
+  let first = read_event(conn, "", "\n\n")
+  assert(first.contains("event: endpoint"))
+  let endpoint = endpoint_from(first)
+  assert(endpoint.starts_with("/messages?session_id="))
+  let body = request_body(Text("legacy"), "initialize", Object({ "protocolVersion": Text("2024-11-05") }))
+  let batch = Array([body, request_body(Integer(7), "ping", json::object())])
+  let headers = { "Content-Type": "application/json" }
+  assert(mcp_post(base + endpoint, headers, batch).status == 202)
+  let reply = read_event(conn, "", "\n\n")
+  assert(reply.contains("event: message") and reply.contains("2024-11-05") and reply.contains("legacy"))
+  assert(mcp_post(base + "/messages?session_id=unknown", headers, body).status == 404)
+  server.shutdown()
+  match net::read(conn, 4096, 3000)
+    Ok(None) => ()
+    Err(_) => ()
+    _ => panic("SSE stream stayed open after shutdown")
+  let _ = net::close(conn)
+  let _ = net::close_listener(listener)
+
+fn accepts_test_token(req: HttpReq) -> Bool
+  http::header(req, "authorization") == Some("Bearer token")
+
+test oauth_discovery_is_public_and_rpc_validates_origins
+  let resource = mcp_ok(mcp_server::oauth_protected_resource("https://example.test/mcp", ["https://auth.example.test/tenant"], ["read"]))
+  let issuer = mcp_ok(mcp_server::oauth_authorization_server("https://auth.example.test/tenant",
+    "https://auth.example.test/authorize", "https://auth.example.test/token", ["read"]))
+  let config = McpConfig { ..mcp_server::default_config(),
+    authorize: Some(accepts_test_token),
+    allowed_origins: ["https://example.test"],
+    resource_metadata_url: Some("https://example.test/.well-known/oauth-protected-resource/mcp"),
+    discovery: [resource, issuer],
+  }
+  let server = mcp_fixture(config)
+  let listener = mcp_ok(server.serve("127.0.0.1", 0))
+  let base = "http://127.0.0.1:{listener.port}"
+  let metadata = mcp_ok(http::get(base + resource.path))
+  assert(metadata.status == 200 and json::string(mcp_ok(json::decode(metadata.body)), "resource") == Some("https://example.test/mcp"))
+  let issuer_meta = mcp_ok(http::get(base + issuer.path))
+  assert(issuer_meta.status == 200 and json::string(mcp_ok(json::decode(issuer_meta.body)), "issuer") == Some("https://auth.example.test/tenant"))
+  let ping = request_body(Integer(1), "ping", json::object())
+  let unauthorized = mcp_post(base + "/mcp", mcp_headers(), ping)
+  assert(unauthorized.status == 401)
+  assert(http::resp_header(unauthorized, "www-authenticate").unwrap_or("").contains(resource.path))
+  let signed = mcp_headers().insert("Authorization", "Bearer token")
+  assert(mcp_post(base + "/mcp", signed.insert("Origin", "https://bad.example.test"), ping).status == 403)
+  assert(mcp_post(base + "/mcp", signed.insert("Origin", "https://example.test"), ping).status == 200)
+  let _ = net::close_listener(listener)
+  server.shutdown()

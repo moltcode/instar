@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: MIT
+import std::fs
+import std::json
+import std::sql
+
+fn sql_ok<T>(result: Result<T, String>) -> T
+  match result { Ok(value) => value, Err(error) => panic(error) }
+
+fn fixture_changes(name: String, group_name: Json) -> Changeset
+  let params = Object({ "name": Text(name), "group": group_name })
+  Changeset::cast(json::object(), params, ["name", "group"])
+
+fn people_repo(path: String) -> Repo
+  let repo = sql_ok(Repo::open(path))
+  sql_ok(repo.exec_schema("CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, \"group\" TEXT)"))
+  repo
+
+test select_escapes_identifiers_and_binds_values
+  let input = Text("x'); DROP TABLE people; --")
+  let query = Query::from("odd\"table").where_eq("space name", input)
+    .where_in("group", [Null, Text("blue")]).order_by("space name", Order::Desc).limit(4).offset(2)
+  let statement = query.to_sql()
+  assert(statement.sql == "SELECT * FROM \"odd\"\"table\" WHERE \"odd\"\"table\".\"space name\" = ? AND (\"odd\"\"table\".\"group\" IN (?) OR \"odd\"\"table\".\"group\" IS NULL) ORDER BY \"odd\"\"table\".\"space name\" DESC LIMIT ? OFFSET ?")
+  assert(statement.params == [input, Text("blue"), Integer(4), Integer(2)])
+  assert(Query::from("t").offset(1).to_sql().sql == "SELECT * FROM \"t\" LIMIT -1 OFFSET ?")
+
+test changeset_whitelists_changes_and_collects_validation_errors
+  let data = Object({ "name": Text("Before"), "role": Text("member"), "unchanged": Boolean(true) })
+  let params = Object({ "name": Text("λ🦋"), "role": Text("owner"), "unchanged": Boolean(false), "tag": Null })
+  let changeset = Changeset::cast(data, params, ["name", "role", "tag"])
+    .validate_required(["unchanged", "tag"]).validate_length("name", 2, 2)
+    .validate_inclusion("role", [Text("member")])
+  assert(not changeset.valid())
+  assert(changeset.errors().map { it.field } == ["tag", "role"])
+  assert(json::get(Object(changeset.changes), "unchanged") == None)
+  assert(Changeset::cast(data, json::object(), ["name"]).validate_required(["name"]).valid())
+
+test sqlite_crud_pagination_and_null_predicates
+  let repo = people_repo(":memory:")
+  let name = "'); DROP TABLE people; --"
+  let row = sql_ok(repo.insert("people", fixture_changes(name, Null)))
+  assert(json::string(row, "name") == Some(name))
+  let _ = sql_ok(repo.insert("people", fixture_changes("Blue", Text("blue"))))
+  let _ = sql_ok(repo.insert("people", fixture_changes("Red", Text("red"))))
+  let all_people = Query::from("people")
+  let in_blue_or_null = all_people.where_in("group", [Text("blue"), Null]).order_by("id", Order::Asc)
+  let page = sql_ok(repo.paginate(in_blue_or_null.limit(99), 1, 1))
+  assert(page.total == 2 and page.items.len() == 1 and not page.has_more)
+  assert(json::string(page.items[0], "name") == Some("Blue"))
+  assert(repo.all(all_people.where_in("group", [])) == Ok([]))
+  assert(repo.one(all_people) == Err("expected at most one row"))
+  assert(repo.delete(all_people) == Err("update and delete require a filter"))
+  match repo.delete(all_people.where_eq("typo", Text("typo")))
+    Err(message) => assert(message.contains("no such column"))
+    Ok(_) => panic("an unknown filter column must not delete rows")
+  let id1 = all_people.where_eq("id", Integer(1))
+  assert(repo.update(id1, fixture_changes("Renamed", Null)) == Ok(1))
+  let rows = sql_ok(repo.all(all_people.where_eq("group", Null)))
+  assert(rows.len() == 1 and json::string(rows[0], "name") == Some("Renamed"))
+  assert(repo.delete(id1) == Ok(1))
+  assert(repo.one(id1) == Ok(None))
+  sql_ok(repo.close())
+
+test repository_commits_success_and_rolls_back_errors
+  let repo = people_repo(":memory:")
+  let aborted = repo.transaction(|tx| {
+    let _ = tx.insert("people", fixture_changes("Rollback", Null))?
+    let failed: Result<Unit, String> = Err("abort")
+    failed
+  })
+  assert(aborted == Err("abort"))
+  assert(repo.all(Query::from("people")) == Ok([]))
+  let committed = repo.transaction(|tx| tx.insert("people", fixture_changes("Commit", Null)))
+  assert(json::string(sql_ok(committed), "name") == Some("Commit"))
+  assert(sql_ok(repo.all(Query::from("people"))).len() == 1)
+  sql_ok(repo.close())
+
+test file_repositories_share_write_ahead_log
+  let dir = sql_ok(fs::temp_dir("ecto-sql"))
+  let path = dir + "/people.db"
+  let writer = people_repo(path)
+  let reader = sql_ok(Repo::open(path))
+  let journal = sql_ok(sql::query_one(reader.db, "PRAGMA journal_mode", []))
+  assert(json::string(journal.unwrap_or(Null), "journal_mode") == Some("wal"))
+  let _ = sql_ok(writer.insert("people", fixture_changes("Shared", Null)))
+  assert(sql_ok(reader.all(Query::from("people"))).len() == 1)
+  sql_ok(reader.close())
+  sql_ok(writer.close())
+  sql_ok(fs::remove_all(dir))

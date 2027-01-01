@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: MIT
+import std::http
+import std::json
+import std::option
+import std::pubsub
+import std::rpc
+import std::text
+
+pub struct Channel
+  pattern: String
+  events: Map<String, fn(RpcCtx, Json) -> RpcReply>
+  join_handler: Option<fn(RpcCtx, Json) -> Result<RpcJoin, Json>>
+
+pub fn Channel::new(pattern: String) -> Channel
+  Channel { pattern, events: Map::new(), join_handler: None }
+
+pub fn Channel::on(self, event: String, handler: fn(RpcCtx, Json) -> RpcReply) -> Channel
+  Channel { ..self, events: self.events.insert(event, handler) }
+
+pub fn Channel::on_join(self, handler: fn(RpcCtx, Json) -> Result<RpcJoin, Json>) -> Channel
+  Channel { ..self, join_handler: Some(handler) }
+
+pub struct ChannelRouter
+  channels: List<Channel>
+
+pub fn ChannelRouter::new() -> ChannelRouter
+  ChannelRouter { channels: [] }
+
+pub fn ChannelRouter::channel(self, channel: Channel) -> ChannelRouter
+  let others = self.channels.filter(|entry| entry.pattern != channel.pattern)
+  ChannelRouter { channels: others.push(channel) }
+
+fn matches_topic(pattern: String, topic: String) -> Bool
+  if ends_with(pattern, ":*")
+    match text::slice_utf8(pattern, 0, pattern.len() - 1)
+      Some(prefix) => topic.starts_with(prefix)
+      None => false
+  else
+    pattern == topic
+
+// An exact channel wins over a prefix. The longest matching prefix wins.
+fn find_channel(router: ChannelRouter, topic: String) -> Option<Channel>
+  var best: Option<Channel> = None
+  var length = -1
+  for channel in router.channels
+    if not ends_with(channel.pattern, ":*") and channel.pattern == topic
+      return Some(channel)
+    if channel.pattern.len() > length and matches_topic(channel.pattern, topic)
+      best = Some(channel)
+      length = channel.pattern.len()
+  best
+
+pub fn ChannelRouter::dispatch(self, ctx: RpcCtx, event: String, payload: Json) -> RpcReply
+  match find_channel(self, ctx.topic)
+    Some(channel) =>
+      match channel.events.get(event)
+        Some(handle) => handle(ctx, payload)
+        None => rpc::err("unknown_event", event)
+    None => rpc::err("unknown_topic", ctx.topic)
+
+pub fn ChannelRouter::join(self, ctx: RpcCtx, payload: Json) -> Result<RpcJoin, Json>
+  match find_channel(self, ctx.topic)
+    Some(channel) =>
+      match channel.join_handler
+        Some(handle) => handle(ctx, payload)
+        None => Ok(RpcJoin { payload: json::object(), topics: [] })
+    None => Err(json::object() |> json::put("reason", Text("unknown_topic")))
+
+// The first endpoint accepts JSON and ETF. The second requires binary ETF.
+pub fn phx_wire::socket_routes(json_path: String, etf_path: String) -> Result<List<RpcWsRoute>, String>
+  if not json_path.starts_with("/") or not etf_path.starts_with("/") or json_path == etf_path
+    return Err("expected two distinct absolute websocket paths")
+  Ok([
+    RpcWsRoute { path: json_path, etf_only: false },
+    RpcWsRoute { path: etf_path, etf_only: true },
+  ])
+
+pub struct Topic<T>
+  name: String
+  event: String
+  encode: fn(T) -> Json
+  decode: fn(Json) -> Result<T, String>
+
+pub fn Topic::new<T>(name: String, event: String, encode: fn(T) -> Json, decode: fn(Json) -> Result<T, String>) -> Topic<T>
+  Topic { name, event, encode, decode }
+
+pub fn Topic::subscribe<T>(self: Topic<T>, bus: PubSub, subscriber: Pid<PubSubEvent>) -> Result<Unit, String>
+  pubsub::subscribe(bus, self.name, subscriber)
+
+pub fn Topic::unsubscribe<T>(self: Topic<T>, bus: PubSub, subscriber: Pid<PubSubEvent>) -> Unit
+  pubsub::unsubscribe(bus, self.name, subscriber)
+
+pub fn Topic::broadcast<T>(self: Topic<T>, bus: PubSub, value: T) -> Int
+  let encode = self.encode
+  pubsub::broadcast(bus, self.name, self.event, encode(value))
+
+pub fn Topic::decode_event<T>(self: Topic<T>, message: PubSubEvent) -> Result<Option<T>, String>
+  match message
+    PubSubBroadcast(topic, event, payload) if topic == self.name and event == self.event =>
+      let decode = self.decode
+      let value = decode(payload)?
+      Ok(Some(value))
+    _ => Ok(None)
+
+pub struct Invalidation
+  key: String
+
+pub fn phx_wire::invalidation_topic(name: String) -> Topic<Invalidation>
+  Topic::new(name, "invalidate", |event| json::from(event), |payload| json::into<Invalidation>(payload))
+
+pub fn phx_wire::invalidate(bus: PubSub, name: String, key: String) -> Int
+  phx_wire::invalidation_topic(name).broadcast(bus, Invalidation { key })
+
+pub struct HttpMount
+  method: String
+  path: String
+  handle: fn(TcpConn, HttpReq) -> Unit
+
+pub fn phx_wire::http_route(method: String, path: String, handler: fn(TcpConn, HttpReq) -> Unit) -> HttpMount
+  HttpMount { method, path, handle: handler }
+
+pub fn phx_wire::sse_route(path: String, stream: fn(TcpConn, HttpReq) -> Unit) -> HttpMount
+  phx_wire::http_route("GET", path, |conn, req| phx_wire::start_sse(conn, req, stream))
+
+fn phx_wire::start_sse(conn: TcpConn, req: HttpReq, stream: fn(TcpConn, HttpReq) -> Unit) -> Unit
+  match http::sse_start(conn, "")
+    Ok(_) => stream(conn, req)
+    Err(_) => ()
+
+pub fn phx_wire::mount(config: RpcServerConfig, routes: List<HttpMount>) -> RpcServerConfig
+  let fallback = config.on_http
+  RpcServerConfig { ..config, on_http: Some(|conn, req| phx_wire::handle_http(routes, fallback, conn, req)) }
+
+fn phx_wire::handle_http(
+  routes: List<HttpMount>,
+  fallback: Option<fn(TcpConn, HttpReq) -> Bool>,
+  conn: TcpConn,
+  req: HttpReq,
+) -> Bool
+  match routes.find(|route| route.path == req.path and route.method == req.method)
+    Some(route) =>
+      let handle = route.handle
+      handle(conn, req)
+      true
+    None =>
+      match fallback
+        Some(handle) => handle(conn, req)
+        None => false
+
+pub fn phx_wire::serve(opts: RpcServerOpts, config: RpcServerConfig, router: ChannelRouter) -> Result<RpcServer, String>
+  let topics = opts.allowed_topics + router.channels.map { it.pattern }
+  let active_opts = RpcServerOpts { ..opts, allowed_topics: topics }
+  let routed = RpcServerConfig { ..config, on_join: Some(|ctx, payload| router.join(ctx, payload)) }
+  rpc::serve_with(active_opts, routed, |ctx, event, payload| router.dispatch(ctx, event, payload))

@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::math
+import std::map
+import std::option
+import std::sql
+import std::text
+
+pub type Order
+  Asc
+  Desc
+
+type Predicate
+  Equals(String, Json)
+  InList(String, List<Json>)
+
+pub struct Query
+  table: String
+  predicates: List<Predicate>
+  orders: List<(String, Order)>
+  row_limit: Option<Int>
+  row_offset: Option<Int>
+
+pub struct Statement
+  sql: String
+  params: List<Json>
+
+pub fn Query::from(table: String) -> Query
+  Query { table, predicates: [], orders: [], row_limit: None, row_offset: None }
+
+pub fn Query::where_eq(self, field: String, value: Json) -> Query
+  Query { ..self, predicates: self.predicates.push(Equals(field, value)) }
+
+pub fn Query::where_in(self, field: String, values: List<Json>) -> Query
+  Query { ..self, predicates: self.predicates.push(InList(field, values)) }
+
+pub fn Query::order_by(self, field: String, direction: Order) -> Query
+  Query { ..self, orders: self.orders.push((field, direction)) }
+
+pub fn Query::limit(self, count: Int) -> Query
+  Query { ..self, row_limit: Some(math::max(0, count)) }
+
+pub fn Query::offset(self, count: Int) -> Query
+  Query { ..self, row_offset: Some(math::max(0, count)) }
+
+// Each name denotes one SQLite identifier. Values always use bind parameters.
+fn identifier(name: String) -> String
+  "\"" + text::replace(name, "\"", "\"\"") + "\""
+
+// Qualifying a column also prevents SQLite from accepting an unknown quoted
+// name as a string literal in an expression.
+fn column_name(table: String, field: String) -> String
+  identifier(table) + "." + identifier(field)
+
+fn predicate_sql(table: String, predicate: Predicate) -> Statement
+  match predicate
+    Equals(field, Null) => Statement { sql: column_name(table, field) + " IS NULL", params: [] }
+    Equals(field, value) => Statement { sql: column_name(table, field) + " = ?", params: [value] }
+    InList(field, values) =>
+      if values.len() == 0
+        return Statement { sql: "0", params: [] }
+      let column = column_name(table, field)
+      let bound = values.filter(|value| value != Null)
+      if bound.len() == 0
+        return Statement { sql: column + " IS NULL", params: [] }
+      let slots = text::join(bound.map { let _ = it; "?" }, ", ")
+      let comparison = column + " IN (" + slots + ")"
+      let sql = if bound.len() < values.len() { "(" + comparison + " OR " + column + " IS NULL)" } else { comparison }
+      Statement { sql, params: bound }
+
+fn where_sql(query: Query) -> Statement
+  if query.predicates.len() == 0
+    return Statement { sql: "", params: [] }
+  let terms = query.predicates.map { predicate_sql(query.table, it) }
+  let params = terms.fold([], |values, term| values + term.params)
+  Statement { sql: " WHERE " + text::join(terms.map { it.sql }, " AND "), params }
+
+fn order_sql(query: Query) -> String
+  if query.orders.len() == 0 { return "" }
+  let terms = query.orders.map |term|
+    column_name(query.table, term.0) + match term.1 { Asc => " ASC", Desc => " DESC" }
+  " ORDER BY " + text::join(terms, ", ")
+
+pub fn Query::to_sql(self) -> Statement
+  let filter = where_sql(self)
+  let base = "SELECT * FROM " + identifier(self.table) + filter.sql + order_sql(self)
+  match (self.row_limit, self.row_offset)
+    (Some(count), Some(skipped)) =>
+      Statement { sql: base + " LIMIT ? OFFSET ?", params: filter.params + [Integer(count), Integer(skipped)] }
+    (Some(count), None) =>
+      Statement { sql: base + " LIMIT ?", params: filter.params.push(Integer(count)) }
+    (None, Some(skipped)) =>
+      Statement { sql: base + " LIMIT -1 OFFSET ?", params: filter.params.push(Integer(skipped)) }
+    (None, None) => Statement { sql: base, params: filter.params }
+
+pub struct ChangeError
+  field: String
+  message: String
+
+pub struct Changeset
+  data: Json
+  changes: Map<String, Json>
+  problems: List<ChangeError>
+
+fn add_error(changeset: Changeset, field: String, message: String) -> Changeset
+  Changeset { ..changeset, problems: changeset.problems.push(ChangeError { field, message }) }
+
+// Copy only permitted keys. Missing keys retain their current value in data.
+pub fn Changeset::cast(data: Json, params: Json, permitted: List<String>) -> Changeset
+  let empty: Map<String, Json> = Map::new()
+  let initial = Changeset { data, changes: empty, problems: [] }
+  match params
+    Object(fields) =>
+      var changes = empty
+      for field in permitted
+        if let Some(value) = fields.get(field)
+          if json::get(data, field) != Some(value)
+            changes = changes.insert(field, value)
+      Changeset { ..initial, changes }
+    _ => add_error(initial, "", "expected an object")
+
+fn field_value(changeset: Changeset, field: String) -> Json
+  match changeset.changes.get(field)
+    Some(value) => value
+    None => json::get(changeset.data, field).unwrap_or(Null)
+
+fn missing(value: Json) -> Bool
+  match value
+    Null => true
+    Text(raw) => text::blank(raw)
+    _ => false
+
+pub fn Changeset::validate_required(self, fields: List<String>) -> Changeset
+  var checked = self
+  for field in fields
+    if missing(field_value(self, field))
+      checked = add_error(checked, field, "is required")
+  checked
+
+fn validate_size(changeset: Changeset, field: String, size: Int, lower: Int, upper: Int) -> Changeset
+  if size < lower { return add_error(changeset, field, "must have at least {lower} characters or items") }
+  if size > upper { return add_error(changeset, field, "must have at most {upper} characters or items") }
+  changeset
+
+pub fn Changeset::validate_length(self, field: String, lower: Int, upper: Int) -> Changeset
+  match self.changes.get(field)
+    None | Some(Null) => self
+    Some(Text(value)) => validate_size(self, field, text::chars(value).len(), lower, upper)
+    Some(Array(value)) => validate_size(self, field, value.len(), lower, upper)
+    _ => add_error(self, field, "must be text or a list")
+
+pub fn Changeset::validate_inclusion(self, field: String, allowed: List<Json>) -> Changeset
+  match self.changes.get(field)
+    None | Some(Null) => self
+    Some(value) =>
+      if allowed.any(|item| item == value) { self } else { add_error(self, field, "is not included") }
+
+pub fn Changeset::valid(self) -> Bool
+  self.problems.len() == 0
+
+pub fn Changeset::errors(self) -> List<ChangeError>
+  self.problems
+
+// A Repo owns a SQLite connection. Use it from one owner at a time, and open
+// separate WAL connections to the same path for concurrent owners.
+pub struct Repo
+  db: SqlDb
+
+pub fn Repo::open(path: String) -> Result<Repo, String>
+  let db = sql::open(path)?
+  Ok(Repo { db })
+
+pub fn Repo::close(self) -> Result<Unit, String>
+  sql::close(self.db)
+
+pub fn Repo::exec_schema(self, script: String) -> Result<Unit, String>
+  sql::exec_batch(self.db, script)
+
+pub fn Repo::all(self, query: Query) -> Result<List<Json>, String>
+  let statement = query.to_sql()
+  sql::query(self.db, statement.sql, statement.params)
+
+pub fn Repo::one(self, query: Query) -> Result<Option<Json>, String>
+  let rows = self.all(query.limit(math::min(2, query.row_limit.unwrap_or(2))))?
+  if rows.len() > 1 { return Err("expected at most one row") }
+  Ok(rows.get(0))
+
+fn writable_fields(changeset: Changeset) -> Result<List<MapEntry<String, Json>>, String>
+  if not changeset.valid() { return Err("invalid changeset") }
+  Ok(map::entries(changeset.changes))
+
+pub fn Repo::insert(self, table: String, changeset: Changeset) -> Result<Json, String>
+  let fields = writable_fields(changeset)?
+  let values = if fields.len() == 0
+    " DEFAULT VALUES"
+  else
+    let columns = text::join(fields.map { identifier(it.key) }, ", ")
+    let slots = text::join(fields.map { let _ = it; "?" }, ", ")
+    " (" + columns + ") VALUES (" + slots + ")"
+  let statement = "INSERT INTO " + identifier(table) + values + " RETURNING *"
+  match sql::query_one(self.db, statement, fields.map { it.value })?
+    Some(row) => Ok(row)
+    None => Err("insert returned no row")
+
+fn write_filter(query: Query) -> Result<Statement, String>
+  if query.predicates.len() == 0 { return Err("update and delete require a filter") }
+  if query.orders.len() > 0 or query.row_limit != None or query.row_offset != None
+    return Err("update and delete do not support order, limit or offset")
+  Ok(where_sql(query))
+
+pub fn Repo::update(self, query: Query, changeset: Changeset) -> Result<Int, String>
+  let filter = write_filter(query)?
+  let fields = writable_fields(changeset)?
+  if fields.len() == 0 { return Ok(0) }
+  let assignments = text::join(fields.map { identifier(it.key) + " = ?" }, ", ")
+  let statement = "UPDATE " + identifier(query.table) + " SET " + assignments + filter.sql
+  sql::exec(self.db, statement, fields.map { it.value } + filter.params)
+
+pub fn Repo::delete(self, query: Query) -> Result<Int, String>
+  let filter = write_filter(query)?
+  sql::exec(self.db, "DELETE FROM " + identifier(query.table) + filter.sql, filter.params)
+
+pub fn Repo::transaction<T>(self, body: fn(Repo) -> Result<T, String>) -> Result<T, String>
+  sql::transaction(self.db, |db| body(Repo { db }))
+
+// The explicit page window replaces any limit or offset already on the query.
+pub fn Repo::paginate(self, query: Query, count: Int, skipped: Int) -> Result<SqlPage, String>
+  let filter = where_sql(query)
+  let from_sql = " FROM " + identifier(query.table) + filter.sql
+  let count_sql = "SELECT count(*) AS total" + from_sql
+  let page_sql = "SELECT *" + from_sql + order_sql(query) + " LIMIT ? OFFSET ?"
+  sql::paginate(self.db, count_sql, page_sql, filter.params, count, skipped)

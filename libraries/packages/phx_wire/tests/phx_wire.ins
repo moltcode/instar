@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: MIT
+import std::http
+import std::json
+import std::net
+import std::pubsub
+import std::rpc
+import std::ws
+
+fn phx_ok<T>(result: Result<T, String>) -> T
+  match result { Ok(value) => value, Err(error) => panic(error) }
+
+fn room_join(ctx: RpcCtx, payload: Json) -> Result<RpcJoin, Json>
+  Ok(RpcJoin { payload, topics: ["cache:rooms"] })
+
+fn echo(ctx: RpcCtx, payload: Json) -> RpcReply
+  rpc::ok(payload)
+
+fn route_label(ctx: RpcCtx, payload: Json) -> RpcReply
+  rpc::ok(Text(ctx.topic))
+
+fn phx_config() -> RpcServerConfig
+  let routes = phx_ok(phx_wire::socket_routes("/wire", "/binary"))
+  RpcServerConfig { ..rpc::default_config(), ws_routes: routes, validate_token: Some(|token| token == Some("test")) }
+
+fn channel_router() -> ChannelRouter
+  let rooms = Channel::new("room:*").on_join(room_join).on("echo", echo)
+  let special = Channel::new("room:fixed").on("echo", route_label)
+  ChannelRouter::new().channel(rooms).channel(special)
+
+test channel_dispatches_on_json_and_binary_etf_sockets
+  let bus = pubsub::start()
+  let server = phx_ok(phx_wire::serve(rpc::default_opts(0, bus), phx_config(), channel_router()))
+  let base = "ws://127.0.0.1:{server.port}"
+  let json_client = phx_ok(rpc::connect_json(base + "/wire", "test"))
+  let etf_client = phx_ok(rpc::connect_etf(base + "/binary", "test"))
+  let payload = Object({ "hello": Text("world") })
+  assert(rpc::join(json_client, "room:fixed", payload) == Ok(json::object()))
+  assert(rpc::call(json_client, "room:fixed", "echo", payload) == Ok(Text("room:fixed")))
+  assert(rpc::join(etf_client, "room:1", payload) == Ok(payload))
+  assert(rpc::call(etf_client, "room:1", "echo", payload) == Ok(payload))
+  assert(pubsub::subscriber_count(bus, "cache:rooms") == 1)
+  let invalidated = phx_wire::invalidate(bus, "cache:rooms", "recent")
+  assert(invalidated == 1)
+  match rpc::recv(etf_client, 2000)
+    Ok(Some(frame)) =>
+      assert(frame.event == "invalidate")
+      assert(json::string(frame.payload, "key") == Some("recent"))
+    _ => panic("expected an invalidation frame")
+  let wrong_client = phx_ok(rpc::connect_json(base + "/binary", "test"))
+  match rpc::join(wrong_client, "room:1", payload)
+    Err(message) => assert(message.contains("invalid_frame"))
+    Ok(_) => panic("ETF-only endpoint accepted JSON")
+  rpc::close(wrong_client)
+  rpc::close(etf_client)
+  rpc::close(json_client)
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+fn mounted_snapshot(conn: TcpConn, request: HttpReq) -> Unit
+  let _ = http::send_json(conn, 200, Object({ "status": Text("mounted") }))
+
+fn mounted_events(conn: TcpConn, request: HttpReq) -> Unit
+  let _ = http::sse_send(conn, "status", "ready")
+
+test http_and_sse_share_the_phoenix_listener
+  let config = phx_wire::mount(phx_config(), [
+    phx_wire::http_route("GET", "/snapshot", mounted_snapshot),
+    phx_wire::sse_route("/events", mounted_events),
+  ])
+  let bus = pubsub::start()
+  let server = phx_ok(phx_wire::serve(rpc::default_opts(0, bus), config, channel_router()))
+  let base = "http://127.0.0.1:{server.port}"
+  assert(phx_ok(http::get(base + "/snapshot")).body.contains("mounted"))
+  assert(phx_ok(http::get(base + "/events")).body.contains("event: status\ndata: ready"))
+  assert(phx_ok(http::get(base + "/absent")).status == 404)
+  rpc::shutdown(server)
+  pubsub::shutdown(bus)
+
+test invalidation_codec_distinguishes_topics_and_events
+  let topic = phx_wire::invalidation_topic("cache:rooms")
+  let payload = Object({ "key": Text("key-1") })
+  assert(topic.decode_event(PubSubBroadcast("cache:rooms", "invalidate", payload)) == Ok(Some(Invalidation { key: "key-1" })))
+  assert(topic.decode_event(PubSubBroadcast("cache:other", "invalidate", payload)) == Ok(None))
+  assert(topic.decode_event(PubSubBroadcast("cache:rooms", "update", payload)) == Ok(None))

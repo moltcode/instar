@@ -1,0 +1,432 @@
+// SPDX-License-Identifier: MIT
+import std::crypto
+import std::http
+import std::json
+import std::list
+import std::map
+import std::net
+import std::option
+import std::text
+import std::url
+
+pub struct McpInfo
+  name: String
+  version: String
+
+pub struct McpToolResult
+  content: List<Json>
+  structured_content: Option<Json>
+
+pub fn mcp_server::text_result(value: String) -> McpToolResult
+  let content = Object({ "type": Text("text"), "text": Text(value) })
+  McpToolResult { content: [content], structured_content: None }
+
+pub struct McpTool
+  name: String
+  description: String
+  input_schema: Json
+  run: fn(Json) -> Result<McpToolResult, String>
+
+pub struct McpTools
+  tools: List<McpTool>
+
+pub fn McpTools::new() -> McpTools
+  McpTools { tools: [] }
+
+pub fn McpTools::register(self, tool: McpTool) -> Result<McpTools, String>
+  if text::blank(tool.name) { return Err("tool name is required") }
+  if json::string(tool.input_schema, "type") != Some("object")
+    return Err("tool input schema must describe an object")
+  if self.tools.any(|existing| existing.name == tool.name)
+    return Err("tool name is already registered")
+  Ok(McpTools { tools: self.tools.push(tool) })
+
+fn tool_metadata(tool: McpTool) -> Json
+  Object({
+    "name": Text(tool.name),
+    "description": Text(tool.description),
+    "inputSchema": tool.input_schema,
+  })
+
+fn tool_result(value: McpToolResult, failed: Bool) -> Json
+  let result = Object({ "content": Array(value.content), "isError": Boolean(failed) })
+  match value.structured_content
+    Some(data) => json::put(result, "structuredContent", data)
+    None => result
+
+fn success(id: Json, result: Json) -> Json
+  Object({ "jsonrpc": Text("2.0"), "id": id, "result": result })
+
+fn failure(id: Json, code: Int, message: String) -> Json
+  Object({
+    "jsonrpc": Text("2.0"),
+    "id": id,
+    "error": Object({ "code": Integer(code), "message": Text(message) }),
+  })
+
+fn initialize(info: McpInfo, protocol: String) -> Json
+  Object({
+    "protocolVersion": Text(protocol),
+    "capabilities": Object({ "tools": Object({ "listChanged": Boolean(false) }) }),
+    "serverInfo": Object({ "name": Text(info.name), "version": Text(info.version) }),
+  })
+
+fn call_tool(tools: McpTools, id: Json, params: Json) -> Json
+  match json::string(params, "name")
+    Some(name) =>
+      let args = json::get(params, "arguments").unwrap_or(json::object())
+      match args
+        Object(_) =>
+          match tools.tools.find(|tool| tool.name == name)
+            Some(tool) =>
+              let run = tool.run
+              match run(args)
+                Ok(result) => success(id, tool_result(result, false))
+                Err(message) => success(id, tool_result(mcp_server::text_result(message), true))
+            None => failure(id, -32602, "Unknown tool")
+        _ => failure(id, -32602, "Tool arguments must be an object")
+    None => failure(id, -32602, "Tool name is required")
+
+fn dispatch(tools: McpTools, info: McpInfo, protocol: String, id: Json, method: String, params: Json) -> Json
+  match method
+    "initialize" =>
+      match json::string(params, "protocolVersion")
+        Some(_) => success(id, initialize(info, protocol))
+        None => failure(id, -32602, "Protocol version is required")
+    "ping" => success(id, json::object())
+    "tools/list" =>
+      match json::get(params, "cursor")
+        Some(_) => failure(id, -32602, "Unknown cursor")
+        None => success(id, Object({ "tools": Array(tools.tools.map { tool_metadata(it) }) }))
+    "tools/call" => call_tool(tools, id, params)
+    _ => failure(id, -32601, "Method not found")
+
+fn valid_id(id: Json) -> Bool
+  match id
+    Text(_) | Integer(_) => true
+    _ => false
+
+fn is_client_response(request: Json) -> Bool
+  let valid_response_id = match json::get(request, "id")
+    Some(id) => valid_id(id) or id == Null
+    None => false
+  let has_result = json::get(request, "result") != None
+  let has_error = json::get(request, "error") != None
+  valid_response_id and (has_result != has_error) and json::get(request, "params") == None
+
+fn handle_rpc(tools: McpTools, info: McpInfo, protocol: String, request: Json) -> Option<Json>
+  if json::string(request, "jsonrpc") != Some("2.0")
+    return Some(failure(Null, -32600, "Invalid Request"))
+  let id = json::get(request, "id")
+  match json::get(request, "method")
+    Some(Text(method)) =>
+      match id
+        None => None
+        Some(reply_id) =>
+          if not valid_id(reply_id) { return Some(failure(Null, -32600, "Invalid Request")) }
+          let params = json::get(request, "params").unwrap_or(json::object())
+          match params
+            Object(_) => Some(dispatch(tools, info, protocol, reply_id, method, params))
+            _ => Some(failure(reply_id, -32602, "Params must be an object"))
+    None =>
+      if is_client_response(request) { None } else { Some(failure(Null, -32600, "Invalid Request")) }
+    _ => Some(failure(Null, -32600, "Invalid Request"))
+
+fn handle_message(tools: McpTools, info: McpInfo, protocol: String, body: String) -> Option<Json>
+  match json::decode(body)
+    Err(_) => Some(failure(Null, -32700, "Parse error"))
+    Ok(Array(batch)) if protocol == "2024-11-05" and batch.len() > 0 =>
+      var replies: List<Json> = []
+      for request in batch
+        if let Some(response) = handle_rpc(tools, info, protocol, request)
+          replies = replies.push(response)
+      if replies.len() == 0 { None } else { Some(Array(replies)) }
+    Ok(request) => handle_rpc(tools, info, protocol, request)
+
+pub struct McpOAuthDocument
+  path: String
+  value: Json
+
+fn discovery_path(prefix: String, uri: String) -> Result<String, String>
+  let parsed = url::parse(uri)?
+  if parsed.host == "" or (parsed.scheme != "http" and parsed.scheme != "https") or parsed.fragment != "" or parsed.query != ""
+    return Err("expected an absolute HTTP or HTTPS URL without a query or fragment")
+  if parsed.path == "/" { Ok(prefix) } else { Ok(prefix + parsed.path) }
+
+pub fn mcp_server::oauth_protected_resource(resource: String, authorization_servers: List<String>, scopes: List<String>) -> Result<McpOAuthDocument, String>
+  let path = discovery_path("/.well-known/oauth-protected-resource", resource)?
+  let value = Object({
+    "resource": Text(resource),
+    "authorization_servers": Array(authorization_servers.map { Text(it) }),
+    "scopes_supported": Array(scopes.map { Text(it) }),
+  })
+  Ok(McpOAuthDocument { path, value })
+
+pub fn mcp_server::oauth_authorization_server(issuer: String, authorization_endpoint: String, token_endpoint: String, scopes: List<String>) -> Result<McpOAuthDocument, String>
+  let path = discovery_path("/.well-known/oauth-authorization-server", issuer)?
+  let value = Object({
+    "issuer": Text(issuer),
+    "authorization_endpoint": Text(authorization_endpoint),
+    "token_endpoint": Text(token_endpoint),
+    "scopes_supported": Array(scopes.map { Text(it) }),
+    "response_types_supported": Array([Text("code")]),
+    "grant_types_supported": Array([Text("authorization_code")]),
+    "code_challenge_methods_supported": Array([Text("S256")]),
+  })
+  Ok(McpOAuthDocument { path, value })
+
+pub struct McpLegacyRoutes
+  events: String
+  messages: String
+
+pub struct McpConfig
+  endpoint: String
+  legacy: Option<McpLegacyRoutes>
+  allowed_origins: List<String>
+  authorize: Option<fn(HttpReq) -> Bool>
+  // Set a public metadata URL to advertise with a Bearer 401 challenge.
+  resource_metadata_url: Option<String>
+  discovery: List<McpOAuthDocument>
+
+// Browser Origins must match the allowlist. Clients without Origin may connect.
+// The Streamable HTTP endpoint replies with JSON and uses no session ID.
+pub fn mcp_server::default_config() -> McpConfig
+  McpConfig {
+    endpoint: "/mcp",
+    legacy: Some(McpLegacyRoutes { events: "/sse", messages: "/messages" }),
+    allowed_origins: [],
+    authorize: None,
+    resource_metadata_url: None,
+    discovery: [],
+  }
+
+type McpLegacyEvent
+  McpLegacyRequest(McpTools, McpInfo, String)
+
+fn send_legacy_response(conn: TcpConn, tools: McpTools, info: McpInfo, body: String) -> Result<Unit, String>
+  match handle_message(tools, info, "2024-11-05", body)
+    Some(response) => http::sse_send(conn, "message", json::encode(response))
+    None => Ok(())
+
+actor legacy_events(conn: TcpConn) receives McpLegacyEvent
+  receive
+    McpLegacyRequest(tools, info, body) =>
+      match send_legacy_response(conn, tools, info, body)
+        Ok(_) => legacy_events(conn)
+        Err(_) =>
+          let _ = net::close(conn)
+          stop
+    after 15s =>
+      match http::sse_send(conn, "keepalive", "")
+        Ok(_) => legacy_events(conn)
+        Err(_) =>
+          let _ = net::close(conn)
+          stop
+
+struct McpLegacySession
+  stream: Pid<McpLegacyEvent>
+  conn: TcpConn
+
+type McpLegacyControl
+  McpLegacyRegister(String, McpLegacySession, Reply<Bool>)
+  McpLegacyLookup(String, Reply<Option<Pid<McpLegacyEvent>>>)
+  McpLegacyDown(String)
+  McpLegacyShutdown(Reply<Unit>)
+
+actor legacy_sessions(sessions: Map<String, McpLegacySession>) receives McpLegacyControl
+  receive
+    McpLegacyRegister(sid, session, response) =>
+      if sessions.len() >= 256 or sessions.contains(sid) or not is_alive(session.stream)
+        reply(response, false)
+        legacy_sessions(sessions)
+      else
+        let _ = monitor(session.stream, |reason| McpLegacyDown(sid))
+        reply(response, true)
+        legacy_sessions(sessions.insert(sid, session))
+    McpLegacyLookup(sid, response) =>
+      reply(response, option::map(sessions.get(sid), |session| session.stream))
+      legacy_sessions(sessions)
+    McpLegacyDown(sid) => legacy_sessions(sessions.remove(sid))
+    McpLegacyShutdown(response) =>
+      for session in map::values(sessions)
+        kill(session.stream)
+        let _ = net::close(session.conn)
+      reply(response, ())
+      stop
+
+pub struct McpServer
+  tools: McpTools
+  info: McpInfo
+  config: McpConfig
+  sessions: Pid<McpLegacyControl>
+
+fn mcp_clean_path(path: String) -> Bool
+  let raw = bytes(path)
+  for i in 0..raw.len()
+    if raw[i] <= 32 or raw[i] == 127 { return false }
+  true
+
+fn valid_route(path: String) -> Bool
+  path.starts_with("/") and path != "/" and not path.starts_with("//") and
+    not path.contains("?") and not path.contains("#") and not path.contains("\\") and
+    mcp_clean_path(path)
+
+pub fn McpServer::new(tools: McpTools, info: McpInfo, config: McpConfig) -> Result<McpServer, String>
+  if not valid_route(config.endpoint) { return Err("invalid MCP path") }
+  if let Some(uri) = config.resource_metadata_url
+    if not mcp_clean_path(uri) or uri.contains("\"") or uri.contains("\\")
+      return Err("invalid resource metadata URL")
+    let _ = discovery_path("", uri)?
+  if let Some(routes) = config.legacy
+    if not valid_route(routes.events) or not valid_route(routes.messages) or
+      routes.events == routes.messages or routes.events == config.endpoint or routes.messages == config.endpoint
+      return Err("MCP paths must be valid and distinct")
+  let sessions: Map<String, McpLegacySession> = Map::new()
+  let options = SpawnOpts { mailbox_limit: Some(256), overflow: Reject, max_heap_bytes: None }
+  Ok(McpServer { tools, info, config, sessions: spawn_with(options, legacy_sessions(sessions)) })
+
+// Call after closing the listener to stop any active legacy SSE streams.
+pub fn McpServer::shutdown(self) -> Unit
+  let _ = call(self.sessions, |response| McpLegacyShutdown(response), 5s)
+
+fn send_status(conn: TcpConn, status: Int) -> Unit
+  let _ = http::send_text(conn, status, "")
+
+fn allow_methods(conn: TcpConn, methods: String) -> Unit
+  let _ = http::send_with_headers(conn, 405, "text/plain", "Allow: " + methods, "")
+
+fn origin_ok(req: HttpReq, origins: List<String>) -> Bool
+  match http::header(req, "origin")
+    Some(origin) => origins.any(|allowed| origin == allowed)
+    None => true
+
+fn authorized(req: HttpReq, config: McpConfig) -> Bool
+  match config.authorize
+    Some(validate) => validate(req)
+    None => true
+
+fn challenge(conn: TcpConn, metadata: Option<String>) -> Unit
+  let value = match metadata
+    Some(uri) => "Bearer resource_metadata=\"" + uri + "\""
+    None => "Bearer"
+  let _ = http::send_with_headers(conn, 401, "text/plain", "WWW-Authenticate: " + value, "")
+
+fn media_type(header: String) -> String
+  let value = text::split(header, ";").get(0).unwrap_or("")
+  text::lower_ascii(text::trim(value))
+
+fn media_quality(entry: String) -> Float
+  let attributes = text::split(entry, ";")
+  for attribute in attributes
+    let tokens = text::split(text::trim(attribute), "=")
+    if tokens.get(0) == Some("q")
+      let value = text::trim(tokens.get(1).unwrap_or(""))
+      return text::parse_float(value).unwrap_or(0.0)
+  1.0
+
+fn accepts(raw: String, wanted: String) -> Bool
+  let category = text::split(wanted, "/").get(0).unwrap_or("") + "/*"
+  var specificity = -1
+  var allowed = false
+  for entry in text::split(raw, ",")
+    let kind = media_type(entry)
+    let rank = if kind == wanted { 2 } else if kind == category { 1 } else if kind == "*/*" { 0 } else { -1 }
+    if rank > specificity
+      specificity = rank
+      allowed = media_quality(entry) > 0.0
+  allowed
+
+fn message_body(req: HttpReq) -> Bool
+  media_type(http::header(req, "content-type").unwrap_or("")) == "application/json"
+
+fn streamable_post(server: McpServer, conn: TcpConn, req: HttpReq) -> Unit
+  if not message_body(req)
+    return send_status(conn, 415)
+  let accept = http::header(req, "accept").unwrap_or("")
+  if not accepts(accept, "application/json") or not accepts(accept, "text/event-stream")
+    return send_status(conn, 406)
+  if http::header(req, "mcp-protocol-version").unwrap_or("2025-06-18") != "2025-06-18"
+    return send_status(conn, 400)
+  match handle_message(server.tools, server.info, "2025-06-18", req.body)
+    Some(response) =>
+      let _ = http::send_json(conn, 200, response)
+    None => send_status(conn, 202)
+
+fn register_stream(server: McpServer, conn: TcpConn) -> Result<(String, Pid<McpLegacyEvent>), String>
+  let sid = crypto::token(24)?
+  let options = SpawnOpts { mailbox_limit: Some(64), overflow: Reject, max_heap_bytes: None }
+  let stream = spawn_with(options, legacy_events(conn))
+  let session = McpLegacySession { stream, conn }
+  match call(server.sessions, |response| McpLegacyRegister(sid, session, response), 5s)
+    Ok(true) => Ok((sid, stream))
+    _ =>
+      kill(stream)
+      Err("legacy session unavailable")
+
+fn start_legacy_stream(conn: TcpConn, endpoint: String) -> Result<Unit, String>
+  let _ = http::sse_start(conn, "")?
+  http::sse_send(conn, "endpoint", endpoint)
+
+fn legacy_get(server: McpServer, conn: TcpConn, req: HttpReq, routes: McpLegacyRoutes) -> Unit
+  if req.method != "GET" { return allow_methods(conn, "GET") }
+  match register_stream(server, conn)
+    Ok((sid, stream)) =>
+      let endpoint = routes.messages + "?session_id=" + sid
+      match start_legacy_stream(conn, endpoint)
+        Ok(_) =>
+          // After the GET request the client sends only on the POST socket.
+          let _ = net::read(conn, 1, -1)
+          kill(stream)
+        Err(_) =>
+          kill(stream)
+    Err(_) => send_status(conn, 503)
+
+fn legacy_post(server: McpServer, conn: TcpConn, req: HttpReq) -> Unit
+  if req.method != "POST" { return allow_methods(conn, "POST") }
+  if not message_body(req) { return send_status(conn, 415) }
+  let sid = http::query_param(req.query, "session_id").unwrap_or("")
+  if sid.len() != 32 { return send_status(conn, 404) }
+  match call(server.sessions, |response| McpLegacyLookup(sid, response), 5s)
+    Ok(Some(stream)) if is_alive(stream) =>
+      match send(stream, McpLegacyRequest(server.tools, server.info, req.body))
+        Ok(_) => send_status(conn, 202)
+        Err(_) => send_status(conn, 503)
+    Ok(_) => send_status(conn, 404)
+    Err(_) => send_status(conn, 503)
+
+fn legacy_path(config: McpConfig, path: String) -> Bool
+  match config.legacy
+    Some(routes) => path == routes.events or path == routes.messages
+    None => false
+
+fn handle_transport(server: McpServer, conn: TcpConn, req: HttpReq) -> Unit
+  if not origin_ok(req, server.config.allowed_origins) { return send_status(conn, 403) }
+  if not authorized(req, server.config) { return challenge(conn, server.config.resource_metadata_url) }
+  if req.path == server.config.endpoint
+    if req.method == "POST" { return streamable_post(server, conn, req) }
+    return allow_methods(conn, "POST")
+  match server.config.legacy
+    Some(routes) if req.path == routes.events => legacy_get(server, conn, req, routes)
+    _ => legacy_post(server, conn, req)
+
+// Return false for paths outside this server so other HTTP handlers can run.
+pub fn McpServer::handle_http(self, conn: TcpConn, req: HttpReq) -> Bool
+  if req.path == self.config.endpoint or legacy_path(self.config, req.path)
+    handle_transport(self, conn, req)
+    return true
+  match self.config.discovery.find(|document| document.path == req.path)
+    Some(document) =>
+      if not origin_ok(req, self.config.allowed_origins)
+        send_status(conn, 403)
+      else if req.method == "GET"
+        let _ = http::send_json(conn, 200, document.value)
+      else
+        allow_methods(conn, "GET")
+      true
+    None => false
+
+pub fn McpServer::serve(self, host: String, port: Int) -> Result<TcpListener, String>
+  http::serve(host, port, |conn, req| mcp_server::dispatch_http(self, conn, req))
+
+fn mcp_server::dispatch_http(server: McpServer, conn: TcpConn, req: HttpReq) -> Unit
+  if not server.handle_http(conn, req) { send_status(conn, 404) }

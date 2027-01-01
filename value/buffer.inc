@@ -12,7 +12,7 @@ static V buffer(void) {
 static void grow(Obj *o, size_t n) {
     LmHeap *h = cur_heap();
 #ifdef INSTAR_TOOL
-    if (n + h->live_bytes > LM_COMPILER_HEAP_LIMIT)
+    if (n > compiler_heap_limit || h->live_bytes > compiler_heap_limit - n)
         lm_fail("compiler buffer limit exceeded");
 #endif
     if (o->region_id != 0) {

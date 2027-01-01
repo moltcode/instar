@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 import ex_compat
+import std::fs
 import std::json
 import std::option
 import std::text
@@ -22,12 +23,13 @@ test utc_clock_and_integer_prefix
   assert(compatibility_parse(Text("+42雪"), Integer(10)) == ex_compat::dyn::tuple([Integer(42), Text("雪")]))
   assert(compatibility_parse(Text("-9223372036854775808!"), Integer(10)) == ex_compat::dyn::tuple([Integer(-9223372036854775807 - 1), Text("!")]))
   assert(compatibility_parse(Text("g"), Integer(16)) == ex_compat::dyn::box_atom("error"))
+  assert(compatibility_utf8() == Text("café, 雪, 🦋"))
 
 test parameterized_queries
   let query = compatibility_selected(Text("unsafe ' input"), Array([Integer(7), Integer(11)]))
   let statement = ex_compat::dyn::ecto_statement(query)
   assert(statement.params == [Text("unsafe ' input"), Integer(7), Integer(11)])
-  assert(statement.sql == "SELECT * FROM \"entries\" WHERE \"entries\".\"id\" = ? AND \"entries\".\"group_id\" IN (?, ?)")
+  assert(statement.sql == "SELECT * FROM \"entries\" WHERE \"entries\".\"id\" = ? AND \"entries\".\"deleted_at\" IS NULL AND \"entries\".\"group_id\" IN (?, ?)")
 
 test recoverable_decode_and_raise
   assert(compatibility_decode(Text("{\"answer\":9}")) == ex_compat::dyn::tagged("answer", Integer(9)))
@@ -37,3 +39,28 @@ test recoverable_decode_and_raise
 test actor_self_and_colliding_names
   assert(compatibility_actor_total() == Integer(5))
   assert(compatibility_collision() == ex_compat::dyn::tuple([Text("outer"), Text("inner")]))
+
+test with_guards_and_comprehension_collection
+  let atom = ex_compat::dyn::box_atom
+  let tuple = ex_compat::dyn::tuple
+  let tagged = ex_compat::dyn::tagged
+  assert(compatibility_with_else(tagged("ok", Integer(3))) == tagged("picked", Integer(4)))
+  assert(compatibility_with_else(tagged("ok", Integer(4))) == atom("odd"))
+  assert(compatibility_with_else(tagged("ok", Integer(0))) == atom("nonpositive"))
+  assert(compatibility_with_else(tagged("error", Text("reason"))) == Text("reason"))
+  let rows = Array([tuple([Integer(1), atom("red"), Integer(2)]), tuple([Integer(2), atom("blue"), Integer(3)]), tuple([Integer(1), atom("green"), Integer(1)]), tuple([Integer(1), atom("black"), Integer(11)])])
+  assert(compatibility_collect(rows, Integer(1)) == Object({ "red": Integer(2) }))
+  assert(compatibility_reduce(Array([Integer(1), Integer(2), Integer(3)])) == Integer(10))
+
+test cleanup_on_success_and_rescue_and_stdlib_calls
+  let dir = match fs::temp_dir("ex2ins-compatibility") { Ok(value) => value, Err(reason) => panic(reason) }
+  let source = dir + "/ Fixture.TXT "
+  let marker = dir + "/marker"
+  assert(fs::write_file(source, "one,two,") == Ok(()))
+  assert(compatibility_stdlib(Text(source)) == ex_compat::dyn::tuple([Text("fixture.txt"), Integer(1), Text("fallback")]))
+  assert(compatibility_decode_file(Text(source), Text(marker)) == ex_compat::dyn::tagged("read", Text("one,two,")))
+  assert(fs::read_file(marker) == Ok("cleaned"))
+  assert(fs::remove(marker) == Ok(()))
+  assert(compatibility_decode_file(Text(dir + "/missing"), Text(marker)) == ex_compat::dyn::box_atom("missing"))
+  assert(fs::read_file(marker) == Ok("cleaned"))
+  assert(fs::remove_all(dir) == Ok(()))

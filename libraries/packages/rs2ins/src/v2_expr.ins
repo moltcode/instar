@@ -755,7 +755,7 @@ fn r2_lower_call_path(callee: Json, args: List<Json>, self_ty: String, st: R2Sta
     match r64e_lower_mem_take(args, self_ty, st)
       Some(res) => return res
       None => ()
-  let (acodes, apre, st1) = r2_lower_args(args, self_ty, st)
+  let (acodes, apre, st1) = r3b_lower_ref_call_args(callee, args, self_ty, st)
   match r2_std_call(segs, r2_j_arr(callee, "turbofish"), args, acodes, apre, self_ty, st1)
     Some(out) => return out
     None => ()
@@ -1223,7 +1223,7 @@ fn r2_lower_expr_path(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
       Some(vn) => return r2_expr_ok(st, vn)
       None => ()
     let safe_id = r2_safe_ident(raw)
-    if r3_is_ref_wrapped_var(safe_id, st)
+    if r3_is_ref_wrapped_var(safe_id, st) or r3b_is_vec_ref_var(safe_id, st)
       return r2_expr_ok(st, safe_id + ".get()")
     return r2_expr_ok(st, safe_id)
   let joined = text::join(fixed, "::")
@@ -1689,7 +1689,8 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
             let lkind = r3_infer_expr_kind(l, self_ty, ro.state)
             let rkind = r3_infer_expr_kind(r, self_ty, ro.state)
             if lkind == "bytes" and rkind == "list"
-              return r2_expr_ok_pre(R2State { ..ro.state, needs_bytes_helper: true }, lo.code + " = rs_bytes_from_list(" + ro.code + ")", lo.prelude + ro.prelude)
+              let code = r64e_assign_recv_code(lo.code, "rs_bytes_from_list(" + ro.code + ")")
+              return r2_expr_ok_pre(R2State { ..ro.state, needs_bytes_helper: true }, code, lo.prelude + ro.prelude)
             return r2_expr_ok_pre(ro.state, r64e_assign_recv_code(lo.code, ro.code), lo.prelude + ro.prelude)
           None => ()
       None => ()
@@ -2052,8 +2053,6 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
     match r2_j_get(ex, "expr")
       Some(val) =>
         let vo = r2_lower_expr(val, self_ty, st, false)
-        if r3b_is_bytes_ref_var(vo.code, vo.state)
-          return r2_expr_ok_pre(vo.state, "return " + vo.code + ".get()", vo.prelude)
         let (ret_w0, s_rw0) = r64h_wrap_any_element_ret(vo.code, vo.state)
         let (ret_w, rw_pre, s_rw) = r64q_wrap_ret_any_elem(ret_w0, s_rw0.expected_ret_ty, s_rw0)
         return r2_expr_ok_pre(s_rw, "return " + ret_w, vo.prelude + rw_pre)
@@ -2863,8 +2862,17 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
                   None => ()
               else if pcode == "_" and io.code.contains(" = ")
                 lines = lines + [io.code]
-              else if is_ref_local
-                lines = lines + ["let " + pcode + " = Ref::new(" + io.code + ")"]
+              else if is_ref_local or r3b_is_vec_ref_var(pcode, cur)
+                let as_bytes = ty_ann == ": Bytes" or (ty_ann == "" and cur.ref_vec_vars.get(pcode) == Some("bytes"))
+                if as_bytes
+                  cur = R2State { ..cur, var_types: cur.var_types.insert(pcode, "Bytes"), var_kinds: cur.var_kinds.insert(pcode, "bytes") }
+                let init = if as_bytes and starts_with(io.code, "[")
+                  cur = R2State { ..cur, needs_bytes_helper: true }
+                  "rs_bytes_from_list(" + io.code + ")"
+                else
+                  io.code
+                let annotation = if as_bytes { ": Ref<Bytes>" } else if ty_ann == "" { "" } else { ": Ref<" + text::slice(ty_ann, 2, ty_ann.len() - 2) + ">" }
+                lines = lines + ["let " + pcode + annotation + " = Ref::new(" + init + ")"]
               else if ty_ann == "" and r2_j_str(init_ex, "kind") == "closure"
                 let cl_j = match r64j_lower_closure_let_typed(init_ex, self_ty, cur)
                   Some(x) => Some(x)
@@ -2911,12 +2919,6 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
                                 lines = lines + [kw + pcode + fann4 + " = " + ccode4]
                               None =>
                                 lines = lines + [kw + pcode + eff_ty_ann + " = " + io_code_clean]
-              else if cur.opts.target_wave >= 5 and r3b_is_bytes_ref_var(pcode, cur)
-                if starts_with(io.code, "[")
-                  cur = R2State { ..cur, needs_bytes_helper: true }
-                  lines = lines + ["let " + pcode + " = Ref::new(rs_bytes_from_list(" + io.code + "))"]
-                else
-                  lines = lines + ["let " + pcode + " = Ref::new(" + io.code + ")"]
               else if starts_with(pcode, "(") and ends_with(pcode, ")") and starts_with(io.code, "(") and ends_with(io.code, ")") and not is_mut
                 // Avoid duplicate binding when Rust re-tuples an existing local: `let (x, y) = (x, z);`
                 let pparts = text::split(text::slice(pcode, 1, pcode.len() - 2), ", ")
@@ -3012,9 +3014,7 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
           cur = eo.state
           lines = lines + eo.prelude
           let is_last_stmt = not r2_j_bool(stmt, "has_semi")
-          let final_code = if is_last_stmt and r3b_is_bytes_ref_var(eo.code, cur)
-            eo.code + ".get()"
-          else if is_last_stmt and cur.expected_ret_ty == "Bytes" and r3_infer_expr_kind(ex, self_ty, cur) == "list"
+          let final_code = if is_last_stmt and cur.expected_ret_ty == "Bytes" and r3_infer_expr_kind(ex, self_ty, cur) == "list"
             cur = R2State { ..cur, needs_bytes_helper: true }
             "rs_bytes_from_list(" + eo.code + ")"
           else

@@ -37,11 +37,14 @@ fn crypto::token(n_bytes: Int) -> Result<String, String>
   let raw = instar_crypto_random_bytes(n_bytes)?
   Ok(instar_crypto_base64url_encode(raw))
 
-fn crypto::secure_eq(a: Bytes, b: Bytes) -> Bool
+fn crypto::constant_time_eq(a: Bytes, b: Bytes) -> Bool
   instar_crypto_secure_eq(a, b)
 
+fn crypto::secure_eq(a: Bytes, b: Bytes) -> Bool
+  crypto::constant_time_eq(a, b)
+
 fn crypto::secure_eq_str(a: String, b: String) -> Bool
-  instar_crypto_secure_eq(bytes(a), bytes(b))
+  crypto::constant_time_eq(bytes(a), bytes(b))
 
 fn crypto::hex(data: Bytes) -> String
   instar_crypto_hex_encode(data)

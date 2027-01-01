@@ -153,6 +153,7 @@ test http_trailers_and_versions_are_strict
   assert(parsed_body("POST / HTTP/1.0\r\nContent-Length: 2\r\n\r\nhi") == "hi")
   assert(wire_failed(parse_response("HTTP/1.0 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nhi\r\n0\r\n\r\n")))
   assert(wire_failed(parse_request("GET / HTTP/1.1\r\nHost: a\r\nhost: b\r\n\r\n")))
+  assert(wire_failed(parse_request("GET / HTTP/1.1\r\nHost: a\r\nAuthorization: Bearer a\r\nauthorization: Bearer b\r\n\r\n")))
 
 test http_nothing_is_read_after_a_refused_request
   let next = "GET /next HTTP/1.1\r\nHost: a\r\n\r\n"

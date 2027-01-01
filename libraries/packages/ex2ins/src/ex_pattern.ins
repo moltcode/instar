@@ -134,6 +134,9 @@ fn guard_check(guard_node: Json, plan: ExPattern, ctx: ExExprCtx) -> ExExprOut
   out_merge(check, plan.parts.push(guard_out))
 
 fn lower_dispatch(clauses: List<Json>, patterns_key: String, subjects: List<String>, fallback: String, ctx: ExExprCtx) -> ExExprOut
+  lower_dispatch_wrapped(clauses, patterns_key, subjects, fallback, false, ctx)
+
+fn lower_dispatch_wrapped(clauses: List<Json>, patterns_key: String, subjects: List<String>, fallback: String, tag_result: Bool, ctx: ExExprCtx) -> ExExprOut
   var code = fallback
   var parts: List<ExExprOut> = []
   var index = clauses.len() - 1
@@ -148,7 +151,8 @@ fn lower_dispatch(clauses: List<Json>, patterns_key: String, subjects: List<Stri
     let scope = pattern_scope(ctx, plan)
     let guard = guard_check(ex_node(clause, "guard"), plan, scope)
     let body = ex_lower_expr(ex_node(clause, "body"), scope)
-    let bound = bound_body(plan, body.code)
+    let value = if tag_result { dynamic_call("tagged", ["\"ok\"", body.code]) } else { body.code }
+    let bound = bound_body(plan, value)
     if guard.code == "true"
       code = "if true { " + bound + r" } else { " + fallback + r" }"
     else

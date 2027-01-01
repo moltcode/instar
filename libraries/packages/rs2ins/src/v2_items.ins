@@ -395,7 +395,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                   cur = lt.state
                   if r64j_is_concrete_ty(lt.code)
                     cur = R2State { ..cur, var_types: cur.var_types.insert(pname, lt.code) }
-                  let is_bytes_ref = cur.opts.target_wave >= 5 and r3b_is_bytes_mut_ref_ty(t)
+                  let ref_kind = if cur.opts.target_wave >= 5 { r3b_mut_vec_kind(t) } else { "" }
                   let key_kind = r2_x25519_kind(t, cur)
                   let p_kind = if key_kind != "" { key_kind } else if raw_pt == "Range" { "range" } else { r3_type_kind_tag(lt.code) }
                   cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pname, p_kind) }
@@ -420,8 +420,8 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                     else { pl_raw }
                     if pl_in != ""
                       cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, pl_in) }
-                  if is_bytes_ref
-                    cur = R2State { ..cur, ref_bytes_vars: cur.ref_bytes_vars.insert(pname, true) }
+                  if ref_kind != ""
+                    cur = R2State { ..cur, ref_vec_vars: cur.ref_vec_vars.insert(pname, ref_kind) }
                     "Ref<" + lt.code + ">"
                   else
                     lt.code
@@ -455,7 +455,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   let saved_fn = st.cur_fn_name
   let saved_ms = st.current_mut_self
   let saved_esv = st.enum_self_var
-  let saved_rbv = st.ref_bytes_vars
+  let saved_rbv = st.ref_vec_vars
   let saved_gab = st.generic_assoc_bounds
   let saved_hoist = st.hoisted_items
   let saved_consts = st.consts
@@ -477,7 +477,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
                   _ => gab
               _ => ()
     None => ()
-  var cur = R2State { ..st, var_types: Map::new(), var_kinds: Map::new(), closure_mut_vars: Map::new(), ref_bytes_vars: Map::new(), generic_assoc_bounds: gab, enum_self_var: "", hoisted_items: [] }
+  var cur = R2State { ..st, var_types: Map::new(), var_kinds: Map::new(), closure_mut_vars: Map::new(), ref_vec_vars: Map::new(), generic_assoc_bounds: gab, enum_self_var: "", hoisted_items: [] }
   var notes: List<String> = []
   if is_unsafe
     notes = notes + ["// [unsafe fn] verify safety or wrap in [native]"]
@@ -495,10 +495,10 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   let (body_lines, st2) = match r2_j_get(item, "body")
     Some(blk) =>
       let cm = if cur.opts.target_wave >= 5 { r3_collect_closure_muts_block(blk, false, Map::new()) } else { Map::new() }
-      let rbv = if cur.opts.target_wave >= 5 { r3b_fn_has_mut_ref_call_arg(blk, cur.ref_fn_params) } else { Map::new() }
-      var merged_rbv = cur.ref_bytes_vars
-      for rk in map::keys(rbv)
-        merged_rbv = merged_rbv.insert(rk, true)
+      let ref_vars = if cur.opts.target_wave >= 5 and cur.ref_fn_params.len() > 0
+        r3b_scan_ref_arg_expr(blk, owner, cur, cur.ref_vec_vars)
+      else
+        cur.ref_vec_vars
       let use_enum_self = cur.opts.target_wave >= 5 and has_mut_self and (r64o_is_val_mut_self_fn(sig, blk) or r3b_block_has_enum_mut_self(blk, owner, cur) or (owner != "" and cur.serde_structs.get(r3_base_type_name(owner)) == Some(true)))
       let esv = if use_enum_self { "_rs_self" } else { "" }
       var mut_param_inits: List<String> = []
@@ -506,12 +506,12 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
         if r2_j_str(mp, "kind") == "typed"
           match r2_j_get(mp, "ty")
             Some(mpt) =>
-              if r2_j_str(mpt, "kind") == "ref" and r2_j_bool(mpt, "is_mut") and not r3b_is_bytes_mut_ref_ty(mpt)
+              if r2_j_str(mpt, "kind") == "ref" and r2_j_bool(mpt, "is_mut") and r3b_mut_vec_kind(mpt) == ""
                 let mpn = r2_safe_ident(r2_j_str(mp, "name"))
                 if mpn != "" and mpn != "_"
                   mut_param_inits = mut_param_inits + ["var " + mpn + " = " + mpn]
             None => ()
-      let (bl, s_b) = r2_lower_block_lines(blk, owner, R2State { ..cur, closure_mut_vars: cm, ref_bytes_vars: merged_rbv, enum_self_var: esv })
+      let (bl, s_b) = r2_lower_block_lines(blk, owner, R2State { ..cur, closure_mut_vars: cm, ref_vec_vars: ref_vars, enum_self_var: esv })
       var tup_pi: List<String> = []
       var tp_i = 0
       for tp in r2_j_arr(sig, "params")
@@ -585,7 +585,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       let d_hdr = "fn " + owner + owner_generics + "::display_str(self) -> String"
       let d_body = text::replace(text::replace(text::replace(body_text, "var f = f", "var f = \"\""), "Ok(())", "f"), "let _ = (f)?", "()")
       fn_out = fn_out + [d_hdr + "\n" + r2_indent(d_body, 2)]
-  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_bytes_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, const_renames: saved_cr, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
+  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_vec_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, const_renames: saved_cr, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
   let out = if st.opts.emit_comments { notes + fn_out } else { fn_out }
   return (out, st3)
 

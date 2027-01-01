@@ -11,7 +11,7 @@ import std::text
 
 struct CliArgs
   input: String
-  directory: String
+  directories: List<String>
   output: String
   report: String
   extractor: String
@@ -19,7 +19,7 @@ struct CliArgs
   compiler: String
 
 fn parse_args(argv: List<String>) -> Result<CliArgs, String>
-  var cfg = CliArgs { input: "", directory: "", output: "", report: "", extractor: "", packages: "", compiler: "" }
+  var cfg = CliArgs { input: "", directories: [], output: "", report: "", extractor: "", packages: "", compiler: "" }
   var index = 1
   while index < argv.len()
     let flag = list::at(argv, index)
@@ -34,7 +34,7 @@ fn parse_args(argv: List<String>) -> Result<CliArgs, String>
       "--input" | "-i" =>
         cfg = CliArgs { ..cfg, input: value }
       "--dir" =>
-        cfg = CliArgs { ..cfg, directory: value }
+        cfg = CliArgs { ..cfg, directories: cfg.directories.push(value) }
       "--out" | "-o" =>
         cfg = CliArgs { ..cfg, output: value }
       "--report" =>
@@ -47,9 +47,9 @@ fn parse_args(argv: List<String>) -> Result<CliArgs, String>
         cfg = CliArgs { ..cfg, compiler: value }
       _ => return Err("unknown option " + flag)
     index = index + 2
-  if (cfg.input == "") == (cfg.directory == "")
+  if (cfg.input == "") == (cfg.directories.len() == 0)
     return Err("pass one of --input FILE.ast.json or --dir APP")
-  if cfg.directory != "" and cfg.output == ""
+  if cfg.directories.len() > 0 and cfg.output == ""
     return Err("--dir requires --out DIRECTORY")
   Ok(cfg)
 
@@ -152,14 +152,17 @@ fn write_directory(cfg: CliArgs) -> Result<Unit, String>
     if not fs::is_dir(destination) { return Err("output path already exists") }
     let existing = fs::list_dir(destination)?
     if existing.len() != 0 { return Err("output directory must be empty") }
-  let directory = absolute(cfg.directory)
+  let directories = cfg.directories.map(absolute)
   let options = ex2ins::default_options()
   let app = if cfg.extractor == ""
-    let input = checked_command("elixir", [extractor, "--dir-stream", directory], os::cwd())?
+    let input = checked_command("elixir", [extractor, "--dir-stream"] + directories, os::cwd())?
     ex2ins::lower_app_stream(input, options)?
   else
-    let input = checked_command("elixir", [extractor, "--dir", directory], os::cwd())?
-    ex2ins::lower_app_json(input, options)?
+    var documents: List<String> = []
+    for directory in directories
+      let input = checked_command("elixir", [extractor, "--dir", directory], os::cwd())?
+      documents = documents.push(input)
+    ex2ins::lower_app_documents(documents, options)?
   let parent = path::dirname(destination)
   fs::mkdir_all(parent)?
   let stage = path::join(parent, "." + path::basename(destination) + ".ex2ins-" + text(cli::pid()))
@@ -173,12 +176,12 @@ fn write_directory(cfg: CliArgs) -> Result<Unit, String>
 
 fn execute(argv: List<String>) -> Result<Unit, String>
   let cfg = parse_args(argv)?
-  if cfg.directory != "" { write_directory(cfg) } else { write_single(cfg) }
+  if cfg.directories.len() > 0 { write_directory(cfg) } else { write_single(cfg) }
 
 fn usage() -> String
   "usage: ex2ins_cli --input FILE.ast.json [--out FILE.ins] [--report FILE.json]\n" +
-    "       ex2ins_cli --dir ELIXIR_APP --out DIRECTORY [--report FILE.json]\n" +
-    "Directory mode reads lib/**/*.ex with Elixir and vendors the Instar compatibility packages.\n" +
+    "       ex2ins_cli --dir ELIXIR_APP [--dir ELIXIR_DEP ...] --out DIRECTORY [--report FILE.json]\n" +
+    "Directory mode resolves modules across all input apps and vendors the Instar compatibility packages.\n" +
     "Use INSTAR_HOME or override paths with --packages DIRECTORY, --extractor FILE and --instar FILE."
 
 fn main() -> Unit

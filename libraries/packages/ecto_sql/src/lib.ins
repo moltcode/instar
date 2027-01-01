@@ -186,6 +186,58 @@ pub fn Repo::one(self, query: Query) -> Result<Option<Json>, String>
   if rows.len() > 1 { return Err("expected at most one row") }
   Ok(rows.get(0))
 
+// Open after initializing the database through a writer. The counter is shared
+// across actors, and the SQL runtime serializes operations on each connection.
+pub struct ReadPool
+  readers: List<Repo>
+  cursor: Table<Int, Int>
+
+fn open_wal_reader(path: String) -> Result<Repo, String>
+  let db = sql::open_readonly(path)?
+  match configure_wal_reader(db)
+    Ok(_) => Ok(Repo { db })
+    Err(error) =>
+      let _ = sql::close(db)
+      Err(error)
+
+fn configure_wal_reader(db: SqlDb) -> Result<Unit, String>
+  let journal = sql::query_one(db, "PRAGMA journal_mode", [])?
+  if json::string(journal.unwrap_or(Null), "journal_mode") != Some("wal")
+    return Err("read pool requires a SQLite WAL database")
+  sql::exec_batch(db, "PRAGMA query_only = ON")
+
+pub fn ReadPool::open(path: String, size: Int) -> Result<ReadPool, String>
+  if size < 1 or size > 32 { return Err("read pool size must be between 1 and 32") }
+  var readers: List<Repo> = []
+  for _index in 0..size
+    match open_wal_reader(path)
+      Ok(repo) =>
+        readers = readers.push(repo)
+      Err(error) =>
+        for reader in readers
+          let _ = reader.close()
+        return Err(error)
+  let cursor: Table<Int, Int> = Table::new(TableOpts { kind: Hash, heir: None, max_entries: Some(1) })
+  Ok(ReadPool { readers, cursor })
+
+fn read_pool_next(pool: ReadPool) -> Repo
+  let index = (pool.cursor.update_counter(0, 1) - 1) % pool.readers.len()
+  pool.readers[index]
+
+pub fn ReadPool::all(self, query: Query) -> Result<List<Json>, String>
+  read_pool_next(self).all(query)
+
+pub fn ReadPool::one(self, query: Query) -> Result<Option<Json>, String>
+  read_pool_next(self).one(query)
+
+// Close after the callers have finished using the pool.
+pub fn ReadPool::close(self) -> Result<Unit, String>
+  var result: Result<Unit, String> = Ok(())
+  for reader in self.readers
+    if let Err(error) = reader.close()
+      result = Err(error)
+  result
+
 fn writable_fields(changeset: Changeset) -> Result<List<MapEntry<String, Json>>, String>
   if not changeset.valid() { return Err("invalid changeset") }
   Ok(map::entries(changeset.changes))

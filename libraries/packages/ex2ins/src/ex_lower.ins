@@ -288,9 +288,15 @@ fn lower_app_roots(roots: List<Json>, opts: ExLowerOptions) -> Result<ExAppResul
   Ok(ExAppResult { ..app, modules: app.modules.map { ExGeneratedModule { ..it, source: source_header(opts) + it.source } } })
 
 pub fn ex2ins::lower_app_json(input: String, opts: ExLowerOptions) -> Result<ExAppResult, String>
-  let root = parse_ast(input)?
-  if ex_json_str(root, "schema") != "ex2ins-app/v2" { return Err("expected an ex2ins app AST") }
-  lower_app_roots(ex_json_list(root, "files"), opts)
+  ex2ins::lower_app_documents([input], opts)
+
+pub fn ex2ins::lower_app_documents(inputs: List<String>, opts: ExLowerOptions) -> Result<ExAppResult, String>
+  var roots: List<Json> = []
+  for input in inputs
+    let root = parse_ast(input)?
+    if ex_json_str(root, "schema") != "ex2ins-app/v2" { return Err("expected an ex2ins app AST") }
+    roots = roots + ex_json_list(root, "files")
+  lower_app_roots(roots, opts)
 
 pub fn ex2ins::lower_app_stream(input: String, opts: ExLowerOptions) -> Result<ExAppResult, String>
   let records = text::split(input, "\n")

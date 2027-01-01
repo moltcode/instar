@@ -270,9 +270,9 @@ bool http_parse_headers_json(const char *hdr_block, size_t hdr_len, NetBuf *hdrs
 
         bool dup = false;
         for (int i = 0; i < seen_n && !dup; i++) dup = strcmp(seen[i], lkey) == 0;
-        // Two hosts are two answers to where the request goes.
+        // Routing and authentication fields require a single value.
         if (dup && (strcmp(lkey, "host") == 0 || strcmp(lkey, "origin") == 0 ||
-                    strcmp(lkey, "x-csrf-token") == 0)) ok = false;
+                    strcmp(lkey, "authorization") == 0 || strcmp(lkey, "x-csrf-token") == 0)) ok = false;
         if (dup) continue;
         ok = seen_n < MAX_FIELDS && (seen[seen_n] = strdup(lkey)) != NULL &&
              (seen_n == 0 || nb_putc(hdrs_json, ',')) &&

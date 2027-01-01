@@ -12,11 +12,17 @@ fn lower_try_operation(node: Json, ctx: ExExprCtx) -> ExExprOut
   if kind == "rcall" and module_name == "Jason" and fun == "decode!" and args.len() == 1
     let value = ex_lower_expr(list::at(args, 0), ctx)
     return call_parts(dynamic_call("rescue_json_decode", [value.code]), [value], true)
+  if kind == "rcall" and module_name == "File" and fun == "read!" and args.len() == 1
+    let value = ex_lower_expr(list::at(args, 0), ctx)
+    return call_parts(dynamic_call("rescue_file_read", [value.code]), [value], true)
   let kernel = kind == "call" or (kind == "rcall" and module_name == "Kernel")
   if kernel and fun == "raise" and args.len() == 1 and ex_json_kind(list::at(args, 0)) == "str"
     let message = ex_lower_expr(list::at(args, 0), ctx)
     let exception = dynamic_call("exception_value", ["\"RuntimeError\"", message.code])
     return out_merge(dynamic_call("tagged", ["\"error\"", exception]), [message])
+  if ["str", "atom", "int", "float", "bool", "nil"].contains(kind) or (kind == "var" and ctx.bound.contains(ex_json_str(node, "name")))
+    let value = ex_lower_expr(node, ctx)
+    return out_merge(dynamic_call("tagged", ["\"ok\"", value.code]), [value])
   out_unsupported("try/rescue body without a recoverable adapter")
 
 fn rescue_types(node: Json, ctx: ExExprCtx) -> List<String>
@@ -29,7 +35,7 @@ fn rescue_types(node: Json, ctx: ExExprCtx) -> List<String>
   []
 
 fn lower_rescue_clauses(clauses: List<Json>, error: String, ctx: ExExprCtx) -> ExExprOut
-  var code = dynamic_call("reraise_exception", [error])
+  var code = dynamic_call("tagged", ["\"error\"", error])
   var parts: List<ExExprOut> = []
   for clause in list::reverse(clauses)
     let pattern = ex_json_list(clause, "pats").get(0).unwrap_or(Null)
@@ -47,21 +53,30 @@ fn lower_rescue_clauses(clauses: List<Json>, error: String, ctx: ExExprCtx) -> E
     let scope = pattern_scope(ctx, plan)
     let guard = guard_check(ex_node(clause, "guard"), plan, scope)
     let body = ex_lower_expr(ex_node(clause, "body"), scope)
-    code = "if " + guard.code + " " + as_block(bound_body(plan, body.code)) + " else " + as_block(code)
+    let handled = dynamic_call("tagged", ["\"ok\"", body.code])
+    code = "if " + guard.code + " " + as_block(bound_body(plan, handled)) + " else " + as_block(code)
     parts = parts + [guard, body]
   out_merge(code, parts)
 
 fn lower_try(node: Json, ctx: ExExprCtx) -> ExExprOut
-  if ex_json_list(node, "catch").len() > 0 or ex_node(node, "after") != Null
-    return out_unsupported("try with catch or after")
+  if ex_json_list(node, "catch").len() > 0 { return out_unsupported("try with catch") }
   let operation = lower_try_operation(ex_node(node, "body"), ctx)
   if operation.todos > 0 { return operation }
   let result = fresh(ctx)
   let payload = fresh(ctx)
   let unbox = dynamic_call("tuple_at", [result, "1"])
   let clauses = ex_json_list(node, "else")
-  let success = if clauses.len() == 0 { out_ok(payload) } else { lower_dispatch(clauses, "pats", [payload], "panic(\"no Elixir try else clause matched\")", ctx) }
+  let unmatched = dynamic_call("exception_value", ["\"TryClauseError\"", "Text(\"no Elixir try else clause matched\")"])
+  let failure = dynamic_call("tagged", ["\"error\"", unmatched])
+  let success = if clauses.len() == 0 { out_ok(result) } else { lower_dispatch_wrapped(clauses, "pats", [payload], failure, true, ctx) }
   let rescue = lower_rescue_clauses(ex_json_list(node, "rescue"), payload, ctx)
   let matched = dynamic_call("is_tuple_tag", [result, "\"ok\""])
   let branch = "if " + matched + " " + as_block(success.code) + " else " + as_block(rescue.code)
-  out_merge(bind_once(result, operation.code, bind_once(payload, unbox, branch)), [operation, rescue, success])
+  let selected = bind_once(result, operation.code, bind_once(payload, unbox, branch))
+  let final_result = fresh(ctx)
+  let outcome = dynamic_call("tuple_at", [final_result, "1"])
+  let ok = dynamic_call("is_tuple_tag", [final_result, "\"ok\""])
+  let finish = "if " + ok + " " + as_block(outcome) + " else " + as_block(dynamic_call("reraise_exception", [outcome]))
+  let cleanup = ex_lower_expr(ex_node(node, "after"), ctx)
+  let body = if ex_node(node, "after") == Null { finish } else { "let _ = " + cleanup.code + "; " + finish }
+  out_merge(bind_once(final_result, selected, body), [operation, rescue, success, cleanup])

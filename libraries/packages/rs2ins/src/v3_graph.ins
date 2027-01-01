@@ -49,7 +49,7 @@ struct R3CrateCatalog
   pub_types: Map<String, Bool>
   pub_fns: Map<String, Bool>
   pub_consts: Map<String, Bool>
-  ref_fn_params: Map<String, Bool>
+  ref_fn_params: Map<String, String>
   mod_uses: Map<String, List<Json>>    // base_path -> merged UseEntryAst list
   reexports: Map<String, String>       // "mod::Name" -> "target_mod::TargetName"
   glob_reexports: Map<String, List<String>> // "mod" -> ["target_mod", ...]

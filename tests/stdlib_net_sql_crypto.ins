@@ -20,6 +20,30 @@ struct ProjectRow
   name: String
   path: String
 
+test constant_time_equality_and_loopback_auth_headers
+  assert(crypto::constant_time_eq(bytes(""), bytes("")))
+  assert(crypto::constant_time_eq(bytes("abc"), bytes("abc")))
+  assert(not crypto::constant_time_eq(bytes("abc"), bytes("xbc")))
+  assert(not crypto::constant_time_eq(bytes("abc"), bytes("ab")))
+  assert(http::bearer_token(http::decode_request(json::object())) == None)
+  for value in ["Bearer a.Z_-~+/09==", "bEaReR   a.Z_-~+/09=="]
+    let req = http::decode_request(Object({ "headers": Object({ "authorization": Text(value) }) }))
+    assert(http::bearer_token(req) == Some("a.Z_-~+/09=="))
+  for value in ["Bearer", "Bearer  ", "Bearer\ttoken", "Bearer é", "Bearer token x", "Bearer =x", "Bearer a=b", "Basic abc", "Bearer abc, Bearer def", "Bearer abc\r\nx"]
+    let req = http::decode_request(Object({ "headers": Object({ "authorization": Text(value) }) }))
+    assert(http::bearer_token(req) == None)
+  for origin in ["http://localhost", "https://LOCALHOST:443", "http://127.0.0.1:80", "https://[::1]:65535"]
+    assert(http::is_loopback_origin(origin))
+  let invalid_origins = [
+    "null", "http://localhost.evil", "http://localhost@evil.test", "http://evil.test@localhost",
+    "http://localhost/", "http://localhost#x", "http://localhost?x", "file://localhost",
+    "http://localhost:", "http://localhost:+80", "http://localhost:65536", "http://localhost:８０",
+    "http://localhost:80/path", "http://localhost http://localhost", "http://[::1]evil",
+    "http://[::ffff:127.0.0.1]", "http://127.1", " http://localhost",
+  ]
+  for origin in invalid_origins
+    assert(not http::is_loopback_origin(origin))
+
 test crypto_primitives_and_rfc_vectors
   // SHA-256("abc") — FIPS 180-4 / RFC 6234
   assert(

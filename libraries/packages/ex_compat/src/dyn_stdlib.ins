@@ -219,5 +219,10 @@ pub fn dyn::rescue_json_decode(value: Json) -> Json
     Ok(parsed) => dyn::tagged("ok", dyn::decoded_json(parsed))
     Err(reason) => dyn::tagged("error", dyn::exception_value("Jason.DecodeError", Text(reason)))
 
+pub fn dyn::rescue_file_read(value: Json) -> Json
+  match ex_file::read(dyn::as_string(value))
+    Ok(raw) => dyn::tagged("ok", Text(raw))
+    Err(reason) => dyn::tagged("error", dyn::exception_value("File.Error", Text(reason)))
+
 pub fn dyn::reraise_exception(value: Json) -> Json
   panic(dyn::to_string(dyn::field(value, "message")))

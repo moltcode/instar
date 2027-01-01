@@ -14,14 +14,24 @@ fn query_column(node: Json, binding: String) -> String
   ""
 
 fn query_where(base: ExExprOut, binding: String, expr: Json, ctx: ExExprCtx) -> ExExprOut
-  if ex_json_kind(expr) == "binop" and ["==", "in"].contains(ex_json_str(expr, "op"))
+  let op = ex_json_str(expr, "op")
+  if ex_json_kind(expr) == "binop" and op == "and"
+    let left = query_where(base, binding, ex_node(expr, "lhs"), ctx)
+    if left.todos > 0 { return left }
+    return query_where(left, binding, ex_node(expr, "rhs"), ctx)
+  if ex_json_kind(expr) == "call" and ex_json_str(expr, "fun") == "is_nil"
+    let items = ex_json_list(expr, "args")
+    let column = query_column(items.get(0).unwrap_or(Null), binding)
+    if items.len() == 1 and column != ""
+      return call_parts(dynamic_call("ecto_where", [base.code, "\"is_nil\"", ex_quote(column), "Null"]), [base], true)
+  if ex_json_kind(expr) == "binop" and ["==", "in"].contains(op)
     let lhs = ex_node(expr, "lhs")
     let rhs = ex_node(expr, "rhs")
     let column = query_column(lhs, binding)
     let pinned = ex_json_kind(rhs) == "pin"
     if column != "" and (pinned or ["str", "atom", "int", "float", "bool", "list"].contains(ex_json_kind(rhs)))
       let value = ex_lower_expr(if pinned { ex_node(rhs, "arg") } else { rhs }, ctx)
-      let method = ex_quote(ex_json_str(expr, "op"))
+      let method = ex_quote(op)
       return call_parts(dynamic_call("ecto_where", [base.code, method, ex_quote(column), value.code]), [base, value], true)
   out_unsupported("Ecto.Query predicate")
 

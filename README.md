@@ -253,6 +253,10 @@ The [language tests](tests/language.ins) cover nested data, optional fields and 
 | `make bench-libs` | Measure library throughput, source size, fresh check and release build time, native run time and peak RSS. Rust and tokenizer tooling are optional. |
 | `make bench-gateway` | Measure 1,000 sequential `projects:list` calls after 50 warmups in the release build. Report median, p95 and p99. |
 
+The compiler heap defaults to 1024 MiB. Set `INSTAR_COMPILER_HEAP_LIMIT_MB`
+to a positive decimal integer to change it, up to 8192 MiB. Invalid settings
+use the default.
+
 The [gateway test](examples/workspace_gateway/apps/gateway/tests/e2e.ins) runs two Instar clients and the server in one process. One client writes a project and renames it. The other receives both invalidations. Each timed call encodes the request, crosses a loopback ETF WebSocket, reads one row from SQLite, decodes the typed reply and checks its contents. This measures a warm local read with one request in flight.
 
 ### Benchmark a library

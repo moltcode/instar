@@ -106,8 +106,8 @@ struct R2State
   list_elem_types: Map<String, String>
   generic_type_aliases: Map<String, String>
   mod_aliases: Map<String, String>
-  ref_fn_params: Map<String, Bool>
-  ref_bytes_vars: Map<String, Bool>
+  ref_fn_params: Map<String, String>
+  ref_vec_vars: Map<String, String>
   enum_self_var: String
   gpui_symbols: Map<String, Bool>
   expected_ret_ty: String
@@ -247,7 +247,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     generic_type_aliases: Map::new(),
     mod_aliases: Map::new(),
     ref_fn_params: Map::new(),
-    ref_bytes_vars: Map::new(),
+    ref_vec_vars: Map::new(),
     enum_self_var: "",
     gpui_symbols: Map::new(),
     expected_ret_ty: "",

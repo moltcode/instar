@@ -265,24 +265,63 @@ fn lower_list(node: Json, ctx: ExExprCtx) -> ExExprOut
   let prefix = lower_sequence("list", list::take(items, items.len() - 1), ctx)
   out_merge(dynamic_call("op", ["\"++\"", prefix.code, cons.code]), [prefix, cons])
 
-fn lower_for(gens: List<Json>, index: Int, body: Json, ctx: ExExprCtx) -> ExExprOut
-  if index == gens.len()
-    let lowered = ex_lower_expr(body, ctx)
-    return out_merge("Array([" + lowered.code + "])", [lowered])
+fn lower_for(gens: List<Json>, index: Int, leaf: fn(ExExprCtx) -> ExExprOut, ctx: ExExprCtx) -> ExExprOut
+  if index == gens.len() { return leaf(ctx) }
   let step = list::at(gens, index)
   if ex_json_kind(step) == "bind"
     let subject = fresh(ctx)
     let values = ex_lower_expr(ex_node(step, "expr"), ctx)
-    let plan = plan_pattern(ex_node(step, "pat"), subject, ctx, empty_pattern())
+    let pat = ex_node(step, "pat")
+    let guarded = ex_json_kind(pat) == "guarded"
+    let plan = plan_pattern(if guarded { ex_node(pat, "pat") } else { pat }, subject, ctx, empty_pattern())
     let scope = pattern_scope(ctx, plan)
-    let guard = guard_check(Null, plan, scope)
-    let rest = lower_for(gens, index + 1, body, scope)
+    let guard = guard_check(ex_node(pat, "guard"), plan, scope)
+    let rest = lower_for(gens, index + 1, leaf, scope)
     let selected = "if " + guard.code + " " + as_block(bound_body(plan, rest.code)) + r" else { Array([]) }"
     let code = dynamic_call("enum_fun", ["\"flat_map\"", values.code, "Null", "|" + subject + "| " + as_block(selected)])
     return out_merge(code, [values, guard, rest])
+  if ex_json_kind(step) == "assign"
+    let assignment = lower_assignment(step, ctx)
+    let rest = lower_for(gens, index + 1, leaf, assignment.scope)
+    let selected = "if " + dynamic_call("truthy", [assignment.result]) + " " + as_block(rest.code) + r" else { Array([]) }"
+    return out_merge("if true " + as_block(assignment.part.code + "; " + selected) + r" else { Array([]) }", [assignment.part, rest])
   let predicate = ex_lower_expr(step, ctx)
-  let rest = lower_for(gens, index + 1, body, ctx)
+  let rest = lower_for(gens, index + 1, leaf, ctx)
   out_merge("if " + dynamic_call("truthy", [predicate.code]) + " " + as_block(rest.code) + r" else { Array([]) }", [predicate, rest])
+
+fn lower_comprehension(node: Json, ctx: ExExprCtx) -> ExExprOut
+  let gens = ex_json_list(node, "gens")
+  let initial = ex_node(node, "reduce")
+  let unique = ex_node(node, "uniq")
+  let target = ex_node(node, "into")
+  if initial != Null
+    if unique != Null or target != Null { return out_unsupported("comprehension reduce combined with uniq or into") }
+    let clauses = ex_json_list(node, "reduce_clauses")
+    if clauses.len() == 0 { return out_unsupported("comprehension reduce without clauses") }
+    let start = ex_lower_expr(initial, ctx)
+    let acc = fresh(ctx)
+    let iterations = lower_for(gens, 0, |scope| {
+      let current = acc + ".get()";
+      let next = lower_dispatch(clauses, "pats", [current], "panic(\"no Elixir reduce clause matched\")", scope);
+      out_merge("if true { let _ = " + acc + ".set(" + next.code + r"); Array([]) } else { Array([]) }", [next])
+    }, ctx)
+    let code = "let " + acc + ": Ref<Json> = Ref::new(" + start.code + "); let _ = " + iterations.code + "; " + acc + ".get()"
+    return out_merge("if true " + as_block(code) + r" else { Null }", [start, iterations])
+  if unique != Null and ex_json_kind(unique) != "bool" { return out_unsupported("comprehension uniq option") }
+  let body = ex_node(node, "body")
+  let items = lower_for(gens, 0, |scope| {
+    let lowered = ex_lower_expr(body, scope);
+    out_merge("Array([" + lowered.code + "])", [lowered])
+  }, ctx)
+  let values = if ex_node(unique, "v") == Boolean(true)
+    out_merge(dynamic_call("enum_call", ["\"uniq\"", "[" + items.code + "]"]), [items])
+  else
+    items
+  if target == Null { return values }
+  let into = ex_lower_expr(target, ctx)
+  let destination = fresh(ctx)
+  let collect = dynamic_call("enum_call", ["\"into\"", "[" + values.code + ", " + destination + "]"])
+  out_merge(bind_once(destination, into.code, collect), [into, values])
 
 pub fn ex_lower_expr(node: Json, ctx: ExExprCtx) -> ExExprOut
   let kind = ex_json_kind(node)
@@ -356,10 +395,7 @@ pub fn ex_lower_expr(node: Json, ctx: ExExprCtx) -> ExExprOut
       let chain = lower_with(gens, 0, body, handler, ctx)
       let build = "let {handler}: fn(Json) -> Json = |{subject}| " + as_block(dispatch.code)
       out_merge("if true " + as_block(build + "; " + chain.code) + r" else { Null }", [dispatch, chain])
-    "for" =>
-      if ex_node(node, "into") != Null or ex_node(node, "reduce") != Null
-        return out_unsupported("comprehension options")
-      lower_for(ex_json_list(node, "gens"), 0, ex_node(node, "body"), ctx)
+    "for" => lower_comprehension(node, ctx)
     "fn" => lower_lambda(ex_json_list(node, "clauses"), ctx)
     "capture" | "capture_ref" =>
       if ex_json_kind(ex_node(node, "body")) == "int" and ex_node(node, "arity") == Null

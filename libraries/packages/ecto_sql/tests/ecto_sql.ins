@@ -1,10 +1,17 @@
 // SPDX-License-Identifier: MIT
 import std::fs
 import std::json
+import std::net
+import std::pubsub
+import std::rpc
 import std::sql
+import std::time
 
 fn sql_ok<T>(result: Result<T, String>) -> T
   match result { Ok(value) => value, Err(error) => panic(error) }
+
+fn sql_failed<T>(result: Result<T, String>) -> Bool
+  match result { Ok(_) => false, Err(_) => true }
 
 fn fixture_changes(name: String, group_name: Json) -> Changeset
   let params = Object({ "name": Text(name), "group": group_name })
@@ -87,3 +94,70 @@ test file_repositories_share_write_ahead_log
   sql_ok(reader.close())
   sql_ok(writer.close())
   sql_ok(fs::remove_all(dir))
+
+test wal_read_pool_observes_commits_and_rejects_writes
+  let dir = sql_ok(fs::temp_dir("ecto-sql-read-pool"))
+  let path = dir + "/people.db"
+  let writer = people_repo(path)
+  assert(sql_failed(ReadPool::open(path, 0)))
+  assert(sql_failed(ReadPool::open(path, 33)))
+  let readers = sql_ok(ReadPool::open(path, 3))
+  assert(readers.readers.len() == 3)
+  let people = Query::from("people")
+  for reader in readers.readers
+    assert(sql::scalar_int(reader.db, "PRAGMA query_only", [], "query_only") == Ok(1))
+    assert(sql_failed(reader.insert("people", fixture_changes("Forbidden", Null))))
+    assert(sql_failed(reader.exec_schema("CREATE TEMP TABLE forbidden (id INTEGER)")))
+  assert(readers.all(people) == Ok([]))
+  sql_ok(writer.transaction(|tx| {
+    let _ = tx.insert("people", fixture_changes("Committed", Null))?
+    assert(readers.all(people) == Ok([]))
+    Ok(())
+  }))
+  for _index in 0..readers.readers.len()
+    let row = sql_ok(readers.one(people)).unwrap_or(Null)
+    assert(json::string(row, "name") == Some("Committed"))
+  sql_ok(readers.close())
+  assert(sql_failed(readers.all(people)))
+  sql_ok(writer.close())
+  sql_ok(fs::remove_all(dir))
+
+fn hot_read_p50(label: String, read: fn() -> Json) -> Int
+  for _index in 0..50
+    let _ = read()
+  var samples: List<Int> = []
+  for _index in 0..1000
+    let start = time::mono_ns()
+    let row = read()
+    let elapsed = time::mono_ns() - start
+    assert(json::string(row, "name") == Some("Sample"))
+    samples = samples.push(elapsed)
+  let sorted = samples.sort(|sample| sample)
+  let p50 = sorted[499]
+  print("{label} p50 {p50} ns, p95 {sorted[949]} ns, p99 {sorted[989]} ns")
+  p50
+
+test wal_read_pool_hot_read_p50
+  if env::get("INSTAR_BENCH_SQLITE_READ_POOL") != Some("1") { return () }
+  let dir = sql_ok(fs::temp_dir("ecto-sql-read-bench"))
+  let path = dir + "/people.db"
+  let writer = people_repo(path)
+  let _ = sql_ok(writer.insert("people", fixture_changes("Sample", Null)))
+  let readers = sql_ok(ReadPool::open(path, 4))
+  let query = Query::from("people").where_eq("id", Integer(1))
+  let direct = hot_read_p50("SQLite WAL pool", || sql_ok(readers.one(query)).unwrap_or(Null))
+
+  let opts = RpcServerOpts { ..rpc::default_opts(0, pubsub::start()), auth_token: "fixture-token" }
+  let server = sql_ok(rpc::serve(opts, |_ctx, _event, _payload| {
+    match readers.one(query) { Ok(row) => rpc::ok(row.unwrap_or(Null)), Err(reason) => rpc::err("sqlite", reason) }
+  }))
+  let client = sql_ok(rpc::connect_etf("ws://127.0.0.1:{server.port}/api/socket/websocket", "fixture-token"))
+  let payload = json::object()
+  let _ = sql_ok(rpc::join(client, "rpc:dashboard", payload))
+  let round_trip = hot_read_p50("Loopback ETF read RPC", || sql_ok(rpc::call(client, "rpc:dashboard", "people:get", payload)))
+  rpc::close(client)
+  sql_ok(net::close_listener(server.listener))
+  sql_ok(readers.close())
+  sql_ok(writer.close())
+  sql_ok(fs::remove_all(dir))
+  assert(direct < 100000 and round_trip < 100000)

@@ -285,6 +285,7 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "fmt")) return instar_driver_fmt(argc - 2, argv + 2);
     if (!strcmp(argv[1], "pkg")) return instar_driver_pkg(argc - 2, argv + 2);
+    lm_configure_compiler_heap();
     lm_mode = argv[1];
     bool tool = !strcmp(lm_mode, "tool");
     bool emit = !strcmp(lm_mode, "emit") || tool;

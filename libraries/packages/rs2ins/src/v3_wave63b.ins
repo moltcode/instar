@@ -627,16 +627,13 @@ fn r3b_lower_select_macro(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
   cur = bo.state
   r2_expr_ok_pre(cur, bo.code, pre + bo.prelude)
 
-fn r3b_is_bytes_mut_ref_ty(ty: Json) -> Bool
+fn r3b_mut_vec_kind(ty: Json) -> String
   if r2_j_str(ty, "kind") != "ref" or not r2_j_bool(ty, "is_mut")
-    return false
-  match r2_j_get(ty, "elem")
-    Some(inner) =>
-      if r2_j_str(inner, "smart_ptr") == "vec"
-        let args = r2_j_arr(inner, "args")
-        return args.len() == 1 and r2_is_byte_elem(List::at(args, 0))
-    None => ()
-  false
+    return ""
+  let inner = r2_j_get(ty, "elem").unwrap_or(Null)
+  if r2_j_str(inner, "smart_ptr") != "vec" { return "" }
+  let args = r2_j_arr(inner, "args")
+  if args.len() == 1 and r2_is_byte_elem(args[0]) { "bytes" } else { "list" }
 
 fn r3b_collect_ref_params(items: List<Json>, st: R2State) -> R2State
   var cur = st
@@ -650,76 +647,71 @@ fn r3b_collect_ref_params(items: List<Json>, st: R2State) -> R2State
             if r2_j_str(p, "kind") == "typed"
               match r2_j_get(p, "ty")
                 Some(ty) =>
-                  if r3b_is_bytes_mut_ref_ty(ty)
-                    cur = R2State { ..cur, ref_fn_params: cur.ref_fn_params.insert(fn_key + "::" + text(idx), true) }
+                  let kind = r3b_mut_vec_kind(ty)
+                  if kind != ""
+                    cur = R2State { ..cur, ref_fn_params: cur.ref_fn_params.insert(fn_key + "::" + text(idx), kind) }
                 None => ()
             idx = idx + 1
         None => ()
   cur
 
-fn r3b_fn_has_mut_ref_call_arg(blk: Json, fn_ref_params: Map<String, Bool>) -> Map<String, Bool>
-  var out: Map<String, Bool> = Map::new()
-  for stmt in r2_j_arr(blk, "stmts")
-    let sk = r2_j_str(stmt, "kind")
-    if sk == "expr"
-      out = match r2_j_get(stmt, "expr")
-        Some(ex) => r3b_scan_ref_arg_expr(ex, fn_ref_params, out)
-        None => out
-    else if sk == "let"
-      out = match r2_j_get(stmt, "init")
-        Some(ex) => r3b_scan_ref_arg_expr(ex, fn_ref_params, out)
-        None => out
-  out
+fn r3b_ref_callee(callee: Json, self_ty: String, st: R2State) -> String
+  let segments = r2_join_path(callee, "path")
+  if segments.len() == 1
+    let raw = List::at(segments, 0)
+    return st.local_fns.get(raw).unwrap_or(r3_resolve_fn_name(raw, st))
+  r2_lower_expr_path(callee, self_ty, st).code
 
-fn r3b_scan_ref_arg_expr(ex: Json, fn_ref_params: Map<String, Bool>, out: Map<String, Bool>) -> Map<String, Bool>
+// Walk the full expression tree so a borrow in a match arm, condition or
+// nested call is discovered before the containing local is lowered.
+fn r3b_scan_ref_arg_expr(ex: Json, self_ty: String, st: R2State, out: Map<String, String>) -> Map<String, String>
   var cur = out
-  let k = r2_j_str(ex, "kind")
-  if k == "call"
-    match r2_j_get(ex, "receiver")
-      Some(r) =>
-        if r2_j_str(r, "kind") == "path"
-          let fn_name = r2_safe_fn_name(r2_last_seg(r2_join_path(r, "path")))
-          var idx = 0
-          for a in r2_j_arr(ex, "args")
-            match fn_ref_params.get(fn_name + "::" + text(idx))
-              Some(true) =>
-                if r2_j_str(a, "kind") == "ref" and r2_j_bool(a, "is_mut")
-                  match r2_j_get(a, "expr")
-                    Some(inner) =>
-                      if r2_j_str(inner, "kind") == "path"
-                        let segs = r2_join_path(inner, "path")
-                        if segs.len() == 1
-                          cur = cur.insert(r2_safe_ident(List::at(segs, 0)), true)
-                    None => ()
-              _ => ()
-            idx = idx + 1
-      None => ()
-  for a in r2_j_arr(ex, "args")
-    cur = r3b_scan_ref_arg_expr(a, fn_ref_params, cur)
-  match r2_j_get(ex, "block")
-    Some(b) =>
-      for s in r2_j_arr(b, "stmts")
-        cur = match r2_j_get(s, "expr")
-          Some(se) => r3b_scan_ref_arg_expr(se, fn_ref_params, cur)
-          None => cur
-    None => ()
+  if r2_j_str(ex, "kind") == "call"
+    let callee = r2_j_get(ex, "receiver").unwrap_or(Null)
+    if r2_j_str(callee, "kind") == "path"
+      let name = r3b_ref_callee(callee, self_ty, st)
+      var index = 0
+      for argument in r2_j_arr(ex, "args")
+        if r2_j_str(argument, "kind") == "ref" and r2_j_bool(argument, "is_mut")
+          if let Some(kind) = st.ref_fn_params.get(name + "::" + text(index))
+            let inner = r2_j_get(argument, "expr").unwrap_or(Null)
+            let segments = r2_join_path(inner, "path")
+            if r2_j_str(inner, "kind") == "path" and segments.len() == 1
+              cur = cur.insert(r2_safe_ident(List::at(segments, 0)), kind)
+        index = index + 1
+  match ex
+    Object(fields) =>
+      for field in map::values(fields)
+        cur = r3b_scan_ref_arg_expr(field, self_ty, st, cur)
+    Array(items) =>
+      for item in items
+        cur = r3b_scan_ref_arg_expr(item, self_ty, st, cur)
+    _ => ()
   cur
+
+fn r3b_lower_ref_call_args(callee: Json, args: List<Json>, self_ty: String, st: R2State) -> (List<String>, List<String>, R2State)
+  let (codes, prelude, lowered) = r2_lower_args(args, self_ty, st)
+  if st.ref_fn_params.len() == 0 or not codes.any { ends_with(it, ".get()") } { return (codes, prelude, lowered) }
+  let name = r3b_ref_callee(callee, self_ty, st)
+  var result: List<String> = []
+  var index = 0
+  for code in codes
+    let pass_ref = st.ref_fn_params.contains(name + "::" + text(index))
+    if pass_ref and ends_with(code, ".get()")
+      result = result.push(text::slice(code, 0, code.len() - 6))
+    else
+      result = result.push(code)
+    index = index + 1
+  (result, prelude, lowered)
 
 fn r3b_resolve_mod_alias(seg0: String, st: R2State) -> Option<String>
   match st.mod_aliases.get(seg0)
     Some(target) => Some(target)
     None => None
 
-fn r3b_is_bytes_ref_var(code: String, st: R2State) -> Bool
+fn r3b_is_vec_ref_var(code: String, st: R2State) -> Bool
   let base = if ends_with(code, ".get()") { text::slice(code, 0, code.len() - 6) } else { code }
-  match st.ref_bytes_vars.get(base)
-    Some(true) => true
-    _ => false
-
-fn r3b_read_bytes_expr(r_code: String, st: R2State) -> String
-  if r3b_is_bytes_ref_var(r_code, st) and not ends_with(r_code, ".get()")
-    return r_code + ".get()"
-  r_code
+  st.ref_vec_vars.contains(base)
 
 fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
   if r_code == "_"
@@ -727,15 +719,13 @@ fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
   if ends_with(r_code, ".get()")
     let base = text::slice(r_code, 0, r_code.len() - 6)
     return base + ".set(" + rhs + ")"
-  if r3b_is_bytes_ref_var(r_code, st)
+  if r3b_is_vec_ref_var(r_code, st)
     return r_code + ".set(" + rhs + ")"
   r64e_assign_recv_code(r_code, rhs)
 
 fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State, recv_ast: Json) -> Option<R2ExprOut>
-  let is_bytes_recv = rkind == "bytes" or r3b_is_bytes_ref_var(r_code, st)
-  let rv = r3b_read_bytes_expr(r_code, st)
-  if mname == "len" and margs.len() == 0 and r3b_is_bytes_ref_var(r_code, st)
-    return Some(r2_expr_ok_pre(st, rv + ".len()", r_pre))
+  let is_bytes_recv = rkind == "bytes"
+  let rv = r_code
   if mname == "copy_from_slice" and margs.len() == 1
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let src = List::at(ac, 0)

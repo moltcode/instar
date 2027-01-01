@@ -4,6 +4,14 @@ work=$(mktemp -d bin/check.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' INT TERM HUP
 
+if INSTAR_COMPILER_HEAP_LIMIT_MB=1 bin/instarc tool bin/compiler.ins > /dev/null 2> "$work/heap.stderr"; then
+    echo 'the compiler unexpectedly fit in a 1 MiB heap' >&2
+    exit 1
+fi
+grep -Eq 'L002 compiler (memory|buffer) limit exceeded' "$work/heap.stderr"
+INSTAR_COMPILER_HEAP_LIMIT_MB=invalid bin/instarc tool bin/compiler.ins > "$work/heap.c"
+cmp bin/stage3.c "$work/heap.c"
+
 # The tested compiler must reproduce the trusted seed-built compiler's output.
 for sample in examples/*.ins tests/*.ins; do
     bin/stage1 check "$sample"

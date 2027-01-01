@@ -5,6 +5,7 @@
 
 defmodule Ex2InsAst do
   def main(args) do
+    :ok = :io.setopts(:standard_io, encoding: :unicode)
     {out_path, files} = parse_args(args, nil, [])
 
     case files do
@@ -12,15 +13,15 @@ defmodule Ex2InsAst do
         roots = Enum.map(app_paths(dir), &extract_file/1)
         write_json(%{"schema" => "ex2ins-app/v2", "files" => roots}, out_path)
 
-      ["--dir-stream", dir] ->
-        write_app_stream(app_paths(dir), out_path)
+      ["--dir-stream", dir | dirs] ->
+        write_app_stream(Enum.flat_map([dir | dirs], &app_paths/1), out_path)
 
       [path] ->
         write_json(extract_file(path), out_path)
 
 
       _ ->
-        IO.puts(:stderr, "usage: elixir ex2ins_ast.exs [--out PATH] FILE.ex | --dir APP | --dir-stream APP")
+        IO.puts(:stderr, "usage: elixir ex2ins_ast.exs [--out PATH] FILE.ex | --dir APP | --dir-stream APP [APP...]")
         System.halt(2)
     end
   end
@@ -553,7 +554,7 @@ defmodule Ex2InsAst do
   end
 
   defp enc_ast({:with, _, args}) when is_list(args) do
-    {kw_list, gens} = split_last_kw(args)
+    {kw_list, gens} = split_trailing_keywords(args)
     do_body = Keyword.get(kw_list, :do, nil)
     else_clauses = Keyword.get(kw_list, :else, [])
 
@@ -566,7 +567,7 @@ defmodule Ex2InsAst do
   end
 
   defp enc_ast({:for, _, args}) when is_list(args) do
-    {kw_list, gens} = split_last_kw(args)
+    {kw_list, gens} = split_trailing_keywords(args)
     do_body = Keyword.get(kw_list, :do, nil)
     into_expr = Keyword.get(kw_list, :into, nil)
     reduce_expr = Keyword.get(kw_list, :reduce, nil)
@@ -575,8 +576,10 @@ defmodule Ex2InsAst do
       "k" => "for",
       "gens" => Enum.map(gens, &enc_ast/1),
       "body" => enc_ast(do_body),
-      "into" => if(into_expr != nil, do: enc_ast(into_expr), else: nil),
-      "reduce" => if(reduce_expr != nil, do: enc_ast(reduce_expr), else: nil)
+      "into" => if(Keyword.has_key?(kw_list, :into), do: enc_ast(into_expr), else: nil),
+      "reduce" => if(Keyword.has_key?(kw_list, :reduce), do: enc_ast(reduce_expr), else: nil),
+      "reduce_clauses" => if(Keyword.has_key?(kw_list, :reduce), do: enc_clauses(do_body), else: []),
+      "uniq" => if(Keyword.has_key?(kw_list, :uniq), do: enc_ast(Keyword.fetch!(kw_list, :uniq)), else: nil)
     }
   end
 
@@ -740,12 +743,10 @@ defmodule Ex2InsAst do
 
   defp enc_clauses(other), do: [%{"pats" => [], "guard" => nil, "body" => enc_ast(other)}]
 
-  defp split_last_kw(args) do
-    if args != [] and Keyword.keyword?(List.last(args)) do
-      {List.last(args), Enum.drop(args, -1)}
-    else
-      {[], args}
-    end
+  # A do/end block may be a separate keyword list from options such as into.
+  defp split_trailing_keywords(args) do
+    {options, positional} = args |> Enum.reverse() |> Enum.split_while(&Keyword.keyword?/1)
+    {options |> Enum.reverse() |> Enum.concat(), Enum.reverse(positional)}
   end
 
   defp alias_name({:__aliases__, _, parts}) when is_list(parts) do

@@ -118,6 +118,42 @@ fn http::read_upload(upload: HttpUpload) -> Result<Option<Bytes>, String>
 fn http::header(req: HttpReq, name: String) -> Option<String>
   json::string(req.headers, text::lower_ascii(name))
 
+// The HTTP parser strips surrounding header whitespace. Within the field,
+// RFC 6750 requires spaces between the scheme and the token.
+fn http::bearer_token(req: HttpReq) -> Option<String>
+  let raw = option::unwrap_or(http::header(req, "authorization"), "")
+  if not starts_with(text::lower_ascii(raw), "bearer ") { return None }
+  var start = 7
+  while start < raw.len() and text::slice_utf8(raw, start, start + 1) == Some(" ")
+    start = start + 1
+  let token = text::slice_utf8(raw, start, bytes(raw).len()).unwrap_or("")
+  if token == "" or starts_with(token, "=") { return None }
+  let alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~+/"
+  var padding = false
+  for character in text::chars(token)
+    if character == "="
+      padding = true
+    else if padding or not alphabet.contains(character)
+      return None
+  Some(token)
+
+// Match browser Origin values with an optional port and no URL path.
+fn http::is_loopback_origin(origin: String) -> Bool
+  let parts = text::split(text::lower_ascii(origin), "://")
+  if parts.len() != 2 { return false }
+  let scheme = parts[0]
+  if scheme != "http" and scheme != "https" { return false }
+  let authority = parts[1]
+  for host in ["localhost", "127.0.0.1", "[::1]"]
+    if authority == host { return true }
+    if starts_with(authority, host + ":")
+      let start = host.len() + 1
+      let port = text::slice_utf8(authority, start, bytes(authority).len()).unwrap_or("")
+      if port.len() < 1 or port.len() > 5 { return false }
+      if text::chars(port).any(|digit| not "0123456789".contains(digit)) { return false }
+      return text::parse_int(port).unwrap_or(65536) <= 65535
+  false
+
 fn http::resp_header(resp: HttpResp, name: String) -> Option<String>
   json::string(resp.headers, text::lower_ascii(name))
 

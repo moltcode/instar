@@ -27,6 +27,17 @@ int lm_json;
 extern _Noreturn void lm_error(const char *, const char *, int, int, int, int);
 static int source_line = 1, source_col = 1, source_start, source_end;
 static uintptr_t compiler_stack;
+static uint64_t compiler_heap_limit = (uint64_t)LM_COMPILER_HEAP_DEFAULT_MB << 20;
+
+void lm_configure_compiler_heap(void) {
+    const char *setting = getenv("INSTAR_COMPILER_HEAP_LIMIT_MB");
+    if (!setting || !*setting || setting[strspn(setting, "0123456789")])
+        return;
+    // strtoull saturates on overflow, which also takes the configured maximum.
+    unsigned long long mb = strtoull(setting, NULL, 10);
+    if (mb > LM_COMPILER_HEAP_MAX_MB) mb = LM_COMPILER_HEAP_MAX_MB;
+    if (mb > 0) compiler_heap_limit = (uint64_t)mb << 20;
+}
 #endif
 
 _Noreturn void lm_fail(const char *s) {
@@ -112,7 +123,7 @@ static Obj *alloc_obj_in(LmHeap *h, int kind, int n, size_t payload_bytes, size_
     if (n < 0 || payload_bytes > INT_MAX || charged_bytes > (size_t)INT_MAX + sizeof(Obj))
         lm_fail("value too large");
 #ifdef INSTAR_TOOL
-    if (h->live_bytes + charged_bytes > LM_COMPILER_HEAP_LIMIT)
+    if (charged_bytes > compiler_heap_limit || h->live_bytes > compiler_heap_limit - charged_bytes)
         lm_fail("compiler memory limit exceeded");
 #endif
     Obj *o = NULL;

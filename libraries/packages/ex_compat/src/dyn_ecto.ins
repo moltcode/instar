@@ -72,6 +72,8 @@ pub fn dyn::ecto_where(base: Json, op: String, field: String, value: Json) -> Js
   let input = dyn::plain_json(value)
   if op == "in"
     return box_query(query.where_in(field, dyn::items(input)))
+  if op == "is_nil"
+    return box_query(query.where_eq(field, Null))
   if input == Null { panic("Ecto.Query equality against nil requires is_nil") }
   box_query(query.where_eq(field, input))
 

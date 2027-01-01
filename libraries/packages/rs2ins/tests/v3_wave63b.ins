@@ -108,7 +108,7 @@ test v3b_select_and_macro_rules_zero_g_macro
   let _ = os::capture("rm", ["-rf", root])
 
 test v3b_bytes_helpers_const_match_and_mut_buf
-  let lib_rs = "const TAG_PING: u8 = 10;\nconst TAG_PONG: u8 = 20;\npub fn classify(tag: u8) -> i64 \u007b\n  match tag \u007b\n    TAG_PING => 1,\n    TAG_PONG => 2,\n    _ => 0,\n  \u007d\n\u007d\npub fn append_pair(buf: &mut Vec<u8>, v: u8) \u007b\n  buf.push(v);\n  buf.push(v + 1);\n\u007d\npub fn build_len() -> usize \u007b\n  let mut buf: Vec<u8> = Vec::new();\n  append_pair(&mut buf, 5);\n  buf.len()\n\u007d\npub fn rev_first(raw: &[u8]) -> u8 \u007b\n  let rev = raw.rev();\n  let mut dst: Vec<u8> = [0u8, 0u8, 0u8];\n  dst.copy_from_slice(&rev);\n  dst.first().unwrap_or(0)\n\u007d\n"
+  let lib_rs = "const TAG_PING: u8 = 10;\nconst TAG_PONG: u8 = 20;\npub fn classify(tag: u8) -> i64 \u007b\n  match tag \u007b\n    TAG_PING => 1,\n    TAG_PONG => 2,\n    _ => 0,\n  \u007d\n\u007d\npub fn append_pair(buf: &mut Vec<u8>, v: u8) \u007b\n  buf.push(v);\n  buf.push(v + 1);\n\u007d\npub fn build_len() -> usize \u007b\n  let mut buf = Vec::new();\n  append_pair(&mut buf, 5);\n  buf.len()\n\u007d\npub fn rev_first(raw: &[u8]) -> u8 \u007b\n  let rev = raw.rev();\n  let mut dst: Vec<u8> = [0u8, 0u8, 0u8];\n  dst.copy_from_slice(&rev);\n  dst.first().unwrap_or(0)\n\u007d\n"
   let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-v3b-bytes-", "bytes_demo", [("src/lib.rs", lib_rs)], [])
   let hsrc = match fs::read_file(path::join(out_dir, "src/rs2ins_helpers.ins"))
     Ok(s) => s
@@ -128,6 +128,18 @@ test v3b_bytes_helpers_const_match_and_mut_buf
     Err(m) =>
       eprint("BYTES RUN FAIL: " + m)
       assert(false)
+  let _ = os::capture("rm", ["-rf", root])
+
+test v3b_mut_vec_out_parameters_preserve_values_and_return_types
+  let lib_rs = "pub mod output;\npub fn collect_values(yes: bool) -> Vec<i64> \u007b\n  let mut output: Vec<i64> = Vec::new();\n  let value = if yes \u007b output::pass(&mut output, 41) \u007d else \u007b 0 \u007d;\n  output.push(value);\n  output\n\u007d\n"
+  let output_rs = "pub fn append<T>(out: &mut Vec<T>, value: T) \u007b out.push(value); \u007d\npub fn pass(out: &mut Vec<i64>, value: i64) -> i64 \u007b\n  append(out, value);\n  append(&mut *out, value + 1);\n  out.len() as i64\n\u007d\n"
+  let files = [("src/lib.rs", lib_rs), ("src/output.rs", output_rs)]
+  let (root, out_dir, _rep) = v3b_write_and_transpile("rs2ins-v3b-out-", "vec_output", files, [])
+  let runner = "fn main() -> Unit\n  assert(collect_values(true) == [41, 42, 2])\n  assert(collect_values(false) == [0])\n"
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), runner)
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(message) => panic(message)
   let _ = os::capture("rm", ["-rf", root])
 
 test v3b_reexports_prelude_clash_and_result_map

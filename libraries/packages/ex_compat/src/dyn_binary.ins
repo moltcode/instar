@@ -19,6 +19,16 @@ pub fn dyn::as_binary(value: Json) -> Bytes
         Ok(data) => data
         Err(reason) => panic(reason)
 
+pub fn dyn::binary_starts_with(value: Json, prefix: String) -> Bool
+  if not dyn::kind(value, "binary") { return false }
+  let data = dyn::as_binary(value)
+  let prefix_bytes = bytes(prefix)
+  bytes::take(data, prefix_bytes.len()) == Some(prefix_bytes)
+
+pub fn dyn::binary_drop_prefix(value: Json, prefix: String) -> Json
+  let tail = bytes::drop(dyn::as_binary(value), bytes(prefix).len()).unwrap_or(bytes(""))
+  dyn::box_binary(tail)
+
 pub fn dyn::bitstring(parts: List<Json>) -> Json
   let buffer = bytes::builder()
   for part in parts

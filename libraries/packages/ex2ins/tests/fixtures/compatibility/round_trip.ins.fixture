@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: MIT
+import ex_compat
+import std::json
+import std::option
+import std::text
+
+test strict_pins_and_map_set
+  let row = ex_compat::dyn::put(json::object(), ex_compat::dyn::box_atom("id"), Integer(8))
+  let counted = ex_compat::dyn::put(row, ex_compat::dyn::box_atom("count"), Integer(2))
+  assert(compatibility_match_value(Integer(8), counted) == Boolean(true))
+  assert(compatibility_match_value(Decimal(8.0), counted) == Boolean(false))
+  assert(compatibility_match_value(Integer(8), row) == Boolean(false))
+  let set = compatibility_matches_only_strict_types()
+  assert(set == ex_compat::dyn::tuple([Integer(3), Array([Integer(2)]), Boolean(true)]))
+
+test utc_clock_and_integer_prefix
+  let now = compatibility_clock()
+  assert(ex_compat::dyn::as_int(ex_compat::dyn::tuple_at(now, 0)) >= 2020)
+  let formatted = ex_compat::dyn::as_string(ex_compat::dyn::tuple_at(now, 1))
+  assert(ends_with(formatted, "Z"))
+  assert(compatibility_parse(Text("-2Af tail"), Integer(16)) == ex_compat::dyn::tuple([Integer(-687), Text(" tail")]))
+  assert(compatibility_parse(Text("+42雪"), Integer(10)) == ex_compat::dyn::tuple([Integer(42), Text("雪")]))
+  assert(compatibility_parse(Text("-9223372036854775808!"), Integer(10)) == ex_compat::dyn::tuple([Integer(-9223372036854775807 - 1), Text("!")]))
+  assert(compatibility_parse(Text("g"), Integer(16)) == ex_compat::dyn::box_atom("error"))
+
+test parameterized_queries
+  let query = compatibility_selected(Text("unsafe ' input"), Array([Integer(7), Integer(11)]))
+  let statement = ex_compat::dyn::ecto_statement(query)
+  assert(statement.params == [Text("unsafe ' input"), Integer(7), Integer(11)])
+  assert(statement.sql == "SELECT * FROM \"entries\" WHERE \"entries\".\"id\" = ? AND \"entries\".\"group_id\" IN (?, ?)")
+
+test recoverable_decode_and_raise
+  assert(compatibility_decode(Text("{\"answer\":9}")) == ex_compat::dyn::tagged("answer", Integer(9)))
+  assert(compatibility_decode(Text("broken JSON")) == ex_compat::dyn::box_atom("invalid_json"))
+  assert(compatibility_raise_message() == Text("fixture"))
+
+test actor_self_and_colliding_names
+  assert(compatibility_actor_total() == Integer(5))
+  assert(compatibility_collision() == ex_compat::dyn::tuple([Text("outer"), Text("inner")]))

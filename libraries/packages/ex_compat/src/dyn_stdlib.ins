@@ -3,6 +3,7 @@ import std::json
 import std::list
 import std::math
 import std::option
+import std::path
 import std::text
 import std::time
 
@@ -34,6 +35,15 @@ pub fn dyn::kernel_call(op: String, args: List<Json>) -> Json
     "raise" => panic(dyn::to_string(first))
     _ => panic("unsupported Elixir Kernel." + op)
 
+pub fn dyn::atom_to_string(value: Json) -> Json
+  if not dyn::kind(value, "atom") { panic("expected an Elixir atom") }
+  if value == Null { Text("nil") } else { Text(dyn::to_string(value)) }
+
+fn string_contains(input: String, pattern: Json) -> Bool
+  match pattern
+    Array(needles) => needles.any { ex_string::contains(input, dyn::as_string(it)) }
+    _ => ex_string::contains(input, dyn::as_string(pattern))
+
 pub fn dyn::string_call(op: String, args: List<Json>) -> Json
   let input = dyn::as_string(dyn::arg(args, 0))
   let second = dyn::arg(args, 1)
@@ -58,7 +68,7 @@ pub fn dyn::string_call(op: String, args: List<Json>) -> Json
     "replace" => Text(ex_string::replace(input, dyn::as_string(second), dyn::as_string(third)))
     "downcase" => Text(ex_string::downcase(input))
     "upcase" => Text(ex_string::upcase(input))
-    "contains?" => Boolean(ex_string::contains(input, dyn::as_string(second)))
+    "contains?" => Boolean(string_contains(input, second))
     "starts_with?" => Boolean(ex_string::starts_with(input, dyn::as_string(second)))
     "ends_with?" => Boolean(ex_string::ends_with(input, dyn::as_string(second)))
     "match?" => Boolean(ex_regex::match_p(dyn::as_string(second), input))
@@ -188,3 +198,26 @@ pub fn dyn::logger_call(op: String, args: List<Json>) -> Json
     "error" => ex_logger::error(message)
     _ => panic("unsupported Elixir Logger." + op)
   dyn::box_atom("ok")
+
+// Portable OTP bundles can place each application's resources under APP/priv.
+pub fn dyn::priv_dir(app: Json) -> Json
+  let name = dyn::to_string(app)
+  let valid = name != "" and text::chars(name).all { (it >= "a" and it <= "z") or (it >= "0" and it <= "9") or it == "_" }
+  let root = env::get("EX2INS_PRIV_ROOT").unwrap_or("")
+  if not valid or root == "" { return dyn::tagged("error", dyn::box_atom("bad_name")) }
+  let directory = path::join(path::join(root, name), "priv")
+  if not fs::is_dir(directory) { return dyn::tagged("error", dyn::box_atom("bad_name")) }
+  Text(directory)
+
+pub fn dyn::exception_value(module_name: String, message: Json) -> Json
+  let error = dyn::struct_value(module_name, json::object())
+  let exception = dyn::put(error, dyn::box_atom("__exception__"), Boolean(true))
+  dyn::put(exception, dyn::box_atom("message"), message)
+
+pub fn dyn::rescue_json_decode(value: Json) -> Json
+  match ex_jason::decode(dyn::as_string(value))
+    Ok(parsed) => dyn::tagged("ok", dyn::decoded_json(parsed))
+    Err(reason) => dyn::tagged("error", dyn::exception_value("Jason.DecodeError", Text(reason)))
+
+pub fn dyn::reraise_exception(value: Json) -> Json
+  panic(dyn::to_string(dyn::field(value, "message")))

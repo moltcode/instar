@@ -14,6 +14,7 @@ pub type GenServerMsg
   GsCast(String, Json)
   GsInfo(Json)
   GsStop
+  GsBoot(Reply<Json>)
 
 pub struct GenServer
   pid: Pid<GenServerMsg>
@@ -39,6 +40,46 @@ actor gen_server_loop(state: Json, handlers: GenServerHandlers) receives GenServ
       let next_state = f(info, state)
       gen_server_loop(next_state, handlers)
     GsStop => stop
+    GsBoot(r) =>
+      reply(r, Null)
+      gen_server_loop(state, handlers)
+
+pub struct ScopedGenServerHandlers
+  on_init: fn(GenServer, Json) -> Json
+  on_call: fn(GenServer, String, Json, Json) -> (Result<Json, String>, Json)
+  on_cast: fn(GenServer, String, Json, Json) -> Json
+  on_info: fn(GenServer, Json, Json) -> Json
+  state_from_init: fn(Json) -> Option<Json>
+
+actor scoped_gen_server_boot(input: Json, scoped: ScopedGenServerHandlers) receives GenServerMsg
+  receive
+    GsBoot(r) =>
+      let server = GenServer { pid: self() }
+      let init = scoped.on_init
+      let result = init(server, input)
+      let decode = scoped.state_from_init
+      reply(r, result)
+      match decode(result)
+        None => stop
+        Some(state) =>
+          let on_call = scoped.on_call
+          let on_cast = scoped.on_cast
+          let on_info = scoped.on_info
+          let handlers = GenServerHandlers {
+            on_call: |tag, message, current| on_call(server, tag, message, current),
+            on_cast: |tag, message, current| on_cast(server, tag, message, current),
+            on_info: |message, current| on_info(server, message, current)
+          }
+          gen_server_loop(state, handlers)
+    _ => defer
+
+pub fn gen_server::start_scoped(input: Json, handlers: ScopedGenServerHandlers) -> Result<(GenServer, Json), CallError>
+  let server = GenServer { pid: spawn scoped_gen_server_boot(input, handlers) }
+  match call(server.pid, GsBoot, 5s)
+    Ok(value) => Ok((server, value))
+    Err(reason) =>
+      kill(server.pid)
+      Err(reason)
 
 fn noop_info(_info: Json, s: Json) -> Json
   s

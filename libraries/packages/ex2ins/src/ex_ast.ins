@@ -82,14 +82,9 @@ pub fn ex_json_kind(node: Json) -> String
   ex_json_str(node, "k")
 
 pub fn ex_escape_str(s: String) -> String
-  var out = text::replace(s, "\\", "\\\\")
-  out = text::replace(out, "\"", "\\\"")
-  out = text::replace(out, "\n", "\\n")
-  out = text::replace(out, "\r", "\\r")
-  out = text::replace(out, "\t", "\\t")
-  out = text::replace(out, "{", "{{")
-  out = text::replace(out, "}", "}}")
-  out
+  let quoted = json::encode(Text(s))
+  let inner = text::slice_utf8(quoted, 1, quoted.len() - 1).unwrap_or("")
+  text::replace(text::replace(inner, "{", "{{"), "}", "}}")
 
 pub fn ex_is_reserved(name: String) -> Bool
   match name

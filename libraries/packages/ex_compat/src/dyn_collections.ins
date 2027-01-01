@@ -55,6 +55,16 @@ pub fn dyn::map_call(op: String, args: List<Json>) -> Json
       result
     _ => panic("unsupported Elixir Map." + op)
 
+pub fn dyn::get_in(value: Json, keys: Json) -> Json
+  var current = value
+  for key in dyn::items(keys)
+    if current == Null { return Null }
+    current = match current
+      Array(_) => dyn::keyword_call("get", [current, key])
+      Object(_) => dyn::get(current, key)
+      _ => panic("get_in expects an Elixir map or keyword list")
+  current
+
 pub fn dyn::map_update(value: Json, key: Json, initial: Json, update: fn(Json) -> Json) -> Json
   match dyn::lookup(value, key)
     Some(found) => dyn::put(value, key, update(found))

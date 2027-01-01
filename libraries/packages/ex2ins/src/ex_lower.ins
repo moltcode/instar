@@ -94,8 +94,8 @@ fn append_defaults(out: TextBuilder, node: Json, module_node: Json, vis: String,
   var removed = 1
   while removed <= optional
     let actual_arity = arity - removed
-    let symbol = function_symbol(module_node, raw_name, actual_arity)
-    let full = function_symbol(module_node, raw_name, arity)
+    let symbol = function_symbol(module_node, raw_name, actual_arity, ctx)
+    let full = function_symbol(module_node, raw_name, arity, ctx)
     let subject_names = List::build(actual_arity, |i| "ex_arg_" + text(i))
     let required = optional - removed
     var seen = 0
@@ -125,7 +125,7 @@ fn append_defaults(out: TextBuilder, node: Json, module_node: Json, vis: String,
 fn append_function(out: TextBuilder, node: Json, module_node: Json, ctx: ExExprCtx, report: ExReport) -> Unit
   let raw_name = ex_json_str(node, "name")
   let arity = fn_arity(node)
-  let symbol = function_symbol(module_node, raw_name, arity)
+  let symbol = function_symbol(module_node, raw_name, arity, ctx)
   let clauses = ex_json_list(node, "clauses").keep { ex_node(it, "body") != Null }
   let stats = report.stats.get()
   let multi = if clauses.len() > 1 { 1 } else { 0 }
@@ -176,7 +176,28 @@ fn append_struct(out: TextBuilder, node: Json, schema: String, ctx: ExExprCtx, r
   let stats = report.stats.get()
   report.stats.set(ExLowerStats { ..stats, structs: stats.structs + 1 })
 
-fn lower_module(node: Json, graph: Map<String, Json>, report: ExReport) -> String
+// Large attribute list literals otherwise expand into every caller's C root frame.
+fn lower_attribute(node: Json, out: TextBuilder, ctx: ExExprCtx) -> ExExprOut
+  let items = ex_json_list(node, "items")
+  let chunk_size = 32
+  if ex_json_kind(node) != "list" or items.len() <= chunk_size or items.any { ex_json_kind(it) == "cons" }
+    return ex_lower_expr(node, ctx)
+  var offset = 0
+  var chunks: List<String> = []
+  var parts: List<ExExprOut> = []
+  while offset < items.len()
+    let name = ctx.mod_prefix + "_ex_attribute_chunk_" + fresh(ctx)
+    let chunk = list::take(list::drop(items, offset), chunk_size)
+    let value = lower_sequence("list", chunk, ctx)
+    text::push_line(out, signature("", name, ["ex_ctx: ex_compat::ExRuntime"], "Json"))
+    text::push_line(out, "  " + value.code)
+    text::push_line(out, "")
+    chunks = chunks.push(name + "(ex_ctx)")
+    parts = parts.push(value)
+    offset = offset + chunk_size
+  out_merge(dynamic_call("enum_call", ["\"concat\"", "[Array([" + join(chunks, ", ") + "])]"]), parts)
+
+fn lower_module(node: Json, graph: Map<String, Json>, symbol_counts: Map<String, Int>, report: ExReport) -> String
   let name = ex_json_str(node, "name")
   let prefix = ex_mod_prefix(name)
   let stats = report.stats.get()
@@ -195,9 +216,9 @@ fn lower_module(node: Json, graph: Map<String, Json>, report: ExReport) -> Strin
   if use_target(node, "Phoenix.Channel") != Null
     imports = imports.push(Text("Phoenix.Channel"))
   let empty: Map<String, String> = Map::new()
-  var ctx = ExExprCtx { aliases: module_aliases(node), mod_prefix: prefix, mod_name: name, attrs: empty, bound: Map::new(), graph, imports, serial: Ref::new(0) }
+  var ctx = ExExprCtx { aliases: module_aliases(node), mod_prefix: prefix, mod_name: name, attrs: empty, bound: Map::new(), graph, symbol_counts, imports, serial: Ref::new(0) }
   for attr in ex_json_list(node, "attrs")
-    let value = ex_lower_expr(ex_node(attr, "value"), ctx)
+    let value = lower_attribute(ex_node(attr, "value"), out, ctx)
     ctx = ExExprCtx { ..ctx, attrs: ctx.attrs.insert(ex_json_str(attr, "name"), value.code) }
   for macro_node in macro_list
     report_notes(report, out, out_unsupported("macro " + ex_json_str(macro_node, "name")), ex_json_int(macro_node, "line"))
@@ -221,6 +242,21 @@ fn parse_ast(input: String) -> Result<Json, String>
     Ok(root) => Ok(root)
     Err(reason) => Err("invalid AST JSON: " + reason)
 
+fn app_symbol_counts(modules: List<Json>) -> Map<String, Int>
+  var counts: Map<String, Int> = Map::new()
+  for module_node in modules
+    for item in ex_json_list(module_node, "functions")
+      let name = ex_json_str(item, "name")
+      var arity = fn_arity(item)
+      let first = arity - function_defaults(item)
+      while arity >= first
+        let base = base_function_symbol(module_node, name, arity)
+        let body = base + "_ex_body"
+        counts = counts.insert(base, counts.get(base).unwrap_or(0) + 1)
+        counts = counts.insert(body, counts.get(body).unwrap_or(0) + 1)
+        arity = arity - 1
+  counts
+
 fn lower_roots(roots: List<Json>, opts: ExLowerOptions) -> Result<ExAppResult, String>
   var modules: List<Json> = []
   var loc = 0
@@ -241,16 +277,31 @@ fn lower_roots(roots: List<Json>, opts: ExLowerOptions) -> Result<ExAppResult, S
     prefixes = prefixes.insert(prefix, name)
   let initial = ExLowerStats { ..ex2ins::empty_stats(), loc, code_loc }
   let report = ExReport { diagnostics: Ref::new([]), stats: Ref::new(initial), options: opts }
+  let symbol_counts = app_symbol_counts(modules)
   let generated = modules.map |node|
-    ExGeneratedModule { name: ex_mod_prefix(ex_json_str(node, "name")), source: lower_module(node, graph, report) }
+    ExGeneratedModule { name: ex_mod_prefix(ex_json_str(node, "name")), source: lower_module(node, graph, symbol_counts, report) }
   Ok(ExAppResult { modules: generated, diagnostics: report.diagnostics.get(), stats: report.stats.get() })
+
+fn lower_app_roots(roots: List<Json>, opts: ExLowerOptions) -> Result<ExAppResult, String>
+  let app = lower_roots(roots, opts)?
+  if app.modules.len() == 0 { return Err("no Elixir modules found") }
+  Ok(ExAppResult { ..app, modules: app.modules.map { ExGeneratedModule { ..it, source: source_header(opts) + it.source } } })
 
 pub fn ex2ins::lower_app_json(input: String, opts: ExLowerOptions) -> Result<ExAppResult, String>
   let root = parse_ast(input)?
   if ex_json_str(root, "schema") != "ex2ins-app/v2" { return Err("expected an ex2ins app AST") }
-  let app = lower_roots(ex_json_list(root, "files"), opts)?
-  if app.modules.len() == 0 { return Err("no Elixir modules found") }
-  Ok(ExAppResult { ..app, modules: app.modules.map { ExGeneratedModule { ..it, source: source_header(opts) + it.source } } })
+  lower_app_roots(ex_json_list(root, "files"), opts)
+
+pub fn ex2ins::lower_app_stream(input: String, opts: ExLowerOptions) -> Result<ExAppResult, String>
+  let records = text::split(input, "\n")
+  if records.get(0) != Some("ex2ins-app-stream/v1") { return Err("expected an ex2ins app AST stream") }
+  var roots: List<Json> = []
+  for record in list::drop(records, 1)
+    if record != ""
+      let root = parse_ast(record)?
+      if ex_json_str(root, "schema") != "ex2ins-ast/v2" { return Err("expected an ex2ins file AST record") }
+      roots = roots.push(root)
+  lower_app_roots(roots, opts)
 
 pub fn ex2ins::lower_json(ast_json: String, opts: ExLowerOptions) -> Result<ExLowerResult, String>
   let root = parse_ast(ast_json)?

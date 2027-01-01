@@ -3,6 +3,7 @@ import std::json
 import std::list
 import std::map
 import std::option
+import std::text
 import std::uuid
 
 pub fn dyn::function_value(ctx: ExRuntime, arity: Int, invoke: fn(List<Json>) -> Json) -> Json
@@ -21,8 +22,16 @@ pub fn dyn::apply(ctx: ExRuntime, callback: Json, args: List<Json>) -> Json
 pub fn dyn::enum_callback(ctx: ExRuntime, op: String, value: Json, default_value: Json, callback: Json) -> Json
   dyn::enum_fun(op, value, default_value, |item| dyn::apply(ctx, callback, [item]))
 
+pub fn dyn::enum_map_join(ctx: ExRuntime, value: Json, separator: Json, callback: Json) -> Json
+  let parts = dyn::enumerable(value).map { dyn::to_string(dyn::apply(ctx, callback, [it])) }
+  Text(join(parts, dyn::as_string(separator)))
+
 pub fn dyn::enum_callback_reduce(ctx: ExRuntime, op: String, value: Json, initial: Json, callback: Json) -> Json
   dyn::enum_reduce(op, value, initial, |item, acc| dyn::apply(ctx, callback, [item, acc]))
+
+pub fn dyn::map_callback_new(ctx: ExRuntime, value: Json, callback: Json) -> Json
+  let pairs = dyn::enumerable(value).map { dyn::apply(ctx, callback, [it]) }
+  dyn::map_call("new", [Array(pairs)])
 
 pub fn dyn::map_callback_update(ctx: ExRuntime, value: Json, key: Json, initial: Json, callback: Json) -> Json
   dyn::map_update(value, key, initial, |item| dyn::apply(ctx, callback, [item]))

@@ -31,11 +31,18 @@ fn plan_sequence(nodes: List<Json>, subject: String, access: String, ctx: ExExpr
     i = i + 1
   result
 
+fn pinned_value(node: Json, ctx: ExExprCtx) -> ExExprOut
+  let target = ex_node(node, "arg")
+  let name = ex_json_str(target, "name")
+  if ex_json_kind(target) == "var" and ctx.bound.contains(name)
+    return out_ok(ex_var_name(name))
+  out_unsupported("unbound or invalid pin " + name)
+
 fn plan_map(pairs: List<Json>, subject: String, ctx: ExExprCtx, plan: ExPattern) -> ExPattern
   var result = plan
   for pair in pairs
     let key_node = ex_node(pair, "key")
-    let key = ex_lower_expr(if ex_json_kind(key_node) == "pin" { ex_node(key_node, "arg") } else { key_node }, ctx)
+    let key = if ex_json_kind(key_node) == "pin" { pinned_value(key_node, ctx) } else { ex_lower_expr(key_node, ctx) }
     let present = "ex_compat::dyn::has_key({subject}, {key.code})"
     let selected = "ex_compat::dyn::get({subject}, {key.code})"
     result = check_pattern(result, present)
@@ -48,9 +55,21 @@ fn plan_pattern(node: Json, subject: String, ctx: ExExprCtx, plan: ExPattern) ->
     "var" => bind_pattern_arg(plan, ex_json_str(node, "name"), subject)
     "default" => plan_pattern(ex_node(node, "param"), subject, ctx, plan)
     "pin" | "nil" | "bool" | "int" | "float" | "str" | "atom" | "mod" | "unop" =>
-      let value = ex_lower_expr(if ex_json_kind(node) == "pin" { ex_node(node, "arg") } else { node }, ctx)
+      let value = if ex_json_kind(node) == "pin" { pinned_value(node, ctx) } else { ex_lower_expr(node, ctx) }
       let next = check_pattern(plan, "{subject} == {value.code}")
       ExPattern { ..next, parts: next.parts.push(value) }
+    "binop" =>
+      let prefix = ex_node(node, "lhs")
+      if ex_json_str(node, "op") != "<>" or ex_json_kind(prefix) != "str"
+        return unsupported_pattern(node, plan)
+      let raw = ex_quote(ex_json_str(prefix, "v"))
+      let checked = check_pattern(plan, dynamic_call("binary_starts_with", [subject, raw]))
+      let tail = dynamic_call("binary_drop_prefix", [subject, raw])
+      plan_pattern(ex_node(node, "rhs"), tail, ctx, checked)
+    "bin" =>
+      if ex_json_list(node, "parts").len() == 0
+        return check_pattern(plan, subject + " == Text(\"\")")
+      unsupported_pattern(node, plan)
     "tuple" =>
       let items = ex_json_list(node, "items")
       let checked = check_pattern(plan, "ex_compat::dyn::tuple_size({subject}, {items.len()})")
@@ -89,9 +108,11 @@ fn plan_pattern(node: Json, subject: String, ctx: ExExprCtx, plan: ExPattern) ->
     "assign" =>
       let left = plan_pattern(ex_node(node, "lhs"), subject, ctx, plan)
       plan_pattern(ex_node(node, "rhs"), subject, ctx, left)
-    _ =>
-      let result = check_pattern(plan, "false")
-      ExPattern { ..result, parts: result.parts.push(out_unsupported("pattern " + ex_json_kind(node))) }
+    _ => unsupported_pattern(node, plan)
+
+fn unsupported_pattern(node: Json, plan: ExPattern) -> ExPattern
+  let result = check_pattern(plan, "false")
+  ExPattern { ..result, parts: result.parts.push(out_unsupported("pattern " + ex_json_kind(node))) }
 
 fn bound_body(plan: ExPattern, body: String) -> String
   join(plan.bindings.push(body), "; ")

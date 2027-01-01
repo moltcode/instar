@@ -54,8 +54,29 @@ pub fn dyn::ecto_changeset(op: String, args: List<Json>) -> Json
     "apply_changes" => apply_changes(first)
     _ => panic("unsupported Ecto.Changeset." + op)
 
-fn repo_query(table: Json) -> ecto_sql::Query
-  ecto_sql::Query::from(dyn::to_string(table))
+fn repo_query(value: Json) -> ecto_sql::Query
+  if let Some(encoded) = json::get(value, "$ex:query")
+    match json::into<ecto_sql::Query>(encoded)
+      Ok(query) => return query
+      Err(reason) => panic(reason)
+  ecto_sql::Query::from(dyn::to_string(value))
+
+fn box_query(query: ecto_sql::Query) -> Json
+  dyn::struct_value("Ecto.Query", json::put(json::object(), "$ex:query", json::from(query)))
+
+pub fn dyn::ecto_from(table: String) -> Json
+  box_query(ecto_sql::Query::from(table))
+
+pub fn dyn::ecto_where(base: Json, op: String, field: String, value: Json) -> Json
+  let query = repo_query(base)
+  let input = dyn::plain_json(value)
+  if op == "in"
+    return box_query(query.where_in(field, dyn::items(input)))
+  if input == Null { panic("Ecto.Query equality against nil requires is_nil") }
+  box_query(query.where_eq(field, input))
+
+pub fn dyn::ecto_statement(query: Json) -> ecto_sql::Statement
+  repo_query(query).to_sql()
 
 fn insert_schema(repo: ecto_sql::Repo, changeset: Json) -> Result<Json, String>
   let data = dyn::field(changeset, "data")

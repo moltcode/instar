@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: MIT
+import std::bytes
+import std::json
+import std::option
+
+fn parse_digit(byte: Int) -> Int
+  if byte >= 48 and byte <= 57 { return byte - 48 }
+  if byte >= 65 and byte <= 90 { return byte - 55 }
+  if byte >= 97 and byte <= 122 { return byte - 87 }
+  36
+
+pub fn dyn::integer_parse(input: Json, base: Int) -> Json
+  if base < 2 or base > 36 { panic("Integer.parse base must be in 2..36") }
+  let raw = dyn::as_binary(input)
+  let head = raw.get(0).unwrap_or(0)
+  let negative = head == 45
+  let start = if negative or head == 43 { 1 } else { 0 }
+  let limit = if negative { -9223372036854775807 - 1 } else { -9223372036854775807 }
+  var index = start
+  var current = 0
+  while index < raw.len()
+    let digit = parse_digit(raw.get(index).unwrap_or(0))
+    if digit >= base { break }
+    if current < (limit + digit) / base { panic("Integer.parse result exceeds Instar Int range") }
+    current = current * base - digit
+    index = index + 1
+  if index == start { return dyn::box_atom("error") }
+  let rest = bytes::drop(raw, index).unwrap_or(bytes(""))
+  dyn::tuple([Integer(if negative { current } else { 0 - current }), dyn::box_binary(rest)])

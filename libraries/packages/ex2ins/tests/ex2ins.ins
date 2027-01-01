@@ -139,7 +139,7 @@ test lower_struct_types_multiclause_and_stdlib
   assert(res.stats.genservers == 1)
   assert(res.stats.compat_calls >= 2)
   assert(contains(res.source, "pub fn demo_worker_ex_struct_defaults"))
-  assert(contains(res.source, "otp_compat::gen_server::start_full("))
+  assert(contains(res.source, "ex_compat::dyn::otp_start_scoped("))
   assert(contains(res.source, "ex_arg_0 == ex_compat::dyn::box_atom"))
   assert(contains(res.source, "ex_compat::dyn::enum_callback("))
   assert(contains(res.source, "ex_compat::dyn::string_call("))

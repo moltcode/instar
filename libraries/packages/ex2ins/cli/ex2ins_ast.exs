@@ -9,19 +9,37 @@ defmodule Ex2InsAst do
 
     case files do
       ["--dir", dir] ->
-        paths = dir |> Path.join("lib/**/*.ex") |> Path.wildcard() |> Enum.sort()
-        if paths == [], do: raise(ArgumentError, "no lib/**/*.ex source files in #{dir}")
-        roots = Enum.map(paths, &extract_file/1)
+        roots = Enum.map(app_paths(dir), &extract_file/1)
         write_json(%{"schema" => "ex2ins-app/v2", "files" => roots}, out_path)
+
+      ["--dir-stream", dir] ->
+        write_app_stream(app_paths(dir), out_path)
 
       [path] ->
         write_json(extract_file(path), out_path)
 
 
       _ ->
-        IO.puts(:stderr, "usage: elixir ex2ins_ast.exs [--out PATH] FILE.ex | --dir APP")
+        IO.puts(:stderr, "usage: elixir ex2ins_ast.exs [--out PATH] FILE.ex | --dir APP | --dir-stream APP")
         System.halt(2)
     end
+  end
+
+  defp app_paths(dir) do
+    paths = dir |> Path.join("lib/**/*.ex") |> Path.wildcard() |> Enum.sort()
+    if paths == [], do: raise(ArgumentError, "no lib/**/*.ex source files in #{dir}")
+    paths
+  end
+
+  defp write_app_stream(paths, nil), do: write_app_records(paths, :stdio)
+
+  defp write_app_stream(paths, out_path) do
+    File.open!(out_path, [:write, {:encoding, :utf8}], fn device -> write_app_records(paths, device) end)
+  end
+
+  defp write_app_records(paths, device) do
+    IO.write(device, "ex2ins-app-stream/v1\n")
+    Enum.each(paths, fn path -> IO.write(device, [encode_json(extract_file(path)), "\n"]) end)
   end
 
   defp extract_file(path), do: path |> File.read!() |> extract(path)
@@ -275,7 +293,13 @@ defmodule Ex2InsAst do
   end
 
   defp scan_stmt({kind, meta, [head, body_kw]}, st) when kind in [:def, :defp] and is_list(body_kw) do
-    body = Keyword.get(body_kw, :do, nil)
+    body =
+      if Enum.any?([:rescue, :catch, :after, :else], &Keyword.has_key?(body_kw, &1)) do
+        {:try, meta, [body_kw]}
+      else
+        Keyword.get(body_kw, :do, nil)
+      end
+
     clause = parse_clause(Atom.to_string(kind), head, body, line_of(meta))
     %{st | fn_clauses: [clause | st.fn_clauses]}
   end
@@ -490,6 +514,10 @@ defmodule Ex2InsAst do
     %{"k" => "attr", "name" => Atom.to_string(name)}
   end
 
+  defp enc_ast({:|>, _, [subj, {:case, meta, [kw]}]}) when is_list(kw) do
+    enc_ast({:case, meta, [subj, kw]})
+  end
+
   defp enc_ast({:|>, _, [lhs, rhs]}) do
     %{"k" => "pipe", "lhs" => enc_ast(lhs), "rhs" => enc_ast(rhs)}
   end
@@ -567,6 +595,7 @@ defmodule Ex2InsAst do
       "body" => enc_ast(Keyword.get(kw, :do, nil)),
       "rescue" => enc_clauses(Keyword.get(kw, :rescue, [])),
       "catch" => enc_clauses(Keyword.get(kw, :catch, [])),
+      "else" => enc_clauses(Keyword.get(kw, :else, [])),
       "after" => if(Keyword.has_key?(kw, :after), do: enc_ast(Keyword.get(kw, :after)), else: nil)
     }
   end
@@ -615,6 +644,11 @@ defmodule Ex2InsAst do
       end)
 
     %{"k" => "bin", "parts" => unwrapped}
+  end
+
+  defp enc_ast({sigil, _, [{:<<>>, _, [text]}, mods]} = literal)
+       when sigil in [:sigil_w, :sigil_W] and is_binary(text) and mods in [[], ~c"s", ~c"a", ~c"c"] do
+    literal |> Macro.expand_once(__ENV__) |> enc_ast()
   end
 
   defp enc_ast({:sigil_r, _, [{:<<>>, _, parts}, mods]}) do

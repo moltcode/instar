@@ -163,10 +163,10 @@ pub fn ex_regex::scan(pattern: String, input: String) -> List<String>
 // --- DateTime ---
 
 pub fn ex_datetime::utc_now() -> Result<DateTime, String>
-  time::to_utc(time::now_ms())
+  time::to_utc(time::epoch_ms())
 
 pub fn ex_datetime::utc_now_ms() -> Int
-  time::now_ms()
+  time::epoch_ms()
 
 pub fn ex_datetime::to_iso8601(ms: Int) -> String
   time::format_iso(ms)

@@ -18,6 +18,8 @@ pub struct ExRuntime
   callbacks: Ref<Map<String, fn(List<Json>) -> Json>>
   channel_bus: Option<PubSub>
   join_topics: Ref<List<String>>
+  current_server: Option<otp_compat::GenServer>
+  current_handle: String
 
 pub fn dyn::runtime() -> ExRuntime
   ExRuntime {
@@ -27,7 +29,9 @@ pub fn dyn::runtime() -> ExRuntime
     buses: Registry::new("elixir_pubsub"),
     callbacks: Ref::new(Map::new()),
     channel_bus: None,
-    join_topics: Ref::new([])
+    join_topics: Ref::new([]),
+    current_server: None,
+    current_handle: ""
   }
 
 fn runtime_name(opts: Json) -> String
@@ -36,13 +40,50 @@ fn runtime_name(opts: Json) -> String
   "$ex:handle:" + uuid::v4()
 
 pub fn dyn::otp_bind_server(ctx: ExRuntime, options: Json, server: otp_compat::GenServer) -> Json
-  let name = runtime_name(options)
+  bind_server(ctx, runtime_name(options), server)
+
+fn bind_server(ctx: ExRuntime, name: String, server: otp_compat::GenServer) -> Json
   match ctx.servers.register(name, server.pid)
     Ok(_) => dyn::tagged("ok", dyn::box_atom(name))
     Err(AlreadyRegistered) =>
       let _ = otp_compat::gen_server::shutdown(server)
       dyn::tagged("error", dyn::tagged("already_started", dyn::box_atom(name)))
     Err(_) => dyn::tagged("error", dyn::box_atom("noproc"))
+
+pub fn dyn::otp_scope(ctx: ExRuntime, handle: String, server: otp_compat::GenServer) -> ExRuntime
+  ExRuntime { ..ctx, current_server: Some(server), current_handle: handle }
+
+pub fn dyn::otp_name(options: Json) -> String
+  runtime_name(options)
+
+pub fn dyn::otp_self(ctx: ExRuntime) -> Json
+  if ctx.current_server == None { panic("self requires a generated GenServer actor") }
+  dyn::box_atom(ctx.current_handle)
+
+pub fn dyn::otp_send(ctx: ExRuntime, target: Json, message: Json) -> Json
+  let name = dyn::to_string(target)
+  if name == ctx.current_handle
+    if let Some(server) = ctx.current_server
+      let _ = otp_compat::gen_server::info(server, message)
+      return message
+  if let Some(pid) = ctx.servers.lookup(name)
+    let _ = otp_compat::gen_server::info(otp_compat::GenServer { pid }, message)
+    return message
+  panic("send requires a registered generated GenServer target")
+
+pub fn dyn::otp_init_state(value: Json) -> Option<Json>
+  if dyn::is_tuple_tag(value, "ok") and dyn::tuple_size(value, 2)
+    return Some(dyn::tuple_at(value, 1))
+  None
+
+pub fn dyn::otp_start_scoped(ctx: ExRuntime, name: String, input: Json, handlers: otp_compat::ScopedGenServerHandlers) -> Json
+  if ctx.servers.lookup(name) != None
+    return dyn::tagged("error", dyn::tagged("already_started", dyn::box_atom(name)))
+  match otp_compat::gen_server::start_scoped(input, handlers)
+    Ok((server, result)) =>
+      if dyn::otp_init_state(result) != None { return bind_server(ctx, name, server) }
+      result
+    Err(_) => dyn::tagged("error", dyn::box_atom("start_failed"))
 
 pub fn dyn::otp_reply(response: Json, previous: Json) -> (Result<Json, String>, Json)
   if dyn::is_tuple_tag(response, "reply") and dyn::tuple_size(response, 3)

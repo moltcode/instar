@@ -21,13 +21,14 @@ fn function_defaults(node: Json) -> Int
   function_default_args(node).count { ex_json_kind(it) == "default" }
 
 fn find_function(module_node: Json, name: String, arity: Int, public_only: Bool) -> Json
-  for item in ex_json_list(module_node, "functions")
-    if ex_json_str(item, "name") == name and fn_arity(item) >= arity and fn_arity(item) - function_defaults(item) <= arity
-      if not public_only or ex_json_str(item, "visibility") == "def"
-        return item
+  let candidates = ex_json_list(module_node, "functions").keep { ex_json_str(it, "name") == name and (not public_only or ex_json_str(it, "visibility") == "def") }
+  for item in candidates
+    if fn_arity(item) == arity { return item }
+  for item in candidates
+    if fn_arity(item) > arity and fn_arity(item) - function_defaults(item) <= arity { return item }
   Null
 
-fn function_symbol(module_node: Json, name: String, arity: Int) -> String
+fn base_function_symbol(module_node: Json, name: String, arity: Int) -> String
   let raw = ex_snake_ident(name)
   let prefix = ex_mod_prefix(ex_json_str(module_node, "name"))
   let same = ex_json_list(module_node, "functions").keep { ex_snake_ident(ex_json_str(it, "name")) == raw }
@@ -36,6 +37,16 @@ fn function_symbol(module_node: Json, name: String, arity: Int) -> String
   if same.len() > 1 or same.any { function_defaults(it) > 0 }
     return prefix + "_" + raw + "_a" + text(arity)
   prefix + "_" + raw
+
+// The module/function boundary disappears in flat Instar names. Preserve
+// existing names until two declarations claim one, then encode both sides.
+fn function_symbol(module_node: Json, name: String, arity: Int, ctx: ExExprCtx) -> String
+  let base = base_function_symbol(module_node, name, arity)
+  if ctx.symbol_counts.get(base).unwrap_or(0) > 1 or ctx.symbol_counts.get(base + "_ex_body").unwrap_or(0) > 1
+    let module_key = encoding::hex_encode(bytes(ex_json_str(module_node, "name")))
+    let function_key = encoding::hex_encode(bytes(name))
+    return "ex_fn_" + module_key + "_" + function_key + "_a" + text(arity)
+  base
 
 fn call_parts(code: String, parts: List<ExExprOut>, compat: Bool) -> ExExprOut
   let output = out_merge(code, parts)
@@ -52,6 +63,10 @@ fn list_call_code(name: String, fun: String, args: List<String>) -> String
 
 fn enum_code(fun: String, args: List<String>) -> String
   let arity = args.len()
+  if fun == "map_join" and arity == 2
+    return dynamic_call("enum_map_join", ["ex_ctx", list::at(args, 0), "Text(\"\")", list::at(args, 1)])
+  if fun == "map_join" and arity == 3
+    return dynamic_call("enum_map_join", ["ex_ctx"] + args)
   if (fun == "reduce" or fun == "reduce_while") and arity == 3
     return dynamic_call("enum_callback_reduce", ["ex_ctx", ex_quote(fun)] + args)
   let callbacks = ["map", "filter", "reject", "any?", "all?", "count", "find", "find_value", "each", "flat_map", "sort_by", "uniq_by", "split_with", "group_by"]
@@ -67,10 +82,28 @@ fn compat_route(module_name: String, fun: String, args: List<String>) -> String
   match module_name
     "Enum" => enum_code(fun, args)
     "Map" =>
+      if fun == "new" and args.len() == 2 { return dynamic_call("map_callback_new", ["ex_ctx"] + args) }
       if fun == "update" and args.len() == 4 { return dynamic_call("map_callback_update", ["ex_ctx"] + args) }
       if fun == "update!" and args.len() == 3 { return dynamic_call("map_callback_update_bang", ["ex_ctx"] + args) }
       list_call_code("map_call", fun, args)
+    "MapSet" =>
+      let arity = args.len()
+      if arity == 2 and ["new", "filter", "reject"].contains(fun)
+        return dynamic_call("map_set_transform", [ex_quote(fun), "ex_ctx"] + args)
+      if (fun == "new" and arity <= 1) or (arity == 1 and ["to_list", "size"].contains(fun)) or (arity == 2 and ["put", "delete", "member?", "union", "difference", "intersection", "subset?", "disjoint?", "equal?"].contains(fun))
+        return list_call_code("map_set_call", fun, args)
+      ""
+    "Integer" =>
+      if fun == "parse" and args.len() == 1 { return dynamic_call("integer_parse", args + ["10"]) }
+      if fun == "parse" and args.len() == 2 { return dynamic_call("integer_parse", [list::at(args, 0), dynamic_call("as_int", [list::at(args, 1)])]) }
+      ""
+    "DateTime" =>
+      if fun == "utc_now" and args.len() == 0 { return dynamic_call("datetime_now", args) }
+      if fun == "to_iso8601" and args.len() == 1 { return dynamic_call("datetime_iso8601", args) }
+      ""
     "List" => list_call_code("list_call", fun, args)
+    "Atom" =>
+      if fun == "to_string" and args.len() == 1 { dynamic_call("atom_to_string", args) } else { "" }
     "String" => list_call_code("string_call", fun, args)
     "Keyword" => list_call_code("keyword_call", fun, args)
     "Path" => list_call_code("path_call", fun, args)
@@ -78,9 +111,16 @@ fn compat_route(module_name: String, fun: String, args: List<String>) -> String
     "Base" => list_call_code("base_call", fun, args)
     "Jason" | "JSON" => list_call_code("jason_call", fun, args)
     "Regex" => list_call_code("regex_call", fun, args)
+    ":code" =>
+      if fun == "priv_dir" and args.len() == 1 { return dynamic_call("priv_dir", args) }
+      ""
     "System" => list_call_code("system_call", fun, args)
     "Logger" => list_call_code("logger_call", fun, args)
     "Kernel" =>
+      if fun == "get_in" and args.len() == 2 { return dynamic_call("get_in", args) }
+      if fun == "then" and args.len() == 2
+        return dynamic_call("apply", ["ex_ctx", list::at(args, 1), "[" + list::at(args, 0) + "]"])
+      if fun == "send" and args.len() == 2 { return dynamic_call("otp_send", ["ex_ctx"] + args) }
       if starts_with(fun, "is_") or ["to_string", "inspect", "div", "rem", "hd", "tl", "length", "byte_size", "map_size", "tuple_size", "elem", "min", "max", "abs", "raise"].contains(fun)
         return list_call_code("kernel_call", fun, args)
       ""
@@ -158,19 +198,21 @@ fn lower_resolved_remote(module_name: String, fun: String, nodes: List<Json>, ar
   let own = module_name == ctx.mod_name
   let module_node = ctx.graph.get(module_name).unwrap_or(Null)
   if find_function(module_node, fun, args.len(), not own) != Null
-    return qualified_dynamic(function_symbol(module_node, fun, args.len()), args)
+    return qualified_dynamic(function_symbol(module_node, fun, args.len(), ctx), args)
   let otp = startup(module_name, fun, nodes, args, ctx)
   if otp != "" { return otp }
   if fun == "start_link" and args.len() == 1 and use_target(module_node, "GenServer") != Null
     return ex_mod_prefix(module_name) + "_ex_start_gen_server(ex_ctx, " + list::at(args, 0) + ", Array([]))"
   let repo = repo_code(module_node, module_name, fun, args, nodes, ctx)
   if repo != "" { return repo }
+  if module_name == "Kernel" and fun == "self" and args.len() == 0 and use_target(ctx.graph.get(ctx.mod_name).unwrap_or(Null), "GenServer") != Null
+    return dynamic_call("otp_self", ["ex_ctx"])
   compat_route(module_name, fun, args)
 
 fn lower_local_call(fun: String, nodes: List<Json>, args: List<String>, ctx: ExExprCtx) -> ExExprOut
   let module_node = ctx.graph.get(ctx.mod_name).unwrap_or(Null)
   if find_function(module_node, fun, args.len(), false) != Null
-    return out_ok(qualified_dynamic(function_symbol(module_node, fun, args.len()), args))
+    return out_ok(qualified_dynamic(function_symbol(module_node, fun, args.len(), ctx), args))
   var imported: List<String> = []
   for entry in ctx.imports
     let candidate = import_candidate(entry, fun, args.len())
@@ -181,16 +223,30 @@ fn lower_local_call(fun: String, nodes: List<Json>, args: List<String>, ctx: ExE
         imported = imported.push(code)
   if imported.len() > 1 { return out_unsupported("ambiguous imported call " + fun) }
   if imported.len() == 1 { return call_parts(list::at(imported, 0), [], true) }
-  let kernel = compat_route("Kernel", fun, args)
+  let kernel = lower_resolved_remote("Kernel", fun, nodes, args, ctx)
   if kernel != "" { return call_parts(kernel, [], true) }
   out_unsupported("call " + fun + "/" + text(args.len()))
 
 fn ex_lower_call(node: Json, leading: List<ExExprOut>, ctx: ExExprCtx) -> ExExprOut
   let nodes = ex_json_list(node, "args")
-  let parts = leading + nodes.map { ex_lower_expr(it, ctx) }
-  let args = parts.map { it.code }
   let fun = ex_json_str(node, "fun")
   let kind = ex_json_kind(node)
+  if ["from", "where"].contains(fun)
+    let arity = nodes.len() + leading.len()
+    let imported = kind == "call" and imported_query(ctx, fun, arity) and find_function(ctx.graph.get(ctx.mod_name).unwrap_or(Null), fun, arity, false) == Null
+    let remote = kind == "rcall" and ex_module_name(ex_json_str(node, "mod"), ctx) == "Ecto.Query"
+    if imported or remote { return lower_query(fun, nodes, leading, ctx) }
+  let kernel = kind == "call" or (kind == "rcall" and ex_module_name(ex_json_str(node, "mod"), ctx) == "Kernel")
+  if kernel and fun == "match?" and leading.len() == 0 and nodes.len() == 2
+    let subject = fresh(ctx)
+    let pat = list::at(nodes, 0)
+    let guarded = ex_json_kind(pat) == "guarded"
+    let plan = plan_pattern(if guarded { ex_node(pat, "pat") } else { pat }, subject, ctx, empty_pattern())
+    let check = guard_check(if guarded { ex_node(pat, "guard") } else { Null }, plan, pattern_scope(ctx, plan))
+    let value = ex_lower_expr(list::at(nodes, 1), ctx)
+    return out_merge(bind_once(subject, value.code, "Boolean(" + check.code + ")"), [value, check])
+  let parts = leading + nodes.map { ex_lower_expr(it, ctx) }
+  let args = parts.map { it.code }
   if kind == "acall"
     let callable = ex_lower_expr(ex_node(node, "target"), ctx)
     return out_merge(dynamic_call("apply", ["ex_ctx", callable.code, "[" + join(args, ", ") + "]"]), [callable] + parts)

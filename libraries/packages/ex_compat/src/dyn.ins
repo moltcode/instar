@@ -163,6 +163,8 @@ pub fn dyn::map_pairs(value: Json) -> List<Json>
     _ => panic("expected an Elixir map")
 
 pub fn dyn::enumerable(value: Json) -> List<Json>
+  if dyn::is_struct(value, "MapSet")
+    return dyn::items(json::get(value, "$ex:set").unwrap_or(Array([])))
   match value
     Array(items) => items
     Object(_) => dyn::map_pairs(value)

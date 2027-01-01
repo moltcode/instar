@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::option
+import std::time
+
+pub fn dyn::datetime_now() -> Json
+  let ms = time::epoch_ms()
+  let date = match time::to_utc(ms)
+    Ok(value) => value
+    Err(reason) => panic(reason)
+  var fields = dyn::struct_value("DateTime", json::put(json::object(), "$ex:epoch_ms", Integer(ms)))
+  let names = ["year", "month", "day", "hour", "minute", "second"]
+  let values = [date.year, date.month, date.day, date.hour, date.minute, date.second]
+  for entry in list::zip(names, values)
+    fields = dyn::put(fields, dyn::box_atom(entry.first), Integer(entry.second))
+  fields = dyn::put(fields, dyn::box_atom("microsecond"), dyn::tuple([Integer(date.millisecond * 1000), Integer(3)]))
+  fields = dyn::put(fields, dyn::box_atom("time_zone"), Text("Etc/UTC"))
+  fields = dyn::put(fields, dyn::box_atom("zone_abbr"), Text("UTC"))
+  fields = dyn::put(fields, dyn::box_atom("calendar"), dyn::box_atom("Calendar.ISO"))
+  fields = dyn::put(fields, dyn::box_atom("utc_offset"), Integer(0))
+  dyn::put(fields, dyn::box_atom("std_offset"), Integer(0))
+
+pub fn dyn::datetime_iso8601(value: Json) -> Json
+  match json::get(value, "$ex:epoch_ms")
+    Some(Integer(ms)) => Text(time::format_iso(ms))
+    _ => panic("expected a UTC DateTime from the Elixir compatibility layer")

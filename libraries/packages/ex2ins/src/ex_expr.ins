@@ -13,6 +13,7 @@ pub struct ExExprCtx
   attrs: Map<String, String>
   bound: Map<String, Bool>
   graph: Map<String, Json>
+  symbol_counts: Map<String, Int>
   imports: List<Json>
   serial: Ref<Int>
 
@@ -343,6 +344,7 @@ pub fn ex_lower_expr(node: Json, ctx: ExExprCtx) -> ExExprOut
       let branch = lower_dispatch(ex_json_list(node, "clauses"), "pats", [subject], "panic(\"no Elixir case clause matched\")", ctx)
       out_merge(bind_once(subject, value.code, branch.code), [value, branch])
     "cond" => lower_cond(ex_json_list(node, "clauses"), ctx)
+    "try" => lower_try(node, ctx)
     "with" =>
       let body = ex_node(node, "body")
       let gens = ex_json_list(node, "gens")

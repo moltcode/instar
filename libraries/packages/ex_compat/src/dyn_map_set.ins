@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::option
+
+fn map_set_items(value: Json) -> List<Json>
+  if not dyn::is_struct(value, "MapSet") { panic("expected an Elixir MapSet") }
+  dyn::items(json::get(value, "$ex:set").unwrap_or(Array([])))
+
+fn map_set_box(items: List<Json>) -> Json
+  dyn::struct_value("MapSet", json::put(json::object(), "$ex:set", Array(items)))
+
+fn map_set_add(items: List<Json>, value: Json) -> List<Json>
+  if items.contains(value) { items } else { items.push(value) }
+
+pub fn dyn::map_set_call(op: String, args: List<Json>) -> Json
+  if op == "new"
+    if args.len() == 0 { return map_set_box([]) }
+    return map_set_box(dyn::enumerable(dyn::arg(args, 0)).fold([], |items, value| map_set_add(items, value)))
+  let items = map_set_items(dyn::arg(args, 0))
+  let value = dyn::arg(args, 1)
+  match op
+    "put" => map_set_box(map_set_add(items, value))
+    "delete" => map_set_box(items.keep { it != value })
+    "member?" => Boolean(items.contains(value))
+    "size" => Integer(items.len())
+    "to_list" => Array(items)
+    "union" => map_set_box(map_set_items(value).fold(items, |seen, item| map_set_add(seen, item)))
+    "difference" =>
+      let other = map_set_items(value)
+      map_set_box(items.keep { not other.contains(it) })
+    "intersection" =>
+      let other = map_set_items(value)
+      map_set_box(items.keep { other.contains(it) })
+    "subset?" =>
+      let other = map_set_items(value)
+      Boolean(items.all { other.contains(it) })
+    "disjoint?" =>
+      let other = map_set_items(value)
+      Boolean(not items.any { other.contains(it) })
+    "equal?" =>
+      let other = map_set_items(value)
+      Boolean(items.len() == other.len() and items.all { other.contains(it) })
+    _ => panic("unsupported MapSet." + op)
+
+pub fn dyn::map_set_transform(op: String, ctx: ExRuntime, value: Json, callback: Json) -> Json
+  if op == "new"
+    let mapped = dyn::enumerable(value).map { dyn::apply(ctx, callback, [it]) }
+    return dyn::map_set_call("new", [Array(mapped)])
+  let items = map_set_items(value)
+  map_set_box(items.keep { dyn::truthy(dyn::apply(ctx, callback, [it])) == (op == "filter") })

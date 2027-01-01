@@ -74,8 +74,14 @@ fn warn_unsupported(count: Int) -> Unit
 
 fn write_report(file_path: String, stats: ex2ins::ExLowerStats, diagnostics: List<ex2ins::ExDiagnostic>) -> Result<Unit, String>
   if file_path == "" { return Ok(()) }
-  let report = json::put(json::put(json::object(), "stats", json::from(stats)), "diagnostics", json::from(diagnostics))
-  fs::write_atomic(file_path, json::encode(report))
+  // Bound JSON serialization to one diagnostic at a time.
+  let report = text::builder()
+  text::push(report, "\"stats\":" + json::encode(json::from(stats)) + ",\"diagnostics\":[")
+  var separator = ""
+  for entry in diagnostics
+    text::push(report, separator + json::encode(json::from(entry)))
+    separator = ","
+  fs::write_atomic(file_path, r"{" + text::finish(report) + r"]}")
 
 fn write_single(cfg: CliArgs) -> Result<Unit, String>
   let result = ex2ins::lower_ast_file(cfg.input, ex2ins::default_options())?
@@ -146,8 +152,14 @@ fn write_directory(cfg: CliArgs) -> Result<Unit, String>
     if not fs::is_dir(destination) { return Err("output path already exists") }
     let existing = fs::list_dir(destination)?
     if existing.len() != 0 { return Err("output directory must be empty") }
-  let input = checked_command("elixir", [extractor, "--dir", absolute(cfg.directory)], os::cwd())?
-  let app = ex2ins::lower_app_json(input, ex2ins::default_options())?
+  let directory = absolute(cfg.directory)
+  let options = ex2ins::default_options()
+  let app = if cfg.extractor == ""
+    let input = checked_command("elixir", [extractor, "--dir-stream", directory], os::cwd())?
+    ex2ins::lower_app_stream(input, options)?
+  else
+    let input = checked_command("elixir", [extractor, "--dir", directory], os::cwd())?
+    ex2ins::lower_app_json(input, options)?
   let parent = path::dirname(destination)
   fs::mkdir_all(parent)?
   let stage = path::join(parent, "." + path::basename(destination) + ".ex2ins-" + text(cli::pid()))

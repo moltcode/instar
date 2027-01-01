@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: MIT
+// Only operations with an explicit recoverable-result adapter run under rescue.
+import std::json
+import std::list
+import std::option
+
+fn lower_try_operation(node: Json, ctx: ExExprCtx) -> ExExprOut
+  let kind = ex_json_kind(node)
+  let fun = ex_json_str(node, "fun")
+  let module_name = ex_module_name(ex_json_str(node, "mod"), ctx)
+  let args = ex_json_list(node, "args")
+  if kind == "rcall" and module_name == "Jason" and fun == "decode!" and args.len() == 1
+    let value = ex_lower_expr(list::at(args, 0), ctx)
+    return call_parts(dynamic_call("rescue_json_decode", [value.code]), [value], true)
+  let kernel = kind == "call" or (kind == "rcall" and module_name == "Kernel")
+  if kernel and fun == "raise" and args.len() == 1 and ex_json_kind(list::at(args, 0)) == "str"
+    let message = ex_lower_expr(list::at(args, 0), ctx)
+    let exception = dynamic_call("exception_value", ["\"RuntimeError\"", message.code])
+    return out_merge(dynamic_call("tagged", ["\"error\"", exception]), [message])
+  out_unsupported("try/rescue body without a recoverable adapter")
+
+fn rescue_types(node: Json, ctx: ExExprCtx) -> List<String>
+  if ex_json_kind(node) == "mod"
+    return [ex_module_name(ex_json_str(node, "name"), ctx)]
+  if ex_json_kind(node) == "list"
+    let items = ex_json_list(node, "items")
+    if items.any { ex_json_kind(it) != "mod" } { return [] }
+    return items.map { ex_module_name(ex_json_str(it, "name"), ctx) }
+  []
+
+fn lower_rescue_clauses(clauses: List<Json>, error: String, ctx: ExExprCtx) -> ExExprOut
+  var code = dynamic_call("reraise_exception", [error])
+  var parts: List<ExExprOut> = []
+  for clause in list::reverse(clauses)
+    let pattern = ex_json_list(clause, "pats").get(0).unwrap_or(Null)
+    let kind = ex_json_kind(pattern)
+    let membership = kind == "binop" and ex_json_str(pattern, "op") == "in"
+    let lhs = if membership { ex_node(pattern, "lhs") } else { pattern }
+    let types = rescue_types(if membership { ex_node(pattern, "rhs") } else { pattern }, ctx)
+    if (types.len() == 0 and kind != "var") or (membership and ex_json_kind(lhs) != "var")
+      return out_unsupported("try/rescue clause")
+    let name = if ex_json_kind(lhs) == "var" { ex_json_str(lhs, "name") } else { "_" }
+    var plan = bind_pattern_arg(empty_pattern(), name, error)
+    if types.len() > 0
+      let checks = types.map { dynamic_call("is_struct", [error, ex_quote(it)]) }
+      plan = check_pattern(plan, "(" + join(checks, " or ") + ")")
+    let scope = pattern_scope(ctx, plan)
+    let guard = guard_check(ex_node(clause, "guard"), plan, scope)
+    let body = ex_lower_expr(ex_node(clause, "body"), scope)
+    code = "if " + guard.code + " " + as_block(bound_body(plan, body.code)) + " else " + as_block(code)
+    parts = parts + [guard, body]
+  out_merge(code, parts)
+
+fn lower_try(node: Json, ctx: ExExprCtx) -> ExExprOut
+  if ex_json_list(node, "catch").len() > 0 or ex_node(node, "after") != Null
+    return out_unsupported("try with catch or after")
+  let operation = lower_try_operation(ex_node(node, "body"), ctx)
+  if operation.todos > 0 { return operation }
+  let result = fresh(ctx)
+  let payload = fresh(ctx)
+  let unbox = dynamic_call("tuple_at", [result, "1"])
+  let clauses = ex_json_list(node, "else")
+  let success = if clauses.len() == 0 { out_ok(payload) } else { lower_dispatch(clauses, "pats", [payload], "panic(\"no Elixir try else clause matched\")", ctx) }
+  let rescue = lower_rescue_clauses(ex_json_list(node, "rescue"), payload, ctx)
+  let matched = dynamic_call("is_tuple_tag", [result, "\"ok\""])
+  let branch = "if " + matched + " " + as_block(success.code) + " else " + as_block(rescue.code)
+  out_merge(bind_once(result, operation.code, bind_once(payload, unbox, branch)), [operation, rescue, success])

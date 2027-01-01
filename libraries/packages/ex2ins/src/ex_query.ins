@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+import std::json
+import std::list
+import std::map
+import std::option
+
+fn imported_query(ctx: ExExprCtx, fun: String, arity: Int) -> Bool
+  ctx.imports.any { ex_module_name(import_candidate(it, fun, arity), ctx) == "Ecto.Query" }
+
+fn query_column(node: Json, binding: String) -> String
+  let target = ex_node(node, "target")
+  if ex_json_kind(node) == "rcall" and ex_json_kind(target) == "var" and ex_json_str(target, "name") == binding and ex_json_list(node, "args").len() == 0
+    return ex_json_str(node, "fun")
+  ""
+
+fn query_where(base: ExExprOut, binding: String, expr: Json, ctx: ExExprCtx) -> ExExprOut
+  if ex_json_kind(expr) == "binop" and ["==", "in"].contains(ex_json_str(expr, "op"))
+    let lhs = ex_node(expr, "lhs")
+    let rhs = ex_node(expr, "rhs")
+    let column = query_column(lhs, binding)
+    let pinned = ex_json_kind(rhs) == "pin"
+    if column != "" and (pinned or ["str", "atom", "int", "float", "bool", "list"].contains(ex_json_kind(rhs)))
+      let value = ex_lower_expr(if pinned { ex_node(rhs, "arg") } else { rhs }, ctx)
+      let method = ex_quote(ex_json_str(expr, "op"))
+      return call_parts(dynamic_call("ecto_where", [base.code, method, ex_quote(column), value.code]), [base, value], true)
+  out_unsupported("Ecto.Query predicate")
+
+fn query_source(node: Json, ctx: ExExprCtx) -> String
+  if ex_json_kind(node) == "str" { return ex_json_str(node, "v") }
+  let module_name = module_from_term(node, ctx)
+  ex_json_str(ctx.graph.get(module_name).unwrap_or(Null), "schema")
+
+fn lower_query(fun: String, nodes: List<Json>, leading: List<ExExprOut>, ctx: ExExprCtx) -> ExExprOut
+  if fun == "from" and leading.len() == 0 and nodes.len() >= 1 and nodes.len() <= 2
+    let from = list::at(nodes, 0)
+    let bind = ex_node(from, "lhs")
+    let bound = ex_json_kind(from) == "binop" and ex_json_str(from, "op") == "in" and ex_json_kind(bind) == "var"
+    let table = query_source(if bound { ex_node(from, "rhs") } else { from }, ctx)
+    if table == "" { return out_unsupported("Ecto.Query source") }
+    let code = dynamic_call("ecto_from", [ex_quote(table)])
+    var query = call_parts(code, [], true)
+    if nodes.len() == 1 { return query }
+    let options = list::at(nodes, 1)
+    if ex_json_kind(options) != "kw" { return out_unsupported("Ecto.Query options") }
+    for option in ex_json_list(options, "pairs")
+      if not bound or ex_json_str(option, "k") != "where" { return out_unsupported("Ecto.Query option " + ex_json_str(option, "k")) }
+      query = query_where(query, ex_json_str(bind, "name"), ex_node(option, "v"), ctx)
+    return query
+  if fun == "where" and nodes.len() + leading.len() == 3 and leading.len() <= 1
+    let binding = list::at(nodes, 1 - leading.len())
+    let items = ex_json_list(binding, "items")
+    let first = items.get(0).unwrap_or(Null)
+    if ex_json_kind(binding) == "list" and items.len() == 1 and ex_json_kind(first) == "var"
+      let base = if leading.len() == 1 { list::at(leading, 0) } else { ex_lower_expr(list::at(nodes, 0), ctx) }
+      return query_where(base, ex_json_str(first, "name"), list::at(nodes, 2 - leading.len()), ctx)
+  out_unsupported("Ecto.Query." + fun)

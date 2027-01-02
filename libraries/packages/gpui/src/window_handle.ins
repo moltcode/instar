@@ -35,6 +35,7 @@ pub fn AnyWindowHandle::snapshot(self) -> Option<Window>
 
 pub fn AnyWindowHandle::close(self) -> Unit
   self.closing.set(true)
+  gpui::shell_wake()
 
 pub fn WindowHandle<T>::into_any(self) -> AnyWindowHandle
   self.handle
@@ -91,6 +92,7 @@ pub fn App::open_window<T: Render>(self, options: WindowOptions, build: fn(Windo
   }
   let model = Context { ..cx, app_state: AppState { ..state, root: any_view(WindowRoot { draw }) } }.as_app()
   state.pending_windows.update(|items| items + [OpenWindow { handle, options, model }])
+  gpui::shell_wake()
   state.window_registry.update(|items| items + [handle])
   WindowHandle { handle, root }
 

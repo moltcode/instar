@@ -1,5 +1,6 @@
 #include "instar_ffi.h"
 #include "ui.h"
+#include <pthread.h>
 
 #include <math.h>
 #include <stdio.h>
@@ -90,9 +91,10 @@ static bool dimensions(int64_t width, int64_t height, int64_t scale) {
            width <= 4096 / scale && height <= 4096 / scale;
 }
 
-static UiDraw *commands(V geometry, V labels, size_t *count) {
+static UiDraw *commands(V geometry, V labels, V images, size_t *count) {
     int length = instar_ffi_list_len(geometry);
-    if (length != instar_ffi_list_len(labels)) return NULL;
+    if (length != instar_ffi_list_len(labels) ||
+        (images.kind != V_UNIT && length != instar_ffi_list_len(images))) return NULL;
     UiDraw *draws = calloc(length ? (size_t)length : 1, sizeof(*draws));
     if (!draws) return NULL;
     for (int i = 0; i < length; i++) {
@@ -121,6 +123,18 @@ static UiDraw *commands(V geometry, V labels, size_t *count) {
             .radius = d[12], .blur = d[13], .size = d[14],
         };
         draws[i].label = instar_ffi_as_string(v_list_at(labels, i), &draws[i].length);
+        V pixels;
+        if (d[0] == UI_RGBA_IMAGE && images.kind != V_UNIT &&
+            instar_ffi_as_some(v_list_at(images, i), &pixels)) {
+            size_t size;
+            draws[i].image_pixels = instar_ffi_as_bytes(pixels, &size);
+            draws[i].image_handle = (uint64_t)d[10];
+            if (d[11] < 1 || d[11] > 4096 || d[12] < 1 || d[12] > 4096 ||
+                size != (size_t)d[11] * d[12] * 4 || d[10] <= 0) {
+                free(draws);
+                return NULL;
+            }
+        }
         if (d[0] == UI_TEXT && (size_t)d[13] > draws[i].length) {
             free(draws);
             return NULL;
@@ -131,13 +145,13 @@ static UiDraw *commands(V geometry, V labels, size_t *count) {
 }
 
 V ui_native_capture(int argc, V *args) {
-    if (argc != 6) return instar_ffi_bool(false);
+    if (argc != 6 && argc != 7) return instar_ffi_bool(false);
     int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
     int64_t scale = instar_ffi_as_int(args[3]);
     if (!dimensions(width, height, scale)) return instar_ffi_bool(false);
     char *path = copy_c_string(args[0]);
     size_t count;
-    UiDraw *draws = commands(args[4], args[5], &count);
+    UiDraw *draws = commands(args[4], args[5], argc == 7 ? args[6] : VUNIT, &count);
     bool ok = path && draws && ui_capture(path, (int)width, (int)height, (int)scale, draws, count);
     free(draws);
     free(path);
@@ -174,9 +188,10 @@ V ui_native_close(int argc, V *args) {
 }
 
 V ui_native_present(int argc, V *args) {
-    (void)argc;
+    const char *bench = getenv("INSTAR_UI_BENCH");
+    ui_render_metrics = (UiRenderMetrics){.enabled = bench && *bench && strcmp(bench, "0")};
     size_t count;
-    UiDraw *draws = commands(args[0], args[1], &count);
+    UiDraw *draws = commands(args[0], args[1], argc == 3 ? args[2] : VUNIT, &count);
     bool ok = draws && ui_present(draws, count);
     free(draws);
     return instar_ffi_bool(ok);
@@ -250,7 +265,67 @@ V ui_native_configure(int argc, V *args) {
     return instar_ffi_unit();
 }
 
-// Image payloads travel in the existing string channel as lowercase hex.
+// Intern content so views rebuilding the same image reuse its texture handle.
+enum { IMAGE_CACHE_BYTES = 16 * 1024 * 1024, IMAGE_CACHE_ENTRIES = 512 };
+
+typedef struct ImageIdentity {
+    struct ImageIdentity *next;
+    uint64_t hash, handle;
+    int64_t width, height;
+    size_t size;
+    uint8_t pixels[];
+} ImageIdentity;
+
+V ui_native_image_handle(int argc, V *args) {
+    (void)argc;
+    int64_t width = args[0].i, height = args[1].i;
+    size_t size;
+    const uint8_t *pixels = instar_ffi_as_bytes(args[2], &size);
+    static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+    static ImageIdentity *images;
+    static size_t used, entries;
+    static uint64_t next_handle = 1;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    if (size <= IMAGE_CACHE_BYTES) {
+        for (size_t i = 0; i < size; i++) hash = (hash ^ pixels[i]) * UINT64_C(1099511628211);
+    }
+
+    pthread_mutex_lock(&mutex);
+    ImageIdentity **link = &images;
+    for (; *link; link = &(*link)->next) {
+        ImageIdentity *image = *link;
+        if (image->hash == hash && image->size == size && image->width == width &&
+            image->height == height && !memcmp(image->pixels, pixels, size)) {
+            *link = image->next;
+            image->next = images;
+            images = image;
+            uint64_t handle = image->handle;
+            pthread_mutex_unlock(&mutex);
+            return instar_ffi_int((int64_t)handle);
+        }
+    }
+    uint64_t handle = next_handle++;
+    ImageIdentity *image = size <= IMAGE_CACHE_BYTES ? malloc(sizeof(*image) + size) : NULL;
+    if (image) {
+        *image = (ImageIdentity){images, hash, handle, width, height, size};
+        memcpy(image->pixels, pixels, size);
+        images = image;
+        used += size;
+        entries++;
+        while (used > IMAGE_CACHE_BYTES || entries > IMAGE_CACHE_ENTRIES) {
+            ImageIdentity **tail = &images;
+            while ((*tail)->next) tail = &(*tail)->next;
+            used -= (*tail)->size;
+            entries--;
+            free(*tail);
+            *tail = NULL;
+        }
+    }
+    pthread_mutex_unlock(&mutex);
+    return instar_ffi_int((int64_t)handle);
+}
+
+// Keep accepting the original raw-image paint format for UI callers.
 static int hex_digit(char digit) {
     if (digit >= '0' && digit <= '9') return digit - '0';
     if (digit >= 'a' && digit <= 'f') return digit - 'a' + 10;
@@ -261,10 +336,11 @@ uint8_t *ui_decode_rgba(UiDraw draw, int *width, int *height) {
     int w = (int)draw.border, h = (int)draw.radius;
     if (w < 1 || w > 4096 || h < 1 || h > 4096) return NULL;
     size_t count = (size_t)w * h * 4;
-    if (draw.length != count * 2) return NULL;
+    if (!draw.image_pixels && draw.length != count * 2) return NULL;
     uint8_t *pixels = malloc(count);
     if (!pixels) return NULL;
-    for (size_t i = 0; i < count; i++) {
+    if (draw.image_pixels) memcpy(pixels, draw.image_pixels, count);
+    for (size_t i = 0; !draw.image_pixels && i < count; i++) {
         int high = hex_digit(draw.label[i * 2]), low = hex_digit(draw.label[i * 2 + 1]);
         if (high < 0 || low < 0) {
             free(pixels);
@@ -326,4 +402,48 @@ bool ui_trace_path(UiDraw draw, UiPathOp add, void *ctx) {
     }
     free(text);
     return valid;
+}
+
+_Thread_local UiRenderMetrics ui_render_metrics;
+
+V instar_sys_time_mono_ns(int argc, V *args);
+
+uint64_t ui_frame_clock(void) {
+    return (uint64_t)instar_sys_time_mono_ns(0, NULL).i;
+}
+
+enum { PROFILE_BATCH = 120 };
+
+static int compare_time(const void *a, const void *b) {
+    uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+    return (x > y) - (x < y);
+}
+
+V ui_native_sample(int argc, V *args) {
+    (void)argc;
+    static const char *names[] = {"event", "layout", "paint", "upload", "submit", "total"};
+    static _Thread_local uint64_t samples[6][PROFILE_BATCH];
+    static _Thread_local size_t count;
+    static _Thread_local uint64_t atlas_uploads, texture_allocations, instance_allocations;
+    uint64_t event = args[0].i, layout = args[1].i, render = args[2].i;
+    uint64_t upload = ui_render_metrics.upload_ns, submit = ui_render_metrics.submit_ns;
+    uint64_t paint = render > upload + submit ? render - upload - submit : 0;
+    uint64_t frame[] = {event, layout, paint, upload, submit, event + layout + render};
+    for (size_t i = 0; i < sizeof(frame) / sizeof(frame[0]); i++) samples[i][count] = frame[i];
+    atlas_uploads += ui_render_metrics.atlas_uploads;
+    texture_allocations += ui_render_metrics.texture_allocations;
+    instance_allocations += ui_render_metrics.instance_allocations;
+    if (++count == PROFILE_BATCH) {
+        fprintf(stderr, "INSTAR_UI_BENCH frames=%zu ms p50/p95/p99", count);
+        for (size_t i = 0; i < sizeof(frame) / sizeof(frame[0]); i++) {
+            qsort(samples[i], count, sizeof(samples[i][0]), compare_time);
+            fprintf(stderr, " %s=%.3f/%.3f/%.3f", names[i], samples[i][count / 2 - 1] / 1e6,
+                samples[i][(95 * count + 99) / 100 - 1] / 1e6, samples[i][(99 * count + 99) / 100 - 1] / 1e6);
+        }
+        fprintf(stderr, " atlas_uploads=%llu texture_allocations=%llu instance_allocations=%llu\n",
+            (unsigned long long)atlas_uploads, (unsigned long long)texture_allocations,
+            (unsigned long long)instance_allocations);
+        count = atlas_uploads = texture_allocations = instance_allocations = 0;
+    }
+    return VUNIT;
 }

@@ -51,6 +51,7 @@ pub fn ForegroundExecutor::spawn_task<T>(self, work: fn() -> T) -> gpui::Task<T>
     }
   }
   self.pending.update(|queue| queue + [run])
+  gpui::shell_wake()
   let wait: fn(Duration) -> Result<T, String> = |timeout| {
     self.run_pending()
     outcome.get().unwrap_or(Err("foreground task is still queued"))
@@ -138,6 +139,7 @@ pub fn App::set_global<T>(self, key: GlobalKey<T>, value: T) -> Unit
   let write = key.write_value
   write(self, value)
   self.context.app_state.global_revision.update(|revision| revision + 1)
+  gpui::shell_wake()
   self.context.notify()
 
 pub fn App::try_global<T>(self, key: GlobalKey<T>) -> Option<T>

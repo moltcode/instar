@@ -1,0 +1,62 @@
+import gpui
+import std::encoding
+import std::list
+import std::option
+
+extern fn gpui_scroll_bench::start_scroll() -> Unit
+
+struct Rows
+  items: List<gpui::AnyElement>
+  tile: gpui::RenderImage
+  scroll: gpui::ScrollHandle
+  uniform: gpui::UniformListScrollHandle
+  virtualized: Bool
+  peak: Ref<Int>
+
+impl gpui::Render for Rows
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    gpui_scroll_bench::start_scroll()
+    let tile = self.tile
+    let canvas = gpui::canvas(|area| [area.paint_tiled_image(area.bounds, tile)]).size(gpui::px(720.0), gpui::px(560.0))
+    let grain = gpui::div().absolute().top_0().left_0().size_full().child(canvas)
+    let offset = if self.virtualized { self.uniform.logical_scroll_top_index() * 24 } else { self.scroll.offset() }
+    if offset > self.peak.get() { self.peak.set(offset) }
+    let rows = if self.virtualized {
+      gpui::any_element(gpui::uniform_list(gpui::element_id("virtual-rows"), 500, gpui::px(24.0), gpui::px(560.0), row)
+        .track_scroll(self.uniform))
+    } else {
+      let column = gpui::div().w_full().flex().flex_col().gap(1.0).children(self.items)
+      gpui::any_element(gpui::tracked_scroll(self.scroll, 560, column))
+    }
+    let badge = icon().absolute().top_0().right_0()
+    gpui::div().size_full().child(grain).child(rows).child(badge).into_any_element()
+
+fn icon() -> gpui::Div
+  let symbol = gpui::svg().svg_markup("<svg viewBox='0 0 16 16'><path d='M2 8l4 4 8-8' fill='none' stroke='#7bafec' stroke-width='2'/></svg>")
+    .size(gpui::px(16.0), gpui::px(16.0))
+  gpui::div().child(symbol)
+
+fn row(index: Int) -> gpui::AnyElement
+  gpui::label("Row {index} – native scrolling").ink(gpui::rgb(226, 232, 240)).into_any_element()
+
+fn rich_row(index: Int) -> gpui::AnyElement
+  gpui::div().w_full().h(24.0).flex().gap(8.0).items_center().child(icon())
+    .child(gpui::div().text_color(gpui::rgb(226, 232, 240)).child("Row {index} – native scrolling"))
+    .into_any_element()
+
+fn require<T>(value: Result<T, String>) -> T
+  match value
+    Ok(item) => item
+    Err(reason) => panic(reason)
+
+fn main() -> Unit
+  let pixels = require(encoding::hex_decode("18212fff192230ff1a2331ff18212fff"))
+  let tile = require(gpui::RenderImage::new(2, 2, pixels))
+  let indices = list::range(0, 500)
+  let items = if env::get("INSTAR_SCROLL_RICH") == Some("1") { indices.map(rich_row) } else { indices.map(row) }
+  let peak = Ref::new(0)
+  let model = Rows { items, tile, peak, scroll: gpui::scroll_handle("rows"), uniform: gpui::UniformListScrollHandle::new(),
+    virtualized: env::get("INSTAR_SCROLL_VIRTUAL") == Some("1") }
+  require(gpui::app(model).run(gpui::window_options("GPUI scroll benchmark", 720, 560)))
+  if peak.get() < 1000 { panic("the scroll benchmark did not reach 1,000 pixels") }
+  print("scroll peak: {peak.get()} px")

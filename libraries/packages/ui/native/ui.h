@@ -10,7 +10,7 @@ typedef struct { float r, g, b, a; } UiColor;
 
 enum { UI_RECT, UI_SHADOW, UI_TEXT, UI_SVG, UI_SVG_PATH, UI_IMAGE, UI_RGBA_IMAGE, UI_PATH, UI_GRADIENT };
 enum { UI_IMAGE_CONTAIN, UI_IMAGE_COVER, UI_IMAGE_FILL, UI_IMAGE_SCALE_DOWN, UI_IMAGE_REPEAT };
-enum { UI_RESIZE, UI_POINTER, UI_PRESS, UI_WHEEL, UI_INSERT, UI_KEY, UI_LEAVE, UI_RELEASE, UI_WHEEL_X = 9, UI_MODIFIERS };
+enum { UI_RESIZE, UI_POINTER, UI_PRESS, UI_WHEEL, UI_INSERT, UI_KEY, UI_LEAVE, UI_RELEASE, UI_CLIPBOARD, UI_WHEEL_X, UI_MODIFIERS, UI_PRECISE_SCROLL };
 
 typedef struct {
     int kind;
@@ -19,6 +19,8 @@ typedef struct {
     float border, radius, blur, size;
     const char *label;
     size_t length;
+    uint64_t image_handle;
+    const uint8_t *image_pixels;
 } UiDraw;
 
 static inline UiColor ui_color(uint32_t rgba) {
@@ -40,6 +42,18 @@ bool ui_select_window(int64_t id);
 void ui_activate(bool force);
 void ui_configure(bool resizable, int min_width, int min_height);
 bool ui_pump(void);
+#ifdef __APPLE__
+void ui_wait_frame(bool active);
+void ui_wake_frame(void);
+#endif
+
+typedef struct {
+    bool enabled;
+    uint64_t upload_ns, submit_ns, atlas_uploads, texture_allocations, instance_allocations;
+} UiRenderMetrics;
+
+extern _Thread_local UiRenderMetrics ui_render_metrics;
+uint64_t ui_frame_clock(void);
 void ui_close(void);
 bool ui_present(const UiDraw *draws, size_t count);
 bool ui_capture(const char *path, int width, int height, int scale, const UiDraw *draws, size_t count);

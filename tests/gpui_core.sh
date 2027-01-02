@@ -89,8 +89,18 @@ impl gpui::Render for IconSample
       .justify_center().items_center().child(row)
     gpui::div().size_full().child(canvas).child(overlay).into_any_element()
 
+struct ImageSample {}
+
+impl gpui::Render for ImageSample
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    let pixels = fixture_value(encoding::hex_decode("ff0000ff00ff00ff0000ff80ffffffff"))
+    let image = fixture_value(gpui::RenderImage::new(2, 2, pixels))
+    assert(image.as_bytes() == pixels)
+    gpui::div().bg(gpui::Rgba::black()).child(gpui::image(image).size(gpui::px(80.0), gpui::px(40.0))).into_any_element()
+
 fn main() -> Unit
   let result = match env::get("INSTAR_ICON_MODE")
+    Some("image") => gpui::app(ImageSample {}).run(gpui::window_options("Image", 80, 40))
     Some(mode) =>
       gpui::app(IconSample { dark: mode == "dark" }).with_assets(FixtureAssets {})
         .run(gpui::window_options("Icons", 272, 96).unified_titlebar(true))
@@ -104,6 +114,7 @@ INSTAR
 "$tool" ui shot "$work/paint-demo" --out "$work/paint.png"
 INSTAR_ICON_MODE=light "$tool" ui shot "$work/paint-demo" --scale 2 --out "$work/icon-light.png"
 INSTAR_ICON_MODE=dark "$tool" ui shot "$work/paint-demo" --scale 2 --out "$work/icon-dark.png"
+INSTAR_ICON_MODE=image "$tool" ui shot "$work/paint-demo" --out "$work/image.png"
 
 python3 - "$work" <<'PY'
 import json
@@ -189,6 +200,12 @@ assert 115 <= r <= 132 and g == 0 and 123 <= b <= 140 and a == 255
 assert paint(35, 20) == (0, 0, 255, 255)
 assert paint(40, 0) == (0, 0, 0, 255)
 assert paint(60, 20) == (0, 255, 0, 255)
+_, image = capture("image", 80, 40)
+assert image(4, 4) == (0, 0, 0, 255)
+assert image(24, 4) == (255, 0, 0, 255)
+assert image(55, 4) == (0, 255, 0, 255)
+assert image(24, 35) == (0, 0, 128, 255)
+assert image(55, 35) == (255, 255, 255, 255)
 for theme, ink, tile in [
     ("light", (29, 79, 153, 255), [(238, 231, 217, 255), (243, 237, 225, 255),
                                   (244, 238, 226, 255), (240, 233, 220, 255)]),
@@ -215,7 +232,7 @@ for theme, ink, tile in [
         assert icon(*pos) == grain(*pos), (theme, "hole", pos, icon(*pos), grain(*pos))
     assert sum(icon(x, y) == ink for x in range(208, 256) for y in range(72, 120)) > 40
 
-print("PASS GPUI pixel goldens, glyphs, clipping, focus, shortcut actions, theme, gradients, Retina SVGs and tiles")
+print("PASS GPUI pixel goldens, glyphs, clipping, focus, shortcut actions, theme, gradients, Retina SVGs, RGBA images and tiles")
 PY
 
 if [ -n "${INSTAR_GPUI_CAPTURE_DIR:-}" ]; then

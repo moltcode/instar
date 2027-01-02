@@ -1,4 +1,3 @@
-import std::encoding
 import std::result
 import std::math
 import std::option
@@ -81,24 +80,27 @@ fn fit_code(fit: ObjectFit) -> Int
 pub struct RenderImage
   width: Int
   height: Int
-  encoded: String
+  pixels: Bytes
+  handle: Int
+
+extern fn gpui::native_image_handle(width: Int, height: Int, pixels: Bytes) -> Int
 
 // Pixels are row-major, straight-alpha RGBA.
 pub fn RenderImage::new(width: Int, height: Int, rgba: Bytes) -> Result<RenderImage, String>
   if width <= 0 or height <= 0 or width > 4096 or height > 4096 or rgba.len() != width * height * 4
     return Err("invalid RGBA image dimensions or byte count")
-  Ok(RenderImage { width, height, encoded: encoding::hex_encode(rgba) })
+  Ok(RenderImage { width, height, pixels: rgba, handle: gpui::native_image_handle(width, height, rgba) })
 
 pub fn RenderImage::size(self) -> Size<Pixels>
   size(px(self.width.to_float()), px(self.height.to_float()))
 
 pub fn RenderImage::as_bytes(self) -> Bytes
-  encoding::hex_decode(self.encoded).unwrap_or(bytes(""))
+  self.pixels
 
 // Repeat at the image's logical size, anchored to area even when clipped.
 pub fn Canvas::paint_tiled_image(self, area: Bounds<Pixels>, image: RenderImage) -> ui::Paint
-  ui::Paint { kind: 6, box: bound_rect(area), clip: self.clip, fill: 0, stroke: 0,
-    stroke_width: image.width, radius: image.height, blur: 0, label: image.encoded, size: 4 }
+  ui::Paint { kind: 6, box: bound_rect(area), clip: self.clip, fill: 0, stroke: image.handle,
+    stroke_width: image.width, radius: image.height, blur: 0, label: "", size: 4, image_pixels: Some(image.pixels) }
 
 pub trait StyledImage
   fn object_fit(self, fit: ObjectFit) -> Self
@@ -111,7 +113,7 @@ fn asset_style(width: Float, height: Float) -> Style
   Style { ..style(), width_px: width, height_px: height }
 
 pub fn image(value: RenderImage) -> AssetElement
-  AssetElement { source: value.encoded, kind: 6, style: asset_style(value.width.to_float(), value.height.to_float()),
+  AssetElement { source: "", kind: 6, style: asset_style(value.width.to_float(), value.height.to_float()),
     fit: Contain, image: Some(value), resolved_svg: None, animations: None }
 
 pub fn asset_svg<S: AssetSource>(assets: S, path: SharedUri) -> Result<Option<AssetElement>, String>
@@ -179,17 +181,17 @@ impl Element for AssetElement
         let base = AssetElement { ..self, animations: without_animation_steps(animations) }
         animations.prepared.get().unwrap_or_else(|| animate_element(base, animations.steps, None))
       _ => self
-    let (width, height) = match self.image
-      Some(value) => (value.width, value.height)
-      None => (0, 0)
+    let (width, height, handle) = match self.image
+      Some(value) => (value.width, value.height, value.handle)
+      None => (0, 0, 0)
     let markup = self.resolved_svg.and_then(|slot| slot.get())
     let kind = if markup == None { self.kind } else { 3 }
     let label = markup.unwrap_or(self.source)
     let tint = if kind == 3 or kind == 4 { self.style.decoration.text_color } else { None }
     let painter: fn(ui::Rect, ui::Rect) -> List<ui::Paint> = |box, clip| [
-      ui::Paint { kind, box, clip, fill: tint.unwrap_or(0), stroke: if tint == None { 0 } else { 1 },
+      ui::Paint { kind, box, clip, fill: tint.unwrap_or(0), stroke: if kind == 6 { handle } else if tint == None { 0 } else { 1 },
         stroke_width: width, radius: height, blur: math::max(0, pixel_int(self.style.radius_px)),
-        label, size: fit_code(self.fit) }
+        label, size: fit_code(self.fit), image_pixels: self.image.map(|image| image.pixels) }
     ]
     let node = div().with_style(self.style).as_node()
     ui::Node { ..node, kind: Custom, painter: Some(painter),

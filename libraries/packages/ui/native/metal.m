@@ -1,15 +1,23 @@
 #import <AppKit/AppKit.h>
 #import <CoreText/CoreText.h>
+#import <CoreVideo/CoreVideo.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#if __has_include(<QuartzCore/CADisplayLink.h>)
+#import <QuartzCore/CADisplayLink.h>
+#endif
 #include <math.h>
+#include <stdatomic.h>
+#include <pthread.h>
 #include <simd/simd.h>
 
 #include "ui.h"
 #include "svg_render.h"
 #include "shaders.h"
 
-enum { ATLAS_SIZE = 2048 };
+enum { ATLAS_SIZE = 2048, BUFFER_COUNT = 3, TEXTURE_LIMIT = 1024 };
+// Leave room for the 4 MiB glyph atlas alongside the shared asset cache.
+enum { ASSET_BUDGET = 28 * 1024 * 1024 };
 
 typedef struct {
     simd_float4 box, clip, fill, stroke, uv, flags;
@@ -18,19 +26,65 @@ typedef struct {
 typedef struct { int x, y, w, h, left, top; } Glyph;
 
 typedef struct {
-    NSMutableDictionary<NSString *, NSValue *> *glyphs;
+    CFMutableDictionaryRef fonts;
     uint8_t *pixels;
     int x, y, row;
+    int dirty_x0, dirty_y0, dirty_x1, dirty_y1;
+    bool full;
     float scale;
 } Atlas;
+
+@interface InstarTexture : NSObject
+@property(nonatomic, retain) id<MTLTexture> texture;
+@property(nonatomic) uint64_t used;
+@end
+@implementation InstarTexture
+- (void)dealloc {
+    [_texture release];
+    [super dealloc];
+}
+@end
+
+static pthread_mutex_t texture_lock = PTHREAD_MUTEX_INITIALIZER;
+static NSMutableDictionary<NSArray *, InstarTexture *> *textures;
+static size_t texture_bytes, texture_users;
+static uint64_t texture_clock;
+
+typedef struct {
+    id<MTLBuffer> instances;
+    id<MTLCommandBuffer> submitted;
+} FrameSlot;
 
 typedef struct {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> pipeline;
+    Atlas atlas;
+    id<MTLTexture> mask;
+    bool uses_textures;
+    NSMutableData *instances;
+    FrameSlot frames[BUFFER_COUNT];
+    unsigned frame;
 } Renderer;
 
 static void renderer_release(Renderer r) {
+    for (unsigned i = 0; i < BUFFER_COUNT; i++) {
+        [r.frames[i].submitted release];
+        [r.frames[i].instances release];
+    }
+    [r.instances release];
+    if (r.uses_textures) {
+        pthread_mutex_lock(&texture_lock);
+        if (--texture_users == 0) {
+            [textures release];
+            textures = nil;
+            texture_bytes = 0;
+        }
+        pthread_mutex_unlock(&texture_lock);
+    }
+    [r.mask release];
+    if (r.atlas.fonts) CFRelease(r.atlas.fonts);
+    free(r.atlas.pixels);
     [r.pipeline release];
     [r.queue release];
     [r.device release];
@@ -64,10 +118,22 @@ static bool renderer_init(Renderer *r, MTLPixelFormat format) {
     [vertex release];
     [desc release];
     [library release];
-    return r->pipeline != nil;
+    MTLTextureDescriptor *mask = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+        width:ATLAS_SIZE height:ATLAS_SIZE mipmapped:NO];
+    mask.storageMode = MTLStorageModePrivate;
+    mask.usage = MTLTextureUsageShaderRead;
+    r->mask = [r->device newTextureWithDescriptor:mask];
+    r->atlas.pixels = calloc((size_t)ATLAS_SIZE, ATLAS_SIZE);
+    r->atlas.fonts = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    pthread_mutex_lock(&texture_lock);
+    if (texture_users++ == 0) textures = [[NSMutableDictionary alloc] init];
+    r->uses_textures = true;
+    pthread_mutex_unlock(&texture_lock);
+    r->instances = [[NSMutableData alloc] init];
+    return r->pipeline && r->mask && r->atlas.pixels && r->atlas.fonts;
 }
 
-static CTLineRef text_line(const char *value, size_t length, float size, int weight,
+static CTLineRef create_text_line(const char *value, size_t length, float size, int weight,
                            const char *family, size_t family_len, int slant) {
     CFStringRef string = CFStringCreateWithBytes(NULL, (const UInt8 *)value, (CFIndex)length,
                                                   kCFStringEncodingUTF8, false);
@@ -115,6 +181,56 @@ static CTLineRef text_line(const char *value, size_t length, float size, int wei
     return line;
 }
 
+enum { TEXT_SLOTS = 4096, TEXT_KEY_LIMIT = 512 };
+
+typedef struct {
+    CTLineRef line;
+    size_t length, family_len;
+    float size;
+    int weight, slant;
+    char bytes[TEXT_KEY_LIMIT];
+} TextEntry;
+
+static TextEntry text_cache[TEXT_SLOTS];
+static pthread_mutex_t text_lock = PTHREAD_MUTEX_INITIALIZER;
+
+static uint32_t hash_text(uint32_t hash, const char *bytes, size_t length) {
+    for (size_t i = 0; i < length; i++) hash = (hash ^ (uint8_t)bytes[i]) * 16777619u;
+    return hash;
+}
+
+static CTLineRef text_line(const char *value, size_t length, float size, int weight,
+                           const char *family, size_t family_len, int slant) {
+    if (length > TEXT_KEY_LIMIT || family_len > TEXT_KEY_LIMIT - length) {
+        @autoreleasepool { return create_text_line(value, length, size, weight, family, family_len, slant); }
+    }
+    uint32_t hash = hash_text(2166136261u, value, length);
+    hash = hash_text(hash, family, family_len) ^ (uint32_t)size ^ (uint32_t)weight ^ ((uint32_t)slant << 16);
+    TextEntry *entry = &text_cache[hash % TEXT_SLOTS];
+    pthread_mutex_lock(&text_lock);
+    CTLineRef line = entry->line;
+    if (line && entry->length == length && entry->family_len == family_len && entry->size == size &&
+        entry->weight == weight && entry->slant == slant && !memcmp(entry->bytes, value, length) &&
+        !memcmp(entry->bytes + length, family, family_len)) {
+        CFRetain(line);
+    } else {
+        @autoreleasepool { line = create_text_line(value, length, size, weight, family, family_len, slant); }
+        if (line) {
+            if (entry->line) CFRelease(entry->line);
+            entry->line = (CTLineRef)CFRetain(line);
+            entry->length = length;
+            entry->family_len = family_len;
+            entry->size = size;
+            entry->weight = weight;
+            entry->slant = slant;
+            memcpy(entry->bytes, value, length);
+            memcpy(entry->bytes + length, family, family_len);
+        }
+    }
+    pthread_mutex_unlock(&text_lock);
+    return line;
+}
+
 bool ui_add_font(const uint8_t *data, size_t length) {
     CFDataRef bytes = CFDataCreate(kCFAllocatorDefault, data, length);
     if (!bytes) return false;
@@ -133,6 +249,14 @@ bool ui_add_font(const uint8_t *data, size_t length) {
     if (font) CGFontRelease(font);
     if (provider) CGDataProviderRelease(provider);
     CFRelease(bytes);
+    if (ok) {
+        pthread_mutex_lock(&text_lock);
+        for (size_t i = 0; i < TEXT_SLOTS; i++) {
+            if (text_cache[i].line) CFRelease(text_cache[i].line);
+            text_cache[i].line = NULL;
+        }
+        pthread_mutex_unlock(&text_lock);
+    }
     return ok;
 }
 
@@ -173,10 +297,9 @@ static bool raster_glyph(Atlas *atlas, CTFontRef font, CGGlyph id, Glyph *glyph)
         atlas->y += atlas->row;
         atlas->row = 0;
     }
-    if (atlas->y + height > ATLAS_SIZE) return false;
-    if (!atlas->pixels) {
-        atlas->pixels = calloc((size_t)ATLAS_SIZE, ATLAS_SIZE);
-        if (!atlas->pixels) return false;
+    if (atlas->y + height > ATLAS_SIZE) {
+        atlas->full = true;
+        return false;
     }
 
     // A separate mask keeps CoreGraphics' full-stride writes inside its allocation.
@@ -203,21 +326,25 @@ static bool raster_glyph(Atlas *atlas, CTFontRef font, CGGlyph id, Glyph *glyph)
     }
     free(mask);
     *glyph = (Glyph){atlas->x, atlas->y, width, height, left, top};
+    atlas->dirty_x0 = MIN(atlas->dirty_x0, atlas->x);
+    atlas->dirty_y0 = MIN(atlas->dirty_y0, atlas->y);
+    atlas->dirty_x1 = MAX(atlas->dirty_x1, atlas->x + width);
+    atlas->dirty_y1 = MAX(atlas->dirty_y1, atlas->y + height);
     atlas->x += width;
     if (height > atlas->row) atlas->row = height;
     return true;
 }
 
-static bool get_glyph(Atlas *atlas, CTFontRef font, NSString *name, CGGlyph id, Glyph *glyph) {
-    NSString *key = [NSString stringWithFormat:@"%@/%g/%u", name, CTFontGetSize(font), (unsigned)id];
-    NSValue *cached = atlas->glyphs[key];
+static bool get_glyph(Atlas *atlas, CTFontRef font, NSMutableDictionary *glyphs, CGGlyph id, Glyph *glyph) {
+    NSNumber *key = @((unsigned)id);
+    NSValue *cached = glyphs[key];
     if (cached) {
         [cached getValue:glyph size:sizeof(*glyph)];
         return true;
     }
     *glyph = (Glyph){0};
     if (!raster_glyph(atlas, font, id, glyph)) return false;
-    atlas->glyphs[key] = [NSValue value:glyph withObjCType:@encode(Glyph)];
+    glyphs[key] = [NSValue value:glyph withObjCType:@encode(Glyph)];
     return true;
 }
 
@@ -244,23 +371,32 @@ static bool text_instances(NSMutableData *data, Atlas *atlas, UiDraw d) {
     if (!line) return false;
     NSArray *runs = (NSArray *)CTLineGetGlyphRuns(line);
     bool ok = true;
+    const Instance base = shape(d);
     for (id object in runs) {
         CTRunRef run = (CTRunRef)object;
         CTFontRef font = CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
-        NSString *name = [(NSString *)CTFontCopyPostScriptName(font) autorelease];
+        NSMutableDictionary *glyphs = (NSMutableDictionary *)CFDictionaryGetValue(atlas->fonts, font);
+        if (!glyphs) {
+            glyphs = [NSMutableDictionary dictionary];
+            CFDictionarySetValue(atlas->fonts, font, glyphs);
+        }
+        const CGGlyph *ids = CTRunGetGlyphsPtr(run);
+        const CGPoint *positions = CTRunGetPositionsPtr(run);
         CFIndex count = CTRunGetGlyphCount(run);
         for (CFIndex i = 0; i < count; i++) {
             CGGlyph id;
             CGPoint pos;
-            CTRunGetGlyphs(run, CFRangeMake(i, 1), &id);
-            CTRunGetPositions(run, CFRangeMake(i, 1), &pos);
+            if (ids) id = ids[i];
+            else CTRunGetGlyphs(run, CFRangeMake(i, 1), &id);
+            if (positions) pos = positions[i];
+            else CTRunGetPositions(run, CFRangeMake(i, 1), &pos);
             Glyph glyph;
-            if (!get_glyph(atlas, font, name, id, &glyph)) { ok = false; break; }
+            if (!get_glyph(atlas, font, glyphs, id, &glyph)) { ok = false; break; }
             if (!glyph.w) continue;
             float scale = atlas->scale;
             float x = round((d.box.x + pos.x) * scale) / scale;
             float y = round((d.box.y - pos.y) * scale) / scale;
-            Instance item = shape(d);
+            Instance item = base;
             item.box = (simd_float4){x + glyph.left / scale, y - glyph.top / scale,
                                      glyph.w / scale, glyph.h / scale};
             item.uv = (simd_float4){glyph.x, glyph.y, glyph.w, glyph.h} / (float)ATLAS_SIZE;
@@ -404,7 +540,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
         ui_svg_release(svg);
         return texture;
     }
-    if (d.kind == UI_RGBA_IMAGE && d.size == UI_IMAGE_REPEAT) {
+    if (d.kind == UI_RGBA_IMAGE && (d.image_handle || d.size == UI_IMAGE_REPEAT)) {
         int w, h;
         uint8_t *pixels = ui_decode_rgba(d, &w, &h);
         if (!pixels) return nil;
@@ -439,70 +575,169 @@ static void draw_instances(id<MTLRenderCommandEncoder> encoder, NSUInteger first
     }
 }
 
-static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> target,
-                   float scale, const UiDraw *draws, size_t count) {
-    if (!commands || !target) return false;
-    NSMutableData *instances = [NSMutableData data];
-    NSMutableArray<NSNumber *> *asset_indices = [NSMutableArray array];
-    NSMutableArray<id<MTLTexture>> *assets = [NSMutableArray array];
-    NSMutableDictionary<NSString *, id<MTLTexture>> *textures = [NSMutableDictionary dictionary];
-    Atlas atlas = {.glyphs = [NSMutableDictionary dictionary], .scale = scale};
+static NSArray *texture_key(id<MTLDevice> device, UiDraw d, float scale, bool own_source) {
+    NSValue *owner = [NSValue valueWithPointer:device];
+    if (d.image_handle) return @[owner, @(d.image_handle)];
+    NSData *content = own_source ? [NSData dataWithBytes:d.label length:d.length] :
+        [NSData dataWithBytesNoCopy:(void *)d.label length:d.length freeWhenDone:NO];
+    if (d.kind == UI_PATH)
+        return @[owner, @(d.kind), @(scale), @(d.box.w), @(d.box.h), @(d.box.x), @(d.box.y), @(d.border), @(d.fill), content];
+    return @[owner, @(d.kind), @(scale), @(d.box.w), @(d.box.h), @(d.size),
+        @(d.kind <= UI_SVG_PATH ? 0 : d.border), @(d.radius), @(d.fill), @(d.stroke), content];
+}
+
+static void evict_texture(void) {
+    NSArray *oldest = nil;
+    uint64_t stamp = UINT64_MAX;
+    for (NSArray *key in textures) {
+        InstarTexture *item = textures[key];
+        if (item.used < stamp) {
+            oldest = key;
+            stamp = item.used;
+        }
+    }
+    texture_bytes -= textures[oldest].texture.allocatedSize;
+    [textures removeObjectForKey:oldest];
+}
+
+static id<MTLTexture> cached_texture(Renderer *r, UiDraw draw, float scale) {
+    NSArray *key = texture_key(r->device, draw, scale, false);
+    pthread_mutex_lock(&texture_lock);
+    InstarTexture *entry = textures[key];
+    if (entry) {
+        entry.used = ++texture_clock;
+        id<MTLTexture> texture = [[entry.texture retain] autorelease];
+        pthread_mutex_unlock(&texture_lock);
+        return texture;
+    }
+
+    id<MTLTexture> texture = asset_texture(r->device, draw, scale);
+    if (texture) {
+        ui_render_metrics.texture_allocations++;
+        size_t size = texture.allocatedSize;
+        if (size <= ASSET_BUDGET) {
+            while (texture_bytes + size > ASSET_BUDGET || textures.count >= TEXTURE_LIMIT) evict_texture();
+            entry = [[InstarTexture alloc] init];
+            entry.texture = texture;
+            entry.used = ++texture_clock;
+            textures[draw.image_handle ? key : texture_key(r->device, draw, scale, true)] = entry;
+            [entry release];
+            texture_bytes += size;
+        }
+    }
+    pthread_mutex_unlock(&texture_lock);
+    return texture;
+}
+
+static void reset_atlas(Atlas *atlas, float scale) {
+    CFDictionaryRemoveAllValues(atlas->fonts);
+    atlas->x = atlas->y = atlas->row = 0;
+    atlas->dirty_x0 = atlas->dirty_y0 = ATLAS_SIZE;
+    atlas->dirty_x1 = atlas->dirty_y1 = 0;
+    atlas->full = false;
+    atlas->scale = scale;
+}
+
+static bool upload_atlas(Renderer *r, id<MTLCommandBuffer> commands) {
+    Atlas *a = &r->atlas;
+    if (a->dirty_x1 <= a->dirty_x0) return true;
+    size_t width = a->dirty_x1 - a->dirty_x0, height = a->dirty_y1 - a->dirty_y0;
+    size_t stride = (width + 255) & ~(size_t)255;
+    id<MTLBuffer> staging = [r->device newBufferWithLength:stride * height options:MTLResourceStorageModeShared];
+    if (!staging) return false;
+    for (size_t y = 0; y < height; y++) {
+        memcpy((uint8_t *)staging.contents + y * stride,
+            a->pixels + (a->dirty_y0 + y) * ATLAS_SIZE + a->dirty_x0, width);
+    }
+    // Queue the upload ahead of sampling, after all earlier frames on this queue.
+    id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+    [blit copyFromBuffer:staging sourceOffset:0 sourceBytesPerRow:stride sourceBytesPerImage:0
+        sourceSize:MTLSizeMake(width, height, 1) toTexture:r->mask destinationSlice:0 destinationLevel:0
+        destinationOrigin:MTLOriginMake(a->dirty_x0, a->dirty_y0, 0)];
+    [blit endEncoding];
+    [staging release];
+    if (!blit) return false;
+    a->dirty_x0 = a->dirty_y0 = ATLAS_SIZE;
+    a->dirty_x1 = a->dirty_y1 = 0;
+    ui_render_metrics.atlas_uploads++;
+    return true;
+}
+
+static bool collect_instances(Renderer *r, float scale, const UiDraw *draws, size_t count,
+                              NSMutableArray<NSNumber *> *asset_indices, NSMutableArray *assets) {
+    r->instances.length = 0;
+    [asset_indices removeAllObjects];
+    [assets removeAllObjects];
     for (size_t i = 0; i < count; i++) {
         UiDraw d = draws[i];
         if (d.clip.w <= 0 || d.clip.h <= 0) continue;
         if (d.kind == UI_TEXT) {
-            if (d.length && !text_instances(instances, &atlas, d)) {
-                free(atlas.pixels);
-                return false;
-            }
+            if (d.length && !text_instances(r->instances, &r->atlas, d)) return false;
         } else if (d.box.w > 0 && d.box.h > 0) {
             Instance item = shape(d);
             if (d.kind >= UI_SVG && d.kind <= UI_PATH) {
-                NSString *source = [[[NSString alloc] initWithBytes:d.label length:d.length
-                                                           encoding:NSUTF8StringEncoding] autorelease];
-                if (!source.length) continue;
-                NSString *key = d.kind == UI_PATH
-                    ? [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%@", d.kind, d.box.w, d.box.h,
-                         d.box.x, d.box.y, d.border, d.fill, source]
-                    : [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%u:%@", d.kind, d.box.w, d.box.h,
-                         d.size, d.kind <= UI_SVG_PATH ? 0.f : d.border, d.radius, d.fill, d.stroke, source];
-                id<MTLTexture> texture = textures[key];
-                if (!texture) {
-                    texture = asset_texture(r.device, d, scale);
-                    if (!texture) continue;
-                    textures[key] = texture;
-                }
-                [asset_indices addObject:@(instances.length / sizeof(Instance))];
+                if (!d.length && !d.image_handle) continue;
+                uint64_t start = ui_render_metrics.enabled ? ui_frame_clock() : 0;
+                id<MTLTexture> texture = cached_texture(r, d, scale);
+                if (start) ui_render_metrics.upload_ns += ui_frame_clock() - start;
+                if (!texture) continue;
+                [asset_indices addObject:@(r->instances.length / sizeof(Instance))];
                 [assets addObject:texture];
                 item.uv = (simd_float4){0, 0, 1, 1};
                 bool repeat = d.kind == UI_RGBA_IMAGE && d.size == UI_IMAGE_REPEAT;
                 item.flags.y = d.kind == UI_PATH ? 0 : d.blur;
-                item.flags.z = repeat || d.kind <= UI_SVG_PATH ? ui_asset_opacity(d) : 1;
+                item.flags.z = repeat || d.image_handle || d.kind <= UI_SVG_PATH ? ui_asset_opacity(d) : 1;
                 item.flags.w = repeat ? 1 : 0;
-                if (repeat) item.uv = (simd_float4){0, 0, d.box.w / texture.width, d.box.h / texture.height};
+                if (repeat) {
+                    item.uv = (simd_float4){0, 0, d.box.w / texture.width, d.box.h / texture.height};
+                } else if (d.image_handle) {
+                    UiRect fit = ui_fit_image(d.box, texture.width, texture.height, (int)d.size);
+                    item.uv = (simd_float4){(d.box.x - fit.x) / fit.w, (d.box.y - fit.y) / fit.h,
+                        d.box.w / fit.w, d.box.h / fit.h};
+                    item.flags.w = 2;
+                }
             }
-            [instances appendBytes:&item length:sizeof(item)];
+            [r->instances appendBytes:&item length:sizeof(item)];
         }
     }
+    return true;
+}
 
-    NSUInteger side = atlas.pixels ? ATLAS_SIZE : 1;
-    MTLTextureDescriptor *mask = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
-                                                                                 width:side height:side mipmapped:NO];
-    mask.usage = MTLTextureUsageShaderRead;
-    id<MTLTexture> texture = [r.device newTextureWithDescriptor:mask];
-    uint8_t zero = 0;
-    [texture replaceRegion:MTLRegionMake2D(0, 0, side, side) mipmapLevel:0
-                  withBytes:atlas.pixels ? atlas.pixels : &zero bytesPerRow:side];
-    free(atlas.pixels);
+static FrameSlot *acquire_slot(Renderer *r, size_t bytes) {
+    FrameSlot *slot = &r->frames[r->frame++ % BUFFER_COUNT];
+    [slot->submitted waitUntilCompleted];
+    [slot->submitted release];
+    slot->submitted = nil;
+    if (bytes > slot->instances.length) {
+        size_t capacity = 64 * 1024;
+        while (capacity < bytes) capacity *= 2;
+        id<MTLBuffer> next = [r->device newBufferWithLength:capacity options:MTLResourceStorageModeShared];
+        if (!next) return NULL;
+        [slot->instances release];
+        slot->instances = next;
+        ui_render_metrics.instance_allocations++;
+    }
+    return slot;
+}
 
-    NSUInteger bytes = instances.length;
-    id<MTLBuffer> items = bytes ? [r.device newBufferWithBytes:instances.bytes length:bytes options:MTLResourceStorageModeShared] : nil;
-    if (!texture || (bytes && !items)) {
-        [items release];
-        [texture release];
-        return false;
+static bool render(Renderer *r, id<MTLCommandBuffer> commands, id<MTLTexture> target,
+                   float scale, const UiDraw *draws, size_t count) {
+    if (!commands || !target) return false;
+    if (r->atlas.scale != scale) reset_atlas(&r->atlas, scale);
+    NSMutableArray<NSNumber *> *asset_indices = [NSMutableArray array];
+    NSMutableArray *assets = [NSMutableArray array];
+    if (!collect_instances(r, scale, draws, count, asset_indices, assets)) {
+        if (!r->atlas.full) return false;
+        reset_atlas(&r->atlas, scale);
+        if (!collect_instances(r, scale, draws, count, asset_indices, assets)) return false;
     }
 
+    uint64_t start = ui_render_metrics.enabled ? ui_frame_clock() : 0;
+    size_t bytes = r->instances.length;
+    FrameSlot *slot = acquire_slot(r, bytes);
+    if (!slot || !upload_atlas(r, commands)) return false;
+    if (bytes) memcpy(slot->instances.contents, r->instances.bytes, bytes);
+    if (start) ui_render_metrics.upload_ns += ui_frame_clock() - start;
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target;
     pass.colorAttachments[0].loadAction = MTLLoadActionClear;
@@ -511,13 +746,13 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
     id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
     if (bytes) {
         simd_float3 screen = {(float)target.width / scale, (float)target.height / scale, scale};
-        [encoder setRenderPipelineState:r.pipeline];
-        [encoder setVertexBuffer:items offset:0 atIndex:0];
+        [encoder setRenderPipelineState:r->pipeline];
+        [encoder setVertexBuffer:slot->instances offset:0 atIndex:0];
         [encoder setVertexBytes:&screen length:sizeof(screen) atIndex:1];
-        [encoder setFragmentBuffer:items offset:0 atIndex:0];
+        [encoder setFragmentBuffer:slot->instances offset:0 atIndex:0];
         [encoder setFragmentBytes:&screen length:sizeof(screen) atIndex:1];
-        [encoder setFragmentTexture:texture atIndex:0];
-        [encoder setFragmentTexture:texture atIndex:1];
+        [encoder setFragmentTexture:r->mask atIndex:0];
+        [encoder setFragmentTexture:r->mask atIndex:1];
         NSUInteger first = 0;
         for (NSUInteger i = 0; i < assets.count; i++) {
             NSUInteger index = asset_indices[i].unsignedIntegerValue;
@@ -529,8 +764,7 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
         draw_instances(encoder, first, bytes / sizeof(Instance) - first);
     }
     [encoder endEncoding];
-    [items release];
-    [texture release];
+    if (encoder) slot->submitted = [commands retain];
     return encoder != nil;
 }
 
@@ -550,7 +784,7 @@ bool ui_capture(const char *path, int width, int height, int scale, const UiDraw
         id<MTLTexture> texture = [r.device newTextureWithDescriptor:desc];
         id<MTLBuffer> pixels = [r.device newBufferWithLength:stride * h options:MTLResourceStorageModeShared];
         id<MTLCommandBuffer> commands = [r.queue commandBuffer];
-        bool ok = pixels && render(r, commands, texture, scale, draws, count);
+        bool ok = pixels && render(&r, commands, texture, scale, draws, count);
         if (ok) {
             id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
             [blit copyFromTexture:texture sourceSlice:0 sourceLevel:0 sourceOrigin:MTLOriginMake(0, 0, 0)
@@ -583,6 +817,9 @@ bool ui_capture(const char *path, int width, int height, int scale, const UiDraw
 
 @interface InstarView : NSView
 @property(nonatomic) uint64_t actor;
+@property(nonatomic) BOOL paced;
+@property(nonatomic) int scrollModifiers;
+@property(nonatomic) double scrollX, scrollY;
 @property(nonatomic, retain) NSTrackingArea *tracking;
 @end
 
@@ -598,6 +835,15 @@ static int modifiers(NSEvent *event) {
 static void post_modified_text(uint64_t pid, int kind, NSString *value, int flags) {
     NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
     if (data) ui_post(pid, kind, 0, 0, flags, data.length ? data.bytes : "", data.length);
+}
+
+static NSString *pasteboard_text(void) {
+    return [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+}
+
+static void post_clipboard(uint64_t pid, NSString *value) {
+    NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
+    ui_post(pid, UI_CLIPBOARD, data != nil, 0, 0, data.length ? data.bytes : "", data.length);
 }
 
 static void post_text(uint64_t pid, int kind, NSString *value) {
@@ -630,7 +876,8 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 }
 
 - (void)flagsChanged:(NSEvent *)event {
-    ui_post(self.actor, UI_MODIFIERS, 0, 0, modifiers(event), "", 0);
+    self.scrollModifiers = modifiers(event);
+    ui_post(self.actor, UI_MODIFIERS, 0, 0, self.scrollModifiers, "", 0);
 }
 - (void)mouseMoved:(NSEvent *)event { [self postMouse:event kind:UI_POINTER delta:modifiers(event)]; }
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
@@ -651,20 +898,37 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 - (void)rightMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)otherMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)scrollWheel:(NSEvent *)event {
-    double delta = event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 24);
-    int movement = (int)lround(-delta);
-    double horizontal = event.scrollingDeltaX * (event.hasPreciseScrollingDeltas ? 1 : 24);
-    int movementX = (int)lround(-horizontal);
-    if (movement || movementX) ui_post(self.actor, UI_MODIFIERS, 0, 0, modifiers(event), "", 0);
-    if (movement) [self postMouse:event kind:UI_WHEEL delta:movement];
-    if (movementX) [self postMouse:event kind:UI_WHEEL_X delta:movementX];
+    double scale = event.hasPreciseScrollingDeltas ? 1 : 24;
+    double dx = -event.scrollingDeltaX * scale, dy = -event.scrollingDeltaY * scale;
+    int flags = modifiers(event);
+    if (flags != self.scrollModifiers) {
+        self.scrollModifiers = flags;
+        ui_post(self.actor, UI_MODIFIERS, 0, 0, flags, "", 0);
+    }
+    double units = self.paced ? 1024 : 1;
+    double x = dx * units + self.scrollX, y = dy * units + self.scrollY;
+    int movementX = (int)lround(x), movementY = (int)lround(y);
+    self.scrollX = x - movementX;
+    self.scrollY = y - movementY;
+    if (!movementX && !movementY) return;
+    if (self.paced) {
+        NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+        char horizontal[24];
+        int length = snprintf(horizontal, sizeof(horizontal), "%d", movementX);
+        ui_post(self.actor, UI_PRECISE_SCROLL, (int)floor(point.x), (int)floor(point.y), movementY, horizontal, length);
+    } else {
+        if (movementY) [self postMouse:event kind:UI_WHEEL delta:movementY];
+        if (movementX) [self postMouse:event kind:UI_WHEEL_X delta:movementX];
+    }
 }
 
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
     if (!(event.modifierFlags & NSEventModifierFlagCommand)) return NO;
     NSString *key = event.charactersIgnoringModifiers.lowercaseString;
     if ([key isEqualToString:@"v"]) {
-        post_text(self.actor, UI_INSERT, [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString]);
+        NSString *value = pasteboard_text();
+        if (self.paced) post_clipboard(self.actor, value);
+        post_text(self.actor, UI_INSERT, value);
     } else if ([key isEqualToString:@"c"]) {
         post_text(self.actor, UI_KEY, @"copy");
     } else if ([key isEqualToString:@"x"]) {
@@ -711,6 +975,11 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 @property(nonatomic) BOOL closed;
 @end
 @implementation InstarWindowDelegate
+- (void)windowDidBecomeKey:(NSNotification *)notification {
+    NSWindow *window = notification.object;
+    InstarView *view = (InstarView *)window.contentView;
+    if (view.paced) post_clipboard(view.actor, pasteboard_text());
+}
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
     self.closed = YES;
@@ -791,10 +1060,12 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id,
         selected->window.delegate = selected->delegate;
         selected->view = [[InstarView alloc] initWithFrame:frame];
         selected->view.actor = pid;
+        selected->view.paced = id != 0;
         selected->layer = [CAMetalLayer layer];
         selected->layer.device = selected->renderer.device;
         selected->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
         selected->layer.opaque = YES;
+        selected->layer.displaySyncEnabled = YES;
         selected->view.wantsLayer = YES;
         selected->view.layer = selected->layer;
         selected->window.contentView = selected->view;
@@ -823,6 +1094,150 @@ void ui_configure(bool resizable, int min_width, int min_height) {
     if (!resizable) selected->window.styleMask &= ~NSWindowStyleMaskResizable;
 }
 
+enum { FRAME_TICK = 15431, FRAME_WAKE };
+
+static bool frame_event(NSEvent *event, short subtype) {
+    return event.type == NSEventTypeApplicationDefined && event.subtype == subtype;
+}
+
+static void post_frame_event(short subtype) {
+    NSEvent *event = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint
+        modifierFlags:0 timestamp:0 windowNumber:0 context:nil subtype:subtype data1:0 data2:0];
+    [NSApp postEvent:event atStart:NO];
+}
+
+static void dispatch_event(NSEvent *event) {
+    if (frame_event(event, FRAME_TICK) || frame_event(event, FRAME_WAKE)) return;
+    NSView *view = event.window.contentView;
+    if (event.type == NSEventTypeKeyDown && [view isKindOfClass:[InstarView class]] &&
+        [(InstarView *)view performKeyEquivalent:event]) return;
+    [NSApp sendEvent:event];
+}
+
+static atomic_bool waiting_for_frame, work_pending, wake_queued;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+static CADisplayLink *screen_link;
+#else
+static id screen_link;
+#endif
+static NSScreen *paced_screen;
+static CVDisplayLinkRef fallback_link;
+static bool tick_queued;
+
+static void signal_tick(void) {
+    if (!tick_queued && atomic_load(&waiting_for_frame) && atomic_load(&work_pending)) {
+        tick_queued = true;
+        post_frame_event(FRAME_TICK);
+    }
+}
+
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+@interface InstarDisplayClock : NSObject
+- (void)tick:(CADisplayLink *)link;
+@end
+@implementation InstarDisplayClock
+- (void)tick:(CADisplayLink *)link {
+    (void)link;
+    signal_tick();
+}
+@end
+
+#endif
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+static CVReturn display_tick(CVDisplayLinkRef link, const CVTimeStamp *now, const CVTimeStamp *output,
+                             CVOptionFlags in_flags, CVOptionFlags *out_flags, void *context) {
+    (void)link; (void)now; (void)output; (void)in_flags; (void)out_flags; (void)context;
+    if (atomic_load(&waiting_for_frame) && atomic_load(&work_pending)) {
+        dispatch_async(dispatch_get_main_queue(), ^{ signal_tick(); });
+    }
+    return kCVReturnSuccess;
+}
+
+static void stop_display_clock(void) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    [screen_link invalidate];
+    [screen_link release];
+    screen_link = nil;
+#endif
+    [paced_screen release];
+    paced_screen = nil;
+    if (fallback_link) {
+        CVDisplayLinkStop(fallback_link);
+        CVDisplayLinkRelease(fallback_link);
+        fallback_link = NULL;
+    }
+}
+
+static void update_display_clock(NSScreen *screen) {
+    if (screen == paced_screen && (screen_link || fallback_link)) return;
+    stop_display_clock();
+    paced_screen = [screen retain];
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
+    if (@available(macOS 14.0, *)) {
+        InstarDisplayClock *clock = [[[InstarDisplayClock alloc] init] autorelease];
+        screen_link = [[screen displayLinkWithTarget:clock selector:@selector(tick:)] retain];
+        float rate = screen.maximumFramesPerSecond;
+        if (rate > 0) screen_link.preferredFrameRateRange = CAFrameRateRangeMake(rate, rate, rate);
+        [screen_link addToRunLoop:NSRunLoop.mainRunLoop forMode:NSRunLoopCommonModes];
+    }
+#endif
+    if (!screen_link && CVDisplayLinkCreateWithActiveCGDisplays(&fallback_link) == kCVReturnSuccess) {
+        NSNumber *display = screen.deviceDescription[@"NSScreenNumber"];
+        if (display) CVDisplayLinkSetCurrentCGDisplay(fallback_link, display.unsignedIntValue);
+        CVDisplayLinkSetOutputCallback(fallback_link, display_tick, NULL);
+        if (CVDisplayLinkStart(fallback_link) != kCVReturnSuccess) {
+            CVDisplayLinkRelease(fallback_link);
+            fallback_link = NULL;
+        }
+    }
+}
+#pragma clang diagnostic pop
+
+void ui_wake_frame(void) {
+    // Main-thread work is already part of this turn, but can queue a later turn.
+    if (atomic_exchange(&wake_queued, true)) return;
+    if (atomic_load(&waiting_for_frame)) {
+        dispatch_async(dispatch_get_main_queue(), ^{ post_frame_event(FRAME_WAKE); });
+    }
+}
+
+void ui_wait_frame(bool active) {
+    if (![NSThread isMainThread] || !windows) return;
+    @autoreleasepool {
+        update_display_clock(NSApp.keyWindow.screen ?: windows->window.screen ?: NSScreen.mainScreen);
+        atomic_store(&waiting_for_frame, true);
+        bool queued = atomic_exchange(&wake_queued, false);
+        atomic_store(&work_pending, active || queued);
+        // A display link can stop when the display sleeps or disconnects.
+        NSDate *deadline = nil;
+        for (;;) {
+            @autoreleasepool {
+                bool pending = atomic_load(&work_pending);
+                if (pending && !deadline) {
+                    double interval = screen_link || fallback_link ? 0.1 : 1.0 / 60;
+                    deadline = [[NSDate alloc] initWithTimeIntervalSinceNow:interval];
+                }
+                NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
+                    untilDate:pending ? deadline : NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (!event) break;
+                if (frame_event(event, FRAME_TICK)) {
+                    tick_queued = false;
+                    if (pending) break;
+                } else {
+                    dispatch_event(event);
+                    atomic_store(&work_pending, true);
+                    atomic_exchange(&wake_queued, false);
+                }
+            }
+        }
+        [deadline release];
+        atomic_store(&waiting_for_frame, false);
+        atomic_store(&work_pending, false);
+    }
+}
+
 bool ui_pump(void) {
     if (![NSThread isMainThread] || !selected || !selected->window) return false;
     @autoreleasepool {
@@ -830,10 +1245,8 @@ bool ui_pump(void) {
             NSEvent *e = [NSApp nextEventMatchingMask:NSEventMaskAny untilDate:[NSDate distantPast]
                                                inMode:NSDefaultRunLoopMode dequeue:YES];
             if (!e) break;
-            NSView *view = e.window.contentView;
-            if (e.type == NSEventTypeKeyDown && [view isKindOfClass:[InstarView class]] &&
-                [(InstarView *)view performKeyEquivalent:e]) continue;
-            [NSApp sendEvent:e];
+            if (frame_event(e, FRAME_TICK)) tick_queued = false;
+            dispatch_event(e);
         }
         [NSApp updateWindows];
         return !selected->delegate.closed && update_viewport();
@@ -854,6 +1267,7 @@ void ui_close(void) {
         *link = selected->next;
         free(selected);
         selected = NULL;
+        if (!windows) stop_display_clock();
     }
 }
 
@@ -864,9 +1278,11 @@ bool ui_present(const UiDraw *draws, size_t count) {
         id<CAMetalDrawable> drawable = [selected->layer nextDrawable];
         if (!drawable) return true;
         id<MTLCommandBuffer> commands = [selected->renderer.queue commandBuffer];
-        if (!render(selected->renderer, commands, drawable.texture, selected->scale, draws, count)) return false;
+        if (!render(&selected->renderer, commands, drawable.texture, selected->scale, draws, count)) return false;
+        uint64_t start = ui_render_metrics.enabled ? ui_frame_clock() : 0;
         [commands presentDrawable:drawable];
         [commands commit];
+        if (start) ui_render_metrics.submit_ns = ui_frame_clock() - start;
         return true;
     }
 }
@@ -916,7 +1332,7 @@ void ui_cursor(int cursor) {
 
 char *ui_pasteboard(size_t *length) {
     @autoreleasepool {
-        NSString *text = [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
+        NSString *text = pasteboard_text();
         NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
         if (!data) return NULL;
         *length = data.length;

@@ -1,0 +1,10 @@
+[package]
+name = "gpui_scroll_bench"
+version = "0.1.0"
+
+[dependencies]
+gpui = { path = "../../libraries/packages/gpui" }
+
+[native.darwin]
+sources = ["scroll.m"]
+frameworks = ["AppKit"]

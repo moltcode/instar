@@ -116,6 +116,7 @@ fn Context::set_focus(self, active: Ref<Option<FocusHandle>>, handle: Option<Foc
 
 pub fn Context::notify(self) -> Unit
   self.revision.update(|current| current + 1)
+  gpui::shell_wake()
   if self.notifying.get() { return () }
   self.notifying.set(true)
   for observer in self.observers.get()
@@ -133,6 +134,7 @@ pub fn Context::observe(self, on_notify: fn() -> Unit) -> Subscription
 pub fn Context::write_to_clipboard(self, item: ClipboardItem) -> Unit
   self.clipboard.set(Some(item))
   self.pending_clipboard.set(Some(item))
+  gpui::shell_wake()
 
 pub fn Context::read_from_clipboard(self) -> Option<ClipboardItem>
   self.clipboard.get()
@@ -286,12 +288,15 @@ pub fn App::refresh_windows(self) -> Unit
 
 pub fn App::hide(self) -> Unit
   self.context.app_state.visibility_requests.update(|requests| requests + [HideApp])
+  gpui::shell_wake()
 
 pub fn App::hide_other_apps(self) -> Unit
   self.context.app_state.visibility_requests.update(|requests| requests + [HideOtherApps])
+  gpui::shell_wake()
 
 pub fn App::unhide_other_apps(self) -> Unit
   self.context.app_state.visibility_requests.update(|requests| requests + [UnhideOtherApps])
+  gpui::shell_wake()
 
 pub fn App::new<T>(self, build: fn(TypedContext<T>) -> T) -> Entity<T>
   let item: Entity<T> = new_entity(None)
@@ -300,6 +305,7 @@ pub fn App::new<T>(self, build: fn(TypedContext<T>) -> T) -> Entity<T>
 
 pub fn App::activate(self, ignoring_other_apps: Bool) -> Unit
   self.context.app_state.activation.set(Some(ignoring_other_apps))
+  gpui::shell_wake()
 
 pub fn App::bind(self, scope: Option<FocusHandle>, stroke: Keystroke, action: String) -> App
   let cx = self.context
@@ -312,6 +318,7 @@ pub fn App::bind_keys(self, bindings: List<KeyBinding>) -> Unit
 
 pub fn App::quit(self) -> Unit
   self.context.app_state.quitting.set(true)
+  gpui::shell_wake()
   for handle in self.window_handles()
     handle.close()
 

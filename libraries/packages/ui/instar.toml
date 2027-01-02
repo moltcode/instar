@@ -8,7 +8,7 @@ libs = ["z", "m"]
 
 [native.darwin]
 sources = ["native/metal.m"]
-frameworks = ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics"]
+frameworks = ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreVideo"]
 
 # Cairo paints to PNG and X11 windows. GdkPixbuf loads lazily for raster files.
 [native.linux]

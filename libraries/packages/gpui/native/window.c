@@ -19,6 +19,12 @@ V ui_native_select(int argc, V *args);
 V ui_native_pump(int argc, V *args);
 V ui_native_close(int argc, V *args);
 V ui_native_present(int argc, V *args);
+V ui_native_sample(int argc, V *args);
+V ui_native_image_handle(int argc, V *args);
+
+V gpui_native_image_handle(int argc, V *args) { return ui_native_image_handle(argc, args); }
+
+V gpui_shell_sample(int argc, V *args) { return ui_native_sample(argc, args); }
 
 V gpui_shell_open(int argc, V *args) { return ui_native_open(argc, args); }
 V gpui_shell_select(int argc, V *args) { return ui_native_select(argc, args); }
@@ -29,6 +35,42 @@ V gpui_shell_present(int argc, V *args) { return ui_native_present(argc, args); 
 V ui_native_cursor(int argc, V *args);
 V ui_native_clipboard(int argc, V *args);
 V ui_native_pasteboard(int argc, V *args);
+
+#ifdef __APPLE__
+void ui_wait_frame(bool active);
+void ui_wake_frame(void);
+#endif
+
+V gpui_shell_is_paced(int argc, V *args) {
+    (void)argc;
+    (void)args;
+#ifdef __APPLE__
+    return instar_ffi_bool(true);
+#else
+    return instar_ffi_bool(false);
+#endif
+}
+
+V gpui_shell_wait(int argc, V *args) {
+    (void)argc;
+    (void)args;
+#ifdef __APPLE__
+    ui_wait_frame(instar_ffi_as_bool(args[0]));
+    return instar_ffi_bool(true);
+#else
+    return instar_ffi_bool(false);
+#endif
+}
+
+V gpui_shell_wake(int argc, V *args) {
+    (void)argc;
+    (void)args;
+#ifdef __APPLE__
+    ui_wake_frame();
+#endif
+    return VUNIT;
+}
+
 
 V gpui_shell_cursor(int argc, V *args) { return ui_native_cursor(argc, args); }
 V gpui_shell_clipboard(int argc, V *args) { return ui_native_clipboard(argc, args); }

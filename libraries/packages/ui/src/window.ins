@@ -34,17 +34,28 @@ fn focused(frame: Frame, id: String) -> Option<Hit>
     if target.input == id { return Some(target) }
   None
 
-fn scroll_at(frame: Frame, state: Interaction, x: Int, y: Int, delta: Int, horizontal: Bool) -> Interaction
-  let offsets = if horizontal { state.horizontal_offsets } else { state.offsets }
-  for target in pointer_hits(frame, x, y)
+fn scroll_axis(targets: List<Hit>, offsets: Map<String, Int>, delta: Int, horizontal: Bool) -> (Map<String, Int>, Bool, Bool)
+  var can_move = false
+  for target in targets
     let limit = if horizontal { target.horizontal_limit } else { target.scroll_limit }
     if target.scroll == "" or limit == 0 { continue }
     let before = math::clamp(offsets[target.scroll].unwrap_or(0), 0, limit)
-    let offset = math::clamp(before + delta, 0, limit)
+    can_move = can_move or (delta > 0 and before < limit) or (delta < 0 and before > 0)
+    let offset = math::clamp(before + delta / 1024, 0, limit)
     if offset != before
-      let updated = offsets.insert(target.scroll, offset)
-      return if horizontal { Interaction { ..state, horizontal_offsets: updated } } else { Interaction { ..state, offsets: updated } }
-  state
+      return (offsets.insert(target.scroll, offset), true, offset > 0 and offset < limit)
+  (offsets, false, can_move)
+
+pub fn scroll_motion(frame: Frame, state: Interaction, x: Int, y: Int, dx: Int, dy: Int) -> (Interaction, Int, Int, Bool)
+  let targets = pointer_hits(frame, x, y)
+  let (h, moved_x, carry_x) = scroll_axis(targets, state.horizontal_offsets, dx, true)
+  let (v, moved_y, carry_y) = scroll_axis(targets, state.offsets, dy, false)
+  let next = Interaction { ..state, offsets: v, horizontal_offsets: h }
+  (next, if carry_x { dx - dx / 1024 * 1024 } else { 0 }, if carry_y { dy - dy / 1024 * 1024 } else { 0 }, moved_x or moved_y)
+
+fn scroll_at(frame: Frame, state: Interaction, x: Int, y: Int, delta: Int, horizontal: Bool) -> Interaction
+  let (next, _, _, _) = scroll_motion(frame, state, x, y, if horizontal { delta * 1024 } else { 0 }, if horizontal { 0 } else { delta * 1024 })
+  next
 
 fn input_text(raw: String) -> String
   let lines = text::replace(raw, "\r\n", " ")
@@ -118,8 +129,8 @@ struct Update
 extern fn ui::native_open(title: String, width: Int, height: Int, pid: Pid<DesktopMsg>) -> Bool;
 extern fn ui::native_pump() -> Bool;
 extern fn ui::native_close() -> Unit;
-extern fn ui::native_present(geometry: List<List<Int>>, labels: List<String>) -> Bool;
-extern fn ui::native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>) -> Bool;
+extern fn ui::native_present(geometry: List<List<Int>>, labels: List<String>, pixels: List<Option<Bytes>>) -> Bool;
+extern fn ui::native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>, pixels: List<Option<Bytes>>) -> Bool;
 extern fn ui::native_clipboard(value: String) -> Unit;
 extern fn ui::native_text_width(value: String, size: Int, weight: Int, family: String, slant: Int) -> Int;
 
@@ -149,8 +160,11 @@ pub fn geometry(commands: List<Paint>) -> List<List<Int>>
 pub fn labels(commands: List<Paint>) -> List<String>
   commands.map(|p| p.label)
 
+pub fn image_pixels(commands: List<Paint>) -> List<Option<Bytes>>
+  commands.map(|p| p.image_pixels)
+
 pub fn capture(path: String, width: Int, height: Int, scale: Int, picture: Frame) -> Result<Unit, String>
-  if ui::native_capture(path, width, height, scale, geometry(picture.paint), labels(picture.paint))
+  if ui::native_capture(path, width, height, scale, geometry(picture.paint), labels(picture.paint), image_pixels(picture.paint))
     Ok(())
   else
     Err("could not render desktop PNG")
@@ -215,7 +229,7 @@ fn render_window(pid: Pid<DesktopMsg>) -> Result<Unit, String>
       Some(value) => ui::native_clipboard(value)
       None => ()
     if snapshot.revision != revision
-      if not ui::native_present(geometry(snapshot.paint), labels(snapshot.paint))
+      if not ui::native_present(geometry(snapshot.paint), labels(snapshot.paint), image_pixels(snapshot.paint))
         return Err("could not present desktop frame")
       revision = snapshot.revision
     sleep(12ms)

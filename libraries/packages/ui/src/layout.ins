@@ -25,6 +25,7 @@ pub struct Paint
   blur: Int
   label: String
   size: Int
+  image_pixels: Option<Bytes>
 
 pub struct KeyRoute
   contexts: List<String>
@@ -62,6 +63,7 @@ pub struct Frame
   paint: List<Paint>
   hits: List<Hit>
   nodes: List<LayoutBox>
+  hover_regions: Option<List<Rect>>
 
 struct Measured
   node: Node
@@ -98,6 +100,7 @@ struct Layout
   paint: Vec<Paint>
   hits: Vec<Hit>
   nodes: Vec<LayoutBox>
+  hover_regions: Vec<Rect>
 
 fn text_widget(kind: Widget) -> Bool
   kind == Label or kind == Button or kind == Input
@@ -397,6 +400,7 @@ fn decorate(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout) ->
       add_paint(layout, Paint { ..paint(kind, drop, clip, layer.color), radius: math::max(0, math::max(top, bottom) + layer.spread), blur: layer.blur }, opacity)
   let hover = node.decoration.hover.unwrap_or(if node.over % 256 != 0 { node.over } else { node.fill })
   let active = if layout.input.pressed { node.decoration.active.unwrap_or(hover) } else { hover }
+  if active != node.fill or node.group != "" { layout.hover_regions.push(visible) }
   let fill = if over(layout.input, visible) { active } else { node.fill }
   match node.gradient
     Some(gradient) if not over(layout.input, visible) or fill == node.fill =>
@@ -599,11 +603,14 @@ fn min_main(child: Measured, horizontal: Bool, available: Int) -> Int
 fn allocate_flow(children: List<Measured>, horizontal: Bool, available: Int, basis_size: Int,
     spacing: Int) -> FlowAllocation
   let naturals = children.map(|child| child_main(child, horizontal, basis_size))
+  let basis = list::fold(naturals, 0, |sum, size| sum + size)
+  let room = math::max(0, available - math::max(0, children.len() - 1) * spacing)
+  let weight = list::fold(children, 0, |sum, child| sum + child.node.weight)
+  if basis == room or (basis < room and weight == 0)
+    return FlowAllocation { sizes: naturals, remaining: room - basis }
   let groups = children.map(|child| shrink_group(child, horizontal))
   let capacities: Vec<Int> = vec::from_list([0, 0, 0, 0])
   let shrinkable: Vec<Int> = vec::new()
-  var basis = 0
-  var weight = 0
   for index in 0..children.len()
     let child = children[index]
     let natural = naturals[index]
@@ -611,9 +618,6 @@ fn allocate_flow(children: List<Measured>, horizontal: Bool, available: Int, bas
     let group = groups[index]
     capacities.set(group, capacities.at(group) + capacity)
     shrinkable.push(capacity)
-    basis = basis + natural
-    weight = weight + child.node.weight
-  let room = math::max(0, available - math::max(0, children.len() - 1) * spacing)
   let extra = math::max(0, room - basis)
   var deficit = math::max(0, basis - room)
   let reductions: Vec<Int> = vec::new()
@@ -1003,9 +1007,10 @@ pub fn layout(root: Node, width: Int, height: Int, input: Interaction, font: fn(
 fn layout_with_font(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int, Int, String, Int) -> Int) -> Frame
   layout_with_clip(root, width, height, input, font, rect(0, 0, width, height))
 
-fn layout_with_clip(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int, Int, String, Int) -> Int, mask: Rect) -> Frame
+// The measured tree is temporary. Only the placed frame escapes this arena.
+fn layout_with_clip(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int, Int, String, Int) -> Int, mask: Rect) -> Frame with Arena
   let box = rect(0, 0, width, height)
-  let target = Layout { input, font, path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport: box.clip(mask), keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new() }
+  let target = Layout { input, font, path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport: box.clip(mask), keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
   let item = measure(root, font, decoration(), width, height, "")
   match root.anchor
     Some(anchor) =>
@@ -1022,7 +1027,7 @@ fn layout_with_clip(root: Node, width: Int, height: Int, input: Interaction, fon
     let entry = target.overlays[index]
     place(entry.item, entry.box, entry.clip, Layout { ..target, keys: entry.keys, path: entry.path, groups: entry.groups, opacity: entry.opacity, bands: entry.bands, text_color: entry.text_color })
     index = index + 1
-  Frame { root_keys: key_route(target.keys, root), paint: target.paint.to_list(), hits: target.hits.to_list(), nodes: target.nodes.to_list() }
+  Frame { root_keys: key_route(target.keys, root), paint: target.paint.to_list(), hits: target.hits.to_list(), nodes: target.nodes.to_list(), hover_regions: Some(target.hover_regions.to_list()) }
 
 // Return routed hits in front-to-back order, including the first blocking surface.
 pub fn pointer_hits(frame: Frame, x: Int, y: Int) -> List<Hit>

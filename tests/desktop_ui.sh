@@ -95,7 +95,8 @@ assert sum(raw[i:i + 4] != dark_raw[i:i + 4] for i in range(0, len(raw), 4)) > 4
 assert shapes(40, 12) == (164, 45, 49, 255)
 assert shapes(40, 20) == (242, 221, 178, 255)
 assert shapes(12, 12) != shapes(40, 12)
-assert 150 < shapes(40, 46)[0] < 251
+assert 150 < shapes(40, 44)[0] < 251
+assert shapes(40, 43)[0] < shapes(40, 44)[0] < shapes(40, 46)[0] < 255
 assert shapes(32, 82) == (40, 155, 87, 255)
 assert shapes(32, 86) == (255, 255, 255, 255)
 assert sum(shapes(x, y)[0] < 128 for x in range(13, 57) for y in range(55, 77)) > 45

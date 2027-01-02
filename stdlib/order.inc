@@ -160,7 +160,9 @@ static V list_distinct(V xs, bool tally) {
 
 V B_List_unique(V xs) { return list_distinct(xs, false); }
 
+V B_List_tally(V xs) { return list_distinct(xs, true); }
+
 V instar_list_tally(int argc, V *args) {
     (void)argc;
-    return list_distinct(args[0], true);
+    return B_List_tally(args[0]);
 }

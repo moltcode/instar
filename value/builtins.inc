@@ -45,6 +45,25 @@ static struct Recovery {
     struct Recovery *parent;
     Obj *state, *undo;
 } *recovery;
+static bool probing_signature;
+
+bool lm_probing_signature(void) { return probing_signature; }
+
+static void rollback_recovery(struct Recovery *at, int checkpoint, int tokens) {
+    for (int i = at->undo->n - 2; i >= checkpoint; i -= 2) {
+        V key = at->undo->buf->items[i], old = at->undo->buf->items[i + 1];
+        if (key.kind == V_INT) {
+            buffer_replace(at->state, (int)key.i, old);
+            continue;
+        }
+        Entry *entry = bucket(at->state->buf, buffer_key(key));
+        int idx = buffer_bin_index((int)(entry - at->state->buf->bins));
+        lm_write_barrier_idx(at->state, idx, entry->val, old);
+        entry->val = old;
+    }
+    buffer_truncate(at->undo, checkpoint);
+    buffer_truncate(at->state, tokens);
+}
 
 _Noreturn void lm_abort_diagnostic(void) {
     if (recovery) longjmp(recovery->jump, 1);
@@ -75,7 +94,10 @@ V B_edit_distance(V left, V right) {
 
 V B_recover(V state, V output, V operation, V detail, V tail) {
     V args[] = {state, output, operation, detail, tail};
-    if (!lm_collect_diagnostics) return L_recovery_step(NULL, args);
+    bool probe = !strcmp(str(operation), "infer");
+    bool was_probing = probing_signature;
+    if (!probe && !was_probing && !lm_collect_diagnostics)
+        return L_recovery_step(NULL, args);
 
     struct Recovery at = {.parent = recovery, .state = obj(state)};
     LmFrame *parent_frame = lm_top;
@@ -86,25 +108,21 @@ V B_recover(V state, V output, V operation, V detail, V tail) {
     int checkpoint = at.undo->n;
     int tokens = obj(state)->n, written = obj(output)->n;
     recovery = &at;
+    probing_signature = probe || was_probing;
     if (setjmp(at.jump)) {
         lm_top = &frame;
-        for (int i = at.undo->n - 2; i >= checkpoint; i -= 2) {
-            V key = at.undo->buf->items[i], old = at.undo->buf->items[i + 1];
-            Entry *entry = bucket(at.state->buf, buffer_key(key));
-            int idx = buffer_bin_index((int)(entry - at.state->buf->bins));
-            lm_write_barrier_idx(at.state, idx, entry->val, old);
-            entry->val = old;
-        }
-        buffer_truncate(at.undo, checkpoint);
-        buffer_truncate(obj(state), tokens);
+        rollback_recovery(&at, checkpoint, tokens);
         buffer_truncate(obj(output), written);
         recovery = at.parent;
+        probing_signature = was_probing;
         lm_top = parent_frame;
         return vs("");
     }
     V result = L_recovery_step(NULL, args);
-    if (!at.parent) buffer_truncate(at.undo, checkpoint);
+    if (probe) rollback_recovery(&at, checkpoint, tokens);
+    else if (!at.parent) buffer_truncate(at.undo, checkpoint);
     recovery = at.parent;
+    probing_signature = was_probing;
     lm_top = parent_frame;
     return result.kind ? result : vs("");
 }
@@ -177,7 +195,7 @@ extern void lm_unused(const char *, int, int, int, int);
 extern void lm_semantic(const char *, const char *, const char *, const char *, int, int, int, int);
 V B_diagnostic_features(void) { return vb(lm_diagnostic_features()); }
 V B_diagnostic_details(V expected, V found, V candidates) {
-    lm_diagnostic_details(str(expected), str(found), str(candidates));
+    if (!probing_signature) lm_diagnostic_details(str(expected), str(found), str(candidates));
     return VUNIT;
 }
 V B_unused(V name, V line, V col, V start, V end) {
@@ -254,7 +272,8 @@ V B_subbuffer(V v, V key) {
     if (found.kind)
         return found;
     found = buffer();
-    store(obj(v), key, found);
+    if (probing_signature && recovery->state == obj(v)) B_put(v, key, found);
+    else store(obj(v), key, found);
     return found;
 }
 V B_len(V v) { return vi(size(v)); }
@@ -263,6 +282,10 @@ V B_set(V v, V i, V x) {
     need_kind(v, V_BUFFER);
     if (i.i < 0 || i.i >= size(v))
         lm_fail("index out of range");
+    if (probing_signature && recovery->state == obj(v)) {
+        push(recovery->undo, i);
+        push(recovery->undo, at(v, (int)i.i));
+    }
     buffer_replace(obj(v), (int)i.i, x);
     return VUNIT;
 }

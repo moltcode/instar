@@ -54,7 +54,6 @@ fn main()
     rows = diagnostics(root)
     expected = {
         (b";", b""),
-        (b"", b" -> Unit"),
         (b"let", b"var"),
         (b'" abc"', rb'\" abc\"'),
         (b"subtotl", b"subtotal"),
@@ -77,7 +76,7 @@ fn main()
         before[:end].decode()
         actual.add((before[start:end], replacement))
         edits.append((start, end, replacement))
-    assert len(rows) == 10 and actual == expected, rows
+    assert len(rows) == 9 and actual == expected, rows
     assert edits.count((0, 0, b"import std::text\n")) == 1, rows
 
     for command in ("emit", "build"):
@@ -138,6 +137,21 @@ fn check3() -> Unit { let b = Bad { item: 1 }; print(b); }
     unclosed.write_text("fn main() -> Unit {\n", encoding="utf-8")
     rows = diagnostics(unclosed, literals)
     assert [Path(row["file"]) for row in rows] == [unclosed, literals, literals, literals], rows
+
+    inferred = root / "inferred.ins"
+    inferred.write_text(
+        "fn identity(x)\n  x\n"
+        "fn main\n  print(identity(1))\n  print(identity(false))\n",
+        encoding="utf-8",
+    )
+    mismatch, = diagnostics(inferred)
+    assert mismatch["code"] == "L100" and mismatch["line"] == 5, mismatch
+    inferred.write_text("fn unknown(x)\n  x\n", encoding="utf-8")
+    unresolved, = diagnostics(inferred)
+    assert unresolved["code"] == "L105" and "unknown" in unresolved["message"], unresolved
+    inferred.write_text("pub fn exposed(x)\n  x\n", encoding="utf-8")
+    rejected, = diagnostics(inferred)
+    assert rejected["code"] == "L003", rejected
 
     capped = root / "capped.ins"
     capped.write_text("fn main() -> Unit {\n" + "  invalid();\n" * 40 + "}\n", encoding="utf-8")

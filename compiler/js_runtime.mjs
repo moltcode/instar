@@ -140,6 +140,8 @@ function at_index(xs, i) {
 const lm_list_at = (xs, i) => xs[at_index(xs, i)];
 // @ lm_bytes_at : at_index
 const lm_bytes_at = (xs, i) => BigInt(xs[at_index(xs, i)]);
+// @ B_List_take
+const B_List_take = (xs, n) => n <= 0n ? [] : xs.slice(0, Number(n));
 // @ B_List_push
 const B_List_push = (xs, x) => [...xs, x];
 // @ B_List_get : some none
@@ -190,8 +192,8 @@ function B_remove(m, k) {
 // @ lm_map_pairs lm_map_pair_at
 const lm_map_pairs = m => [...m];
 const lm_map_pair_at = (pairs, i) => pairs[i];
-// @ X_instar_list_tally : mapKey
-function X_instar_list_tally(xs) {
+// @ B_List_tally X_instar_list_tally : mapKey
+function B_List_tally(xs) {
   const m = new Map();
   for (const x of xs) {
     const k = mapKey(m, x);
@@ -199,6 +201,9 @@ function X_instar_list_tally(xs) {
   }
   return m;
 }
+const X_instar_list_tally = B_List_tally;
+// @ B_Map_entries
+const B_Map_entries = m => Array.from(m, ([key, value]) => ({ key, value }));
 // @ X_instar_sys_map_keys X_instar_sys_map_values
 const X_instar_sys_map_keys = m => [...m.keys()];
 const X_instar_sys_map_values = m => [...m.values()];

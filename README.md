@@ -41,6 +41,29 @@ fn search(projects: List<Project>, query: String, limit: Int) -> ProjectPage
 
 The [examples](examples/) and the [language tests](tests/natural.ins) are written this way.
 
+```instar
+fn grow(n)
+  if n == 0: 0 else n + grow(n - 1)
+
+fn main
+  let words = "tea tea toast".words()
+  words.tally().entries().sort(-_.value).each(print("{_.key} {_.value}"))
+  print(3.sum(grow(4)))
+```
+
+A plain, private function can omit parameter and result types. The compiler
+uses the same signature at every call and requires annotations when the
+body and call sites leave types open. Entry points can use `fn main`, and
+`fn()` in a type position means `fn() -> Unit`. Statement calls may discard
+their values. A raw actor `call(...)` still requires explicit handling or an
+explicit discard.
+
+Inside a callback expression, `_` is the same item at each use. It can
+appear under operators, calls, or string interpolation. The inline counted
+verbs evaluate their expression every iteration, even without a placeholder,
+as in `3.sum(grow(4))`. Matching user-defined methods keep precedence. Use `instar fmt --canonical` to shorten the entry
+point and rewrite simple single-expression verb callbacks.
+
 | Write | Meaning |
 |---|---|
 | A line followed by deeper lines | Opens a block. Lines at the same depth are statements, or rules, fields and variants. A shallower line closes the block. A line that ends or starts with an operator, comma or open bracket continues. Inline expressions inside brackets (`{ }` for records, maps, verb blocks, one-line `if` and closures) keep their own punctuation. |

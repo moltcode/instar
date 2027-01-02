@@ -42,6 +42,7 @@ fn module_heads(s: Buffer) -> Buffer {
       push(heads,text(i));
       let home=module_at(s,i);
       if t=="import" {import_aliases(s,home,i+1);};
+      if home=="std::map" {put(s,"std_map_loaded","yes");};
       if nested_module(home) {put(s,"namespaces","yes");};
       if public_head(s,i) {
         put(s,"explicit:"+home,"yes");

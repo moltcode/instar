@@ -75,6 +75,7 @@ const char *lm_source_module(int line) {
 }
 
 extern _Noreturn void lm_abort_diagnostic(void);
+extern bool lm_probing_signature(void);
 
 static _Noreturn void stop_diagnostics(void) {
     lm_cleanup();
@@ -129,6 +130,7 @@ _Noreturn void lm_error(const char *code, const char *msg, int line, int col, in
 void lm_report(const char *code, const char *msg, int line, int col, int start, int end,
                const char *hint, int from, int to, const char *replacement,
                const char *description, bool resume) {
+    if (lm_probing_signature()) lm_abort_diagnostic();
     struct LmFix fix = {from, to, replacement, description};
     report_diagnostic(code, msg, line, col, start, end, hint, *description ? &fix : NULL, false);
     if (!lm_collect_diagnostics) stop_diagnostics();

@@ -283,7 +283,7 @@ static void list_modules(void) {
     }
 }
 static void usage(void) {
-    puts("instar fmt [--check | -w | --write] [--stdin | FILE|DIRECTORY...]\n"
+    puts("instar fmt [--canonical] [--check | -w | --write] [--stdin | FILE|DIRECTORY...]\n"
          "instar lsp\n"
          "instar pkg sync [DIRECTORY]\n"
          "instar check [--json] [--fix [--dry-run]] [--max-errors N] [INPUT...]\n"

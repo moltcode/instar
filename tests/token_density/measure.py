@@ -130,17 +130,20 @@ def grammar_choices(tokens):
                 forms["record update", "receiver"] += 1
         elif spelling in VERBS and index and tokens[index - 1][0] == b".":
             following = [token for token, _ in tokens[index + 1:index + 3]]
-            if following[:1] == [b"{"]:
+            if following and following[0] in {b"{", b"|"}:
                 forms["collection callback", "block"] += 1
-            elif following == [b"(", b"_"]:
-                forms["collection callback", "placeholder"] += 1
+            elif len(following) == 2 and following[0] == b"(" and following[1] != b")":
+                spelling = "explicit lambda" if following[1] == b"|" else "expression"
+                forms["collection callback", spelling] += 1
     return forms
 
 
 def stdlib_choices(tokens, refs):
     """Count the spellings of selected equivalent APIs by compiler-resolved call name."""
     selected = {"option::unwrap_or": "fallback", "result::unwrap_or": "fallback",
-                "text::lines": "lines", "text::words": "words", "list::tally": "tally"}
+                "text::lines": "lines", "text::words": "words", "list::tally": "tally",
+                "split_lines": "lines", "split_words": "words", "List::tally": "tally",
+                "Map::entries": "entries", "map::entries": "entries"}
     forms = Counter()
     positions = {offset: i for i, (_, offset) in enumerate(tokens)}
     for row in refs:
@@ -329,6 +332,13 @@ def main():
         print(json.dumps(results, indent=2))
     else:
         print_table(results)
+    if args.verify and set(programs) == set(PROGRAMS):
+        tokens = results["totals"]["instar"]["tokens"]
+        limits = results["reductions_percent"]
+        grammar = results["grammar_entropy"]["instar"]["bits"]
+        if (tokens >= results["totals"]["Python"]["tokens"] or limits["baseline"] < 31
+                or limits["Rust"] < 43 or grammar is None or grammar >= 0.15):
+            raise SystemExit("Dense Instar missed the token or grammar entropy target")
 
 
 if __name__ == "__main__":

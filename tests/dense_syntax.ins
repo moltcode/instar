@@ -5,9 +5,9 @@ struct Row<T>
   value: T
 
 fn choose(on: Bool, x: Int, y: Int) = if on: x else y
-fn entry(x: Int) = x |> plus_one |> plus_one
-fn plus_one(x: Int) = x + 1
-fn identity<T>(x: T) = x
+fn entry(x: Int) = x |> dense_plus_one |> dense_plus_one
+fn dense_plus_one(x: Int) = x + 1
+fn dense_identity<T>(x: T) = x
 fn pluck(row: Row<String>) = row.id
 fn updated(row: Row<String>, value: String) = row.{id: row.id + 1, value}
 fn unwrap_nested(x: Option<Option<Int>>) -> Option<Int> = Some(x??)
@@ -22,7 +22,7 @@ test dense_syntax
   assert(do_return(-7) == 7)
   assert(do_return(7) == 7)
   assert(entry(3) == 5)
-  assert(3 |> identity < 4)
+  assert(3 |> dense_identity < 4)
   assert([-1, 0, 2, 3].keep(_ > 0) == [2, 3])
   let bump = _ * 2
   assert(3 |> bump == 6)
@@ -43,3 +43,50 @@ test dense_syntax
   assert(unwrap_nested(Some(None)) == None)
   assert(empty().len() == 1)
   assert((empty_map()["empty"] ?? [1]).len() == 0)
+
+fn positive(n)
+  n > 0
+
+fn sum_to(n)
+  if n == 0: 0 else n + sum_to(n - 1)
+
+fn later_even(n)
+  if n == 0: true else later_odd(n - 1)
+
+fn later_odd(n)
+  if n == 0: false else later_even(n - 1)
+
+fn dense_increment(out: Ref<Int>) -> Result<Int, String>
+  let n = out.get() + 1
+  out.set(n)
+  Ok(n)
+
+fn dense_pick(pair: (Int, Bool)) -> fn(Int) -> Int
+  match pair
+    (_, true) => |_| 1
+    _ => |n| n
+
+test dense_callbacks_and_inference
+  assert(dense_pick((0, true))(7) == 1)
+  assert(dense_pick((0, false))(7) == 7)
+  let rows = [Row { id: 1, value: 4 }, Row { id: 2, value: 9 }]
+  assert(rows.sort(-_.value).map(dense_identity(_.id)) == [2, 1])
+  let select: fn(Row<Int>) -> Int = -_.value
+  assert(rows.map(select) == [-4, -9])
+  assert(6.count(positive(_ - 2)) == 3)
+  assert(sum_to(4) == 10)
+  assert(later_even(10) and later_odd(9))
+  let out = Ref::new(0)
+  let thunk: fn() = || out.set(20)
+  3.times(dense_increment(out))
+  assert(out.get() == 3)
+  dense_increment(out)
+  assert(out.get() == 4)
+  thunk()
+  var joined = ""
+  let entries = "a a b".words().tally().entries()
+  entries.each(joined = joined + "{_.key}{_.value}")
+  assert(joined == "a2b1")
+  let lines = "one\r\ntwo\n".lines()
+  assert(lines.take(1) == ["one"] and lines.take(-1) == [])
+  assert(lines.take(9) == lines)

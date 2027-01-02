@@ -1,6 +1,7 @@
 // Type-check and lower every body in the usual order. Native output keeps the
 // resulting fragments in that same order and writes only the reachable owners.
 fn emit_as(s: Buffer, owner: String, code: String) -> Unit {
+  if lookup(s,"inferring")!="" {return ();};
   let command=mode();
   if command=="tool" {emit(code);return ();};
   if command=="check" {return ();};
@@ -13,7 +14,7 @@ fn emit_body(s: Buffer, code: String) -> Unit {
 }
 fn emit_ref(s: Buffer, owner: String, target: String) -> Unit {
   let command=mode();
-  if command=="tool" || command=="check" || owner==target {return ();};
+  if command=="tool" || command=="check" || owner==target || lookup(s,"inferring")!="" {return ();};
   push(subbuffer(s,"c_refs:"+owner),target);
 }
 fn fn_ref(s: Buffer, n: String) -> String {

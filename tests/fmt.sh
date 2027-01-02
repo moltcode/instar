@@ -105,3 +105,25 @@ cat compiler/*.ins "$tmp/corpus/stdlib/prelude.ins" > "$tmp/compiler.ins"
 ./instar tool "$tmp/compiler.ins" > "$tmp/compiler.c"
 cmp bin/stage2.c "$tmp/compiler.c"
 echo "PASS fmt modes, idempotence and compiler round-trips"
+
+cat > "$tmp/canonical.ins" <<'INSTAR'
+fn main() -> Unit
+  3.times { |i| print(i) }
+  print(3.sum { -it })
+  3.times { print("item {it}") }
+  3.times { print(7) }
+INSTAR
+cat > "$tmp/expected" <<'INSTAR'
+fn main
+  3.times(print(_))
+  print(3.sum(-_))
+  3.times(print("item {_}"))
+  3.times(print(7))
+INSTAR
+./instar fmt --canonical "$tmp/canonical.ins" > "$tmp/compact.ins"
+cmp "$tmp/expected" "$tmp/compact.ins"
+./instar fmt --canonical --check "$tmp/compact.ins" tests/token_density
+./instar run "$tmp/canonical.ins" > "$tmp/original.out"
+./instar run "$tmp/compact.ins" > "$tmp/formatted.out"
+cmp "$tmp/original.out" "$tmp/formatted.out"
+echo "PASS canonical callback and entry point spellings"

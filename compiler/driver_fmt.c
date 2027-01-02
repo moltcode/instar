@@ -38,6 +38,7 @@ static void *grow(void *data, size_t *cap, size_t need, size_t width) {
 }
 
 static void append(struct Text *out, const char *bytes, size_t len) {
+    if (!len) return;
     if (len > SIZE_MAX - out->len) die("source too large to format");
     out->bytes = grow(out->bytes, &out->cap, out->len + len, 1);
     memcpy(out->bytes + out->len, bytes, len);
@@ -216,7 +217,7 @@ static bool read_fmt_type(struct TypeCursor *c, unsigned depth) {
     if (type_eat(c, "dyn")) return read_fmt_type(c, depth + 1);
     if (type_eat(c, "fn"))
         return type_eat(c, "(") && read_paren_types(c, depth + 1) &&
-               type_eat(c, "->") && read_fmt_type(c, depth + 1);
+               (!type_eat(c, "->") || read_fmt_type(c, depth + 1));
     if (type_eat(c, "(")) return read_paren_types(c, depth + 1);
     if (c->tok->kind != WORD) return false;
     while (c->tok->kind == WORD && !upper(c->tok->text[0])) {
@@ -426,6 +427,130 @@ static bool space_between(const struct Token *left, const struct Token *right) {
     return true;
 }
 
+static void replace_tokens(struct Text *out, const char **from, const char *to,
+                           const char *replacement) {
+    append(out, *from, (size_t)(to - *from));
+    append(out, replacement, strlen(replacement));
+}
+
+static bool callback_binding(const struct Token *t, const struct Token *name) {
+    return t->kind == WORD && t->len == name->len && !memcmp(t->text, name->text, t->len) &&
+           !one_of(t - 1, ". ::") && !one_of(t + 1, ": ::");
+}
+
+// A simple interpolation has one identifier and optional field projections.
+// Leave other interpolation expressions alone because they can introduce
+// scopes, escaped braces, or field labels.
+static int callback_interpolation(const struct Token *t, const struct Token *name,
+                                  struct Text *out, const char **from) {
+    if (t->text[0] != '"') return 0;
+    const char *end = t->text + t->len - 1;
+    int uses = 0;
+    for (const char *p = t->text + 1; p < end; p++) {
+        if (*p == '\\') {
+            if (p[1] == 'u') return -1;
+            p++;
+            continue;
+        }
+        if (*p != '{') continue;
+        const char *first = ++p;
+        if (!name_start(*first)) return -1;
+        while (name_start(*p) || digit(*p)) p++;
+        const char *last = p;
+        while (*p == '.' && name_start(p[1])) {
+            do p++; while (name_start(*p) || digit(*p));
+        }
+        if (*p != '}' || p[1] == '}') return -1;
+        if ((size_t)(last - first) == name->len && !memcmp(first, name->text, name->len)) {
+            uses = 1;
+            if (out) {
+                replace_tokens(out, from, first, "_");
+                *from = last;
+            }
+        }
+    }
+    return uses;
+}
+
+// Rewrite a single expression with one lexical binding.
+static struct Token *canonical_callback(struct Token *open, struct Text *out, const char **from) {
+    bool braced = is(open, "{");
+    struct Token *body = open + 1;
+    struct Token implicit = {.text = "it", .len = 2};
+    struct Token *name = &implicit;
+    if (is(body, "|") && body[1].kind == WORD && is(body + 2, "|")) {
+        name = body + 1;
+        if (is(name, "_")) return NULL;
+        body += 3;
+    } else if (!braced) {
+        return NULL;
+    }
+    int depth = 0;
+    bool uses_name = false;
+    struct Token *close = body;
+    for (; close->len && !close->breaks; close++) {
+        if (depth == 0 && is(close, braced ? "}" : ")")) break;
+        if (close->kind == COMMENT ||
+            one_of(close, "{ } ; _ | || let var match if for while return break continue")) return NULL;
+        if (close->kind == STRING) {
+            int interpolation = callback_interpolation(close, name, NULL, NULL);
+            if (interpolation < 0) return NULL;
+            uses_name |= interpolation > 0;
+        }
+        if (depth == 0 && one_of(close, ", =")) return NULL;
+        if (opens(close)) depth++;
+        if (closes(close) && --depth < 0) return NULL;
+        uses_name |= callback_binding(close, name);
+    }
+    if (close == body || depth || !is(close, braced ? "}" : ")")) return NULL;
+    // A placeholder-free value is a thunk for the native Int verbs.
+    if (!uses_name && (!braced || (open - 3)->kind != NUMBER)) return NULL;
+    replace_tokens(out, from, open->text, "(");
+    *from = body->text;
+    for (struct Token *t = body; t < close; t++) {
+        if (t->kind == STRING) callback_interpolation(t, name, out, from);
+        if (callback_binding(t, name)) {
+            replace_tokens(out, from, t->text, "_");
+            *from = t->text + t->len;
+        }
+    }
+    replace_tokens(out, from, close->text, ")");
+    *from = close->text + close->len;
+    return close;
+}
+
+static bool has_verb_override(const struct Token *tokens, size_t count, const struct Token *verb) {
+    for (const struct Token *t = tokens + 1; t + 1 < tokens + count; t++) {
+        if (is(t, "import") && !is(t + 1, "std")) return true;
+        if (t->len == verb->len && !memcmp(t->text, verb->text, t->len) &&
+            one_of(t - 1, "fn ::") && one_of(t + 1, "( <")) return true;
+    }
+    return false;
+}
+
+static bool canonical_source(const char *source, struct Text *out) {
+    size_t count;
+    struct Token *tokens = scan(source, &count);
+    if (!tokens) return false;
+    const char *from = source;
+    for (struct Token *t = tokens + 1; t < tokens + count; t++) {
+        if (tokens + count - t >= 6 && is(t, "fn") && !is(prev_code(t), "extern") && is(t + 1, "main") &&
+            is(t + 2, "(") && is(t + 3, ")") && is(t + 4, "->") && is(t + 5, "Unit") &&
+            (t[6].breaks || one_of(t + 6, "{ = match with"))) {
+            replace_tokens(out, &from, t[1].text + t[1].len, "");
+            from = t[5].text + t[5].len;
+            t += 5;
+        } else if (t >= tokens + 4 && one_of(t, "{ (") && verb(t - 1) && is(t - 2, ".")) {
+            if (is(t, "{") && has_verb_override(tokens, count, t - 1)) continue;
+            struct Token *end = canonical_callback(t, out, &from);
+            if (end) t = end;
+        }
+    }
+    append(out, from, strlen(from) + 1);
+    free(tokens);
+    return true;
+}
+
 static bool format(const char *source, struct Text *out) {
     size_t count;
     struct Token *tokens = scan(source, &count);
@@ -491,7 +616,7 @@ static void replace_source(const char *file, const struct Text *out, mode_t mode
     }
 }
 
-static bool format_file(const char *file, enum Mode mode, mode_t permissions) {
+static bool format_file(const char *file, enum Mode mode, mode_t permissions, bool canonical) {
     struct Text input = {0}, output = {0};
     FILE *in = file ? fopen(file, "rb") : stdin;
     const char *label = file ? file : "<stdin>";
@@ -504,7 +629,21 @@ static bool format_file(const char *file, enum Mode mode, mode_t permissions) {
     }
     if (ferror(in) || (file && fclose(in))) fmt_io_error(label);
     append(&input, "", 1);
-    output.bytes = instar_format_source(input.bytes, &output.len);
+    struct Text rewritten = {0};
+    if (canonical) {
+        const char *source = input.bytes;
+        for (;;) {
+            struct Text next = {0};
+            if (!canonical_source(source, &next)) fmt_error(label, "unterminated string");
+            bool stable = !strcmp(source, next.bytes);
+            free(rewritten.bytes);
+            rewritten = next;
+            if (stable) break;
+            source = rewritten.bytes;
+        }
+    }
+    output.bytes = instar_format_source(canonical ? rewritten.bytes : input.bytes, &output.len);
+    free(rewritten.bytes);
     if (!output.bytes) fmt_error(label, "unterminated string");
     bool changed = input.len - 1 != output.len || memcmp(input.bytes, output.bytes, output.len);
     if (mode == PRINT) {
@@ -533,12 +672,12 @@ static int visible_entry(const struct dirent *entry) {
     return visible(entry->d_name);
 }
 
-static bool format_path(const char *file, enum Mode mode, unsigned depth) {
+static bool format_path(const char *file, enum Mode mode, unsigned depth, bool canonical) {
     if (depth > 64) fmt_error(file, "directory nesting exceeds 64");
     struct stat st;
     if (depth ? lstat(file, &st) : stat(file, &st)) fmt_io_error(file);
     if (S_ISREG(st.st_mode))
-        return (!depth || ends(file, ".ins")) && format_file(file, mode, st.st_mode);
+        return (!depth || ends(file, ".ins")) && format_file(file, mode, st.st_mode, canonical);
     if (!S_ISDIR(st.st_mode)) {
         if (!depth) fmt_error(file, "expected a regular file or directory");
         return false;
@@ -550,7 +689,7 @@ static bool format_path(const char *file, enum Mode mode, unsigned depth) {
     for (int i = 0; i < count; i++) {
         char sub[PATH_MAX];
         path(sub, file, entries[i]->d_name);
-        changed |= format_path(sub, mode, depth + 1);
+        changed |= format_path(sub, mode, depth + 1, canonical);
         free(entries[i]);
     }
     free(entries);
@@ -559,12 +698,14 @@ static bool format_path(const char *file, enum Mode mode, unsigned depth) {
 
 int instar_driver_fmt(int argc, char **argv) {
     enum Mode mode = PRINT;
-    bool from_stdin = false, options = true;
+    bool from_stdin = false, options = true, canonical = false;
     int paths = 0;
     for (int i = 0; i < argc; i++) {
         const char *arg = argv[i];
         if (options && !strcmp(arg, "--")) {
             options = false;
+        } else if (options && !strcmp(arg, "--canonical")) {
+            canonical = true;
         } else if (options && !strcmp(arg, "--stdin")) {
             from_stdin = true;
         } else if (options && (!strcmp(arg, "--check") || !strcmp(arg, "-w") || !strcmp(arg, "--write"))) {
@@ -578,9 +719,9 @@ int instar_driver_fmt(int argc, char **argv) {
     }
     if (from_stdin && (paths || mode == WRITE)) die("fmt: --stdin cannot be used with paths or --write");
     bool changed = false;
-    if (from_stdin) changed = format_file(NULL, mode, 0);
-    else if (!paths) changed = format_path(".", mode, 0);
-    else for (int i = 0; i < paths; i++) changed |= format_path(argv[i], mode, 0);
+    if (from_stdin) changed = format_file(NULL, mode, 0, canonical);
+    else if (!paths) changed = format_path(".", mode, 0, canonical);
+    else for (int i = 0; i < paths; i++) changed |= format_path(argv[i], mode, 0, canonical);
     if (fflush(stdout)) fmt_io_error("stdout");
     return changed;
 }

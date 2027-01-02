@@ -251,7 +251,10 @@ fn alias_target(s: Buffer, n: String) -> String {
   return target;
 }
 fn function_type(s: Buffer, a: Buffer) -> String {
-  need(s,"->");push(a,read_type(s));return combine("fn",join(a,","));
+  var result="Unit";
+  if eat(s,"->") {result=read_type(s);};
+  push(a,result);
+  return combine("fn",join(a,","));
 }
 fn validate(s: Buffer, t: String, vars: String) -> Unit {
   let n=outer(t);
@@ -352,6 +355,9 @@ fn union_type(s: Buffer, n: String, vars: String) -> Unit {
   if lookup(s,"cases:"+n)=="" {bad(s,"empty type "+n);};
 }
 fn named_fields(s: Buffer, n: String, end: String) -> Unit {
+  read_fields(s,n,end,false);
+}
+fn read_fields(s: Buffer, n: String, end: String, infer: Bool) -> Unit {
   let names=buffer();
   let types=buffer();
   let receiver=lookup(s,"member:"+n);
@@ -370,8 +376,13 @@ fn named_fields(s: Buffer, n: String, end: String) -> Unit {
       let key="methods:"+bare(n);
       put(s,key,join_names(lookup(s,key),n));
     } else {
-      need(s,":");
-      t=read_type(s);
+      if infer && has(", )",peek(s)) {
+        t=hole(s);
+        put(s,"inferred_input:"+n,"yes");
+      } else {
+        need(s,":");
+        t=read_type(s);
+      };
     };
     if end=="}" && lookup(s,"semantic")!="" {
       semantic_at(s,"field",n+"."+label,n,t,at);
@@ -392,16 +403,6 @@ fn skip_block(s: Buffer) -> Unit {
     if t=="{" {depth=depth+1;};
     if t=="}" {depth=depth-1;};
   };
-}
-fn missing_result(s: Buffer, n: String) -> Unit {
-  let at=pos(s)-1;
-  let off=token_at(s,at,2)+len(item(s,at));
-  let msg=n+" needs a return type, such as -> Unit, found "+shown(s,pos(s));
-  if has("{ with match",peek(s)) {
-    fix_problem(s,pos(s),"L003",msg,"Add an explicit Unit return type",off,off," -> Unit","Add a Unit return type",true);
-    return ();
-  };
-  bad(s,msg);
 }
 fn need_result(s: Buffer, n: String) -> Unit {
   if !eat(s,"->") {bad(s,n+" needs a return type, such as -> Unit, found "+shown(s,pos(s)));};
@@ -533,18 +534,16 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
         if lookup(s,"ret:"+n)!="" {bad(s,"duplicate function "+n);};
         put(s,"kind:"+n,k);
         put(s,"vars:"+n,vars);
+        let private=k=="fn" && !public && n!="main" && vars=="" && lookup(s,"member:"+n)=="";
         if k=="test" {put(s,"ret:"+n,"Unit");} else {
-          need(s,"(");named_fields(s,n,")");
+          if eat(s,"(") {read_fields(s,n,")",private);} else {
+            if k!="fn" || !has("{ = match with",peek(s)) {need(s,"(");};
+          };
           if k=="fn" && !eat(s,"->") {
-            if peek(s)=="=" {
-              var inferred=hole(s);
-              if n=="main" {inferred="Unit";};
-              put(s,"ret:"+n,inferred);
-            } else {
-              missing_result(s,n);
-              put(s,"missing_result:"+n,"yes");
-              put(s,"ret:"+n,"Unit");
-            };
+            var result="Unit";
+            if n!="main" && (peek(s)=="=" || private) {result=hole(s);};
+            if result=="Unit" {put(s,"implicit_unit:"+n,"yes");};
+            put(s,"ret:"+n,result);
           } else {
             if k=="actor" {need(s,"receives");};
             if k=="extern" {need_result(s,n);};
@@ -566,7 +565,11 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
           };
           if k=="fn" {
             if vars=="" {put(s,"last:"+n,text(pos(s)));} else {put(s,"end:"+n,text(pos(s)));};
+            if private && (lookup(s,"inferred_input:"+n)!="" || char_at(lookup(s,"ret:"+n),0)=="?") {
+              push(subbuffer(s,"implicit_signatures"),n);
+            };
           };
+          put(s,"body_end:"+n,text(pos(s)));
         };
       };
     };
@@ -603,6 +606,95 @@ fn declarations(s: Buffer, ds: Buffer) -> Unit {
       seek(s,next_declaration(s,at));
     };
     imports(s);
+  };
+}
+// Reuse the ordinary checker to collect monomorphic constraints. A probe
+// rolls back its frame, locals, and output. Only closed signature types can
+// escape it. Ordinary compilation then checks every use with those types.
+fn probe_signature_body(s: Buffer, out: Buffer, n: String) -> Unit {
+  put(s,"inferring","yes");
+  put(s,"semantic","");
+  put(s,"unused_report","");
+  compile_body(s,n);
+  let targets=subbuffer(s,"inference_slots");
+  var i=0;
+  while i<len(targets) {
+    let slot=item(targets,i);
+    let t=resolve(s,slot);
+    if t!=slot && index_of(t,"?")<0 && !depends_on(t,lookup(s,"vars:"+n)) {
+      push(out,slot);
+      push(out,t);
+    };
+    i=i+1;
+  };
+}
+fn signature_candidates(s: Buffer, ds: Buffer, names: Buffer) -> Buffer {
+  let candidates=buffer();
+  var i=0;
+  while i<len(ds) {
+    let n=item(ds,i);
+    if lookup(s,"body_end:"+n)!="" && lookup(s,"broken:"+n)=="" {
+      put(s,"module",lookup(s,"module_of:"+n));
+      let calls=callees(s,num(lookup(s,"body:"+n)),num(lookup(s,"body_end:"+n)));
+      var j=0;
+      while j<len(calls) && lookup(names,n)=="" && lookup(names,item(calls,j))=="" {j=j+1;};
+      if j<len(calls) || lookup(names,n)!="" {push(candidates,n);};
+    };
+    i=i+1;
+  };
+  return candidates;
+}
+fn infer_signatures(s: Buffer, ds: Buffer) -> Unit {
+  let pending=subbuffer(s,"implicit_signatures");
+  if len(pending)==0 {return ();};
+  let slots=subbuffer(s,"inference_slots");
+  let names=buffer();
+  var i=0;
+  while i<len(pending) {
+    let n=item(pending,i);
+    let ps=split(join_names(lookup(s,"params:"+n),lookup(s,"ret:"+n)));
+    put(names,n,"yes");
+    var j=0;
+    while j<len(ps) {
+      let slot=item(ps,j);
+      if char_at(slot,0)=="?" {push(slots,slot);};
+      j=j+1;
+    };
+    i=i+1;
+  };
+  let candidates=signature_candidates(s,ds,names);
+  let evidence=buffer();
+  var progress=true;
+  while progress {
+    progress=false;
+    i=0;
+    while i<len(candidates) {
+      truncate(evidence,0);
+      recover(s,evidence,"infer",item(candidates,i),false);
+      var j=0;
+      while j<len(evidence) {
+        let slot=item(evidence,j);
+        if lookup(s,slot)=="" {
+          put(s,slot,item(evidence,j+1));
+          progress=true;
+        };
+        j=j+2;
+      };
+      i=i+1;
+    };
+  };
+  i=0;
+  while i<len(pending) {
+    let n=item(pending,i);
+    seek(s,num(lookup(s,"decl:"+n))+1);
+    let params=resolve(s,combine("fn",lookup(s,"params:"+n)));
+    if index_of(params,"?")>=0 {
+      put(s,"broken:"+n,"yes");
+      fix_problem(s,pos(s)-1,"L105","cannot infer all parameters of "+bare(n)+", add a type annotation","",0,0,"","",true);
+    } else {put(s,"params:"+n,inner(params));};
+    let ret=resolve(s,lookup(s,"ret:"+n));
+    put(s,"ret:"+n,ret);
+    i=i+1;
   };
 }
 fn verify_data(s: Buffer, n: String) -> Unit {
@@ -695,6 +787,7 @@ fn comparable_all(s: Buffer, types: String, vars: Buffer, need: String, visited:
 // it. Calls and unsolved inference variables are noted here and settled after the last body,
 // because by then every need is known, including those of functions that call each other.
 fn needs(s: Buffer, n: String, need: String) -> Unit {
+  if lookup(s,"inferring")!="" {return ();};
   let key="needs:"+lookup(s,"fn")+":"+n;
   let old=lookup(s,key);
   if old=="" {put(s,key,need);} else {
@@ -705,7 +798,7 @@ fn needs(s: Buffer, n: String, need: String) -> Unit {
   put(s,"unsettled","yes");
 }
 fn later(s: Buffer, callee: String, types: String) -> Unit {
-  if lookup(s,"settling")!="" {return ();};
+  if lookup(s,"settling")!="" || lookup(s,"inferring")!="" {return ();};
   let i=text(num(lookup(s,"later")));
   put(s,"later_fn:"+i,lookup(s,"fn"));
   put(s,"later_at:"+i,text(pos(s)-1));

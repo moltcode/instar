@@ -16,7 +16,7 @@ fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit
     if len(a)>=len(ps) {bad(s,"too many arguments");};
     let t=subst(s,item(ps,len(a)),vars);
     var end=pos(s);
-    if (callback_ahead(s) || outer(t)=="fn" && local_callback_ahead(s)) && open_callback_inputs(s,t) {end=argument_end(s);};
+    if open_callback_inputs(s,t) && (callback_ahead(s) || outer(t)=="fn" && local_callback_ahead(s)) {end=argument_end(s);};
     if end>pos(s) && item(s,end)=="," && item(s,end+1)!=")" {
       let index=text(len(a));
       push(delayed,index);push(delayed,text(pos(s)));push(delayed,text(end));push(delayed,text(len(o)));
@@ -35,7 +35,8 @@ fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit
 fn callback_ahead(s: Buffer) -> Bool {
   var i=pos(s);
   while item(s,i)=="(" {i=i+1;};
-  return has("| ||",item(s,i)) || item(s,i)=="_" && local(s,"_")=="";
+  if has("| ||",item(s,i)) {return true;};
+  return local(s,"_")=="" && placeholder_in(s,i,argument_end(s));
 }
 fn local_callback_ahead(s: Buffer) -> Bool {
   var i=pos(s);
@@ -167,7 +168,7 @@ fn indirect_call(s: Buffer, o: Buffer, x: String, want: String, statement: Bool)
   return invoke_closure(s,o,x,ret,a);
 }
 fn invoke_closure(s: Buffer, o: Buffer, f: String, ret: String, args: Buffer) -> String {
-  return temp(s,o,ret,"invoke("+f+","+text(len(args))+","+values(s,args)+")");
+  return mark_call(s,temp(s,o,ret,"invoke("+f+","+text(len(args))+","+values(s,args)+")"));
 }
 fn inherent_method(s: Buffer, n: String, t: String, at: Int) -> String {
   let suffix=outer(t)+":"+n;
@@ -250,7 +251,12 @@ fn method(s: Buffer, n: String, t: String, at: Int) -> String {
       return hidden;
     };
   };
-  if k=="List" && n=="sort" && lookup(s,"ret:"+free)=="" {return "List::sort";};
+  if lookup(s,"ret:"+free)=="" {
+    if k=="String" && n=="lines" {return "split_lines";};
+    if k=="String" && n=="words" {return "split_words";};
+    if k=="List" && has("at sort tally take",n) {return "List::"+n;};
+    if k=="Map" && n=="entries" {return "Map::entries";};
+  };
   return free;
 }
 fn has_method(s: Buffer, n: String, t: String, at: Int) -> Bool {
@@ -320,13 +326,23 @@ fn unknown_call(s: Buffer, n: String, receiver: String, at: Int) -> Unit {
   };
   missing_name(s,at,msg,home,suggestion);
 }
+fn discard_call(s: Buffer, v: String) -> Bool {
+  return !has("Never Unit #error",ty(s,v)) && lookup(s,"discard_call:"+v)!="";
+}
+fn mark_call(s: Buffer, v: String) -> String {
+  if !has("Never Unit #error",ty(s,v)) {put(s,"discard_call:"+v,"yes");};
+  return v;
+}
 fn resolved_return(s: Buffer, n: String) -> String {
   let ret=lookup(s,"ret:"+n);
-  if char_at(ret,0)=="?" {bad(s,"add an explicit return type to "+bare(n));};
-  return ret;
+  let t=resolve(s,ret);
+  if char_at(t,0)=="?" && lookup(s,"inferring")=="" {bad(s,"add an explicit return type to "+bare(n));};
+  return t;
 }
 fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool, at: Int, want: String, statement: Bool) -> String {
-  return invoke_call(s,o,n,receiver,spawning,tail,"",at,want,statement,false);
+  let v=invoke_call(s,o,n,receiver,spawning,tail,"",at,want,statement,false);
+  if n=="call" || spawning!="" {return v;};
+  return mark_call(s,v);
 }
 fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inferred: Int, at: Int, want: String, statement: Bool) -> String {
   let ts=buffer();
@@ -342,7 +358,7 @@ fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inf
   if len(ts)==0 || inferred+len(ts)!=len(split(lookup(s,"vars:"+n))) {
     bad(s,"wrong number of type arguments for "+n);
   };
-  return invoke_call(s,o,n,receiver,"",tail,join(ts,","),at,want,statement,false);
+  return mark_call(s,invoke_call(s,o,n,receiver,"",tail,join(ts,","),at,want,statement,false));
 }
 fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String, at: Int, want: String, statement: Bool, bare_pipe: Bool) -> String {
   var key=name;
@@ -444,9 +460,13 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if k=="" && has("Map Table Registry",outer(t)) {comparable(s,arg(t,0),"hash",buffer());};
   if n=="contains" && char_at(key,0)=="@" && outer(item(ps,0))=="List" {comparable(s,item(ps,1),"eq",buffer());};
   if key=="List::extreme" {comparable(s,arg(ty(s,item(a,0)),0),"order",buffer());};
-  if key=="List::unique" {comparable(s,arg(ty(s,item(a,0)),0),"hash",buffer());};
+  if has("List::unique List::tally",key) {comparable(s,arg(ty(s,item(a,0)),0),"hash",buffer());};
   if key=="List::at" {return load(s,o,t,"lm_list_at("+item(a,0)+","+scalar_expr(s,item(a,1),"Int")+")");};
   if key=="List::sort" && k=="" {return sort_call(s,o,item(a,0),item(a,1),t);};
+  if key=="Map::entries" && !js_target() {
+    let layout=record_layout(s,lookup(s,"c_function"),outer(arg(t,0)));
+    return temp(s,o,t,"lm_map_entries("+item(a,0)+",&"+layout+")");
+  };
   if has("kill link unlink is_alive exit monitor sys::info",n) && !has("Pid AnyPid",outer(ty(s,item(a,0)))) {bad(s,"expected a process ID");};
   if spawning!="" {
     if k!="actor" {bad(s,"spawn needs an actor");};
@@ -522,7 +542,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   };
   // A method that several types share has the type in its C name: Map::get, List::get.
   var target=native_name(n);
-  if index_of(key,"Ref::")==0 {target=native_name(key);};
+  if index_of(key,"Ref::")==0 || has("split_lines split_words List::tally List::take Map::entries",key) {target=native_name(key);};
   if char_at(key,0)=="@" {target=outer(item(ps,0))+"_"+n;};
   return temp(s,o,t,"B_"+target+"("+join(a,",")+")");
 }

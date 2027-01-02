@@ -316,7 +316,6 @@ says() { # CODE MESSAGE SOURCE: the source is refused with exactly this message
 nl='
 '
 main="fn main() -> Unit$nl "
-says L003 'main needs a return type, such as -> Unit, found a deeper line' "fn main()$nl  print(1)"
 says L003 'add needs a return type, such as -> Unit, found a deeper line' "service bank(n: Int)$nl  call add(x: Int)$nl    n + x"
 says L003 "expected '=', found the end of the line" "$main let x$nl  print(2)"
 says L003 "expected the end of the line or ';', found '2'" "$main let x = 1 2"

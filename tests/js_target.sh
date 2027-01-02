@@ -648,3 +648,18 @@ for app in codec collections html browser widgets browser_api; do
     echo "PASS $app runtime budget ($bytes bytes)"
 done
 echo 'PASS ES2022 compiler, native JSON interchange, collections, HTML, and reactive browser APIs'
+
+cat > "$work/dense.ins" <<'INSTAR'
+fn twice(n)
+  n * 2
+
+fn main
+  let rows = "a a b b b".words().tally().entries().sort(-_.value).take(1)
+  rows.each(print("{_.key}:{_.value}"))
+  print(3.sum(twice(4)))
+INSTAR
+./instar build "$work/dense.ins" --target js -o "$work/dense.mjs"
+"$NODE_BIN" "$work/dense.mjs" > "$work/dense.out"
+printf 'b:3\n24\n' > "$work/dense.expected"
+cmp "$work/dense.expected" "$work/dense.out"
+echo 'PASS ES2022 prelude methods, inferred signatures and dense callbacks'

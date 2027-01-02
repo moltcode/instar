@@ -18,6 +18,7 @@ fn slot(s: Buffer, typ: String) -> String {
   put(s,v,typ);
   put(s,"var:"+v,"");
   put(s,"closure_source:"+v,"");
+  put(s,"discard_call:"+v,"");
   put(s,"pending_lambda:"+v,"");
   put(s,"int_literal:"+v,"");
   put(s,"rest:"+v,"");
@@ -97,6 +98,7 @@ fn value_slot(s: Buffer, typ: String) -> String {
     put(s,"raw:"+v,"s_"+id);
     put(s,"var:"+v,"");
     put(s,"int_literal:"+v,"");
+    put(s,"discard_call:"+v,"");
     put(s,v,t);
     return v;
   };
@@ -439,6 +441,9 @@ fn closure_parameters(s: Buffer, o: Buffer, params: Buffer, arity: Int) -> Int {
   return i;
 }
 fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, statement: Bool) -> String {
+  return compile_closure(s,o,want,destination,statement,peek(s)=="_");
+}
+fn compile_closure(s: Buffer, o: Buffer, want: String, destination: String, statement: Bool, placeholder: Bool) -> String {
   require_preemptible(s,"closures");
   let t=resolve(s,want);
   if outer(t)!="fn" {bad(s,"add a function type annotation to this closure");};
@@ -466,7 +471,7 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
   put(s,"enclosing:"+id,saved);
   open_scope(s);
   var i=0;
-  if peek(s)=="_" {
+  if placeholder {
     if arity!=1 {bad(s,"placeholder closure requires one parameter");};
     bind(s,"_",load(s,code,item(params,0),"a[0]"));
     i=1;
@@ -556,6 +561,7 @@ fn recovery_step(s: Buffer, o: Buffer, task: String, detail: String, tail: Bool)
     if lookup(s,"pending:"+detail)!="" && lookup(s,"evidence:"+detail)!="" {bad(s,"cyclic generic JSON dependency");};
   };
   if task=="settle" {settle_one(s,detail);};
+  if task=="infer" {probe_signature_body(s,o,detail);};
   return "done";
 }
 fn compile_body(s: Buffer, n: String) -> Unit {
@@ -599,8 +605,9 @@ fn compile_body(s: Buffer, n: String) -> Unit {
   open_scope(s);
   var i=0;
   while i<len(params) {
-    validate(s,item(params,i),vars);
-    let v=load(s,o,item(params,i),"a["+text(i)+"]");
+    let param=resolve(s,item(params,i));
+    if char_at(param,0)!="?" {validate(s,param,vars);};
+    let v=load(s,o,param,"a["+text(i)+"]");
     bind(s,item(names,i),v);
     put(s,"param:"+text(i),v);
     i=i+1;
@@ -626,19 +633,28 @@ fn compile_body(s: Buffer, n: String) -> Unit {
       result=cases(s,o,lookup(s,"result"),true,false,false);
     } else {
       if eat(s,"=") {
-        result=expression(s,o,ret,true);
+        if lookup(s,"implicit_unit:"+n)!="" {
+          result=contextual_expr(s,o,ret,true,false);
+        } else {result=expression(s,o,ret,true);};
         need(s,";");
-        if char_at(ret,0)=="?" {
-          var inferred=resolve(s,ret);
-          if char_at(inferred,0)=="?" && ty(s,result)=="Never" {inferred="Never";};
-          put(s,"ret:"+n,known(s,inferred));
-        };
       } else {result=block(s,o,lookup(s,"result"),true);};
     };
   };
   if k=="fn" && lookup(s,"query_start:"+n)!="" {semantic_body(s,n,pos(s));};
   close_scope(s);
-  if !is_actor && lookup(s,"missing_result:"+n)=="" {fit(s,ret,ty(s,result));};
+  if !is_actor {
+    if lookup(s,"implicit_unit:"+n)!="" && discard_call(s,result) {result="VUNIT";};
+    fit(s,ret,ty(s,result));
+  };
+  if lookup(s,"inferring")!="" {
+    if char_at(resolve(s,ret),0)=="?" && ty(s,result)=="Never" {connect(s,resolve(s,ret),"Never");};
+    return ();
+  };
+  if char_at(ret,0)=="?" {
+    var inferred=resolve(s,ret);
+    if char_at(inferred,0)=="?" && ty(s,result)=="Never" {inferred="Never";};
+    put(s,"ret:"+n,known(s,inferred));
+  };
   close_types(s);
   let cost=quiet_cost(s);
   let repeats=lookup(s,"repeats")!="";
@@ -819,6 +835,7 @@ fn compile() -> Unit {
     };
     i=i+1;
   };
+  infer_signatures(s,ds);
   i=0;
   while i<len(ds) {
     generic_body(s,item(ds,i),0);

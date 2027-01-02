@@ -212,7 +212,7 @@ fn argument_end_at(s: Buffer, from: Int) -> Int {
   while i<len(s) {
     let t=item(s,i);
     if depth==0 {
-      if t=="," || t==")" {return i;};
+      if has(", ) ] } ;",t) {return i;};
       if t=="|" && (i==from || precedence(item(s,i-1))>0) && identifier(item(s,i+1)) {
         var end=i+2;
         while item(s,end)=="," && identifier(item(s,end+1)) {end=end+2;};
@@ -507,7 +507,7 @@ fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> St
       if field!="" && !has_method(s,n,t,at) {
         if outer(field_type(s,t,field))=="fn" {return indirect_call(s,o,field_value(s,o,x,n),want,statement);};
       };
-      if field=="" && item(s,pos(s)+1)=="_" && verb_receiver(s,x,n) && !has_method(s,n,t,at) {
+      if field=="" && item(s,pos(s)+1)!=")" && verb_receiver(s,x,n) && !has_method(s,n,t,at) {
         return verb_expr(s,o,x,n,true);
       };
       take(s);
@@ -573,10 +573,63 @@ fn coalesce_expr(s: Buffer, o: Buffer, x: String, statement: Bool) -> String {
   line(o,"}else{"+assign(s,out,part_code(x,0))+"}");
   return out;
 }
-fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statement: Bool) -> String {
-  if peek(s)=="_" && outer(resolve(s,want))=="fn" && local(s,"_")=="" {
-    return closure_expr(s,o,want,"",statement);
+// This starts at a wildcard candidate. A case arrow after a closing
+// delimiter belongs to its enclosing pattern, unless the value has already
+// ended at the next arm or statement boundary.
+fn placeholder_pattern(s: Buffer, at: Int, end: Int) -> Bool {
+  if has("=> =",item(s,at+1)) || has("let for",item(s,at-1)) {return true;};
+  var depth=0;
+  var i=at+1;
+  while i<end {
+    let token=item(s,i);
+    if depth<0 && has("=> =",token) {return true;};
+    if depth<0 && has(", ; }",token) || depth==0 && has("; =>",token) {return false;};
+    if has("( [ {",token) {depth=depth+1;};
+    if has(") ] }",token) {depth=depth-1;};
+    i=i+1;
   };
+  return false;
+}
+// A placeholder belongs to the whole callback argument. A string
+// contributes its interpolation expressions, never its literal text.
+fn placeholder_in(s: Buffer, start: Int, end: Int) -> Bool {
+  var i=start;
+  while i<end {
+    let t=item(s,i);
+    if t=="|" && (i==start || has("( , { => = ;",item(s,i-1))) {
+      var param=i+1;
+      while identifier(item(s,param)) && item(s,param+1)=="," {param=param+2;};
+      if identifier(item(s,param)) {param=param+1;};
+      if item(s,param)=="|" {i=param;};
+    };
+    if t=="_" && !placeholder_pattern(s,i,end) {return true;};
+    if t=="(" && has("each times map keep find any all count sum sort",item(s,i-1)) && item(s,i-2)=="." {
+      i=after_delimiter(s,i+1)-1;
+    };
+    if char_at(t,0)=="\"" && index_of(t,"{")>=0 {
+      let code=code_in_text(t);
+      var j=0;
+      while j<len(code) {
+        if identifier(char_at(code,j)) {
+          let next=word_end(code,j);
+          if part(code,j,next)=="_" {return true;};
+          j=next;
+        } else {j=j+1;};
+      };
+    };
+    i=i+1;
+  };
+  return false;
+}
+fn contextual_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
+  if !has("| ||",peek(s)) && outer(resolve(s,want))=="fn" && local(s,"_")=="" {
+    var end=argument_end(s);
+    if statement {end=statement_end(s,pos(s));};
+    if placeholder_in(s,pos(s),end) {return compile_closure(s,o,want,"",statement,true);};
+  };
+  return parse_expr(s,o,1,want,tail,statement);
+}
+fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statement: Bool) -> String {
   var x=atom(s,o,want,tail,statement);
   if x=="__error" {poison();};
   while joins_expression(s,statement) && (has(". ? ( [",peek(s)) || peek(s)=="??" && !coalesce_ahead(s) || peek(s)=="as" && item(s,pos(s)+1)=="dyn") {
@@ -654,12 +707,12 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statemen
   return x;
 }
 fn expression(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
-  let v=box_trait(s,o,resolve(s,want),parse_expr(s,o,1,want,tail,false));
+  let v=box_trait(s,o,resolve(s,want),contextual_expr(s,o,want,tail,false));
   fit(s,want,ty(s,v));
   return v;
 }
 fn statement_value(s: Buffer, o: Buffer, want: String) -> String {
-  let v=box_trait(s,o,resolve(s,want),parse_expr(s,o,1,want,false,true));
+  let v=box_trait(s,o,resolve(s,want),contextual_expr(s,o,want,false,true));
   fit(s,want,ty(s,v));
   return v;
 }
@@ -730,7 +783,7 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   var first=t;
   if t=="" && peek(s)=="{" && item(s,pos(s)+1)=="}" {first=combine("Map",hole(s)+","+hole(s));};
   let mark=slot_mark(s);
-  let x=box_trait(s,o,resolve(s,t),parse_expr(s,o,1,first,false,true));
+  let x=box_trait(s,o,resolve(s,t),contextual_expr(s,o,first,false,true));
   fit(s,t,ty(s,x));
   var typ=resolve(s,ty(s,x));
   if index_of(typ,"?")>0 || lookup(s,"local_closure_result:"+typ)!="" {
@@ -795,6 +848,18 @@ fn tail_semicolon(s: Buffer) -> Unit {
     fix_problem(s,at,"L103",msg,"Remove the final semicolon",off,off+1,"","Remove the final semicolon",false);
   } else {problem(s,at-1,"L103",msg);};
 }
+fn assignment(s: Buffer, o: Buffer) -> Unit {
+  let at=pos(s);
+  let name=take(s);
+  let v=local(s,name);
+  if v=="__error" {poison();};
+  if lookup(s,"var:"+v)=="" || lookup(s,"local_owner:"+v)!=lookup(s,"lambda") {assignment_error(s,at,name);};
+  need(s,"=");
+  let mark=slot_mark(s);
+  let x=statement_value(s,o,ty(s,v));
+  line(o,assign(s,v,x));
+  restore_slots(s,mark);
+}
 fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
   let t=peek(s);
   if eat(s,"let") || eat(s,"var") {
@@ -819,16 +884,7 @@ fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     return result;
   };
   if identifier(t) && item(s,pos(s)+1)=="=" {
-    let at=pos(s);
-    let name=take(s);
-    let v=local(s,name);
-    if v=="__error" {poison();};
-    if lookup(s,"var:"+v)=="" || lookup(s,"local_owner:"+v)!=lookup(s,"lambda") {assignment_error(s,at,name);};
-    need(s,"=");
-    let mark=slot_mark(s);
-    let x=statement_value(s,o,ty(s,v));
-    line(o,assign(s,v,x));
-    restore_slots(s,mark);
+    assignment(s,o);
     end_statement(s);
     return "next";
   };
@@ -838,10 +894,10 @@ fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     if item(s,end)=="}" && item(s,end-1)!=";" {expected=want;};
   };
   let mark=slot_mark(s);
-  let x=parse_expr(s,o,1,expected,tail,true);
+  let x=contextual_expr(s,o,expected,tail,true);
   if peek(s)=="}" {return box_trait(s,o,resolve(s,want),x);};
   if ty(s,x)=="Never" && lookup(s,"actor")!="" && lookup(s,"statement_loop")=="" {tail_semicolon(s);};
-  if outer(ty(s,x))=="Result" {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
+  if outer(ty(s,x))=="Result" && !discard_call(s,x) {problem(s,pos(s),"L106","unused Result, handle it or use let _ = ...;");};
   restore_slots(s,mark);
   end_statement(s);
   return "next";
@@ -955,16 +1011,19 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String, compact: Bool) -> Stri
       if eat(s,"|") {name=ident(s,false);need(s,"|");};
     };
   };
-  var item=index;
-  if !counted {item=load(s,code,elem,"lm_list_at("+xs+","+ri+")");};
-  bind(s,name,item);
+  var element=index;
+  if !counted {element=load(s,code,elem,"lm_list_at("+xs+","+ri+")");};
+  bind(s,name,element);
   var want="";
   if has("keep find any all count",n) {want="Bool";};
   if n=="sum" {want="Int";};
   if has("map sort",n) {want=u;};
   var body="";
   if compact {
-    body=expression(s,code,want,false);
+    if has("each times",n) && identifier(peek(s)) && item(s,pos(s)+1)=="=" {
+      assignment(s,code);
+      body="VUNIT";
+    } else {body=expression(s,code,want,false);};
     need(s,")");
   } else {body=block_rest(s,code,want,false);};
   close_scope(s);
@@ -975,10 +1034,10 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String, compact: Bool) -> Stri
     var cond="";
     if want=="Bool" {cond=scalar_expr(s,body,"Bool");};
     if has("map sort",n) {line(code,"lm_list_put("+out+","+ri+","+body+");");};
-    if n=="keep" {line(code,"if("+cond+"){lm_list_put("+out+","+kept+","+item+");"+kept+"="+kept+"+"+one+";}");};
+    if n=="keep" {line(code,"if("+cond+"){lm_list_put("+out+","+kept+","+element+");"+kept+"="+kept+"+"+one+";}");};
     if n=="find" {
       let found=buffer();
-      push(found,item);
+      push(found,element);
       line(code,"if("+cond+"){"+assign(s,out,"tag(\"Some\",1,"+values(s,found)+")")+"break;}");
     };
     if n=="any" {line(code,"if("+cond+"){"+rout+"=true;break;}");};

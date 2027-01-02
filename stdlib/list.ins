@@ -25,15 +25,13 @@ fn list::sum(xs: List<Int>) -> Int
 fn list::reverse<T>(xs: List<T>) -> List<T>
   List::build(xs.len(), |i| list::at(xs, xs.len() - i - 1))
 fn list::take<T>(xs: List<T>, n: Int) -> List<T>
-  if n <= 0 { [] } else
-    if n >= xs.len() { xs } else { List::build(n, |i| list::at(xs, i)) }
+  List::take(xs, n)
 fn list::drop<T>(xs: List<T>, n: Int) -> List<T>
   if n <= 0 { xs } else
     if n >= xs.len() { [] } else { List::build(xs.len() - n, |i| list::at(xs, n + i)) }
-extern fn instar_list_tally<T>(xs: List<T>) -> Map<T, Int>
 // How often each item occurs, in the order the items first appear.
 fn list::tally<T>(xs: List<T>) -> Map<T, Int>
-  instar_list_tally(xs)
+  List::tally(xs)
 
 fn list::copy_slice<T>(xs: List<T>, start: Int, end: Int, source: List<T>) -> List<T>
   if start < 0 or start > end or end > xs.len() or source.len() != end - start

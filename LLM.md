@@ -8,7 +8,7 @@ Needs Make, C11, pthreads, SQLite, libsodium, OpenSSL, zlib, and ICU (for Postgr
 
 | Command | Effect |
 |---|---|
-| `./instar fmt [-w \| --check \| --stdin] [INPUT...]` | Format `.ins` sources in canonical 2-space style. |
+| `./instar fmt [--canonical] [-w \| --check \| --stdin] [INPUT...]` | Format `.ins` sources in canonical 2-space style. |
 | `./instar check app.ins` | Type-check. `--json` emits NDJSON diagnostics with severity, spans, type details, ranked candidates and `fix_its`. |
 | `./instar run app.ins -- arg1 arg2` | Build and run `main`; `args()` reads argv (`args()[0]` is executable). |
 | `./instar test app.ins --filter name` | Run matching `test name` blocks in fresh runtimes (all if omitted). |

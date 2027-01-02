@@ -176,6 +176,7 @@ fn subst_all(s: Buffer, types: String, vars: Buffer) -> String {
 fn trait_function_body(s: Buffer, ds: Buffer, key: String, body: String, end: String) -> Unit {
   put(s,"kind:"+key,"fn");
   put(s,"body:"+key,body);
+  put(s,"body_end:"+key,end);
   if lookup(s,"vars:"+key)=="" {put(s,"last:"+key,end);} else {put(s,"end:"+key,end);};
   push(ds,key);
 }

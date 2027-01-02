@@ -93,13 +93,14 @@ static void js_runtime(FILE *code, FILE *out) {
     char *source = NULL;
     size_t size = 0;
     if (getdelim(&source, &size, 0, in) < 0 || fclose(in)) ioerr(file);
-    struct JsSection sections[128];
-    int count = 0;
+    struct JsSection *sections = NULL;
+    int count = 0, capacity = 0;
     char *section = strstr(source, "// @ ");
     while (section) {
         char *names = section + 5;
         char *body = strchr(names, '\n');
-        if (!body || count == 128) die("invalid JS runtime sections");
+        if (!body) die("invalid JS runtime section");
+        sections = discovery_grow(sections, count, &capacity, sizeof *sections);
         *body++ = 0;
         char *needs = strstr(names, " : ");
         if (needs) {
@@ -139,6 +140,7 @@ static void js_runtime(FILE *code, FILE *out) {
         if (fputs(line, out) == EOF) ioerr("generated JS");
     }
     if (ferror(code) || fflush(out)) ioerr("generated JS");
+    free(sections);
     free(source);
     free(line);
 }

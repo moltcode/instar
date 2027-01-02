@@ -1,8 +1,3 @@
-import std::list
-import std::map
-import std::text
-
-fn main() -> Unit
-  let counts = (fs::read_file(args().at(1)) ?? "") |> text::words |> list::tally
-  let top = counts.entries().sort(_.key).sort { -it.value }.take(10)
-  top.each { print("{it.key} {it.value}") }
+fn main
+  (fs::read_file(args().at(1)) ?? "").words().tally().entries()
+    .sort(_.key).sort(-_.value).take(10).each(print("{_.key} {_.value}"))

@@ -8,6 +8,13 @@ fn prelude(s: Buffer) -> Unit {
   define_type(s,"Ref","T","primitive");
   define_type(s,"List","T","primitive");
   define_type(s,"Map","K,V","primitive");
+  var entry="MapEntry";
+  if lookup(s,"declared:"+entry)!="" && lookup(s,"std_map_loaded")=="" {entry="std::map::Entry";};
+  define_type(s,entry,"K,V","struct");
+  put(s,"names:"+entry,"key,value");
+  put(s,"params:"+entry,"K,V");
+  put(s,"field:"+entry+".key","K");
+  put(s,"field:"+entry+".value","V");
   define_type(s,"Table","K,V","primitive");
   define_type(s,"Registry","K,M","primitive");
   define_type(s,"Option","T","type");
@@ -211,6 +218,9 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"List::at","T","List<T>,Int","T");
   api(s,"List::extreme","T","List<T>,Bool","T");
   api(s,"List::unique","T","List<T>","List<T>");
+  api(s,"List::tally","T","List<T>","Map<T,Int>");
+  api(s,"List::take","T","List<T>,Int","List<T>");
+  api(s,"Map::entries","K,V","Map<K,V>","List<"+entry+"<K,V>>");
   api(s,"join","","List<String>,String","String");
   if mode()=="tool" {api(s,"join","","Buffer,String","String");};
   api(s,"split_on","","String,String","List<String>");

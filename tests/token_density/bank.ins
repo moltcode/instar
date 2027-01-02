@@ -5,11 +5,10 @@ service bank(balance: Int)
     balance = balance + amount
     balance
 
-fn customer(account: Pid<BankMsg>, times: Int) -> Unit
-  times.times { let _ = bank::deposit(account, 1) }
+fn customer(account, times)
+  times.times(bank::deposit(account, 1))
 
-fn main() -> Unit
+fn main
   let account = bank::start(0)
-  let visits = 4.map { task::async(|| customer(account, 25000)) }
-  visits.each { let _ = task::await(it, 30s) }
+  4.map(task::async(|| customer(account, 25000))).each(task::await(_, 30s))
   print(bank::deposit(account, 0) ?? 0)

@@ -182,6 +182,37 @@ static inline bool word_space(unsigned char c) {
 
 // Lines of text: empty text has none, a single trailing \n or \r\n ends the last line without
 // adding an empty one, and CRLF line endings drop the \r without copying the whole text.
+V B_List_take(V list, V length) {
+    int64_t count = length.i;
+    if (count <= 0) return sequence(0, NULL);
+    if (count >= size(list)) return list;
+
+    V roots[] = {list, VUNIT};
+    LmFrame frame = {lm_top, roots, 2};
+    lm_top = &frame;
+    roots[1] = lm_list_sized(count);
+    for (int64_t i = 0; i < count; i++) {
+        lm_list_put(roots[1], i, lm_list_at(roots[0], i));
+        if ((i & 63) == 63) lm_poll();
+    }
+    return lm_return(&frame, roots[1]);
+}
+
+V lm_map_entries(V map, const LmRecordLayout *layout) {
+    V roots[] = {lm_map_pairs(map), VUNIT, VUNIT, VUNIT};
+    LmFrame frame = {lm_top, roots, 4};
+    lm_top = &frame;
+    int count = lm_map_len(map);
+    roots[1] = lm_list_sized(count);
+    for (int i = 0; i < count; i++) {
+        roots[2] = at(roots[0], 2 * i);
+        roots[3] = at(roots[0], 2 * i + 1);
+        lm_list_put(roots[1], i, lm_record_new(layout, roots + 2));
+        if ((i & 63) == 63) lm_poll();
+    }
+    return lm_return(&frame, roots[1]);
+}
+
 V B_split_lines(V text) {
     int n = size(text);
     if (!n)

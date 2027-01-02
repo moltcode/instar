@@ -11,7 +11,6 @@ struct Rows
   scroll: gpui::ScrollHandle
   uniform: gpui::UniformListScrollHandle
   virtualized: Bool
-  peak: Ref<Int>
 
 impl gpui::Render for Rows
   fn render(self, cx: gpui::Context) -> gpui::AnyElement
@@ -19,8 +18,6 @@ impl gpui::Render for Rows
     let tile = self.tile
     let canvas = gpui::canvas(|area| [area.paint_tiled_image(area.bounds, tile)]).size(gpui::px(720.0), gpui::px(560.0))
     let grain = gpui::div().absolute().top_0().left_0().size_full().child(canvas)
-    let offset = if self.virtualized { self.uniform.logical_scroll_top_index() * 24 } else { self.scroll.offset() }
-    if offset > self.peak.get() { self.peak.set(offset) }
     let rows = if self.virtualized {
       gpui::any_element(gpui::uniform_list(gpui::element_id("virtual-rows"), 500, gpui::px(24.0), gpui::px(560.0), row)
         .track_scroll(self.uniform))
@@ -54,9 +51,9 @@ fn main() -> Unit
   let tile = require(gpui::RenderImage::new(2, 2, pixels))
   let indices = list::range(0, 500)
   let items = if env::get("INSTAR_SCROLL_RICH") == Some("1") { indices.map(rich_row) } else { indices.map(row) }
-  let peak = Ref::new(0)
-  let model = Rows { items, tile, peak, scroll: gpui::scroll_handle("rows"), uniform: gpui::UniformListScrollHandle::new(),
+  let model = Rows { items, tile, scroll: gpui::scroll_handle("rows"), uniform: gpui::UniformListScrollHandle::new(),
     virtualized: env::get("INSTAR_SCROLL_VIRTUAL") == Some("1") }
   require(gpui::app(model).run(gpui::window_options("GPUI scroll benchmark", 720, 560)))
-  if peak.get() < 1000 { panic("the scroll benchmark did not reach 1,000 pixels") }
-  print("scroll peak: {peak.get()} px")
+  let offset = if model.virtualized { model.uniform.logical_scroll_top_index() * 24 } else { model.scroll.offset() }
+  if offset < 1000 { panic("the scroll benchmark finished below 1,000 pixels") }
+  print("final scroll offset: {offset} px")

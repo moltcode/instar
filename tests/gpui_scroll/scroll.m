@@ -29,7 +29,8 @@ V gpui_scroll_bench_start_scroll(int argc, V *args) {
             [window close];
         } else {
             ScrollPacket *packet = [[[ScrollPacket alloc] init] autorelease];
-            packet.scrollingDeltaY = turn <= 180 ? -4.625 : 4.625;
+            // Finish partly scrolled so the model can verify its handle after the run.
+            packet.scrollingDeltaY = turn <= 220 ? -4.625 : 4.625;
             for (int i = 0; i < 5; i++) [window.contentView scrollWheel:(NSEvent *)packet];
         }
         NSEvent *wake = [NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint

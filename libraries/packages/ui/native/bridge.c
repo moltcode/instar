@@ -3,6 +3,7 @@
 #include <pthread.h>
 
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -205,11 +206,115 @@ V ui_native_clipboard(int argc, V *args) {
     return instar_ffi_unit();
 }
 
+enum { TEXT_WIDTH_CAPACITY = 4096, TEXT_WIDTH_BUCKETS = 8192, TEXT_WIDTH_KEY_BYTES = 4096 };
+
+typedef struct TextWidthEntry TextWidthEntry;
+struct TextWidthEntry {
+    TextWidthEntry *bucket_next, *older, *newer;
+    char *key;
+    size_t length, family_len, bucket;
+    int size, weight, slant;
+    int64_t width;
+};
+
+static pthread_mutex_t text_width_lock = PTHREAD_MUTEX_INITIALIZER;
+static TextWidthEntry text_width_entries[TEXT_WIDTH_CAPACITY];
+static TextWidthEntry *text_width_buckets[TEXT_WIDTH_BUCKETS];
+static TextWidthEntry *text_width_oldest, *text_width_newest;
+static size_t text_width_count;
+static _Atomic int64_t text_width_revision;
+
+static void unlink_text_width(TextWidthEntry *entry) {
+    if (entry->older) entry->older->newer = entry->newer;
+    else text_width_oldest = entry->newer;
+    if (entry->newer) entry->newer->older = entry->older;
+    else text_width_newest = entry->older;
+}
+
+static void touch_text_width(TextWidthEntry *entry) {
+    entry->older = text_width_newest;
+    entry->newer = NULL;
+    if (text_width_newest) text_width_newest->newer = entry;
+    else text_width_oldest = entry;
+    text_width_newest = entry;
+}
+
+static uint64_t text_width_hash(uint64_t hash, const char *value, size_t length) {
+    for (size_t i = 0; i < length; i++) hash = (hash ^ (uint8_t)value[i]) * UINT64_C(1099511628211);
+    return hash;
+}
+
+static int64_t cached_text_width(const char *value, size_t length, int size, int weight,
+        const char *family, size_t family_len, int slant) {
+    pthread_mutex_lock(&text_width_lock);
+    if (length > TEXT_WIDTH_KEY_BYTES || family_len > TEXT_WIDTH_KEY_BYTES - length) {
+        int64_t width = ui_measure_text(value, length, size, weight, family, family_len, slant);
+        pthread_mutex_unlock(&text_width_lock);
+        return width;
+    }
+    const int style[] = {size, weight, slant};
+    uint64_t hash = text_width_hash(UINT64_C(14695981039346656037), (const char *)style, sizeof(style));
+    hash = text_width_hash(hash, value, length);
+    hash = text_width_hash(hash ^ length, family, family_len);
+    size_t bucket = hash % TEXT_WIDTH_BUCKETS;
+    for (TextWidthEntry *entry = text_width_buckets[bucket]; entry; entry = entry->bucket_next) {
+        if (entry->size != size || entry->weight != weight || entry->slant != slant ||
+                entry->length != length || entry->family_len != family_len ||
+                memcmp(entry->key, value, length) || memcmp(entry->key + length, family, family_len)) continue;
+        unlink_text_width(entry);
+        touch_text_width(entry);
+        int64_t width = entry->width;
+        pthread_mutex_unlock(&text_width_lock);
+        return width;
+    }
+    int64_t width = ui_measure_text(value, length, size, weight, family, family_len, slant);
+    char *key = malloc(length + family_len);
+    if (key) {
+        memcpy(key, value, length);
+        memcpy(key + length, family, family_len);
+        TextWidthEntry *entry;
+        if (text_width_count < TEXT_WIDTH_CAPACITY) {
+            entry = &text_width_entries[text_width_count++];
+        } else {
+            entry = text_width_oldest;
+            TextWidthEntry **link = &text_width_buckets[entry->bucket];
+            while (*link != entry) link = &(*link)->bucket_next;
+            *link = entry->bucket_next;
+            unlink_text_width(entry);
+            free(entry->key);
+        }
+        *entry = (TextWidthEntry){.bucket_next = text_width_buckets[bucket], .key = key,
+            .length = length, .family_len = family_len, .bucket = bucket,
+            .size = size, .weight = weight, .slant = slant, .width = width};
+        text_width_buckets[bucket] = entry;
+        touch_text_width(entry);
+    }
+    pthread_mutex_unlock(&text_width_lock);
+    return width;
+}
+
 V ui_native_add_font(int argc, V *args) {
     if (argc != 1) return instar_ffi_bool(false);
     size_t length;
     const uint8_t *data = instar_ffi_as_bytes(args[0], &length);
-    return instar_ffi_bool(length > 0 && ui_add_font(data, length));
+    if (!length) return instar_ffi_bool(false);
+    pthread_mutex_lock(&text_width_lock);
+    bool added = ui_add_font(data, length);
+    if (added) {
+        for (size_t i = 0; i < text_width_count; i++) free(text_width_entries[i].key);
+        memset(text_width_buckets, 0, sizeof(text_width_buckets));
+        text_width_count = 0;
+        text_width_oldest = text_width_newest = NULL;
+        atomic_fetch_add_explicit(&text_width_revision, 1, memory_order_relaxed);
+    }
+    pthread_mutex_unlock(&text_width_lock);
+    return instar_ffi_bool(added);
+}
+
+V ui_native_text_width_revision(int argc, V *args) {
+    (void)argc;
+    (void)args;
+    return instar_ffi_int(atomic_load_explicit(&text_width_revision, memory_order_relaxed));
 }
 
 V ui_native_text_width(int argc, V *args) {
@@ -218,9 +323,10 @@ V ui_native_text_width(int argc, V *args) {
     if (size < 1 || size > 256) return instar_ffi_int(0);
     size_t length, family_len;
     const char *value = instar_ffi_as_string(args[0], &length);
+    if (!length) return instar_ffi_int(0);
     const char *family = instar_ffi_as_string(args[3], &family_len);
     int weight = (int)instar_ffi_as_int(args[2]), slant = (int)instar_ffi_as_int(args[4]);
-    return instar_ffi_int(ui_measure_text(value, length, (int)size, weight, family, family_len, slant));
+    return instar_ffi_int(cached_text_width(value, length, (int)size, weight, family, family_len, slant));
 }
 
 V ui_native_cursor(int argc, V *args) {

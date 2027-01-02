@@ -46,6 +46,7 @@ pub struct Hit
   element: String
   cursor: Int
   occludes: Bool
+  virtual_scroll: Option<Bool>
 
 pub struct LayoutBox
   id: String
@@ -66,6 +67,7 @@ pub struct Frame
   hover_regions: Option<List<Rect>>
 
 struct Measured
+  path: String
   node: Node
   w: Int
   h: Int
@@ -86,6 +88,31 @@ struct OverlayPaint
   bands: List<Rect>
   text_color: Option<Int>
 
+struct Placement
+  item: Measured
+  box: Rect
+
+struct PlacementBatch
+  bounds: Option<Rect>
+  children: List<Placement>
+
+struct FlowPlacement
+  size: (Int, Int, Int, Int)
+  batches: List<PlacementBatch>
+
+struct ScrollExtent
+  size: (Int, Int)
+  extent: (Int, Int)
+
+// The geometry is independent of scroll offsets. Visible descendants are
+// projected into the current viewport each time a frame is composed.
+pub struct RetainedLayout
+  root: Placement
+  viewport: Rect
+  font_revision: Int
+  flows: Ref<Map<String, FlowPlacement>>
+  extents: Ref<Map<String, ScrollExtent>>
+
 struct Layout
   text_color: Option<Int>
   groups: Map<String, Bool>
@@ -96,7 +123,7 @@ struct Layout
   viewport: Rect
   overlays: Vec<OverlayPaint>
   input: Interaction
-  font: fn(String, Int, Int, String, Int) -> Int
+  retained: Option<RetainedLayout>
   paint: Vec<Paint>
   hits: Vec<Hit>
   nodes: Vec<LayoutBox>
@@ -291,7 +318,7 @@ fn measure(raw: Node, font: fn(String, Int, Int, String, Int) -> Int, inherited:
   let height = if node.height < 0 { h + 2 * node.padding + node.flow.padding.top + node.flow.padding.bottom } else { node.height }
   let width = if node.width < 0 { w + 2 * node.padding + node.flow.padding.left + node.flow.padding.right } else { node.width }
   Measured {
-    node, text_w, children, advances, local_text_color: local.text_color, lines: None,
+    path, node, text_w, children, advances, local_text_color: local.text_color, lines: None,
     w: constrain_width(node.flow, width, available_width),
     h: constrain_height(node.flow, height, available_height),
   }
@@ -326,6 +353,9 @@ fn fade(color: Int, opacity: Float) -> Int
   color / 256 * 256 + math::round((color % 256).to_float() * opacity).to_int()
 
 fn push_paint(layout: Layout, command: Paint) -> Unit
+  let clip = command.clip
+  if clip.w <= 0 or clip.h <= 0 { return () }
+  if (command.kind == 0 or command.kind == 8) and not intersects(command.box, clip) { return () }
   if layout.bands.len() == 0
     layout.paint.push(command)
   else
@@ -646,52 +676,6 @@ fn allocate_flow(children: List<Measured>, horizontal: Bool, available: Int, bas
     allocated.push(main)
   FlowAllocation { sizes: allocated.to_list(), remaining: if weight == 0 { extra } else { 0 } }
 
-fn place_flow_line(item: Measured, children: List<Measured>, inner: Rect, clip: Rect, layout: Layout, basis_size: Int) -> Unit
-  let horizontal = item.node.kind == Row
-  let available = if horizontal { inner.w } else { inner.h }
-  let spacing = item.node.spacing
-  let allocation = allocate_flow(children, horizontal, available, basis_size, spacing)
-  let remaining = allocation.remaining
-  let justification = item.node.flow.justify
-  let gap_count = math::max(1, children.len() - 1)
-  let start = match justification
-    JustifyCenter => remaining / 2
-    JustifyEnd => remaining
-    _ => 0
-  var cursor = (if horizontal { inner.x } else { inner.y }) + start
-  var position = 0
-  let align = item.node.flow.align
-  var baseline = 0
-  if horizontal and align == AlignBaseline
-    for child in children
-      let margin = child.node.flow.margin
-      let space = math::max(0, inner.h - margin.top - margin.bottom)
-      baseline = math::max(baseline, margin.top + item_baseline(child, cross_size(child, align, true, space)))
-  for child in children
-    let main = allocation.sizes[position]
-    let margin = child.node.flow.margin
-    let cross_room = if horizontal { math::max(0, inner.h - margin.top - margin.bottom) } else { math::max(0, inner.w - margin.left - margin.right) }
-    let cross = cross_size(child, align, horizontal, cross_room)
-    let shift = if horizontal and align == AlignBaseline
-      baseline - margin.top - item_baseline(child, cross)
-    else
-      cross_offset(align, horizontal, cross_room - cross)
-    let main_height = if horizontal { 0 } else { constrain_height(child.node.flow, main - margin.top - margin.bottom, basis_size) }
-    let box = if horizontal
-      rect(cursor + margin.left, inner.y + margin.top + shift, main - margin.left - margin.right, cross)
-    else
-      rect(inner.x + margin.left + shift, cursor + margin.top, cross, main_height)
-    let flow = child.node.flow
-    let x = flow.left_offset.unwrap_or(0 - flow.right_offset.unwrap_or(0))
-    let y = if flow.top_set { flow.top_offset } else { flow.top_offset - flow.bottom_offset.unwrap_or(0) }
-    place_child(child, Rect { ..box, x: box.x + x, y: box.y + y }, clip, layout)
-    let distributed = if justification == JustifyBetween
-      remaining * (position + 1) / gap_count - remaining * position / gap_count
-    else
-      0
-    position = position + 1
-    let main_extent = if horizontal { main } else { main_height + margin.top + margin.bottom }
-    cursor = cursor + main_extent + spacing + distributed
 fn absolute_width(child: Measured, parent_width: Int) -> Int
   let flow = child.node.flow
   let margin = flow.margin
@@ -785,7 +769,7 @@ fn reflow(item: Measured, width: Int, available_height: Int,
   let h = reflow_height(result, inner_width, inner_height) + pad_y
   Measured { ..result, h: constrain_height(node.flow, h, available_height) }
 
-fn place_absolute_child(overlay: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
+fn place_absolute_child(overlay: Measured, inner: Rect, emit: fn(Measured, Rect) -> Unit) -> Unit
   let flow = overlay.node.flow
   let margin = flow.margin
   let left = flow.left_offset.unwrap_or(0)
@@ -799,9 +783,10 @@ fn place_absolute_child(overlay: Measured, inner: Rect, clip: Rect, layout: Layo
   let from_bottom = not flow.top_set and flow.bottom_offset != None
   let y = if from_bottom { inner.h - bottom - height - margin.bottom } else { flow.top_offset + margin.top }
   let box = rect(inner.x + x, inner.y + y, width, height)
-  place_child(overlay, box, clip, layout)
+  emit(overlay, box)
 
-fn place_flow_and_absolute(item: Measured, flow_children: List<Measured>, inner: Rect, clip: Rect, layout: Layout, basis_size: Int) -> Unit
+fn place_flow_and_absolute(item: Measured, children: List<Measured>, flow_children: List<Measured>,
+    inner: Rect, emit: fn(Measured, Rect) -> Unit, basis_size: Int) -> Unit
   let horizontal = item.node.kind == Row
   let available = if horizontal { inner.w } else { inner.h }
   let spacing = item.node.spacing
@@ -822,9 +807,9 @@ fn place_flow_and_absolute(item: Measured, flow_children: List<Measured>, inner:
       let margin = child.node.flow.margin
       let space = math::max(0, inner.h - margin.top - margin.bottom)
       baseline = math::max(baseline, margin.top + item_baseline(child, cross_size(child, align, true, space)))
-  for child in item.children
+  for child in children
     if child.node.flow.absolute
-      place_absolute_child(child, inner, clip, layout)
+      place_absolute_child(child, inner, emit)
       continue
     if child.node.anchor != None
       continue
@@ -844,7 +829,7 @@ fn place_flow_and_absolute(item: Measured, flow_children: List<Measured>, inner:
     let flow = child.node.flow
     let x = flow.left_offset.unwrap_or(0 - flow.right_offset.unwrap_or(0))
     let y = if flow.top_set { flow.top_offset } else { flow.top_offset - flow.bottom_offset.unwrap_or(0) }
-    place_child(child, Rect { ..box, x: box.x + x, y: box.y + y }, clip, layout)
+    emit(child, Rect { ..box, x: box.x + x, y: box.y + y })
     let distributed = if justification == JustifyBetween
       remaining * (position + 1) / gap_count - remaining * position / gap_count
     else
@@ -853,7 +838,7 @@ fn place_flow_and_absolute(item: Measured, flow_children: List<Measured>, inner:
     let main_extent = if horizontal { main } else { main_height + margin.top + margin.bottom }
     cursor = cursor + main_extent + spacing + distributed
 
-fn children_flow(item: Measured, inner: Rect, clip: Rect, layout: Layout, viewport: Rect) -> Unit
+fn place_flow_children(item: Measured, inner: Rect, viewport: Rect, emit: fn(Measured, Rect) -> Unit) -> Unit
   let children = item.children.filter(|child| not out_of_flow(child))
   let horizontal = item.node.kind == Row
   let basis_size = if horizontal { viewport.w } else { viewport.h }
@@ -863,29 +848,88 @@ fn children_flow(item: Measured, inner: Rect, clip: Rect, layout: Layout, viewpo
       if not out_of_flow(overlay)
         seen_flow = true
       else if not seen_flow and overlay.node.flow.absolute
-        place_absolute_child(overlay, inner, clip, layout)
+        place_absolute_child(overlay, inner, emit)
     let lines = flow_lines(children, horizontal, basis_size, item.node.spacing)
     var cursor = if horizontal { inner.y } else { inner.x }
     for line in lines
       let area = if horizontal { rect(inner.x, cursor, inner.w, line.cross) } else { rect(cursor, inner.y, line.cross, inner.h) }
-      place_flow_line(item, line.children, area, clip, layout, basis_size)
+      place_flow_and_absolute(item, line.children, line.children, area, emit, basis_size)
       cursor = cursor + line.cross + item.node.spacing
     seen_flow = false
     for overlay in item.children
       if not out_of_flow(overlay)
         seen_flow = true
       else if seen_flow and overlay.node.flow.absolute
-        place_absolute_child(overlay, inner, clip, layout)
+        place_absolute_child(overlay, inner, emit)
   else
-    place_flow_and_absolute(item, children, inner, clip, layout, basis_size)
+    place_flow_and_absolute(item, item.children, children, inner, emit, basis_size)
   for overlay in item.children
-    if overlay.node.flow.absolute
-      continue
-    match overlay.node.anchor
-      Some(anchor) =>
-        let box = anchor_box(anchor, overlay, inner, layout.viewport, item.node.flow.relative_position)
-        place_child(overlay, box, clip, layout)
-      None => ()
+    if not overlay.node.flow.absolute and overlay.node.anchor != None
+      emit(overlay, inner)
+
+fn intersects(box: Rect, clip: Rect) -> Bool
+  box.w > 0 and box.h > 0 and clip.w > 0 and clip.h > 0 and
+    box.x < clip.x + clip.w and box.x + box.w > clip.x and
+    box.y < clip.y + clip.h and box.y + box.h > clip.y
+
+fn batch_bounds(children: List<Placement>) -> Option<Rect>
+  var left = children[0].box.x
+  var top = children[0].box.y
+  var right = left
+  var bottom = top
+  for child in children
+    // These elements can escape the translated box or its parent clip.
+    if child.item.node.anchor != None or child.item.node.deferred { return None }
+    let box = child.box
+    left = math::min(left, box.x)
+    top = math::min(top, box.y)
+    right = math::max(right, box.x + box.w)
+    bottom = math::max(bottom, box.y + box.h)
+  Some(rect(left, top, right - left, bottom - top))
+
+fn placement_batches(children: List<Placement>) -> List<PlacementBatch>
+  if children.len() <= 16 { return [PlacementBatch { bounds: None, children }] }
+  let batches: Vec<PlacementBatch> = vec::new()
+  var start = 0
+  while start < children.len()
+    let end = math::min(children.len(), start + 16)
+    let first = start
+    let batch = List::build(end - start, |index| children[first + index])
+    batches.push(PlacementBatch { bounds: batch_bounds(batch), children: batch })
+    start = end
+  batches.to_list()
+
+fn child_batches(item: Measured, inner: Rect, viewport: Rect, retained: RetainedLayout) -> List<PlacementBatch>
+  let area = rect(0, 0, inner.w, inner.h)
+  let size = (inner.w, inner.h, viewport.w, viewport.h)
+  match retained.flows.get()[item.path]
+    Some(flow) if flow.size == size => return flow.batches
+    _ => ()
+  let children: Vec<Placement> = vec::new()
+  place_flow_children(item, area, viewport, |item, box| children.push(Placement { item, box }))
+  let batches = placement_batches(children.to_list())
+  retained.flows.update(|flows| flows.insert(item.path, FlowPlacement { size, batches }))
+  batches
+
+fn place_flow_child(child: Measured, box: Rect, clip: Rect, layout: Layout, relative_position: Bool) -> Unit
+  let area = match child.node.anchor
+    Some(anchor) if not child.node.flow.absolute =>
+      anchor_box(anchor, child, box, layout.viewport, relative_position)
+    _ => box
+  place_child(child, area, clip, layout)
+
+fn children_flow(item: Measured, inner: Rect, clip: Rect, layout: Layout, viewport: Rect) -> Unit
+  if item.children.len() == 0 { return () }
+  let relative_position = item.node.flow.relative_position
+  let emit: fn(Measured, Rect) -> Unit = |child, box| place_flow_child(child, box, clip, layout, relative_position)
+  let retained = match layout.retained
+    Some(tree) => tree
+    None => return place_flow_children(item, inner, viewport, emit)
+  let local_clip = Rect { ..clip, x: clip.x - inner.x, y: clip.y - inner.y }
+  for batch in child_batches(item, inner, viewport, retained)
+    if not batch.bounds.map_or(true, |box| intersects(box, local_clip)) { continue }
+    for child in batch.children
+      emit(child.item, Rect { ..child.box, x: child.box.x + inner.x, y: child.box.y + inner.y })
 
 fn widget_kind(kind: Widget) -> String
   match kind
@@ -924,10 +968,22 @@ fn scroll_extent(item: Measured, inner: Rect) -> (Int, Int)
     list::fold(children, 0, |value, child| math::max(value, outer_width(child)))
   if horizontal { (main, cross) } else { (cross, main) }
 
+fn cached_scroll_extent(item: Measured, inner: Rect, retained: Option<RetainedLayout>) -> (Int, Int)
+  match retained
+    Some(tree) =>
+      let size = (inner.w, inner.h)
+      match tree.extents.get()[item.path]
+        Some(scroll) if scroll.size == size => return scroll.extent
+        _ => ()
+      let extent = scroll_extent(item, inner)
+      tree.extents.update(|extents| extents.insert(item.path, ScrollExtent { size, extent }))
+      extent
+    None => scroll_extent(item, inner)
+
 fn place_scrolling(item: Measured, inner: Rect, visible: Rect, hit: Hit, entry: LayoutBox, layout: Layout) -> Unit
   let node = item.node
   let viewport = inner.clip(visible)
-  let (width, height) = scroll_extent(item, inner)
+  let (width, height) = cached_scroll_extent(item, inner, layout.retained)
   let limit_x = if node.flow.scroll_x { math::max(0, width - inner.w) } else { 0 }
   let limit_y = if node.flow.scroll_y { math::max(0, height - inner.h) } else { 0 }
   let offset_x = math::clamp(layout.input.horizontal_offsets[node.scroll_id].unwrap_or(0), 0, limit_x)
@@ -963,7 +1019,8 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
   else
     layout
   let hit = Hit { box: visible, bounds: box, clip, path, keys: layout.keys, click: node.click_id, input: node.input_id, value: node.label, scroll: "", scroll_limit: 0, horizontal_limit: 0,
-    element: node.element_id, cursor: node.decoration.cursor, occludes: node.flow.occludes }
+    element: node.element_id, cursor: node.decoration.cursor, occludes: node.flow.occludes,
+    virtual_scroll: node.virtual_scroll }
   let entry = LayoutBox {
     id: widget_id(node), kind: widget_kind(node.kind),
     x: visible.x, y: visible.y, w: visible.w, h: visible.h,
@@ -1007,27 +1064,42 @@ pub fn layout(root: Node, width: Int, height: Int, input: Interaction, font: fn(
 fn layout_with_font(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int, Int, String, Int) -> Int) -> Frame
   layout_with_clip(root, width, height, input, font, rect(0, 0, width, height))
 
-// The measured tree is temporary. Only the placed frame escapes this arena.
-fn layout_with_clip(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int, Int, String, Int) -> Int, mask: Rect) -> Frame with Arena
-  let box = rect(0, 0, width, height)
-  let target = Layout { input, font, path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport: box.clip(mask), keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
-  let item = measure(root, font, decoration(), width, height, "")
+fn measure_root(root: Node, box: Rect, font: fn(String, Int, Int, String, Int) -> Int) -> Placement
+  let item = measure(root, font, decoration(), box.w, box.h, "")
   match root.anchor
     Some(anchor) =>
       let fitted = reflow(item, item.w, box.h, font)
       let area = anchor_box(anchor, fitted, box, box, false)
-      place_child(fitted, area, target.viewport, target)
+      Placement { item: fitted, box: area }
     None =>
       let outer = inset(box, root.flow.margin, 0)
       let area = Rect { ..outer, y: outer.y + root.flow.top_offset,
         w: constrain_width(root.flow, outer.w, outer.w), h: constrain_height(root.flow, outer.h, outer.h) }
-      place_child(reflow(item, area.w, area.h, font), area, target.viewport, target)
+      Placement { item: reflow(item, area.w, area.h, font), box: area }
+
+fn compose_frame(root: Placement, viewport: Rect, input: Interaction, retained: Option<RetainedLayout>) -> Frame
+  let target = Layout { input, retained, path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport, keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
+  place_child(root.item, root.box, viewport, target)
   var index = 0
   while index < target.overlays.len()
     let entry = target.overlays[index]
     place(entry.item, entry.box, entry.clip, Layout { ..target, keys: entry.keys, path: entry.path, groups: entry.groups, opacity: entry.opacity, bands: entry.bands, text_color: entry.text_color })
     index = index + 1
-  Frame { root_keys: key_route(target.keys, root), paint: target.paint.to_list(), hits: target.hits.to_list(), nodes: target.nodes.to_list(), hover_regions: Some(target.hover_regions.to_list()) }
+  Frame { root_keys: key_route(target.keys, root.item.node), paint: target.paint.to_list(), hits: target.hits.to_list(), nodes: target.nodes.to_list(), hover_regions: Some(target.hover_regions.to_list()) }
+
+// Only the composed frame escapes the arena for one-shot layout.
+fn layout_with_clip(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int, Int, String, Int) -> Int, mask: Rect) -> Frame with Arena
+  let box = rect(0, 0, width, height)
+  compose_frame(measure_root(root, box, font), box.clip(mask), input, None)
+
+fn retain_layout(root: Node, width: Int, height: Int, mask: Rect, font: fn(String, Int, Int, String, Int) -> Int,
+    font_revision: Int) -> RetainedLayout with Arena
+  let box = rect(0, 0, width, height)
+  RetainedLayout { root: measure_root(root, box, font), viewport: box.clip(mask), font_revision,
+    flows: Ref::new<Map<String, FlowPlacement>>({}), extents: Ref::new<Map<String, ScrollExtent>>({}) }
+
+pub fn RetainedLayout::frame(self, input: Interaction) -> Frame
+  compose_frame(self.root, self.viewport, input, Some(self))
 
 // Return routed hits in front-to-back order, including the first blocking surface.
 pub fn pointer_hits(frame: Frame, x: Int, y: Int) -> List<Hit>

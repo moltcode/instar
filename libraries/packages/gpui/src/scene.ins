@@ -18,6 +18,8 @@ pub struct Scene
   controls: ui::Interaction
   mouse_window: Option<Window>
   outside_listeners: List<Listeners>
+  retained: Option<ui::RetainedLayout>
+  scroll_handles: List<ScrollHandle>
 
 pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> Scene
   let mask = match self.context.window()
@@ -86,6 +88,13 @@ fn collect_layout_bounds(frame: ui::Frame, previous: Map<String, Bounds<Pixels>>
   placed
 
 fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
+  self.build_scene(width, height, controls, content_mask, false)
+
+fn App::live_scene(self, width: Int, height: Int, controls: ui::Interaction) -> Scene
+  let mask = self.context.window().and_then(|window| window.mask)
+  self.build_scene(width, height, controls, mask, true)
+
+fn App::build_scene(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>, retain: Bool) -> Scene with Arena
   let current = self.context.window()
   let source = match current
     Some(window) => window
@@ -104,17 +113,24 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
   // Preparation can render entities and resolve virtual list scroll requests.
   let handles = root.scroll_handles()
   let input = apply_scroll_requests(handles, input)
-  var offsets = input.offsets
-  var horizontal_offsets = input.horizontal_offsets
   let viewport = ui::rect(0, 0, width, height)
   let mask = match content_mask
     Some(value) => bound_rect(value.bounds)
     None => viewport
-  let frame = ui::frame_with_mask(root.as_node(), width, height, input, mask)
+  let node = root.as_node()
+  let retained = if retain and node.has_regular_scroll() { Some(ui::retain_frame_layout(node, width, height, mask)) } else { None }
+  let frame = match retained
+    Some(tree) => tree.frame(input)
+    None => ui::frame_with_mask(node, width, height, input, mask)
   window.placed_layouts.set(collect_layout_bounds(frame, {}))
   root.prepaint(window, self)
   root.paint(window, self)
   let quads = window.quads.to_list()
+  // Imperative layout and paint registrations can capture frame coordinates.
+  let retained = if quads.len() > 0 or window.layouts.get().len() > 0 or window.mouse_listeners.get().len() > 0
+    None
+  else
+    retained
   let before_tip = window.quads.len()
   let tips = tooltip_paint(frame, mouse_window, self, handlers, input, viewport, mask)
   let tip_quads = list::drop(window.quads.to_list(), before_tip)
@@ -122,6 +138,14 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
   window.action_routes.set(Some(ActionRoutes { frame, listeners: handlers }))
   source.animation_starts.set(window.animation_starts.get())
   self.context.current_window.set(current)
+  let controls = update_scroll_handles(frame, handles, input)
+  let outside_listeners = listeners.filter(|listener| listener.mouse_down_out.len() > 0)
+  Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers, mouse_window, outside_listeners,
+    controls, retained, scroll_handles: handles }
+
+fn update_scroll_handles(frame: ui::Frame, handles: List<ScrollHandle>, input: ui::Interaction) -> ui::Interaction
+  var offsets = input.offsets
+  var horizontal_offsets = input.horizontal_offsets
   for handle in handles
     handle.limit.set(0)
     handle.position.set(0)
@@ -140,9 +164,31 @@ fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, conte
           handle.position.set(if use_x { horizontal } else { offset })
           handle.axes.set((horizontal, offset))
           handle.viewport.set(Some((hit.bounds, hit.box)))
-  let outside_listeners = listeners.filter(|listener| listener.mouse_down_out.len() > 0)
-  Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers, mouse_window, outside_listeners,
-    controls: ui::Interaction { ..controls, offsets, horizontal_offsets } }
+  ui::Interaction { ..input, offsets, horizontal_offsets }
+
+fn Scene::scroll_frame(self, app: App, input: ui::Interaction) -> Option<Scene>
+  let tree = self.retained?
+  if not tree.uses_current_fonts() { return None }
+  let source = self.mouse_window?
+  for handle in self.scroll_handles
+    if handle.requested.get() != None or handle.rebuild_requested.get() { return None }
+  for hit in self.frame.hits
+    if hit.virtual_scroll == Some(true) and
+      (input.offsets[hit.scroll] != self.controls.offsets[hit.scroll] or
+        input.horizontal_offsets[hit.scroll] != self.controls.horizontal_offsets[hit.scroll])
+      return None
+  let frame = tree.frame(input)
+  let window = Window { ..source, quads: vec::new(), mouse_listeners: Ref::new<List<MouseEventListener>>([]), layouts: new_layouts() }
+  window.placed_layouts.set(collect_layout_bounds(frame, {}))
+  let current = app.context.window()
+  let mouse_window = Some(window)
+  app.context.current_window.set(mouse_window)
+  let tips = tooltip_paint(frame, mouse_window, app, self.listeners, input, self.viewport, self.clip)
+  app.context.current_window.set(current)
+  let frame = ui::Frame { ..frame, paint: frame.paint + tips + window.quads.to_list() }
+  window.action_routes.set(Some(ActionRoutes { frame, listeners: self.listeners }))
+  let controls = update_scroll_handles(frame, self.scroll_handles, input)
+  Some(Scene { ..self, frame, controls, mouse_window })
 
 pub struct GlobalElementId
   path: List<ElementId>

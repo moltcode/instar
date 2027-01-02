@@ -399,6 +399,7 @@ struct Desktop
   revision: Int
   model_revision: Int
   dirty: Bool
+  scroll_pending: Bool
   wheel_x: Int
   wheel_y: Int
   global_revision: Int
@@ -407,18 +408,26 @@ struct Desktop
 
 fn desktop(model: App, width: Int, height: Int) -> Desktop
   let controls = ui::interaction()
-  let scene = model.scene(width, height, controls)
+  let scene = model.live_scene(width, height, controls)
   Desktop { app: model, scene, controls: scene.controls, width, height, revision: 0, model_revision: model.context.revision.get(), global_revision: model.context.app_state.global_revision.get(),
-    pressed_targets: [], pressed_button: None, dirty: false, wheel_x: 0, wheel_y: 0 }
+    pressed_targets: [], pressed_button: None, dirty: false, scroll_pending: false, wheel_x: 0, wheel_y: 0 }
 
 fn Desktop::redraw(self) -> Desktop
-  let scene = self.app.scene(self.width, self.height, self.controls)
-  Desktop { ..self, scene, controls: scene.controls, dirty: false, revision: self.revision + 1,
+  let scene = self.app.live_scene(self.width, self.height, self.controls)
+  Desktop { ..self, scene, controls: scene.controls, dirty: false, scroll_pending: false, revision: self.revision + 1,
     model_revision: self.app.context.revision.get(), global_revision: self.app.context.app_state.global_revision.get() }
 
 fn Desktop::needs_redraw(self) -> Bool
   self.dirty or self.model_revision != self.app.context.revision.get() or
     self.global_revision != self.app.context.app_state.global_revision.get()
+
+fn Desktop::flush_scroll(self) -> Desktop
+  if not self.scroll_pending { return self }
+  if self.needs_redraw() or self.scene.mouse_window.map_or(false, |window| window.animation_requested.get())
+    return self.redraw()
+  match self.scene.scroll_frame(self.app, self.controls)
+    Some(scene) => Desktop { ..self, scene, controls: scene.controls, scroll_pending: false, revision: self.revision + 1 }
+    None => self.redraw()
 
 fn dispatch_action_at(listeners: Map<String, Listeners>, keys: ui::KeyRoute, id: String, app: App) -> Bool
   for listener_id in keys.listeners
@@ -563,7 +572,8 @@ fn Desktop::wheel(self, x: Int, y: Int, dx: Int, dy: Int) -> Desktop
   let input = ui::Interaction { ..self.controls, mouse }
   let (controls, residual_x, residual_y, moved) = self.scene.dispatch_mouse(event, self.app,
     (input, 0, 0, false), |_| ui::scroll_motion(self.scene.frame, input, x, y, dx + self.wheel_x, dy + self.wheel_y))
-  Desktop { ..self, dirty: self.dirty or moved or self.hover_changed(mouse), controls,
+  Desktop { ..self, dirty: self.dirty or (not moved and self.hover_changed(mouse)), controls,
+    scroll_pending: self.scroll_pending or moved,
     wheel_x: residual_x, wheel_y: residual_y }
 
 fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String) -> Desktop
@@ -666,6 +676,8 @@ fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
       None => { state = state.platform(8, 0, 0, 0, "") }
   let animate = self.handle.snapshot().map_or(false, |window| window.animation_requested.get())
   for event in events
+    // A later event in this batch must hit-test against the scrolled frame.
+    state = state.flush_scroll()
     if event.kind == 11
       state = state.wheel(event.x, event.y, event.wheel_x, event.wheel_y)
     else
@@ -678,6 +690,8 @@ fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
   let event_end = if profile { time::mono_ns() } else { 0 }
   if animate or state.needs_redraw()
     state = state.redraw()
+  else
+    state = state.flush_scroll()
   let layout_end = if profile { time::mono_ns() } else { 0 }
   if events.len() > 0 or self.seen != state.revision { gpui::shell_cursor(state.cursor()) }
   if self.seen != state.revision

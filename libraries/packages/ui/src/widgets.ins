@@ -219,12 +219,18 @@ pub struct Node
   font_weight: Int
   anchor: Option<AnchorLayout>
   deferred: Bool
+  virtual_scroll: Option<Bool>
   spans: List<TextSpan>
   painter: Option<fn(Rect, Rect) -> List<Paint>>
   shadows: List<Shadow>
   probes: List<String>
   key_scope: String
   key_listener: Bool
+
+pub fn Node::has_regular_scroll(self) -> Bool
+  if (self.kind == Scroll or self.flow.scroll_x or self.flow.scroll_y) and self.virtual_scroll != Some(true)
+    return true
+  self.children.any(|child| child.has_regular_scroll())
 
 fn node(kind: Widget, children: List<Node>, label: String) -> Node
   Node {

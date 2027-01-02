@@ -133,6 +133,7 @@ extern fn ui::native_present(geometry: List<List<Int>>, labels: List<String>, pi
 extern fn ui::native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>, pixels: List<Option<Bytes>>) -> Bool;
 extern fn ui::native_clipboard(value: String) -> Unit;
 extern fn ui::native_text_width(value: String, size: Int, weight: Int, family: String, slant: Int) -> Int;
+extern fn ui::native_text_width_revision() -> Int
 
 pub fn text_width(value: String, size: Int) -> Int
   ui::native_text_width(value, size, 400, "", 0)
@@ -150,6 +151,12 @@ pub fn styled_text_width(value: String, size: Int, weight: Int, family: String, 
 
 pub fn frame_with_mask(root: Node, width: Int, height: Int, input: Interaction, mask: Rect) -> Frame
   layout_with_clip(root, width, height, input, ui::native_text_width, mask)
+
+pub fn retain_frame_layout(root: Node, width: Int, height: Int, mask: Rect) -> RetainedLayout
+  retain_layout(root, width, height, mask, ui::native_text_width, ui::native_text_width_revision())
+
+pub fn RetainedLayout::uses_current_fonts(self) -> Bool
+  self.font_revision == ui::native_text_width_revision()
 
 pub fn geometry(commands: List<Paint>) -> List<List<Int>>
   commands.map(|p| [

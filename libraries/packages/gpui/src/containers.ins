@@ -1,6 +1,5 @@
 import std::list
 import std::math
-import std::vec
 import ui
 
 pub type Anchor
@@ -89,6 +88,7 @@ pub fn UniformListScrollHandle::with_id(id: ElementId) -> UniformListScrollHandl
 
 pub fn UniformListScrollHandle::scroll_to_item(self, index: Int, strategy: ScrollStrategy) -> Unit
   self.target.set(Some(UniformScrollRequest { index, strategy }))
+  self.base_handle.rebuild_requested.set(true)
 
 pub fn UniformListScrollHandle::scroll_to_item_and_notify(self, index: Int, strategy: ScrollStrategy, cx: AppContext) -> Unit
   self.scroll_to_item(index, strategy)
@@ -103,16 +103,24 @@ pub struct UniformList
   height: Int
   row_height: Int
   row: fn(Int) -> AnyElement
-  visible: Ref<ScrollView>
+  visible: Ref<UniformRows>
+
+struct UniformRows
+  leading: Int
+  trailing: Int
+  rows: List<AnyElement>
+
+fn empty_uniform_rows() -> Ref<UniformRows>
+  Ref::new(UniformRows { leading: 0, trailing: 0, rows: [] })
 
 pub fn uniform_list(id: ElementId, count: Int, row_height: Pixels, height: Pixels, row: fn(Int) -> AnyElement) -> UniformList
   let handle = UniformListScrollHandle::with_id(id)
   let viewport = math::max(0, pixel_int(height.f0))
   UniformList { handle, item_count: math::max(0, count), row_height: math::max(1, pixel_int(row_height.f0)),
-    height: viewport, row, visible: Ref::new(tracked_scroll(handle.base_handle, viewport, div())) }
+    height: viewport, row, visible: empty_uniform_rows() }
 
 pub fn UniformList::track_scroll(self, handle: UniformListScrollHandle) -> UniformList
-  UniformList { ..self, handle, visible: Ref::new(tracked_scroll(handle.base_handle, self.height, div())) }
+  UniformList { ..self, handle, visible: empty_uniform_rows() }
 
 fn scroll_item_offset(strategy: ScrollStrategy, row_y: Int, row_height: Int, viewport: Int, offset: Int) -> Int
   match strategy
@@ -131,6 +139,7 @@ impl Element for UniformList
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     self.handle.row_step.set(self.row_height)
     let scroll = self.handle.base_handle
+    scroll.rebuild_requested.set(false)
     let old_offset = controls.offsets[scroll.id].unwrap_or(0)
     let max_offset = math::max(0, self.item_count * self.row_height - self.height)
     let requested = match self.handle.target.get()
@@ -145,24 +154,28 @@ impl Element for UniformList
     let first = offset / self.row_height
     let last = math::min(self.item_count, (offset + self.height + self.row_height - 1) / self.row_height)
     let render_row = self.row
-    let rows: Vec<AnyElement> = vec::new()
-    if first > 0
-      rows.push(div().h((first * self.row_height).to_float()).into_any_element())
-    for index in first..last
-      rows.push(div().h(self.row_height.to_float()).role(ListItemRole).children([render_row(index)]).into_any_element())
-    if last < self.item_count
-      rows.push(div().h(((self.item_count - last) * self.row_height).to_float()).into_any_element())
-    let view = tracked_scroll(scroll, self.height, div().role(ListRole).children(rows.to_list()))
-    view.prepare_in(controls, cx)
-    self.visible.set(view)
+    let rows = List::build(last - first, |index| render_row(first + index))
+    for row in rows
+      row.prepare_in(controls, cx)
+    self.visible.set(UniformRows { rows, leading: first * self.row_height,
+      trailing: (self.item_count - last) * self.row_height })
 
   fn as_node(self) -> ui::Node
-    self.visible.get().as_node()
+    let visible = self.visible.get()
+    let item = div().h(self.row_height.to_float()).role(ListItemRole).as_node()
+    let leading = if visible.leading > 0 { [ui::col([]).h(visible.leading)] } else { [] }
+    let trailing = if visible.trailing > 0 { [ui::col([]).h(visible.trailing)] } else { [] }
+    let rows = visible.rows.map(|row| ui::Node { ..item, children: [row.as_flex_child(false)] })
+    let list = div().role(ListRole).as_node()
+    let body = ui::Node { ..list, children: leading + rows + trailing }
+    ui::Node { ..ui::scroll(self.handle.base_handle.id, body).h(self.height), virtual_scroll: Some(true) }
   fn prepaint_in(self, window: Window, cx: App) -> Unit
-    self.visible.get().prepaint_in(window, cx)
+    for row in self.visible.get().rows
+      row.prepaint(window, cx)
   fn paint_in(self, window: Window, cx: App) -> Unit
-    self.visible.get().paint_in(window, cx)
+    for row in self.visible.get().rows
+      row.paint(window, cx)
   fn listeners(self) -> List<Listeners>
-    self.visible.get().listeners()
+    list::fold(self.visible.get().rows, [], |all, row| all + row.listeners())
   fn scroll_handles(self) -> List<ScrollHandle>
-    [self.handle.base_handle] + self.visible.get().child.scroll_handles()
+    list::fold(self.visible.get().rows, [self.handle.base_handle], |all, row| all + row.scroll_handles())

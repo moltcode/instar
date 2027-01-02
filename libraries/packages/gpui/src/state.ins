@@ -247,12 +247,13 @@ pub struct ScrollHandle
   limit: Ref<Int>
   horizontal: Ref<Bool>
   requested: Ref<Option<ScrollRequest>>
+  rebuild_requested: Ref<Bool>
   viewport: Ref<Option<(ui::Rect, ui::Rect)>>
 
 pub fn scroll_handle(id: String) -> ScrollHandle
   assert(id != "")
   ScrollHandle { id, position: Ref::new(0), axes: Ref::new((0, 0)), limit: Ref::new(0), horizontal: Ref::new(false), requested: Ref::new<Option<ScrollRequest>>(None),
-    viewport: Ref::new<Option<(ui::Rect, ui::Rect)>>(None) }
+    rebuild_requested: Ref::new(false), viewport: Ref::new<Option<(ui::Rect, ui::Rect)>>(None) }
 
 pub fn ScrollHandle::bounds(self) -> Bounds<Pixels>
   match self.viewport.get()

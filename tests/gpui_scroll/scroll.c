@@ -46,11 +46,11 @@ static void *send_scroll(void *unused) {
     bool resize = getenv("INSTAR_SCROLL_RESIZE") != NULL;
     struct timespec next;
     clock_gettime(CLOCK_MONOTONIC, &next);
-    // Deliver wheel packets directly to the benchmark window.
+    // Deliver wheel packets directly and finish partly scrolled.
     for (unsigned i = 0; i < 480; i++) {
         if (resize && (i == 10 || i == 20)) XResizeWindow(display, window, i == 10 ? 760 : 720, 560);
         XEvent event = {.xbutton = {.type = ButtonPress, .display = display, .window = window,
-            .root = root, .x = 240, .y = 260, .same_screen = True, .button = i < 240 ? Button5 : Button4}};
+            .root = root, .x = 240, .y = 260, .same_screen = True, .button = i < 300 ? Button5 : Button4}};
         XSendEvent(display, window, False, ButtonPressMask, &event);
         XFlush(display);
         tick(&next, interval);

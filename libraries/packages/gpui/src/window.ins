@@ -169,6 +169,12 @@ pub fn Window::paint_quad(self, shape: PaintQuad) -> Unit
   let paint = canvas.paint_quad(shape)
   self.quads.push(paint)
 
+pub fn Window::paint_path(self, path: PaintPath, color: Hsla) -> Unit
+  let mask = bound_rect(self.content_mask().bounds)
+  let viewport = bounds(position(0, 0), self.viewport_size())
+  let canvas = Canvas { bounds: viewport, clip: mask.clip(bound_rect(viewport)) }
+  self.quads.push(canvas.paint_path(path, color))
+
 // Register during rendering. Each scene owns the registrations from its frame.
 pub fn Window::on_mouse_event(self, listener: MouseEventListener) -> Unit
   self.mouse_listeners.update(|listeners| [listener] + listeners)
@@ -538,7 +544,8 @@ fn Desktop::pointer(self, x: Int, y: Int, flags: Int) -> Desktop
   self.move_hover(Some((x, y)))
 
 fn Desktop::move_hover(self, mouse: Option<(Int, Int)>) -> Desktop
-  Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse } }
+  let dismissed = self.controls.tooltip_dismissed and mouse == self.controls.mouse
+  Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse, tooltip_dismissed: dismissed } }
 
 fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
   let hits = at_pointer(self.scene, x, y)
@@ -551,7 +558,7 @@ fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
     if model.context.propagating.get() { hits } else { [] }
   })
   Desktop { ..self, scroll_pending: true, pressed_targets: targets, pressed_button: Some(button_from_code(button)),
-    controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: true } }
+    controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: true, tooltip_dismissed: true } }
 
 fn same_target(first: ui::Hit, second: ui::Hit) -> Bool
   if first.element != "" { return first.element == second.element }
@@ -679,8 +686,10 @@ fn Desktop::apply_events(self, events: List<PlatformEvent>) -> (Desktop, Option<
         if state.scroll_pending and state.scene.nested_scroll { state = state.flush_scroll() }
         state = state.wheel(event.x, event.y, event.wheel_x, event.wheel_y)
       _ =>
-        // Presses, key actions and resize events observe the preceding input.
-        state = state.flush_scroll().dispatch_pending_pointer(pointer)
+        // Only coordinate-based dispatch needs the updated hit geometry here.
+        if event.kind == 2 or event.kind == 7 or (pointer != None and state.scroll_pending)
+          state = state.flush_scroll()
+        state = state.dispatch_pending_pointer(pointer)
         pointer = None
         state = state.platform(event.kind, event.x, event.y, event.flags, event.value)
   (state, pointer)

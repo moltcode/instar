@@ -471,7 +471,10 @@ fn r64m_lower_call_ui(joined: String, segs: List<String>, last: String, args: Li
       return Some(r2_expr_ok_pre(st, "math::round((" + r_a + ").as_float())", apre))
   None
 
-fn r64m_bind_callback_closure_params(recv: Json, r_code: String, mname: String, margs: List<Json>, self_ty: String, st: R2State) -> R2State
+fn r64m_bind_callback_closure_params(recv: Json, r_code: String, mname: String, margs: List<Json>, self_ty: String, initial: R2State) -> R2State
+  var st = initial
+  for index in 0..margs.len()
+    st = r3_bind_method_closure(recv, mname, index, List::at(margs, index), self_ty, st)
   if not st.needs_gpui_import
     return st
   if (mname == "on_click_window" or mname == "on_click") and margs.len() == 1

@@ -283,8 +283,12 @@ pub fn linear_gradient(angle: Float, first: LinearColorStop, last: LinearColorSt
   else
     LinearGradient { angle, first: last, last: first }
 
+pub fn LinearGradient::to_rgba(self) -> (Rgba, Rgba)
+  (self.first.color.to_rgba(), self.last.color.to_rgba())
+
 fn gradient_paint(gradient: LinearGradient) -> ui::GradientPaint
   let angle = gradient.angle - 360.0 * math::floor(gradient.angle / 360.0)
-  ui::GradientPaint { angle: pixel_int(angle * 1000.0), first: gradient.first.color.to_rgba().packed(),
-    last: gradient.last.color.to_rgba().packed(), start: pixel_int(gradient.first.position * 1000.0),
+  let (first, last) = gradient.to_rgba()
+  ui::GradientPaint { angle: pixel_int(angle * 1000.0), first: first.packed(),
+    last: last.packed(), start: pixel_int(gradient.first.position * 1000.0),
     end_at: pixel_int(gradient.last.position * 1000.0) }

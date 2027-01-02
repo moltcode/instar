@@ -35,6 +35,12 @@ static V try_unquote(V v) {
         }
         if (++i >= n)
             return VUNIT;
+#ifdef INSTAR_TOOL
+        if (s[i] == '0') {
+            p[j++] = 0;
+            continue;
+        }
+#endif
         const char *codes = "\"\\/bfnrt", *q = strchr(codes, s[i]);
         if (q) {
             p[j++] = "\"\\/\b\f\n\r\t"[q - codes];

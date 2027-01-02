@@ -504,6 +504,11 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       var mut_param_inits: List<String> = []
       for mp in r2_j_arr(sig, "params")
         if r2_j_str(mp, "kind") == "typed"
+          let name = r2_safe_ident(r2_j_str(mp, "name"))
+          let capture = cm.get(name) == Some(true)
+          if r2_j_bool(mp, "is_mut") and capture
+            mut_param_inits = mut_param_inits + ["let " + name + " = Ref::new(" + name + ")"]
+            continue
           match r2_j_get(mp, "ty")
             Some(mpt) =>
               if r2_j_str(mpt, "kind") == "ref" and r2_j_bool(mpt, "is_mut") and r3b_mut_vec_kind(mpt) == ""
@@ -572,7 +577,9 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
         param_defs = param_defs + [pn + ": " + pty]
       pi = pi + 1
     let (helper_gp, _) = r2_lower_generic_params(r2_j_get(sig, "generics"), st2)
-    let helper_name = (if owner != "" { owner + owner_generics + "::" } else { "" }) + r2_safe_member_name(r2_j_str(sig, "name")) + "_task_body"
+    let raw_name = r2_j_str(sig, "name")
+    let helper_name = if owner == "" { r3_resolve_fn_name(raw_name, st2) + "_task_body" } else
+      owner + owner_generics + "::" + r2_safe_member_name(raw_name) + "_task_body"
     fn_out = fn_out + ["fn " + helper_name + helper_gp + "(" + text::join(param_defs, ", ") + ") -> " + ret_code + "\n" + r2_indent(body_text, 2)]
     let call_expr = if owner != "" and param_names.len() > 0 and List::at(param_names, 0) == "self"
       "self." + r2_safe_member_name(r2_j_str(sig, "name")) + "_task_body(" + text::join(list::drop(param_names, 1), ", ") + ")"
@@ -723,8 +730,8 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
     let ik = r2_j_str(ii, "kind")
     if ik == "fn"
       let (fn_blocks0, s_next) = r2_lower_fn_item(ii, owner, og, prefix, cur)
-      let fn_blocks = if prefix == "default" and r64r_is_pub_owner(owner, cur)
-        fn_blocks0.map { if starts_with(it, "fn " + owner + "::default_default(") { "pub " + it } else { it } }
+      let fn_blocks = if trait_name != "" and r64r_is_pub_owner(owner, cur)
+        fn_blocks0.map { if starts_with(it, "fn ") { "pub " + it } else { it } }
       else
         fn_blocks0
       cur = s_next
@@ -985,7 +992,7 @@ fn r2_lower_module_with_state(mod_json: Json, init_st: R2State) -> (LowerResult,
   else
     let s0 = r2_collect_catalog(items, init_st)
     let s1 = r3_collect_struct_meta(items, s0)
-    r3b_collect_ref_params(items, s1)
+    r3b_collect_ref_params(items, r3_scan_crate_local_muts(items, s1))
   // Pre-register inline submodule consts so sibling inline modules (e.g. radius -> menu) resolve.
   for mi in items
     if r2_j_str(mi, "kind") == "mod" and r2_j_bool(mi, "is_inline") and not (r2_j_bool(mi, "cfg_test") and not opts.include_tests)

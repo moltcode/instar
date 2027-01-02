@@ -2,7 +2,7 @@ import std::math
 import ui
 
 fn pixel_int(value: Float) -> Int
-  math::round(value).to_int()
+  math::int_saturating(math::round(value), -2147483648, 2147483647)
 
 pub fn Pixels::as_float(self) -> Float
   self.f0
@@ -104,6 +104,9 @@ pub fn Rgba::transparent_black() -> Rgba
 
 pub fn Hsla::to_rgba(self) -> Rgba
   hsla_to_rgba(self)
+
+pub fn Hsla::to_rgb(self) -> Rgba
+  self.to_rgba()
 
 pub fn Rgba::to_hsla(self) -> Hsla
   rgba_to_hsla(self)

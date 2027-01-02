@@ -6,18 +6,23 @@ fn r2_std_use_alias(entry: Json, aliases: Map<String, String>) -> Map<String, St
   let segs = r2_join_path(entry, "path")
   if segs.len() == 0 or r2_j_bool(entry, "is_glob")
     return aliases
-  if not ["url", "uuid", "base64", "serde_json", "x25519_dalek"].contains(List::at(segs, 0))
+  if not ["url", "uuid", "base64", "serde_json", "x25519_dalek", "std", "tokio"].contains(List::at(segs, 0))
     return aliases
   let path = if r2_last_seg(segs) == "self" and segs.len() > 1
     list::take(segs, segs.len() - 1)
   else
     segs
+  let module_path = text::join(path, "::")
+  if List::at(segs, 0) == "std" and not ["std::fs", "std::path", "std::env", "std::process", "std::f32"].any(|prefix| module_path == prefix or starts_with(module_path, prefix + "::"))
+    return aliases
+  if List::at(segs, 0) == "tokio" and not (module_path == "tokio::sync::Notify" or starts_with(module_path, "tokio::sync::watch"))
+    return aliases
   let name = match r2_j_opt_str(entry, "alias")
     Some(alias_name) => alias_name
     None => r2_last_seg(path)
   if name == "_"
     return aliases
-  aliases.insert(name, text::join(path, "::"))
+  aliases.insert(name, module_path)
 
 fn r2_std_path(segs: List<String>, st: R2State) -> String
   if segs.len() == 0
@@ -44,6 +49,10 @@ fn r2_std_type(path: List<String>, st: R2State) -> Option<R2TypeOut>
     "uuid::Uuid" => Some(R2TypeOut { code: "String", state: st })
     "serde_json::Value" => Some(R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") })
     "serde_json::Error" => Some(R2TypeOut { code: "String", state: st })
+    "std::fs::File" | "fs::File" => Some(R2TypeOut { code: "File", state: r2_add_import(st, "std::fs") })
+    "std::fs::Metadata" | "fs::Metadata" => Some(R2TypeOut { code: "StatInfo", state: r2_add_import(st, "std::fs") })
+    "std::fs::DirEntry" | "fs::DirEntry" => Some(R2TypeOut { code: "DirEntry", state: r2_add_import(st, "std::fs") })
+    "std::path::Path" | "std::path::PathBuf" | "std::ffi::OsString" | "std::ffi::OsStr" => Some(R2TypeOut { code: "String", state: st })
     "base64::DecodeError" => Some(R2TypeOut { code: "String", state: st })
     "x25519_dalek::StaticSecret" | "x25519_dalek::PublicKey" => Some(R2TypeOut { code: "Bytes", state: st })
     _ => None
@@ -58,6 +67,9 @@ fn r2_std_byte_arg(arg: Json, code: String, self_ty: String, st: R2State) -> (St
 
 fn r2_std_call(path: List<String>, types: List<Json>, args: List<Json>, acodes: List<String>, pre: List<String>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   let name = r2_std_path(path, st)
+  match r2_std_system_call(name, acodes, pre, st)
+    Some(out) => return Some(out)
+    None => ()
   if name == "uuid::Uuid::new_v4" and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::uuid"), "uuid::v4()", pre))
   if acodes.len() != 1
@@ -86,6 +98,54 @@ fn r2_std_call(path: List<String>, types: List<Json>, args: List<Json>, acodes: 
     let (data, cur) = r2_std_byte_arg(arg, code, self_ty, st)
     return Some(r2_expr_ok_pre(cur, data, pre))
   None
+
+fn r2_std_system_call(qualified: String, args: List<String>, pre: List<String>, st: R2State) -> Option<R2ExprOut>
+  let name = if starts_with(qualified, "std::") { text::slice(qualified, 5, qualified.len() - 5) } else { qualified }
+  let (target, module, arity) = match name
+    "fs::remove_file" => ("fs::remove_file", "std::fs", 1)
+    "fs::create_dir_all" => ("fs::mkdir_all", "std::fs", 1)
+    "fs::remove_dir_all" => ("fs::remove_all", "std::fs", 1)
+    "fs::read" => ("fs::read_bytes", "std::fs", 1)
+    "fs::remove_dir" => ("fs::remove_dir", "std::fs", 1)
+    "fs::set_permissions" => ("fs::chmod", "std::fs", 2)
+    "fs::metadata" => ("fs::stat", "std::fs", 1)
+    "fs::symlink_metadata" => ("fs::lstat", "std::fs", 1)
+    "fs::read_dir" => ("fs::read_dir", "std::fs", 1)
+    "fs::Permissions::from_mode" | "Permissions::from_mode" => ("", "", 1)
+    "fs::File::open" => ("fs::open_ro", "std::fs", 1)
+    "path::Path::new" | "path::PathBuf::from" => ("", "", 1)
+    "env::current_exe" | "env::args_os" => (name, "std::env", 0)
+    "env::remove_var" => (name, "std::env", 1)
+    "process::id" => (name, "std::process", 0)
+    "tokio::sync::watch::channel" | "watch::channel" => ("watch::channel", "std::watch", 1)
+    "tokio::sync::watch::Sender::new" | "watch::Sender::new" => ("WatchSender::new", "std::watch", 1)
+    "tokio::sync::Notify::new" | "Notify::new" => ("Notify::new", "std::notify", 0)
+    _ => return None
+  if arity != args.len() { return None }
+  let params = text::join(args, ", ")
+  let cur = if module == "" { st } else { r2_add_import(st, module) }
+  let expr = if target == "env::remove_var"
+    "(match " + target + "(" + params + ") \u007b Ok(_) => (), Err(_error) => panic(_error) \u007d)"
+  else if target == ""
+    params
+  else
+    target + "(" + params + ")"
+  Some(r2_expr_ok_pre(cur, expr, pre))
+
+fn r2_std_path_method(method: String, receiver: String, args: List<Json>, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
+  let (target, module, arity) = match method
+    "parent" | "file_name" => ("path::" + method, "std::path", 0)
+    "with_extension" | "with_file_name" => ("path::" + method, "std::path", 1)
+    "is_file" | "is_dir" | "exists" | "try_exists" => ("fs::" + method, "std::fs", 0)
+    "as_bytes" => ("bytes", "", 0)
+    "as_path" | "as_os_str" | "to_path_buf" | "into_os_string" | "to_string_lossy" => ("", "", 0)
+    "to_str" => ("Some", "", 0)
+    _ => return None
+  if arity != args.len() { return None }
+  let (params, args_pre, cur) = r2_lower_args(args, self_ty, st)
+  let state = if module == "" { cur } else { r2_add_import(cur, module) }
+  let code = if target == "" { receiver } else { target + "(" + text::join([receiver] + params, ", ") + ")" }
+  Some(r2_expr_ok_pre(state, code, pre + args_pre))
 
 fn r2_base64_method(recv: Json, method: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if args.len() != 1 or (method != "encode" and method != "decode") or r2_j_str(recv, "kind") != "path"

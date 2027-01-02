@@ -282,14 +282,18 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     return r2_lower_type(List::at(args, 0), self_ty, st)
   if name == "Instant"
     return R2TypeOut { code: "Int", state: st }
-  if name == "Receiver"
-    if path.contains("watch")
-      if args.len() == 1
-        let inner_ty = r2_lower_type(List::at(args, 0), self_ty, st)
-        return R2TypeOut { code: "Ref<" + inner_ty.code + ">", state: inner_ty.state }
-      return R2TypeOut { code: "Ref<Int>", state: st }
+  let std_path = r2_std_path(path, st)
+  if ends_with(std_path, "watch::Receiver") and args.len() == 1
+    let inner_ty = r2_lower_type(List::at(args, 0), self_ty, st)
+    return R2TypeOut { code: "WatchReceiver<" + inner_ty.code + ">", state: r2_add_import(inner_ty.state, "std::watch") }
+  if ends_with(std_path, "watch::Sender") and args.len() == 1
+    let inner_ty = r2_lower_type(List::at(args, 0), self_ty, st)
+    return R2TypeOut { code: "WatchSender<" + inner_ty.code + ">", state: r2_add_import(inner_ty.state, "std::watch") }
+  if name == "Receiver" and not is_local_type
     return R2TypeOut { code: "AnyPid", state: st }
-  if name == "File"
+  if std_path == "tokio::sync::watch::error::RecvError" or std_path == "watch::error::RecvError"
+    return R2TypeOut { code: "String", state: st }
+  if name == "File" and not is_local_type
     return R2TypeOut { code: "File", state: r2_add_import(st, "std::fs") }
   if name == "Pin" and args.len() == 1
     return r2_lower_type(List::at(args, 0), self_ty, st)
@@ -300,10 +304,7 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       return R2TypeOut { code: "Ref<Option<" + inner_ty.code + ">>", state: s0 }
     let s1 = r2_add_import(R2State { ..s0, needs_ref_helper: true }, "std::vec")
     return R2TypeOut { code: "RsRef<Option<" + inner_ty.code + ">>", state: s1 }
-  if name == "Sender" and args.len() == 1
-    if path.contains("watch")
-      let inner_ty = r2_lower_type(List::at(args, 0), self_ty, st)
-      return R2TypeOut { code: "Ref<" + inner_ty.code + ">", state: inner_ty.state }
+  if name == "Sender" and args.len() == 1 and not is_local_type
     return R2TypeOut { code: "AnyPid", state: st }
 
   if smart == "phantom"
@@ -365,8 +366,8 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   if (name == "FxHashSet" or name == "AHashSet") and args.len() == 1
     let elem = r2_lower_type(List::at(args, 0), self_ty, st)
     return R2TypeOut { code: "Set<" + elem.code + ">", state: r2_add_import(elem.state, "std::set") }
-  if name == "Notify"
-    return R2TypeOut { code: "Ref<Int>", state: st }
+  if (name == "Notify" and not is_local_type) or std_path == "tokio::sync::Notify"
+    return R2TypeOut { code: "Notify", state: r2_add_import(st, "std::notify") }
   if name == "BufWriter" or name == "LineWriter"
     if args.len() == 1
       return r2_lower_type(List::at(args, 0), self_ty, st)

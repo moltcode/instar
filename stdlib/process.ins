@@ -59,3 +59,8 @@ fn process::run(exe: String, args: List<String>, cwd: String) -> Result<CmdOut, 
 
 fn process::run_bytes(exe: String, args: List<String>, cwd: String, env: Map<String, String>, stdin: Bytes) -> Result<CmdBytesOut, String>
   instar_sys_proc_run_bytes(exe, args, cwd, env, stdin)
+
+extern fn instar_process_id() -> Int
+
+fn process::id() -> Int
+  instar_process_id()

@@ -1,0 +1,62 @@
+// Last-value channel with a separate cursor for each subscription.
+import std::task
+
+struct WatchSender<T>
+  owner: AnyPid
+
+struct WatchReceiver<T>
+  owner: AnyPid
+  cursor: Int
+
+extern fn instar_watch_new<T>(value: T) -> AnyPid
+extern fn instar_watch_subscribe(owner: AnyPid, copy_cursor: Int) -> Result<Int, String>
+extern fn instar_watch_read<T>(owner: AnyPid, cursor: Int, mark_seen: Bool) -> Result<T, String>
+extern fn instar_watch_wait(owner: AnyPid, cursor: Int) -> Result<Unit, String>
+extern fn instar_watch_write<T, R>(owner: AnyPid, value: T, replace: Bool) -> Result<R, String>
+extern fn instar_watch_modify<T>(owner: AnyPid, update: fn(Ref<T>) -> Unit) -> Result<Unit, String>
+extern fn instar_watch_close(owner: AnyPid) -> Unit
+
+fn watch::channel<T>(value: T) -> (WatchSender<T>, WatchReceiver<T>)
+  let owner = instar_watch_new(value)
+  let sender: WatchSender<T> = WatchSender { owner }
+  let receiver: WatchReceiver<T> = WatchReceiver { owner, cursor: 0 }
+  (sender, receiver)
+
+fn WatchSender::new<T>(value: T) -> WatchSender<T>
+  let (sender, _) = watch::channel(value)
+  sender
+
+fn WatchSender<T>::subscribe(self) -> WatchReceiver<T>
+  WatchReceiver { owner: self.owner, cursor: watch::value(instar_watch_subscribe(self.owner, -1)) }
+
+fn WatchSender<T>::send(self, value: T) -> Result<Unit, String>
+  instar_watch_write<T, Unit>(self.owner, value, false)
+
+fn WatchSender<T>::send_replace(self, value: T) -> T
+  watch::value(instar_watch_write<T, T>(self.owner, value, true))
+
+fn WatchSender<T>::send_modify(self, update: fn(Ref<T>) -> Unit) -> Unit
+  watch::value(instar_watch_modify(self.owner, update))
+
+fn WatchSender<T>::borrow(self) -> T
+  watch::value(instar_watch_read<T>(self.owner, 0, false))
+
+fn WatchSender<T>::close(self) -> Unit
+  instar_watch_close(self.owner)
+
+fn WatchReceiver<T>::clone(self) -> WatchReceiver<T>
+  WatchReceiver { owner: self.owner, cursor: watch::value(instar_watch_subscribe(self.owner, self.cursor)) }
+
+fn WatchReceiver<T>::borrow(self) -> T
+  watch::value(instar_watch_read<T>(self.owner, self.cursor, false))
+
+fn WatchReceiver<T>::borrow_and_update(self) -> T
+  watch::value(instar_watch_read<T>(self.owner, self.cursor, true))
+
+fn WatchReceiver<T>::changed(self) -> Task<Result<Unit, String>>
+  task::async(|| instar_watch_wait(self.owner, self.cursor))
+
+fn watch::value<T>(outcome: Result<T, String>) -> T
+  match outcome
+    Ok(value) => value
+    Err(reason) => panic(reason)

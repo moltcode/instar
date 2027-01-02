@@ -10,9 +10,10 @@ pub struct Interaction
   offsets: Map<String, Int>
   horizontal_offsets: Map<String, Int>
   pressed: Bool
+  tooltip_dismissed: Bool
 
 pub fn interaction() -> Interaction
-  Interaction { focus: "", mouse: None, offsets: {}, horizontal_offsets: {}, pressed: false }
+  Interaction { focus: "", mouse: None, offsets: {}, horizontal_offsets: {}, pressed: false, tooltip_dismissed: false }
 
 pub struct Paint
   kind: Int
@@ -146,6 +147,7 @@ struct Layout
   path: List<String>
   keys: KeyRoute
   viewport: Rect
+  overlay_clip: Rect
   overlays: Vec<OverlayPaint>
   input: Interaction
   retained: Option<RetainedLayout>
@@ -160,8 +162,8 @@ fn text_widget(kind: Widget) -> Bool
 
 fn node_line_height(node: Node) -> Int
   match node.decoration.line_spacing
-    Some(LinePixels(value)) => math::max(1, math::round(value).to_int())
-    Some(LineRatio(value)) => math::max(1, math::round(value * node.font_px.to_float()).to_int())
+    Some(LinePixels(value)) => math::max(1, layout_int(value))
+    Some(LineRatio(value)) => math::max(1, layout_int(value * node.font_px.to_float()))
     None => line_height(node.font_px)
 
 fn text_width_for(value: String, node: Node, font: fn(String, Int, Int, String, Int) -> Int) -> Int
@@ -195,8 +197,8 @@ fn line_spans(node: Node, start: Int, end: Int) -> List<TextSpan>
 
 fn text_line(text: LineText, first: Int, last: Int, suffix: String) -> TextLine
   let node = text.node
-  let start = text.offsets[first]
-  let end = text.offsets[last]
+  let start = text.offsets.get(first).unwrap_or(0)
+  let end = text.offsets.get(last).unwrap_or(bytes(node.label).len())
   let value = text::slice_utf8(node.label, start, end).unwrap_or("") + suffix
   if node.spans.len() == 0
     return TextLine { value, spans: [], advances: [], width: text_width_for(value, node, text.font) }
@@ -300,9 +302,11 @@ fn measure(raw: Node, font: fn(String, Int, Int, String, Int) -> Int, inherited:
   let inner_height = constrain_height(node.flow, full_height, available_height) -
     2 * node.padding - node.flow.padding.top - node.flow.padding.bottom
   let children: Vec<Measured> = vec::new()
-  for index in 0..raw.children.len()
-    children.push(measure(raw.children[index], font, text_style,
-      math::max(0, inner_width), math::max(0, inner_height), path + "/{index}"))
+  var child_index = 0
+  for child in raw.children
+    children.push(measure(child, font, text_style,
+      math::max(0, inner_width), math::max(0, inner_height), path + "/{child_index}"))
+    child_index = child_index + 1
   let children = children.to_list()
   var scrolls = if node.kind == Scroll or node.flow.scroll_x or node.flow.scroll_y { [node.scroll_id] } else { [] }
   var cacheable = not node.deferred and node.group_hover.len() == 0 and
@@ -363,13 +367,13 @@ fn outer_height(item: Measured) -> Int
 
 fn resolve_fraction(fraction: Option<Float>, available: Int, fallback: Int) -> Int
   match fraction
-    Some(value) => math::round(value * available.to_float()).to_int()
+    Some(value) => layout_int(value * available.to_float())
     None => fallback
 
 fn height_limit(limit: Option<HeightLimit>, available: Int, fallback: Int) -> Int
   match limit
     Some(HeightPixels(value)) => value
-    Some(HeightFraction(value)) => math::round(value * available.to_float()).to_int()
+    Some(HeightFraction(value)) => layout_int(value * available.to_float())
     None => fallback
 
 fn constrain_height(flow: Flow, value: Int, available: Int) -> Int
@@ -382,7 +386,7 @@ fn constrain_width(flow: Flow, value: Int, available: Int) -> Int
   math::max(height_limit(flow.min_width, available, 0), math::min(value, limit))
 
 fn fade(color: Int, opacity: Float) -> Int
-  color / 256 * 256 + math::round((color % 256).to_float() * opacity).to_int()
+  color / 256 * 256 + layout_int((color % 256).to_float() * opacity)
 
 fn push_paint(layout: Layout, command: Paint) -> Unit
   let clip = command.clip
@@ -400,11 +404,11 @@ fn add_paint(layout: Layout, command: Paint, opacity: Float) -> Unit
     push_paint(layout, command)
   else if command.kind == 3 or command.kind == 4
     // SVG reserves fill for tint and stores inverse opacity in stroke_width.
-    let alpha = math::round((255 - command.stroke_width).to_float() * opacity).to_int()
+    let alpha = layout_int((255 - command.stroke_width).to_float() * opacity)
     push_paint(layout, Paint { ..command, stroke_width: 255 - alpha })
   else if command.kind == 5 or command.kind == 6
     // Raster images carry transparency in their otherwise unused fill.
-    let alpha = math::round((255 - command.fill % 256).to_float() * opacity).to_int()
+    let alpha = layout_int((255 - command.fill % 256).to_float() * opacity)
     push_paint(layout, Paint { ..command, fill: 255 - alpha })
   else
     push_paint(layout, Paint { ..command, fill: fade(command.fill, opacity), stroke: fade(command.stroke, opacity) })
@@ -423,16 +427,24 @@ fn corner_radii(node: Node, box: Rect) -> (Int, Int)
   (math::clamp(node.decoration.rounding_top.unwrap_or(normal), 0, half),
     math::clamp(node.decoration.rounding_bottom.unwrap_or(normal), 0, half))
 
+fn layout_int(value: Float) -> Int
+  // Leave room for edge and inset arithmetic on the resulting coordinates.
+  math::int_saturating(math::round(value), -2147483648, 2147483647)
+
+fn rounded_inset(radius: Int, dy: Float) -> Int
+  let r = radius.to_float()
+  layout_int(r - math::sqrt(math::max_f(0.0, r * r - dy * dy)))
+
 fn round_bands(box: Rect, top: Int, bottom: Int) -> List<Rect>
   let bands: Vec<Rect> = vec::new()
   for row in 0..top
     let y = (top - row).to_float() - 0.5
-    let inset = math::round(top.to_float() - math::sqrt((top * top).to_float() - y * y)).to_int()
+    let inset = rounded_inset(top, y)
     bands.push(rect(box.x + inset, box.y + row, box.w - 2 * inset, 1))
   bands.push(rect(box.x, box.y + top, box.w, box.h - top - bottom))
   for row in 0..bottom
     let y = row.to_float() + 0.5
-    let inset = math::round(bottom.to_float() - math::sqrt((bottom * bottom).to_float() - y * y)).to_int()
+    let inset = rounded_inset(bottom, y)
     bands.push(rect(box.x + inset, box.y + box.h - bottom + row, box.w - 2 * inset, 1))
   bands.to_list()
 
@@ -495,7 +507,7 @@ fn draw_spans(node: Node, spans: List<TextSpan>, advances: List<Int>, box: Rect,
   let font = node.font_px
   let opacity = layout.opacity
   var x = box.x
-  for index in 0..spans.len()
+  for index in 0..math::min(spans.len(), advances.len())
     let span = spans[index]
     let width = advances[index]
     let ink = span.ink
@@ -535,10 +547,11 @@ fn draw_label(item: Measured, node: Node, inner: Rect, clip: Rect, layout: Layou
     Some(lines) =>
       let line_height = node_line_height(node)
       let top = if lines.len() == 1 and node.decoration.line_limit == None { baseline } else { inner.y + node.font_px }
-      for index in 0..lines.len()
-        let line = lines[index]
+      var index = 0
+      for line in lines
         let x = if center { inner.x + (inner.w - line.width) / 2 } else { text_box.x }
         let box = Rect { ..text_box, x, y: top + index * line_height }
+        index = index + 1
         if line.spans.len() > 0
           draw_spans(node, line.spans, line.advances, box, text_clip, layout)
         else if line.value != ""
@@ -653,8 +666,8 @@ fn place_cached(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
 
 fn place_child(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
   if item.node.deferred
-    // Deferred overlays escape the parent's clip, while retaining its logical event path.
-    layout.overlays.push(OverlayPaint { item, box, clip: layout.viewport, keys: layout.keys,
+    // Defer paint order while keeping the enclosing scroll viewport.
+    layout.overlays.push(OverlayPaint { item, box, clip: layout.overlay_clip, keys: layout.keys,
       path: layout.path, groups: layout.groups, opacity: layout.opacity, bands: [], text_color: layout.text_color })
   else if layout.cache_placements
     place_cached(item, box, clip, layout)
@@ -900,7 +913,7 @@ fn place_flow_and_absolute(item: Measured, children: List<Measured>, flow_childr
       continue
     if child.node.anchor != None
       continue
-    let main = allocation.sizes[position]
+    let main = allocation.sizes.get(position).unwrap_or(0)
     let margin = child.node.flow.margin
     let cross_room = if horizontal { math::max(0, inner.h - margin.top - margin.bottom) } else { math::max(0, inner.w - margin.left - margin.right) }
     let cross = cross_size(child, align, horizontal, cross_room)
@@ -960,8 +973,11 @@ fn intersects(box: Rect, clip: Rect) -> Bool
     box.y < clip.y + clip.h and box.y + box.h > clip.y
 
 fn batch_bounds(children: List<Placement>) -> Option<Rect>
-  var left = children[0].box.x
-  var top = children[0].box.y
+  let first = match list::first(children)
+    Some(child) => child.box
+    None => return None
+  var left = first.x
+  var top = first.y
   var right = left
   var bottom = top
   for child in children
@@ -977,13 +993,16 @@ fn batch_bounds(children: List<Placement>) -> Option<Rect>
 fn placement_batches(children: List<Placement>) -> List<PlacementBatch>
   if children.len() <= 16 { return [PlacementBatch { bounds: None, children }] }
   let batches: Vec<PlacementBatch> = vec::new()
-  var start = 0
-  while start < children.len()
-    let end = math::min(children.len(), start + 16)
-    let first = start
-    let batch = List::build(end - start, |index| children[first + index])
+  var pending: Vec<Placement> = vec::new()
+  for child in children
+    pending.push(child)
+    if pending.len() == 16
+      let batch = pending.to_list()
+      batches.push(PlacementBatch { bounds: batch_bounds(batch), children: batch })
+      pending = vec::new()
+  if pending.len() > 0
+    let batch = pending.to_list()
     batches.push(PlacementBatch { bounds: batch_bounds(batch), children: batch })
-    start = end
   batches.to_list()
 
 fn child_batches(item: Measured, inner: Rect, viewport: Rect, retained: RetainedLayout) -> List<PlacementBatch>
@@ -1080,7 +1099,7 @@ fn place_scrolling(item: Measured, inner: Rect, visible: Rect, hit: Hit, entry: 
     scroll: node.scroll_id, scroll_limit: limit_y, horizontal_limit: limit_x })
   layout.nodes.push(entry)
   let area = rect(inner.x - offset_x, inner.y - offset_y, inner.w + limit_x, inner.h + limit_y)
-  children_flow(item, area, viewport, Layout { ..layout, cache_placements: false }, inner)
+  children_flow(item, area, viewport, Layout { ..layout, cache_placements: false, overlay_clip: viewport }, inner)
 
 fn node_hit(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout) -> Hit
   Hit { box: visible, bounds: box, clip, path: layout.path, keys: layout.keys, click: node.click_id, input: node.input_id,
@@ -1124,17 +1143,20 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
     if probe != entry.id
       layout.nodes.push(LayoutBox { ..entry, id: probe })
   if node.kind == Scroll
-    let child = item.children[0]
+    let child = list::first(item.children)
     let viewport = inner.clip(visible)
-    let limit = math::max(0, child.h - inner.h)
+    let height = child.map_or(0, |body| body.h)
+    let limit = math::max(0, height - inner.h)
     let offset = math::clamp(layout.input.offsets[node.scroll_id].unwrap_or(0), 0, limit)
     let hit = node_hit(node, box, visible, clip, layout)
     layout.hits.push(Hit { ..hit, box: viewport, bounds: inner, clip: viewport, scroll: node.scroll_id, scroll_limit: limit })
     layout.nodes.push(LayoutBox { ..entry, x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
-    place(child, rect(inner.x, inner.y - offset, inner.w, math::max(inner.h, child.h)), viewport,
-      Layout { ..layout, cache_placements: false })
+    match child
+      Some(body) => place_child(body, rect(inner.x, inner.y - offset, inner.w, math::max(inner.h, height)), viewport,
+        Layout { ..layout, cache_placements: false, overlay_clip: viewport })
+      None => ()
     if limit > 0 and inner.h > 0 and inner.w > 8
-      let thumb = math::min(inner.h, math::max(18, inner.h * inner.h / child.h))
+      let thumb = math::min(inner.h, math::max(18, inner.h * inner.h / height))
       let y = inner.y + offset * (inner.h - thumb) / limit
       let bar = rect(inner.x + inner.w - 4, y, 3, thumb)
       add_paint(layout, Paint { ..paint(0, bar, viewport, node.ink / 256 * 256 + 94), radius: 2 }, opacity)
@@ -1175,12 +1197,12 @@ fn measure_root(root: Node, box: Rect, font: fn(String, Int, Int, String, Int) -
       Placement { item: reflow(item, area.w, area.h, font), box: area }
 
 fn compose_frame(root: Placement, viewport: Rect, input: Interaction, retained: Option<RetainedLayout>) -> Frame
-  let target = Layout { input, retained, cache_placements: retained.map_or(false, |_| true), path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport, keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
+  let target = Layout { input, retained, cache_placements: retained.map_or(false, |_| true), path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport, overlay_clip: viewport, keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
   place_child(root.item, root.box, viewport, target)
   var index = 0
   while index < target.overlays.len()
     let entry = target.overlays[index]
-    place(entry.item, entry.box, entry.clip, Layout { ..target, keys: entry.keys, path: entry.path, groups: entry.groups, opacity: entry.opacity, bands: entry.bands, text_color: entry.text_color })
+    place(entry.item, entry.box, entry.clip, Layout { ..target, overlay_clip: entry.clip, keys: entry.keys, path: entry.path, groups: entry.groups, opacity: entry.opacity, bands: entry.bands, text_color: entry.text_color })
     index = index + 1
   Frame { root_keys: key_route(target.keys, root.item.node), paint: target.paint.to_list(), hits: target.hits.to_list(), nodes: target.nodes.to_list(), hover_regions: Some(target.hover_regions.to_list()) }
 

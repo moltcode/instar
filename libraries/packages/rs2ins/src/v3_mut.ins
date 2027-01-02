@@ -249,17 +249,49 @@ fn r3_infer_opt_inner_kind(t_ex: Json, owner: String, lvt: Map<String, String>, 
     return nk
   r3_infer_expr_kind(t_ex, owner, s_t)
 
+fn r3_callback_param_kind(receiver: Json, method: String, arg_index: Int, param_index: Int, self_ty: String, st: R2State) -> String
+  let receiver_type = r3_infer_expr_kind(receiver, self_ty, st)
+  let owner = r3_base_type_name(receiver_type)
+  let key = "__callback__::" + owner + "::" + r2_safe_member_name(method) + "::" + text(arg_index) + "::" + text(param_index)
+  match st.field_kinds.get(key)
+    Some(kind) => kind
+    None =>
+      if param_index == 0 and ["update", "update_async", "read", "update_in", "read_with"].contains(method)
+        r64n_extract_entity_inner(receiver_type)
+      else
+        ""
+
+fn r3_bind_method_closure(receiver: Json, method: String, index: Int, arg: Json, self_ty: String, st: R2State) -> R2State
+  if r2_j_str(arg, "kind") != "closure" { return st }
+  var cur = st
+  var param_index = 0
+  for param in r2_j_arr(arg, "params")
+    let (name, _) = r2_closure_param(param, param_index)
+    let kind = r3_callback_param_kind(receiver, method, index, param_index, self_ty, st)
+    if kind != "" and r64f_is_ident(name)
+      cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(name, r3_type_kind_tag(kind)), var_types: cur.var_types.insert(name, kind) }
+    param_index = param_index + 1
+  cur
+
 fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, lvo: Map<String, String>, in_closure: Bool, st: R2State) -> R2State
   let k = r2_j_str(ex, "kind")
   var cur = st
   if k == "closure"
     var c_lvo = lvo
+    var c_lvt = lvt
+    var pi = 0
     for cp in r2_j_arr(ex, "params")
-      let (cpn, _) = r2_closure_param(cp, 0)
+      let (cpn, _) = r2_closure_param(cp, pi)
       if cpn != "" and not cpn.contains("(")
         c_lvo = c_lvo.insert(cpn, "alias")
+        match r2_j_get(cp, "ty")
+          Some(t) if t != Null =>
+            let ty = r2_lower_type(t, owner, cur)
+            c_lvt = c_lvt.insert(cpn, ty.code)
+          _ => ()
+      pi = pi + 1
     cur = match r2_j_get(ex, "expr")
-      Some(b) => r3_scan_local_mut_expr(b, owner, lvt, c_lvo, true, cur)
+      Some(b) => r3_scan_local_mut_expr(b, owner, c_lvt, c_lvo, true, cur)
       None => cur
     return cur
   if k == "assign" or (k == "binary" and r64b_is_compound_op(r2_j_str(ex, "op")))
@@ -408,8 +440,16 @@ fn r3_scan_local_mut_expr(ex: Json, owner: String, lvt: Map<String, String>, lvo
   cur = match r2_j_get(ex, "right")
     Some(r) => r3_scan_local_mut_expr(r, owner, lvt, lvo, in_closure, cur)
     None => cur
+  var arg_index = 0
   for a in r2_j_arr(ex, "args")
-    cur = r3_scan_local_mut_expr(a, owner, lvt, lvo, in_closure, cur)
+    let bindings = if k == "method_call"
+      match r2_j_get(ex, "receiver")
+        Some(receiver) => r3_bind_method_closure(receiver, r2_j_str(ex, "name"), arg_index, a, owner, R2State { ..cur, var_kinds: lvt }).var_kinds
+        None => lvt
+    else
+      lvt
+    cur = r3_scan_local_mut_expr(a, owner, bindings, lvo, in_closure, cur)
+    arg_index = arg_index + 1
   for arm in r2_j_arr(ex, "arms")
     var arm_lvt = lvt
     var arm_lvo = lvo
@@ -482,6 +522,41 @@ fn r3_scan_local_mut_block(blk: Json, owner: String, lvt_in: Map<String, String>
         None => cur
   cur
 
+fn r3_scan_fn_local_muts(item: Json, block: Json, owner: String, st: R2State) -> R2State
+  var kinds: Map<String, String> = Map::new()
+  var origins: Map<String, String> = Map::new()
+  match r2_j_get(item, "sig")
+    Some(sig) =>
+      for param in r2_j_arr(sig, "params")
+        if r2_j_str(param, "kind") != "typed" { continue }
+        let name = r2_safe_ident(r2_j_str(param, "name"))
+        match r2_j_get(param, "ty")
+          Some(ty) =>
+            let out = r2_lower_type(ty, owner, st)
+            kinds = kinds.insert(name, out.code)
+            origins = origins.insert(name, if r2_j_str(ty, "kind") == "ref" { "alias" } else { "owned" })
+          None => ()
+    None => ()
+  r3_scan_local_mut_block(block, owner, kinds, origins, false, st)
+
+fn r3_collect_callback_kinds(sig: Json, owner: String, st: R2State) -> R2State
+  let method = r2_safe_member_name(r2_j_str(sig, "name"))
+  var kinds = st.field_kinds
+  var arg_index = 0
+  for param in r2_j_arr(sig, "params")
+    if r2_j_str(param, "kind") == "self" { continue }
+    match r2_j_get(param, "ty")
+      Some(ty) if ["impl_trait", "dyn_trait", "fn_ptr"].contains(r2_j_str(ty, "kind")) =>
+        var param_index = 0
+        for input in r2_j_arr(ty, "elems")
+          let lowered = r2_lower_type(input, owner, st)
+          let key = "__callback__::" + owner + "::" + method + "::" + text(arg_index) + "::" + text(param_index)
+          kinds = kinds.insert(key, lowered.code)
+          param_index = param_index + 1
+      _ => ()
+    arg_index = arg_index + 1
+  R2State { ..st, field_kinds: kinds }
+
 fn r3_scan_crate_local_muts(items: List<Json>, st: R2State) -> R2State
   var cur = st
   for item in items
@@ -511,35 +586,12 @@ fn r3_scan_crate_local_muts(items: List<Json>, st: R2State) -> R2State
         if r2_j_str(ii, "kind") == "fn"
           match r2_j_get(ii, "body")
             Some(blk) =>
-              var lvt: Map<String, String> = Map::new()
-              var lvo: Map<String, String> = Map::new()
-              match r2_j_get(ii, "sig")
-                Some(sig) =>
-                  for p in r2_j_arr(sig, "params")
-                    if r2_j_str(p, "kind") == "typed"
-                      match r2_j_get(p, "ty")
-                        Some(pt) =>
-                          let is_ref_p = r2_j_str(pt, "kind") == "ref"
-                          let is_mut_ref_p = is_ref_p and r2_j_bool(pt, "is_mut")
-                          let unref = if is_ref_p { r2_j_get(pt, "elem") } else { Some(pt) }
-                          match unref
-                            Some(ut) =>
-                              let pn = r2_safe_ident(r2_j_str(p, "name"))
-                              let tn = r2_j_str(ut, "name")
-                              lvo = lvo.insert(pn, if is_mut_ref_p or is_ref_p { "alias" } else { "owned" })
-                              if r2_j_str(ut, "smart_ptr") == "map" or tn == "FxHashMap" or tn == "AHashMap"
-                                lvt = lvt.insert(pn, "map")
-                              else if tn != ""
-                                lvt = lvt.insert(pn, r3_resolve_type_name(tn, cur))
-                            None => ()
-                        None => ()
-                None => ()
-              cur = r3_scan_local_mut_block(blk, owner, lvt, lvo, false, cur)
+              cur = r3_scan_fn_local_muts(ii, blk, owner, cur)
             None => ()
     else if kind == "fn"
       match r2_j_get(item, "body")
         Some(blk) =>
-          cur = r3_scan_local_mut_block(blk, "", Map::new(), Map::new(), false, cur)
+          cur = r3_scan_fn_local_muts(item, blk, "", cur)
         None => ()
   cur
 
@@ -631,8 +683,9 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                 let (rc_tag, rc_st) = r64l_unwrap_refcell_field_tag(iw, safe_name, fname, cur)
                 cur = rc_st
                 rc_tag
-              else if r2_j_str(t, "name") == "Sender" or r2_j_str(t, "name") == "Notify"
-                "ref"
+              else if r2_j_str(t, "name") == "Sender" or r2_j_str(t, "name") == "Receiver" or r2_j_str(t, "name") == "Notify"
+                let lowered = r2_lower_type(t, safe_name, cur)
+                r3_type_kind_tag(lowered.code)
               else if smart == "result"
                 "result"
               else if r3_is_lru_type(t)
@@ -763,6 +816,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
               if owner != ""
                 let mname = r2_safe_member_name(r2_j_str(sig, "name"))
                 if trait_name == ""
+                  cur = r3_collect_callback_kinds(sig, owner, cur)
                   cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::" + mname, true) }
                   match r2_j_get(sig, "ret")
                     Some(raw_rt) =>
@@ -860,7 +914,7 @@ fn r3_collect_closure_muts_expr(ex: Json, in_closure: Bool, out: Map<String, Boo
         else
           cur
       None => cur
-  if in_closure and k == "method_call" and r3_is_mut_vec_method(r2_j_str(ex, "name"))
+  if in_closure and k == "method_call" and (r3_is_mut_vec_method(r2_j_str(ex, "name")) or r2_j_str(ex, "name") == "get_mut")
     cur = match r2_j_get(ex, "receiver")
       Some(rv) =>
         if r2_j_str(rv, "kind") == "path"

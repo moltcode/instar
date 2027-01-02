@@ -237,10 +237,6 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
     let act = List::at(acodes, 1)
     let ctx = List::at(acodes, 2)
     return Some(r2_expr_ok_pre(sg, "Some(gpui::KeyBinding::new(gpui::keystroke(" + ch + "), " + act + ".action_id(), " + ctx + "))", apre))
-  if (joined == "File::open" or joined == "std::fs::File::open") and acodes.len() == 1
-    return Some(r2_expr_ok_pre(r2_add_import(st1, "std::fs"), "fs::read_file(" + arg_str + ")", apre))
-  if (joined == "Sender::new" or joined == "watch::Sender::new") and acodes.len() == 1
-    return Some(r2_expr_ok_pre(st1, "Ref::new(" + arg_str + ")", apre))
   if (joined == "Arc::downgrade" or joined == "Rc::downgrade" or joined == "std::sync::Arc::downgrade") and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, arg_str, apre))
   if (joined == "Weak::upgrade" or joined == "std::sync::Weak::upgrade") and acodes.len() == 1
@@ -420,8 +416,14 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     if starts_with(r_code, "const_") or r_eff_kind == "Ref"
       return Some(r2_expr_ok_pre(st, "match " + r_code + ".get() \u007b Some(_tv) => Ok(_tv), None => Err(\"empty\") \u007d", r_pre))
     return Some(r2_expr_ok_pre(st, "Ok(" + r_code + ".get())", r_pre))
-  if mname == "send_modify" and margs.len() == 1
-    return Some(r2_expr_ok_pre(st, r_code + ".set(" + r_code + ".get() + 1)", r_pre))
+  if mname == "send_modify" and margs.len() == 1 and st.inherent_methods.get(r3_base_type_name(r_eff_kind) + "::send_modify") != Some(true)
+    let arg = List::at(margs, 0)
+    let params = r2_j_arr(arg, "params")
+    if r2_j_str(arg, "kind") == "closure" and params.len() == 1
+      let (name, _) = r2_closure_param(List::at(params, 0), 0)
+      let scope = R2State { ..st, ref_vec_vars: st.ref_vec_vars.insert(name, "watch") }
+      let lowered = r2_lower_expr(arg, self_ty, scope, false)
+      return Some(r2_expr_ok_pre(R2State { ..lowered.state, ref_vec_vars: st.ref_vec_vars }, r_code + ".send_modify(" + lowered.code + ")", r_pre + lowered.prelude))
   if mname == "unwrap_or_default" and margs.len() == 0
     if starts_with(r_code, "env::get(")
       return Some(r2_expr_ok_pre(r2_add_import(st, "std::option"), r_code + ".unwrap_or(\"\")", r_pre))

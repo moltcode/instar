@@ -1,6 +1,8 @@
 // Extended atomic, streaming, POSIX metadata, open-file, recursive walk, glob, and temporary
 // filesystem helpers complementing prelude fs::{read_file, write_file, list_dir, exists, is_dir, mkdir_all}.
 
+import std::list
+
 struct StatInfo
   kind: String
   mode: Int
@@ -22,6 +24,9 @@ extern fn instar_sys_fs_write_bytes(path: String, data: Bytes) -> Result<Unit, S
 extern fn instar_sys_fs_write_atomic(path: String, data: Bytes) -> Result<Unit, String>
 extern fn instar_sys_fs_append(path: String, text: String) -> Result<Unit, String>
 extern fn instar_sys_fs_remove(path: String) -> Result<Unit, String>
+extern fn instar_sys_fs_remove_file(path: String) -> Result<Unit, String>
+extern fn instar_sys_fs_remove_dir(path: String) -> Result<Unit, String>
+extern fn instar_sys_fs_try_exists(path: String) -> Result<Bool, String>
 extern fn instar_sys_fs_remove_all(path: String) -> Result<Unit, String>
 extern fn instar_sys_fs_rename(src: String, dst: String) -> Result<Unit, String>
 extern fn instar_sys_fs_copy(src: String, dst: String) -> Result<Unit, String>
@@ -63,6 +68,47 @@ fn fs::append(path: String, text: String) -> Result<Unit, String>
   instar_sys_fs_append(path, text)
 fn fs::remove(path: String) -> Result<Unit, String>
   instar_sys_fs_remove(path)
+fn fs::remove_file(path: String) -> Result<Unit, String>
+  instar_sys_fs_remove_file(path)
+fn fs::remove_dir(path: String) -> Result<Unit, String>
+  instar_sys_fs_remove_dir(path)
+fn fs::try_exists(path: String) -> Result<Bool, String>
+  instar_sys_fs_try_exists(path)
+fn fs::is_file(path: String) -> Bool
+  match fs::stat(path)
+    Ok(info) => info.is_file()
+    Err(_) => false
+
+fn StatInfo::is_file(self) -> Bool
+  self.kind == "file"
+
+fn StatInfo::is_dir(self) -> Bool
+  self.kind == "dir"
+
+fn StatInfo::is_symlink(self) -> Bool
+  self.kind == "symlink"
+
+fn StatInfo::len(self) -> Int
+  self.size
+
+struct DirEntry
+  name: String
+  full_path: String
+
+fn DirEntry::path(self) -> String
+  self.full_path
+
+fn DirEntry::file_name(self) -> String
+  self.name
+
+fn DirEntry::metadata(self) -> Result<StatInfo, String>
+  fs::lstat(self.full_path)
+
+fn fs::read_dir(path: String) -> Result<List<Result<DirEntry, String>>, String>
+  let names = fs::list_dir(path)?
+  let prefix = if ends_with(path, "/") { path } else { path + "/" }
+  Ok(names.map(|name| Ok(DirEntry { name, full_path: prefix + name })))
+
 fn fs::remove_all(path: String) -> Result<Unit, String>
   instar_sys_fs_remove_all(path)
 fn fs::rename(src: String, dst: String) -> Result<Unit, String>

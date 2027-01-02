@@ -10,6 +10,7 @@ trap 'exit 1' HUP INT TERM
 "$tool" pkg sync "$demo"
 "$tool" test "$demo"
 "$tool" test libraries/packages/gpui --filter audit_div_scroll
+"$tool" test libraries/packages/gpui --filter audit_wave15_2b
 "$tool" build "$demo" -o "$work/demo"
 "$tool" ui shot "$work/demo" --out "$work/light.png" --layout "$work/light.json"
 "$tool" ui shot "$work/demo" --out "$work/repeat.png"

@@ -112,3 +112,10 @@ fn math::pi() -> Float
   3.141592653589793
 fn math::e() -> Float
   2.718281828459045
+
+// Truncate toward zero, with Rust-style saturation for non-finite values.
+fn math::int_saturating(value: Float, low: Int, high: Int) -> Int
+  if math::is_nan(value) { return 0 }
+  if value <= low.to_float() { return low }
+  if value >= high.to_float() { return high }
+  value.to_int()

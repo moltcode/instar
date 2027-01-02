@@ -1,0 +1,30 @@
+// One stored permit, or a broadcast to every notification future created so far.
+import std::task
+
+struct Notify
+  owner: AnyPid
+
+extern fn instar_notify_new() -> AnyPid
+extern fn instar_notify_generation(owner: AnyPid) -> Result<Int, String>
+extern fn instar_notify_wait(owner: AnyPid, generation: Int) -> Result<Unit, String>
+extern fn instar_notify_one(owner: AnyPid) -> Unit
+extern fn instar_notify_all(owner: AnyPid) -> Unit
+extern fn instar_notify_close(owner: AnyPid) -> Unit
+
+fn Notify::new() -> Notify
+  Notify { owner: instar_notify_new() }
+
+fn Notify::notify_one(self) -> Unit
+  instar_notify_one(self.owner)
+
+fn Notify::notify_waiters(self) -> Unit
+  instar_notify_all(self.owner)
+
+fn Notify::notified(self) -> Task<Unit>
+  let generation = instar_notify_generation(self.owner)
+  task::async(|| {
+    match generation { Ok(epoch) => task::value(instar_notify_wait(self.owner, epoch)), Err(reason) => task::value(Err(reason)) }
+  })
+
+fn Notify::close(self) -> Unit
+  instar_notify_close(self.owner)

@@ -44,7 +44,7 @@ fn frame_window(window: Window, controls: ui::Interaction) -> Window
 
 fn tooltip_paint(frame: ui::Frame, scene_window: Option<Window>, app: App, handlers: Map<String, Listeners>,
     input: ui::Interaction, viewport: ui::Rect, mask: ui::Rect) -> List<ui::Paint>
-  if input.pressed { return [] }
+  if input.pressed or input.tooltip_dismissed { return [] }
   let at = match input.mouse
     Some(value) => value
     None => return []

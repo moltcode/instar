@@ -224,7 +224,8 @@ fn r2_safe_type_name(name: String) -> String
     "Vec", "Table", "Registry", "Option", "Result", "CallError", "SendError", "RegError",
     "ExitReason", "Strategy", "TableKind", "Overflow", "Allocator", "AllocStats",
     "SpawnOpts", "ProcInfo", "SupError", "ChildSpec", "SupervisorOpts", "TableOpts",
-    "Json", "Task", "TaskHolder", "TextBuilder", "BytesBuilder", "String"
+    "Json", "Task", "TaskHolder", "TextBuilder", "BytesBuilder", "String",
+    "File", "StatInfo", "DirEntry", "Notify", "WatchSender", "WatchReceiver"
   ]
   if clash.contains(clean)
     return "Rs" + clean

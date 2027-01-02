@@ -557,32 +557,6 @@ fn r64k_record_if_temp_kind(tmp: String, tlines: List<String>, ebody_opt: Option
     return R2State { ..st, var_kinds: st.var_kinds.insert(tmp, "set"), var_types: st.var_types.insert(tmp, "Set<String>") }
   st
 
-fn r64k_matches_with_range(target_code: String, pats: List<Json>, self_ty: String, st: R2State) -> Option<(String, R2State)>
-  if not pats.any { r64h_pat_is_range(it) }
-    return None
-  var cur = st
-  var parts: List<String> = []
-  for p in pats
-    if r64h_pat_is_range(p)
-      let (rc, _rb, s1) = r64h_range_pat_cond(target_code, p, self_ty, cur)
-      cur = s1
-      if rc != ""
-        parts = parts + [rc]
-    else if r2_j_str(p, "kind") == "lit"
-      match r2_j_get(p, "lit")
-        Some(l) =>
-          parts = parts + ["(" + target_code + " == " + r2_lower_lit(l) + ")"]
-        None => ()
-    else
-      let pc = r2_lower_pat(p, self_ty, cur)
-      if pc != "_"
-        parts = parts + ["(" + target_code + " == " + pc + ")"]
-      else
-        parts = parts + ["true"]
-  if parts.len() == 0
-    return None
-  Some(("(" + text::join(parts, " or ") + ")", cur))
-
 fn r64k_tuple_range_field(r_code: String, fname: String, recv: Json, self_ty: String, st: R2State) -> Option<String>
   if fname != "start" and fname != "end"
     return None

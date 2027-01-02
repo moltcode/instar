@@ -90,6 +90,7 @@ struct R2State
   inherent_methods: Map<String, Bool>
   fn_ret_kinds: Map<String, String>
   closure_mut_vars: Map<String, Bool>
+  map_writebacks: Map<String, String>
   hoisted_items: List<String>
   crate_mode: Bool
   mod_path: String
@@ -230,6 +231,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     inherent_methods: Map::new(),
     fn_ret_kinds: Map::new(),
     closure_mut_vars: Map::new(),
+    map_writebacks: Map::new(),
     hoisted_items: [],
     crate_mode: false,
     mod_path: "",

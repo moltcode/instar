@@ -328,7 +328,7 @@ pub fn WrappedLine::position_for_index(self, index: Int, height: Pixels) -> Opti
 
 pub fn WrappedLine::closest_index_for_position(self, at: Point<Pixels>, height: Pixels) -> Result<Int, Int>
   if at.y.f0 < 0.0 { return Err(0) }
-  let row = math::floor(at.y.f0 / math::max_f(1.0, height.f0)).to_int()
+  let row = math::int_saturating(math::floor(at.y.f0 / math::max_f(1.0, height.f0)), 0, self.boundaries.len() + 1)
   let line = self.unwrapped_layout
   if row > self.boundaries.len() { return Err(line.len()) }
   let start = if row == 0 { 0 } else { self.boundaries[row - 1] }

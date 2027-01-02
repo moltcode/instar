@@ -1,3 +1,7 @@
+import std::env
+import std::notify
+import std::task
+import std::watch
 import std::encoding
 import std::fs
 import std::fs_watch
@@ -8,7 +12,6 @@ import std::option
 import std::path
 import std::process
 import std::pty
-import std::result
 import std::set
 import std::text
 import std::time
@@ -693,3 +696,72 @@ actor panicking_owner() receives TagMsg
 // ... and its panic ended the whole program.
 test a_tagger_that_panics_ends_only_its_actor
   assert(call(spawn panicking_owner(), TagAsk, 5s) == Err(Exited(Panic("division by zero"))))
+
+test wave15_filesystem_paths_and_json
+  let dir = match fs::temp_dir("instar-paths-")
+    Ok(value) => value
+    Err(reason) => panic(reason)
+  let sub = dir + "/子"
+  assert(fs::mkdir_all(sub) == Ok(()))
+  let file = sub + "/sample.text"
+  assert(fs::write_file(file, "a\0b") == Ok(()))
+  assert(path::parent(file) == Some(sub))
+  assert(path::file_name(file) == Some("sample.text"))
+  assert(path::file_name("/x/..") == None)
+  assert(path::with_extension(file, "bin") == sub + "/sample.bin")
+  assert(path::with_file_name(file, "changed") == sub + "/changed")
+  assert(path::with_extension("through/../.profile", "") == "through/../.profile")
+  assert(path::parent("plain") == Some(""))
+  assert(path::parent("/") == None)
+  assert(fs::is_file(file) and fs::is_dir(sub))
+  assert(fs::try_exists(file) == Ok(true))
+  assert(fs::try_exists(file + "/missing") == Ok(false))
+  assert(match fs::remove_dir(sub) { Err(_) => true, Ok(_) => false })
+  assert(match fs::remove_file(sub) { Err(_) => true, Ok(_) => false })
+  match fs::read_dir(dir)
+    Ok([Ok(entry)]) => assert(entry.path() == sub and entry.file_name() == "子")
+    _ => assert(false)
+  assert(fs::remove_file(file) == Ok(()))
+  assert(fs::remove_dir(sub) == Ok(()))
+  assert(fs::remove_all(dir) == Ok(()))
+  assert(Text("value").as_str() == Some("value"))
+  assert(Array([Null]).as_array() == Some([Null]))
+  assert(Integer(2).as_u64() == Some(2) and Integer(-2).as_u64() == None)
+  assert(Null.is_null() and not Boolean(false).is_null())
+
+test wave15_environment_and_process
+  assert(process::id() > 0)
+  assert(env::args_os() == args())
+  match env::current_exe()
+    Ok(executable) => assert(fs::is_file(executable))
+    Err(reason) => panic(reason)
+  assert(env::remove_var("INSTAR_TEST_UNUSED_WAVE15_KEY") == Ok(()))
+
+test wave15_watch_subscribers_keep_independent_cursors
+  let (tx, rx) = watch::channel(0)
+  let subscribed = tx.subscribe()
+  let awaiting = rx.changed()
+  assert(tx.send(8) == Ok(()))
+  assert(task::await(awaiting, 1s) == Ok(Ok(())))
+  let copied = subscribed.clone()
+  assert(subscribed.borrow_and_update() == 8)
+  assert(task::await(copied.changed(), 1s) == Ok(Ok(())))
+  tx.send_modify(|value| value.set(value.get() + 3))
+  assert(task::await(rx.changed(), 1s) == Ok(Ok(())))
+  assert(rx.borrow_and_update() == 11)
+  assert(tx.send_replace(15) == 11)
+  assert(subscribed.borrow_and_update() == 15)
+  tx.close()
+
+test wave15_notify_broadcast_and_single_stored_permit
+  let notify = Notify::new()
+  let one = notify.notified()
+  let two = notify.notified()
+  notify.notify_waiters()
+  assert(task::await(one, 1s) == Ok(()))
+  assert(task::await(two, 1s) == Ok(()))
+  notify.notify_one()
+  notify.notify_one()
+  assert(task::await(notify.notified(), 1s) == Ok(()))
+  assert(match task::await(notify.notified(), 20ms) { Err(_) => true, Ok(_) => false })
+  notify.close()

@@ -2,6 +2,7 @@ import std::text
 import std::encoding
 import std::fs
 import std::list
+import std::math
 import std::time
 import ui
 
@@ -1471,3 +1472,60 @@ test deferred_popup_clicks_escape_clip_and_block_background_hits
   assert(selected.get() == ["command"])
   let _ = view.button_down(75, 20, 1).button_up(75, 20, 1)
   assert(selected.get() == ["command", "outside", "background"])
+
+test audit_wave15_2b_tooltip_dismissal
+  let start = desktop(app(WindowParityView {}), 150, 80).pointer(3, 5, 0).flush_scroll()
+  assert(start.scene.frame.paint.any(|command| command.label == "tooltip"))
+  let clicked = start.button_down(3, 5, 1).button_up(3, 5, 1).flush_scroll()
+  assert(not clicked.scene.frame.paint.any(|command| command.label == "tooltip"))
+  let stationary = clicked.pointer(3, 5, 0).redraw()
+  assert(not stationary.scene.frame.paint.any(|command| command.label == "tooltip"))
+  let reentered = stationary.move_hover(None).pointer(3, 5, 0).redraw()
+  assert(reentered.scene.frame.paint.any(|command| command.label == "tooltip"))
+
+test audit_wave15_2b_scroll_clip_and_empty_content
+  let ink = ui::rgb(235, 4, 83)
+  let header = ui::col([]).h(12).bg(ui::rgb(1, 3, 8))
+  let row = ui::Node { ..ui::col([]).h(60).bg(ink), deferred: true }
+  let body = ui::scroll("clip", ui::col([row])).h(22)
+  let tail = ui::col([]).h(14).bg(ui::rgb(8, 3, 1))
+  let root = ui::col([header, body, tail])
+  let input = ui::Interaction { ..ui::interaction(), offsets: {"clip": 16} }
+  let frame = ui::frame(root, 90, 48, input)
+  let viewport = frame.hits.find(|hit| hit.scroll == "clip")
+  match viewport
+    Some(hit) =>
+      let commands = frame.paint.filter(|command| command.fill == ink)
+      assert(commands.len() > 0 and commands.all(|command| command.clip == command.clip.clip(hit.box)))
+    None => assert(false)
+  let empty = ui::Node { ..body, children: [] }
+  let frame = ui::frame(ui::col([header, empty, tail]), 90, 48, input)
+  let (_controls, _x, _y, moved) = ui::scroll_motion(frame, input, 4, 15, 0, 1024)
+  assert(not moved)
+
+test audit_wave15_2b_nonfinite_pixel_math_and_path_paint
+  let nan = math::sqrt(-1.0)
+  let infinite = 1.0e200 * 1.0e200
+  assert(pixel_int(nan) == 0)
+  assert(pixel_int(infinite) == 2147483647)
+  assert(pixel_int(0.0 - infinite) == -2147483648)
+  assert(hsla(infinite, 1.0, 0.5, 1.0).to_rgb().packed() == ui::rgb(255, 0, 0))
+  let node = ui::col([]).h(24)
+  let flow = ui::Flow { ..node.flow, width_fraction: Some(infinite) }
+  let layout = ui::frame(ui::Node { ..node, flow }, 90, 48, ui::interaction())
+  assert(layout.nodes.len() == 1)
+  let win = window("Path", 32, 24)
+  let path = PathBuilder::fill().move_to(position(1, 1)).line_to(position(12, 1)).line_to(position(6, 12)).close()
+  match path.build()
+    Ok(value) => win.paint_path(value, hsla(0.0, 1.0, 0.5, 1.0))
+    Err(_) => assert(false)
+  assert(win.quads.len() == 1 and win.quads[0].clip == ui::rect(0, 0, 32, 24))
+
+test audit_wave15_2b_batches_non_spatial_events
+  let start = desktop(app(WindowParityView {}), 150, 80)
+  let pending = Desktop { ..start, scroll_pending: true }
+  let event = PlatformEvent { kind: 10, x: 0, y: 0, flags: 0, value: "", wheel_x: 0, wheel_y: 0 }
+  let (updated, pointer) = pending.apply_events([event, event, event])
+  assert(updated.revision == start.revision and updated.scroll_pending and pointer == None)
+  let final = updated.flush_scroll()
+  assert(final.revision == start.revision + 1 and not final.scroll_pending)

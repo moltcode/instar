@@ -23,6 +23,9 @@ typedef enum {
     FS_WRITE_ATOMIC,
     FS_APPEND,
     FS_REMOVE,
+    FS_REMOVE_FILE,
+    FS_REMOVE_DIR,
+    FS_TRY_EXISTS,
     FS_REMOVE_ALL,
     FS_RENAME,
     FS_COPY,
@@ -157,6 +160,21 @@ static void sys_fs_worker(void *ud) {
         if (rc != 0) op->err = errno;
         break;
     }
+    case FS_REMOVE_FILE:
+        if (unlink(op->p1) != 0) op->err = errno;
+        break;
+    case FS_REMOVE_DIR:
+        if (rmdir(op->p1) != 0) op->err = errno;
+        break;
+    case FS_TRY_EXISTS: {
+        struct stat st;
+        if (stat(op->p1, &st) == 0) {
+            op->num_out = 1;
+        } else if (errno != ENOENT && errno != ENOTDIR) {
+            op->err = errno;
+        }
+        break;
+    }
     case FS_REMOVE_ALL: { // remove_all
         op->err = sys_rm_rf(op->p1, 0);
         break;
@@ -279,6 +297,34 @@ V instar_sys_fs_append(int n, V *args) {
 V instar_sys_fs_remove(int n, V *args) {
     if (n < 1) return rt_err(vs("invalid arguments"));
     return sys_run_fs_unit(FS_REMOVE, args[0], VUNIT, NULL, 0);
+}
+
+V instar_sys_fs_remove_file(int n, V *args) {
+    if (n < 1) return rt_err(vs("invalid arguments"));
+    return sys_run_fs_unit(FS_REMOVE_FILE, args[0], VUNIT, NULL, 0);
+}
+
+V instar_sys_fs_remove_dir(int n, V *args) {
+    if (n < 1) return rt_err(vs("invalid arguments"));
+    return sys_run_fs_unit(FS_REMOVE_DIR, args[0], VUNIT, NULL, 0);
+}
+
+V instar_sys_fs_try_exists(int n, V *args) {
+    if (n < 1 || !rt_c_string(args[0])) return rt_err(vs("invalid path"));
+    SysFsOp *op = (SysFsOp *)calloc(1, sizeof(SysFsOp));
+    if (!op) return rt_err(vs("out of memory"));
+    op->op = FS_TRY_EXISTS;
+    op->p1 = strdup(str(args[0]));
+    if (!op->p1) {
+        free(op);
+        return rt_err(vs("out of memory"));
+    }
+    if (!rt_dirty_submit_owned(sys_fs_worker, sys_fs_cleanup, op))
+        return rt_err(vs("dirty pool overloaded"));
+    int err = op->err;
+    bool exists = op->num_out != 0;
+    rt_release();
+    return err ? rt_err(vs(strerror(err))) : rt_ok(vb(exists));
 }
 
 V instar_sys_fs_remove_all(int n, V *args) {

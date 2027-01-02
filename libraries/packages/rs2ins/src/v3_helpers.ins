@@ -545,6 +545,10 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     return ""
   if k == "method_call"
     let m = r2_j_str(ex, "name")
+    if m == "subscribe"
+      match r2_j_get(ex, "receiver")
+        Some(rv) if r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st)) == "WatchSender" => return "WatchReceiver"
+        _ => ()
     if ["iter", "into_iter", "iter_mut"].contains(m)
       match r2_j_get(ex, "receiver")
         Some(rv) =>

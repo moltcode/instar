@@ -21,15 +21,15 @@ pub fn Rgba::opacity(self, factor: Float) -> Rgba
   Rgba { r: self.r, g: self.g, b: self.b, a: (self.a * math::clamp_f(factor, 0.0, 1.0)) }
 
 pub fn hsla_to_rgba(color: Hsla) -> Rgba
-  let h = color.h
-  let s = color.s
-  let l = color.l
+  let h = if math::is_nan(color.h) or math::is_inf(color.h) { 0.0 } else { color.h - math::floor(color.h) }
+  let s = math::clamp_f(color.s, 0.0, 1.0)
+  let l = math::clamp_f(color.l, 0.0, 1.0)
   let c = ((1.0 - math::abs_f(((2.0 * l) - 1.0))) * s)
   let x = (c * (1.0 - math::abs_f(((h * 6.0 - 2.0 * math::trunc(h * 3.0)) - 1.0))))
   let m = (l - (c / 2.0))
   let cm = (c + m)
   let xm = (x + m)
-  let _match_1 = match (math::floor((h * 6.0))).to_int()
+  let _match_1 = match math::int_saturating(math::floor(h * 6.0), 0, 6)
     0 => (cm, xm, m)
     6 => (cm, xm, m)
     1 => (xm, cm, m)

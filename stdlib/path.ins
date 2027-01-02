@@ -1,6 +1,7 @@
 // POSIX path joining, normalization, extension, and relative-path helpers.
 
 import std::list
+import std::text
 
 fn path::is_abs(p: String) -> Bool
   starts_with(p, "/")
@@ -65,3 +66,53 @@ fn path::stem(p: String) -> String
     match slice(raw, 0, raw.len() - bytes(ext_s).len())
       Some(sub) => match utf8(sub) { Some(s) => s, None => base }
       None => base
+
+// Keep interior components intact. Resolving ".." lexically can change the
+// target when the preceding component is a symbolic link.
+fn path::trim_tail(raw: Bytes, limit: Int) -> Int
+  var end = limit
+  while end > 1
+    if raw[end - 1] == 47
+      end = end - 1
+    else if raw[end - 1] == 46 and raw[end - 2] == 47
+      end = end - 1
+    else
+      break
+  end
+
+fn path::component_start(raw: Bytes, end: Int) -> Int
+  var start = end
+  while start > 0 and raw[start - 1] != 47
+    start = start - 1
+  start
+
+fn path::parent(p: String) -> Option<String>
+  let raw = bytes(p)
+  let end = path::trim_tail(raw, raw.len())
+  if end == 0 or (end == 1 and raw[0] == 47) { return None }
+  let start = path::component_start(raw, end)
+  text::slice_utf8(p, 0, path::trim_tail(raw, start))
+
+fn path::file_name(p: String) -> Option<String>
+  let raw = bytes(p)
+  let end = path::trim_tail(raw, raw.len())
+  let name = text::slice_utf8(p, path::component_start(raw, end), end)
+  match name
+    Some(value) if value != "" and value != "." and value != ".." => Some(value)
+    _ => None
+
+fn path::with_file_name(p: String, name: String) -> String
+  if starts_with(name, "/") { return name }
+  let base = if path::file_name(p) == None { p } else { path::parent(p).unwrap_or("") }
+  if base == "" or ends_with(base, "/") { base + name } else { base + "/" + name }
+
+fn path::with_extension(p: String, extension: String) -> String
+  match path::file_name(p)
+    Some(name) =>
+      let raw = bytes(name)
+      var dot = raw.len() - 1
+      while dot > 0 and raw[dot] != 46
+        dot = dot - 1
+      let stem = if dot == 0 { name } else { text::slice_utf8(name, 0, dot).unwrap_or(name) }
+      path::with_file_name(p, if extension == "" { stem } else { stem + "." + extension })
+    None => p

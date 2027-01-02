@@ -548,10 +548,12 @@ fn r2_lower_macro_ext(name: String, args: List<Json>, ex: Json, self_ty: String,
         hoisted = hoisted + ["// [thread_local] " + raw_n + "\nfn " + cfn + "() -> " + fty + "\n  " + fval]
         cur = R2State { ..cur, consts: cur.consts.insert(raw_n, cfn) }
       return Some(r2_expr_ok(R2State { ..cur, hoisted_items: cur.hoisted_items + hoisted }, "()"))
-  if ["log::warn", "log::error", "tracing::warn", "tracing::error"].contains(name)
+  if starts_with(name, "log::")
+    return Some(r2_expr_ok(st, "()"))
+  if ["tracing::warn", "tracing::error"].contains(name)
     let (expr_code, pre, st1) = r2_lower_format_call(args, self_ty, st)
     return Some(r2_expr_ok_pre(st1, "eprint(" + expr_code + ")", pre))
-  if ["log::info", "log::debug", "tracing::info", "tracing::debug"].contains(name)
+  if ["tracing::info", "tracing::debug"].contains(name)
     let (expr_code, pre, st1) = r2_lower_format_call(args, self_ty, st)
     return Some(r2_expr_ok_pre(st1, "print(" + expr_code + ")", pre))
   None
@@ -760,6 +762,67 @@ fn r2_impl_params_ok(g_opt: Option<Json>, receiver_code: String) -> Bool
           if not receiver_code.contains(pn)
             return false
       true
+
+// Bind a mutable Rust map lookup to a saved key and emit an insert whenever
+// the matched binding is assigned. Other tuple positions retain their values.
+fn r2_map_mutation_scope(target: Json, pat: Json, body: Json, self_ty: String, st: R2State) -> Option<(R2ExprOut, List<String>, Map<String, String>)>
+  if r2_j_str(target, "kind") != "method_call" or r2_j_str(target, "name") != "get_mut" { return None }
+  let args = r2_j_arr(target, "args")
+  let matched = r2_j_arr(pat, "elems")
+  if args.len() != 1 or r2_last_seg(r2_join_path(pat, "path")) != "Some" or matched.len() != 1 { return None }
+  let value = List::at(matched, 0)
+  let tuple = r2_j_str(value, "kind") == "tuple"
+  let elements = if tuple { r2_j_arr(value, "elems") } else { [value] }
+  let assigned = r3b_block_assigned_vars(body, Map::new())
+  let names = elements.map(|p| match r2_pat_is_simple_ident(p) { Some(name) => name, None => "" })
+  if not names.any(|name| name != "" and assigned.get(name) == Some(true)) { return None }
+  let receiver = match r2_j_get(target, "receiver") { Some(ex) => ex, None => return None }
+  let kind = r3_infer_expr_kind(receiver, self_ty, st)
+  if kind != "map" and r3_base_type_name(kind) != "Map" { return None }
+  let map = r2_lower_expr(receiver, self_ty, st, false)
+  let index = r2_lower_expr(List::at(args, 0), self_ty, map.state, false)
+  let (key, s1) = r2_fresh_temp(index.state, "_map_key")
+  let (lookup, s2) = r2_fresh_temp(s1, "_map_entry")
+  let (original, s3) = r2_fresh_temp(s2, "_map_original")
+  let (owner, map_code, prefix, cur) = if ends_with(map.code, ".get()")
+    let (owner, s4) = r2_fresh_temp(s3, "_map_owner")
+    (owner, owner + ".get()", ["let " + owner + " = " + r64f_drop_suffix(map.code, 6)], s4)
+  else if r64f_is_ident(map.code)
+    ("", map.code, [], s3)
+  else
+    return None
+  let statements = map.prelude + prefix + index.prelude + ["let " + key + " = " + index.code,
+    "let " + lookup + " = " + map_code + ".get(" + key + ")"]
+  let rebuilt = if tuple
+    var parts: List<String> = []
+    for i in 0..names.len()
+      let name = List::at(names, i)
+      let part = if name != "" and assigned.get(name) == Some(true) { name + ".get()" } else { original + "." + text(i) }
+      parts = parts + [part]
+    "(" + text::join(parts, ", ") + ")"
+  else
+    List::at(names, 0) + ".get()"
+  let updated = map_code + ".insert(" + key + ", " + rebuilt + ")"
+  let writeback = if owner != "" { owner + ".set(" + updated + ")" } else { map_code + " = " + updated }
+  var bindings = st.map_writebacks
+  for name in names
+    if assigned.get(name) == Some(true) { bindings = bindings.insert(name, writeback) }
+  let pre = if tuple and not names.all(|name| name != "" and assigned.get(name) == Some(true))
+    ["let " + original + " = match " + lookup + " \u007b Some(_value) => _value, None => panic(\"missing map entry\") \u007d"]
+  else
+    []
+  Some((r2_expr_ok_pre(cur, lookup, statements), pre, bindings))
+
+fn r2_map_binding_assignment(left: Json, code: String, rhs: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
+  let place = if r2_j_str(left, "kind") == "deref" { r2_j_get(left, "expr") } else { Some(left) }
+  match place
+    Some(expr) if r2_j_str(expr, "kind") == "path" and r2_join_path(expr, "path").len() == 1 =>
+      let name = r2_safe_ident(r2_last_seg(r2_join_path(expr, "path")))
+      match st.map_writebacks.get(name)
+        Some(writeback) => return Some(r2_expr_ok_pre(st, "()", pre + [name + ".set(" + code + rhs + ")", writeback]))
+        None => ()
+    _ => ()
+  None
 
 fn r3_lower_ref_assign(left: Json, rhs_code: String, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
   let left_u = if r2_j_str(left, "kind") == "deref"

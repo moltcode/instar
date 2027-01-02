@@ -171,3 +171,19 @@ test v3b_reexports_prelude_clash_and_result_map
       eprint("GRAPH RUN FAIL: " + m)
       assert(false)
   let _ = os::capture("rm", ["-rf", root])
+
+test v3b_wave15_async_helpers_and_trait_associated_visibility
+  let lib_rs = "mod one; mod two;\npub struct Data \u007b pub n: i64 \u007d\npub trait Decode \u007b fn from_term() -> Data; \u007d\nimpl Decode for Data \u007b fn from_term() -> Data \u007b Data \u007b n: 9 \u007d \u007d \u007d\npub async fn combined() -> i64 \u007b one::load().await + two::load().await \u007d\n"
+  let one_rs = "pub async fn load() -> i64 \u007b 19 \u007d\n"
+  let two_rs = "pub async fn load() -> i64 \u007b 23 \u007d\n"
+  let (root, output, _) = v3b_write_and_transpile("rs2ins-task-names-", "task_names", [("src/lib.rs", lib_rs), ("src/one.rs", one_rs), ("src/two.rs", two_rs)], [])
+  let module = fs::read_file(path::join(output, "src/lib.ins")).unwrap_or("")
+  assert(module.contains("pub fn Data::") and module.contains("from_term"))
+  let main = "import std::task\nfn main() -> Unit\n  assert(task::join(combined()) == 42)\n"
+  let _ = fs::write_file(path::join(output, "src/main.ins"), main)
+  match os::capture(v2_root() + "/instar", ["run", output])
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(reason)
+      assert(false)
+  let _ = fs::remove_all(root)

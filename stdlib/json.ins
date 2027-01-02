@@ -37,3 +37,15 @@ fn json::from<T>(value: T) -> Json
 // Use omission when a request field should inherit the server default.
 fn json::params<T>(request: T) -> Json
   Json::params(request)
+
+fn Json::as_str(self) -> Option<String>
+  match self { Text(value) => Some(value), _ => None }
+
+fn Json::as_array(self) -> Option<List<Json>>
+  match self { Array(values) => Some(values), _ => None }
+
+fn Json::as_u64(self) -> Option<Int>
+  match self { Integer(value) if value >= 0 => Some(value), _ => None }
+
+fn Json::is_null(self) -> Bool
+  match self { Null => true, _ => false }

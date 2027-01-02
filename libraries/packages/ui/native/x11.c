@@ -19,6 +19,7 @@ typedef struct UiX11Window {
     int64_t id;
     Display *display;
     Window window;
+    Window retired_window;
     Window owner;
     Window requested_owner;
     Atom wm_delete, clipboard, targets, utf8, property, paste;
@@ -60,7 +61,7 @@ static void post(int event, int x, int y, int flags) {
 }
 
 static void repaint(void) {
-    if (!shell.image || shell.closed) return;
+    if (!shell.image || !shell.output || !shell.window || !shell.mapped || shell.closed) return;
     cairo_t *ctx = cairo_create(shell.output);
     cairo_set_operator(ctx, CAIRO_OPERATOR_SOURCE);
     cairo_set_source_surface(ctx, shell.image, 0, 0);
@@ -239,7 +240,30 @@ static pthread_once_t init_xlib = PTHREAD_ONCE_INIT;
 static pthread_once_t init_wake = PTHREAD_ONCE_INIT;
 static int wake_fd = -1;
 
-static void initialize_xlib(void) { XInitThreads(); }
+static XErrorHandler previous_x_error;
+
+static int window_x_error(Display *display, XErrorEvent *event) {
+    if (event->resourceid != None &&
+        (event->error_code == BadDrawable || event->error_code == BadWindow)) {
+        for (UiX11Window *window = windows; window; window = window->next) {
+            if (window->display == display &&
+                (window->window == event->resourceid || window->retired_window == event->resourceid)) {
+                // The server may destroy the drawable between pumping and painting.
+                window->closed = true;
+                window->mapped = false;
+                window->retired_window = event->resourceid;
+                window->window = None;
+                return 0;
+            }
+        }
+    }
+    return previous_x_error ? previous_x_error(display, event) : 0;
+}
+
+static void initialize_xlib(void) {
+    XInitThreads();
+    previous_x_error = XSetErrorHandler(window_x_error);
+}
 static void initialize_wake(void) { wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
 
 void ui_wake_frame(void) {
@@ -369,10 +393,18 @@ bool ui_pump(void) {
         case ClientMessage:
             if ((Atom)event.xclient.data.l[0] == shell.wm_delete) shell.closed = true;
             break;
-        case DestroyNotify: shell.window = None; shell.closed = true; break;
+        case DestroyNotify:
+            if (event.xdestroywindow.window == shell.window) {
+                shell.retired_window = shell.window;
+                shell.window = None;
+                shell.closed = true;
+                shell.mapped = false;
+            }
+            break;
         case MapNotify:
             shell.mapped = true;
             if (shell.vulkan) post(UI_RESIZE, shell.width, shell.height, 0);
+            else repaint();
             break;
         case UnmapNotify: shell.mapped = false; break;
         case Expose:
@@ -430,8 +462,9 @@ void ui_close(void) {
 }
 
 bool ui_present(const UiDraw *draws, size_t count) {
-    if (!selected || !shell.display || shell.closed || shell.width < 1 || shell.height < 1 ||
+    if (!selected || !shell.display || shell.width < 1 || shell.height < 1 ||
         shell.width > 8192 || shell.height > 8192) return false;
+    if (!shell.window || shell.closed) return true;
     if (shell.vulkan) {
         if (!shell.mapped) return true;
         UiVulkanPresent status = ui_vulkan_present(shell.vulkan, shell.width, shell.height, draws, count);

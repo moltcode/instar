@@ -781,35 +781,101 @@ fn reflow(item: Measured, width: Int, available_height: Int,
   let h = reflow_height(result, inner_width, inner_height) + pad_y
   Measured { ..result, h: constrain_height(node.flow, h, available_height) }
 
+fn place_absolute_child(overlay: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
+  let flow = overlay.node.flow
+  let margin = flow.margin
+  let left = flow.left_offset.unwrap_or(0)
+  let right = flow.right_offset.unwrap_or(0)
+  let width = absolute_width(overlay, inner.w)
+  let bottom = flow.bottom_offset.unwrap_or(0)
+  let stretch_h = flow.top_set and flow.bottom_offset != None and overlay.node.height < 0
+  let natural_h = if stretch_h { inner.h - flow.top_offset - bottom - margin.top - margin.bottom } else { overlay.h }
+  let height = constrain_height(flow, resolve_fraction(flow.height_fraction, inner.h, natural_h), inner.h)
+  let x = if flow.left_offset == None and flow.right_offset != None { inner.w - right - width - margin.right } else { left + margin.left }
+  let from_bottom = not flow.top_set and flow.bottom_offset != None
+  let y = if from_bottom { inner.h - bottom - height - margin.bottom } else { flow.top_offset + margin.top }
+  let box = rect(inner.x + x, inner.y + y, width, height)
+  place_child(overlay, box, clip, layout)
+
+fn place_flow_and_absolute(item: Measured, flow_children: List<Measured>, inner: Rect, clip: Rect, layout: Layout, basis_size: Int) -> Unit
+  let horizontal = item.node.kind == Row
+  let available = if horizontal { inner.w } else { inner.h }
+  let spacing = item.node.spacing
+  let allocation = allocate_flow(flow_children, horizontal, available, basis_size, spacing)
+  let remaining = allocation.remaining
+  let justification = item.node.flow.justify
+  let gap_count = math::max(1, flow_children.len() - 1)
+  let start = match justification
+    JustifyCenter => remaining / 2
+    JustifyEnd => remaining
+    _ => 0
+  var cursor = (if horizontal { inner.x } else { inner.y }) + start
+  var position = 0
+  let align = item.node.flow.align
+  var baseline = 0
+  if horizontal and align == AlignBaseline
+    for child in flow_children
+      let margin = child.node.flow.margin
+      let space = math::max(0, inner.h - margin.top - margin.bottom)
+      baseline = math::max(baseline, margin.top + item_baseline(child, cross_size(child, align, true, space)))
+  for child in item.children
+    if child.node.flow.absolute
+      place_absolute_child(child, inner, clip, layout)
+      continue
+    if child.node.anchor != None
+      continue
+    let main = allocation.sizes[position]
+    let margin = child.node.flow.margin
+    let cross_room = if horizontal { math::max(0, inner.h - margin.top - margin.bottom) } else { math::max(0, inner.w - margin.left - margin.right) }
+    let cross = cross_size(child, align, horizontal, cross_room)
+    let shift = if horizontal and align == AlignBaseline
+      baseline - margin.top - item_baseline(child, cross)
+    else
+      cross_offset(align, horizontal, cross_room - cross)
+    let main_height = if horizontal { 0 } else { constrain_height(child.node.flow, main - margin.top - margin.bottom, basis_size) }
+    let box = if horizontal
+      rect(cursor + margin.left, inner.y + margin.top + shift, main - margin.left - margin.right, cross)
+    else
+      rect(inner.x + margin.left + shift, cursor + margin.top, cross, main_height)
+    let flow = child.node.flow
+    let x = flow.left_offset.unwrap_or(0 - flow.right_offset.unwrap_or(0))
+    let y = if flow.top_set { flow.top_offset } else { flow.top_offset - flow.bottom_offset.unwrap_or(0) }
+    place_child(child, Rect { ..box, x: box.x + x, y: box.y + y }, clip, layout)
+    let distributed = if justification == JustifyBetween
+      remaining * (position + 1) / gap_count - remaining * position / gap_count
+    else
+      0
+    position = position + 1
+    let main_extent = if horizontal { main } else { main_height + margin.top + margin.bottom }
+    cursor = cursor + main_extent + spacing + distributed
+
 fn children_flow(item: Measured, inner: Rect, clip: Rect, layout: Layout, viewport: Rect) -> Unit
   let children = item.children.filter(|child| not out_of_flow(child))
   let horizontal = item.node.kind == Row
   let basis_size = if horizontal { viewport.w } else { viewport.h }
   if item.node.flow.wrap
+    var seen_flow = false
+    for overlay in item.children
+      if not out_of_flow(overlay)
+        seen_flow = true
+      else if not seen_flow and overlay.node.flow.absolute
+        place_absolute_child(overlay, inner, clip, layout)
     let lines = flow_lines(children, horizontal, basis_size, item.node.spacing)
     var cursor = if horizontal { inner.y } else { inner.x }
     for line in lines
       let area = if horizontal { rect(inner.x, cursor, inner.w, line.cross) } else { rect(cursor, inner.y, line.cross, inner.h) }
       place_flow_line(item, line.children, area, clip, layout, basis_size)
       cursor = cursor + line.cross + item.node.spacing
+    seen_flow = false
+    for overlay in item.children
+      if not out_of_flow(overlay)
+        seen_flow = true
+      else if seen_flow and overlay.node.flow.absolute
+        place_absolute_child(overlay, inner, clip, layout)
   else
-    place_flow_line(item, children, inner, clip, layout, basis_size)
+    place_flow_and_absolute(item, children, inner, clip, layout, basis_size)
   for overlay in item.children
-    let flow = overlay.node.flow
-    if flow.absolute
-      let margin = flow.margin
-      let left = flow.left_offset.unwrap_or(0)
-      let right = flow.right_offset.unwrap_or(0)
-      let width = absolute_width(overlay, inner.w)
-      let bottom = flow.bottom_offset.unwrap_or(0)
-      let stretch_h = flow.top_set and flow.bottom_offset != None and overlay.node.height < 0
-      let natural_h = if stretch_h { inner.h - flow.top_offset - bottom - margin.top - margin.bottom } else { overlay.h }
-      let height = constrain_height(flow, resolve_fraction(flow.height_fraction, inner.h, natural_h), inner.h)
-      let x = if flow.left_offset == None and flow.right_offset != None { inner.w - right - width - margin.right } else { left + margin.left }
-      let from_bottom = not flow.top_set and flow.bottom_offset != None
-      let y = if from_bottom { inner.h - bottom - height - margin.bottom } else { flow.top_offset + margin.top }
-      let box = rect(inner.x + x, inner.y + y, width, height)
-      place_child(overlay, box, clip, layout)
+    if overlay.node.flow.absolute
       continue
     match overlay.node.anchor
       Some(anchor) =>

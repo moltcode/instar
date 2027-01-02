@@ -53,7 +53,9 @@ static char *make_env_entry(const char *key, const char *val) {
 }
 
 static bool is_ui_env_key(const char *entry) {
-    return strncmp(entry, "INSTAR_UI_", 10) == 0;
+    return strncmp(entry, "INSTAR_UI_", 10) == 0 &&
+           strncmp(entry, "INSTAR_UI_BACKEND=", sizeof("INSTAR_UI_BACKEND=") - 1) != 0 &&
+           strncmp(entry, "INSTAR_UI_PROFILE=", sizeof("INSTAR_UI_PROFILE=") - 1) != 0;
 }
 
 int instar_driver_ui(const char *root, const char *executable, int argc, char **argv) {

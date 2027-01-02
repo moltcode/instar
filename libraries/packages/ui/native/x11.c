@@ -1,4 +1,4 @@
-#include "ui.h"
+#include "linux_render.h"
 
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -9,8 +9,10 @@
 #include <stdlib.h>
 #include <locale.h>
 #include <string.h>
-
-bool ui_rasterize(uint8_t *rgba, int width, int height, int scale, const UiDraw *draws, size_t count);
+#include <poll.h>
+#include <pthread.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
 
 typedef struct UiX11Window {
     struct UiX11Window *next;
@@ -24,9 +26,11 @@ typedef struct UiX11Window {
     XIC input_context;
     bool held_keys[256];
     cairo_surface_t *output, *image;
+    UiVulkan *vulkan;
+    UiLinuxBackend backend;
     uint64_t pid;
     int width, height;
-    bool closed;
+    bool closed, mapped;
     Cursor cursor;
     int cursor_style;
     char *text;
@@ -47,7 +51,7 @@ bool ui_select_window(int64_t id) {
 }
 
 static int modifiers(unsigned state) {
-    return !!(state & ShiftMask) | (!!(state & ControlMask) << 1) |
+    return (!!(state & ShiftMask)) | (!!(state & ControlMask) << 1) |
            (!!(state & Mod1Mask) << 2) | (!!(state & Mod4Mask) << 3);
 }
 
@@ -69,7 +73,7 @@ static void repaint(void) {
 static void resize(int w, int h) {
     if (w == shell.width && h == shell.height) return;
     // Match the drawable immediately, then let the actor produce a new frame.
-    cairo_xlib_surface_set_size(shell.output, w, h);
+    if (shell.output) cairo_xlib_surface_set_size(shell.output, w, h);
     shell.width = w;
     shell.height = h;
     post(UI_RESIZE, w, h, 0);
@@ -231,6 +235,43 @@ static void selection_notify(const XSelectionEvent *event) {
     if (data) XFree(data);
 }
 
+static pthread_once_t init_xlib = PTHREAD_ONCE_INIT;
+static pthread_once_t init_wake = PTHREAD_ONCE_INIT;
+static int wake_fd = -1;
+
+static void initialize_xlib(void) { XInitThreads(); }
+static void initialize_wake(void) { wake_fd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC); }
+
+void ui_wake_frame(void) {
+    pthread_once(&init_wake, initialize_wake);
+    if (wake_fd >= 0) (void)eventfd_write(wake_fd, 1);
+}
+
+void ui_wait_frame(bool active) {
+    pthread_once(&init_wake, initialize_wake);
+    struct pollfd input[65] = {{.fd = wake_fd, .events = POLLIN}};
+    nfds_t count = 1;
+    for (UiX11Window *w = windows; w && count < sizeof(input) / sizeof(input[0]); w = w->next) {
+        if (w->closed) continue;
+        if (XEventsQueued(w->display, QueuedAlready)) return;
+        input[count++] = (struct pollfd){.fd = ConnectionNumber(w->display), .events = POLLIN};
+    }
+    if (poll(input, count, active ? 8 : 12) > 0 && (input[0].revents & POLLIN)) {
+        eventfd_t wake;
+        (void)eventfd_read(wake_fd, &wake);
+    }
+}
+
+static bool open_software(void) {
+    int screen = DefaultScreen(shell.display);
+    shell.output = cairo_xlib_surface_create(shell.display, shell.window, DefaultVisual(shell.display, screen),
+                                            shell.width, shell.height);
+    if (cairo_surface_status(shell.output) == CAIRO_STATUS_SUCCESS) return true;
+    cairo_surface_destroy(shell.output);
+    shell.output = NULL;
+    return false;
+}
+
 bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id, bool unified_titlebar) {
     (void)unified_titlebar;
     if (ui_select_window(id)) return false;
@@ -239,19 +280,15 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id,
     shell.id = id;
     shell.next = windows;
     windows = selected;
+    pthread_once(&init_xlib, initialize_xlib);
     shell.display = XOpenDisplay(NULL);
-    if (!selected || !shell.display) {
+    if (!shell.display) {
         ui_close();
         return false;
     }
     int screen = DefaultScreen(shell.display);
     shell.window = XCreateSimpleWindow(shell.display, RootWindow(shell.display, screen),
                                        0, 0, (unsigned)width, (unsigned)height, 0, 0, WhitePixel(shell.display, screen));
-    shell.output = cairo_xlib_surface_create(shell.display, shell.window, DefaultVisual(shell.display, screen), width, height);
-    if (cairo_surface_status(shell.output) != CAIRO_STATUS_SUCCESS) {
-        ui_close();
-        return false;
-    }
     shell.pid = pid;
     shell.width = width;
     shell.height = height;
@@ -274,8 +311,26 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id,
     XSelectInput(shell.display, shell.window, ExposureMask | StructureNotifyMask | KeyPressMask | KeyReleaseMask | FocusChangeMask |
                  ButtonPressMask | ButtonReleaseMask | PointerMotionMask | LeaveWindowMask);
     XMapWindow(shell.display, shell.window);
-    XFlush(shell.display);
-    return true;
+    shell.backend = ui_linux_backend();
+    if (shell.backend != UI_BACKEND_SOFTWARE) {
+        XSync(shell.display, False);
+        shell.vulkan = ui_vulkan_open(shell.display, shell.window);
+        if (shell.vulkan) return true;
+        if (shell.backend == UI_BACKEND_VULKAN) {
+            ui_linux_profile("Vulkan X11 initialization failed");
+            ui_close();
+            return false;
+        }
+        ui_linux_profile("Vulkan X11 unavailable, using Cairo");
+    } else {
+        ui_linux_profile("Cairo X11");
+    }
+    if (open_software()) {
+        XFlush(shell.display);
+        return true;
+    }
+    ui_close();
+    return false;
 }
 
 void ui_activate(bool force) {
@@ -314,7 +369,17 @@ bool ui_pump(void) {
             if ((Atom)event.xclient.data.l[0] == shell.wm_delete) shell.closed = true;
             break;
         case DestroyNotify: shell.window = None; shell.closed = true; break;
-        case Expose: if (!event.xexpose.count) repaint(); break;
+        case MapNotify:
+            shell.mapped = true;
+            if (shell.vulkan) post(UI_RESIZE, shell.width, shell.height, 0);
+            break;
+        case UnmapNotify: shell.mapped = false; break;
+        case Expose:
+            if (!event.xexpose.count) {
+                if (shell.vulkan) post(UI_RESIZE, shell.width, shell.height, 0);
+                else repaint();
+            }
+            break;
         case ConfigureNotify: resize(event.xconfigure.width, event.xconfigure.height); break;
         case MotionNotify: post(UI_POINTER, event.xmotion.x, event.xmotion.y, modifiers(event.xmotion.state)); break;
         case LeaveNotify: post(UI_LEAVE, 0, 0, modifiers(event.xcrossing.state)); break;
@@ -345,6 +410,7 @@ bool ui_pump(void) {
 
 void ui_close(void) {
     if (!selected) return;
+    ui_vulkan_close(shell.vulkan);
     if (shell.output) cairo_surface_destroy(shell.output);
     if (shell.image) cairo_surface_destroy(shell.image);
     if (shell.display) {
@@ -365,6 +431,23 @@ void ui_close(void) {
 bool ui_present(const UiDraw *draws, size_t count) {
     if (!selected || !shell.display || shell.closed || shell.width < 1 || shell.height < 1 ||
         shell.width > 8192 || shell.height > 8192) return false;
+    if (shell.vulkan) {
+        if (!shell.mapped) return true;
+        UiVulkanPresent status = ui_vulkan_present(shell.vulkan, shell.width, shell.height, draws, count);
+        if (status == UI_VULKAN_PRESENTED) return true;
+        if (status == UI_VULKAN_RETRY) {
+            post(UI_RESIZE, shell.width, shell.height, 0);
+            return true;
+        }
+        ui_vulkan_close(shell.vulkan);
+        shell.vulkan = NULL;
+        if (shell.backend == UI_BACKEND_VULKAN) {
+            ui_linux_profile("Vulkan presentation failed");
+            return false;
+        }
+        ui_linux_profile("Vulkan presentation failed, using Cairo");
+    }
+    if (!shell.output && (shell.backend == UI_BACKEND_VULKAN || !open_software())) return false;
     cairo_surface_t *img = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, shell.width, shell.height);
     if (cairo_surface_status(img) != CAIRO_STATUS_SUCCESS) {
         cairo_surface_destroy(img);

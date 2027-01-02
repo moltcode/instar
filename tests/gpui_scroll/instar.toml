@@ -8,3 +8,7 @@ gpui = { path = "../../libraries/packages/gpui" }
 [native.darwin]
 sources = ["scroll.m"]
 frameworks = ["AppKit"]
+
+[native.linux]
+sources = ["scroll.c"]
+pkg_config = ["x11"]

@@ -36,7 +36,7 @@ V ui_native_cursor(int argc, V *args);
 V ui_native_clipboard(int argc, V *args);
 V ui_native_pasteboard(int argc, V *args);
 
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 void ui_wait_frame(bool active);
 void ui_wake_frame(void);
 #endif
@@ -54,7 +54,7 @@ V gpui_shell_is_paced(int argc, V *args) {
 V gpui_shell_wait(int argc, V *args) {
     (void)argc;
     (void)args;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
     ui_wait_frame(instar_ffi_as_bool(args[0]));
     return instar_ffi_bool(true);
 #else
@@ -65,7 +65,7 @@ V gpui_shell_wait(int argc, V *args) {
 V gpui_shell_wake(int argc, V *args) {
     (void)argc;
     (void)args;
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
     ui_wake_frame();
 #endif
     return VUNIT;

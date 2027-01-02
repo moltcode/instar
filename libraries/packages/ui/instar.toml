@@ -10,8 +10,8 @@ libs = ["z", "m"]
 sources = ["native/metal.m"]
 frameworks = ["AppKit", "Metal", "QuartzCore", "CoreText", "CoreGraphics", "CoreVideo"]
 
-# Cairo paints to PNG and X11 windows. GdkPixbuf loads lazily for raster files.
+# Vulkan loads dynamically. Cairo supplies glyph and asset rasterization and software fallback.
 [native.linux]
-sources = ["native/software.c", "native/x11.c"]
+sources = ["native/software.c", "native/x11.c", "native/vulkan.c"]
 pkg_config = ["cairo", "x11"]
 libs = ["dl"]

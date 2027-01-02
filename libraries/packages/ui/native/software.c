@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "ui.h"
+#include "linux_render.h"
 #include "svg_render.h"
 
 #include <cairo.h>
@@ -9,11 +9,11 @@
 #include <string.h>
 #include <errno.h>
 #include <stdio.h>
+#include <pthread.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 typedef struct {
-    bool tried;
     void *(*new_from_file_at_scale)(const char *, int, int, int, void **);
     int (*get_width)(const void *);
     int (*get_height)(const void *);
@@ -23,30 +23,26 @@ typedef struct {
     void (*unref)(void *);
 } UiPixbufApi;
 
-static UiPixbufApi ui_pixbuf_api(void) {
-    static UiPixbufApi api;
-    if (!api.tried) {
-        api.tried = true;
-        void *lib = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
-        if (lib) {
-            *(void **)&api.new_from_file_at_scale = dlsym(lib, "gdk_pixbuf_new_from_file_at_scale");
-            *(void **)&api.get_width = dlsym(lib, "gdk_pixbuf_get_width");
-            *(void **)&api.get_height = dlsym(lib, "gdk_pixbuf_get_height");
-            *(void **)&api.read_pixels = dlsym(lib, "gdk_pixbuf_read_pixels");
-            *(void **)&api.get_n_channels = dlsym(lib, "gdk_pixbuf_get_n_channels");
-            *(void **)&api.get_rowstride = dlsym(lib, "gdk_pixbuf_get_rowstride");
-            *(void **)&api.unref = dlsym(lib, "g_object_unref");
-            if (!api.unref) {
-                void *gobj = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
-                if (gobj) *(void **)&api.unref = dlsym(gobj, "g_object_unref");
-            }
-            if (!api.new_from_file_at_scale || !api.get_width || !api.get_height ||
-                !api.read_pixels || !api.get_n_channels || !api.get_rowstride || !api.unref) {
-                api.new_from_file_at_scale = NULL;
-            }
-        }
+static UiPixbufApi pixbuf;
+static pthread_once_t pixbuf_once = PTHREAD_ONCE_INIT;
+
+static void load_pixbuf(void) {
+    void *lib = dlopen("libgdk_pixbuf-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
+    if (!lib) return;
+    *(void **)&pixbuf.new_from_file_at_scale = dlsym(lib, "gdk_pixbuf_new_from_file_at_scale");
+    *(void **)&pixbuf.get_width = dlsym(lib, "gdk_pixbuf_get_width");
+    *(void **)&pixbuf.get_height = dlsym(lib, "gdk_pixbuf_get_height");
+    *(void **)&pixbuf.read_pixels = dlsym(lib, "gdk_pixbuf_read_pixels");
+    *(void **)&pixbuf.get_n_channels = dlsym(lib, "gdk_pixbuf_get_n_channels");
+    *(void **)&pixbuf.get_rowstride = dlsym(lib, "gdk_pixbuf_get_rowstride");
+    *(void **)&pixbuf.unref = dlsym(lib, "g_object_unref");
+    if (!pixbuf.unref) {
+        void *gobj = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
+        if (gobj) *(void **)&pixbuf.unref = dlsym(gobj, "g_object_unref");
     }
-    return api;
+    if (!pixbuf.get_width || !pixbuf.get_height || !pixbuf.read_pixels ||
+        !pixbuf.get_n_channels || !pixbuf.get_rowstride || !pixbuf.unref)
+        pixbuf.new_from_file_at_scale = NULL;
 }
 
 typedef struct {
@@ -54,7 +50,7 @@ typedef struct {
     uint8_t *rgba;
 } Surface;
 
-static char *cairo_string(const char *value, size_t length) {
+char *ui_cairo_string(const char *value, size_t length) {
     char *text = malloc(length + 1);
     if (text) {
         for (size_t i = 0; i < length; i++) text[i] = value[i] ? value[i] : ' ';
@@ -63,8 +59,8 @@ static char *cairo_string(const char *value, size_t length) {
     return text;
 }
 
-static void font(cairo_t *ctx, float size, int weight, const char *family, size_t family_len, int slant) {
-    char *name = family_len ? cairo_string(family, family_len) : NULL;
+void ui_cairo_font(cairo_t *ctx, float size, int weight, const char *family, size_t family_len, int slant) {
+    char *name = family_len ? ui_cairo_string(family, family_len) : NULL;
     cairo_font_slant_t tilt = slant == 1 ? CAIRO_FONT_SLANT_ITALIC :
                               slant == 2 ? CAIRO_FONT_SLANT_OBLIQUE : CAIRO_FONT_SLANT_NORMAL;
     cairo_select_font_face(ctx, name ? name : "Sans", tilt,
@@ -110,11 +106,11 @@ bool ui_dark_appearance(void) {
 
 int64_t ui_measure_text(const char *value, size_t length, int size, int weight,
                         const char *family, size_t family_len, int slant) {
-    char *text = cairo_string(value, length);
+    char *text = ui_cairo_string(value, length);
     if (!text) return 0;
     cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_A8, 0, 0);
     cairo_t *ctx = cairo_create(surface);
-    font(ctx, size, weight, family, family_len, slant);
+    ui_cairo_font(ctx, size, weight, family, family_len, slant);
     cairo_text_extents_t ink;
     cairo_text_extents(ctx, text, &ink);
     int64_t width = (int64_t)ceil(fmax(ink.x_advance, ink.x_bearing + ink.width));
@@ -211,13 +207,13 @@ static bool label(Surface s, UiDraw d) {
     int y1 = (int)fminf((d.clip.y + d.clip.h) * s.scale, s.height);
     if (x1 <= x0 || y1 <= y0) return true;
     size_t family_len = (size_t)d.blur;
-    char *text = cairo_string(d.label + family_len, d.length - family_len);
+    char *text = ui_cairo_string(d.label + family_len, d.length - family_len);
     if (!text) return false;
     cairo_surface_t *mask = cairo_image_surface_create(CAIRO_FORMAT_A8, x1 - x0, y1 - y0);
     cairo_t *ctx = cairo_create(mask);
     cairo_translate(ctx, -x0, -y0);
     cairo_scale(ctx, s.scale, s.scale);
-    font(ctx, d.size, (int)d.border, d.label, family_len, (int)d.radius);
+    ui_cairo_font(ctx, d.size, (int)d.border, d.label, family_len, (int)d.radius);
     cairo_move_to(ctx, d.box.x, d.box.y);
     cairo_show_text(ctx, text);
     bool ok = cairo_status(ctx) == CAIRO_STATUS_SUCCESS;
@@ -240,7 +236,8 @@ static bool label(Surface s, UiDraw d) {
 }
 
 static cairo_surface_t *decode_image(const char *path, int max_width, int max_height) {
-    UiPixbufApi pb = ui_pixbuf_api();
+    pthread_once(&pixbuf_once, load_pixbuf);
+    UiPixbufApi pb = pixbuf;
     if (!pb.new_from_file_at_scale) {
         cairo_surface_t *png = cairo_image_surface_create_from_png(path);
         if (cairo_surface_status(png) == CAIRO_STATUS_SUCCESS) return png;
@@ -313,7 +310,7 @@ static void path_op(void *context, char command, const double *p) {
     }
 }
 
-static bool paint_path(cairo_t *ctx, UiDraw draw) {
+bool ui_cairo_path(cairo_t *ctx, UiDraw draw) {
     if (!ui_trace_path(draw, path_op, ctx)) return false;
     UiColor color = ui_color(draw.fill);
     cairo_set_source_rgba(ctx, color.r, color.g, color.b, color.a);
@@ -370,33 +367,44 @@ static void svg_end(void *canvas) {
 
 static const SvgBackend svg_backend = {svg_begin, svg_draw, svg_end};
 
+static cairo_user_data_key_t svg_image_key;
+
+static void release_svg(void *image) {
+    ui_svg_release(image);
+}
+
+cairo_surface_t *ui_cairo_asset(UiDraw d, int scale) {
+    if (d.kind == UI_RGBA_IMAGE) return raw_image(d);
+    if (d.kind == UI_IMAGE) {
+        char *path = ui_copy_path(d);
+        if (!path) return NULL;
+        int w = (int)fminf(4096, ceilf(d.box.w * scale));
+        int h = (int)fminf(4096, ceilf(d.box.h * scale));
+        if (d.size == UI_IMAGE_SCALE_DOWN) w = h = -1;
+        cairo_surface_t *image = decode_image(path, w, h);
+        free(path);
+        return image;
+    }
+    SvgImage *svg = ui_svg_image(d, scale, &svg_backend);
+    if (!svg) return NULL;
+    int w = ui_svg_width(svg), h = ui_svg_height(svg);
+    cairo_surface_t *image = cairo_image_surface_create_for_data((unsigned char *)ui_svg_pixels(svg),
+                                                                 CAIRO_FORMAT_ARGB32, w, h, w * 4);
+    if (cairo_surface_set_user_data(image, &svg_image_key, svg, release_svg) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(image);
+        ui_svg_release(svg);
+        return NULL;
+    }
+    return image;
+}
+
 static void asset(Surface s, UiDraw d) {
     if (d.box.w <= 0 || d.box.h <= 0 || d.clip.w <= 0 || d.clip.h <= 0) return;
-    cairo_surface_t *image = NULL;
-    SvgImage *svg = NULL;
     bool repeat = d.kind == UI_RGBA_IMAGE && d.size == UI_IMAGE_REPEAT;
-    if (d.kind == UI_RGBA_IMAGE) {
-        image = raw_image(d);
-    } else if (d.kind == UI_IMAGE) {
-        char *path = ui_copy_path(d);
-        if (path) {
-            int w = (int)fminf(4096, ceilf(d.box.w * s.scale));
-            int h = (int)fminf(4096, ceilf(d.box.h * s.scale));
-            if (d.size == UI_IMAGE_SCALE_DOWN) w = h = -1;
-            image = decode_image(path, w, h);
-            free(path);
-        }
-    } else if (d.kind == UI_SVG || d.kind == UI_SVG_PATH) {
-        svg = ui_svg_image(d, s.scale, &svg_backend);
-        if (svg) {
-            int w = ui_svg_width(svg), h = ui_svg_height(svg);
-            image = cairo_image_surface_create_for_data((unsigned char *)ui_svg_pixels(svg), CAIRO_FORMAT_ARGB32,
-                                                         w, h, w * 4);
-        }
-    }
+    bool svg = d.kind == UI_SVG || d.kind == UI_SVG_PATH;
+    cairo_surface_t *image = d.kind == UI_PATH ? NULL : ui_cairo_asset(d, s.scale);
     if (d.kind != UI_PATH && (!image || cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)) {
         if (image) cairo_surface_destroy(image);
-        ui_svg_release(svg);
         return;
     }
 
@@ -425,7 +433,7 @@ static void asset(Surface s, UiDraw d) {
         cairo_clip(ctx);
         bool drawn = true;
         if (d.kind == UI_PATH) {
-            drawn = paint_path(ctx, d);
+            drawn = ui_cairo_path(ctx, d);
         } else {
             double w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
             UiRect fit = repeat ? (UiRect){d.box.x, d.box.y, w, h} :
@@ -467,7 +475,6 @@ static void asset(Surface s, UiDraw d) {
         cairo_surface_destroy(layer);
     }
     if (image) cairo_surface_destroy(image);
-    ui_svg_release(svg);
 }
 
 bool ui_rasterize(uint8_t *rgba, int width, int height, int scale, const UiDraw *draws, size_t count) {
@@ -485,7 +492,7 @@ bool ui_rasterize(uint8_t *rgba, int width, int height, int scale, const UiDraw 
     return true;
 }
 
-bool ui_capture(const char *path, int width, int height, int scale, const UiDraw *draws, size_t count) {
+bool ui_software_capture(const char *path, int width, int height, int scale, const UiDraw *draws, size_t count) {
     Surface s = {.width = width * scale, .height = height * scale, .scale = scale};
     const size_t pixels = (size_t)s.width * s.height;
     s.rgba = calloc(pixels, 4);

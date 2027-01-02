@@ -128,10 +128,16 @@ bin/fieldnotes --capture-2x bin/fieldnotes-2x.png
 ```
 
 On macOS, AppKit hosts a Metal window and CoreText supplies the glyph atlas.
-Offscreen capture uses Metal without opening a window. The Linux backend
-renders PNGs without a display server and uses Cairo for font rasterization.
-On Debian and Ubuntu, install `libcairo2-dev`, `pkg-config` and a sans-serif
-font such as `fonts-dejavu-core` for the desktop tests in `make test`.
+Offscreen capture uses Metal without opening a window. On Linux, Vulkan
+presents through X11 or XWayland and renders offscreen PNGs without a display
+server. The renderer loads `libvulkan.so.1` at runtime and uses Cairo to
+rasterize glyphs and assets. The default `INSTAR_UI_BACKEND=auto` tries Vulkan
+and falls back to Cairo. Set `INSTAR_UI_BACKEND=vulkan` to require Vulkan or
+`INSTAR_UI_BACKEND=software` to use Cairo. Set `INSTAR_UI_PROFILE=1` to log the
+selected device and presentation mode.
+
+On Debian and Ubuntu, install `libcairo2-dev`, `libx11-dev`, `pkg-config` and a
+sans-serif font such as `fonts-dejavu-core` for the desktop tests in `make test`.
 
 ### Build a GPUI app
 
@@ -147,13 +153,16 @@ printable keys and named keys such as Return and Escape.
 ./instar test examples/gpui_demo
 ./instar ui shot examples/gpui_demo --input counter=return --layout bin/gpui.json --out bin/gpui.png
 ./instar ui shot examples/gpui_demo --input counter=return --click activity --input activity=return --click theme --out bin/gpui-dark.png
-./instar run examples/gpui_demo  # Live AppKit window on macOS
+./instar run examples/gpui_demo  # Live desktop window
 ```
 
 For this demo, `--input focus-id=key` focuses a pane and dispatches a keystroke.
 The JSON includes the current focus, revision and visible layout boxes.
-The PNG checks run without a window via Metal on macOS or Cairo on Linux.
+The PNG checks run without a window on macOS and Linux.
 Pass `--scale 2` to capture at Retina resolution with the same logical layout.
+Run `tests/gpui_scroll.sh` to measure the 500-row desktop view. On Linux,
+`INSTAR_SCROLL_HZ=120` sends 120 scroll events per second and the script uses
+Xvfb when `DISPLAY` is unset. Set `INSTAR_SCROLL_VIRTUAL=1` for the uniform list.
 Register a GPUI `AssetSource` with `App::with_assets` to resolve `svg().path(...)`
 within the app. Set `text_color(...)` to tint the SVG's visible pixels.
 Use `Canvas::paint_tiled_image` to repeat a `RenderImage` at its logical size,

@@ -947,6 +947,7 @@ void rt_upgrade_actor_roots(InstarProc *p);
 // Dirty FFI pool internals
 void rt_dirty_init(int workers, int queue_cap);
 void rt_dirty_shutdown(void);
+int rt_dirty_worker_count(void);
 void rt_io_ready_add_locked(RtSched *s, InstarProc *p);
 void rt_io_ready_remove_locked(RtSched *s, InstarProc *p);
 void rt_io_drain_ready(void);

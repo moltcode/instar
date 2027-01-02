@@ -33,10 +33,10 @@ fn r64j_helper_source() -> String
     "    _ => None",
     "",
     "fn rs_str_replace_range(s: String, start: Int, end: Int, repl: String) -> String",
-    "  let n = text::chars(s).len()",
-    "  let a = if start < 0 \u007b 0 \u007d else if start > n \u007b n \u007d else \u007b start \u007d",
-    "  let b = if end < a \u007b a \u007d else if end > n \u007b n \u007d else \u007b end \u007d",
-    "  text::slice(s, 0, a) + repl + text::slice(s, b, n - b)",
+    "  if end < start \u007b panic(\"invalid UTF-8 range\") \u007d",
+    "  let prefix = match text::slice_utf8(s, 0, start) \u007b Some(value) => value, None => panic(\"invalid UTF-8 range\") \u007d",
+    "  let suffix = match text::slice_utf8(s, end, s.len()) \u007b Some(value) => value, None => panic(\"invalid UTF-8 range\") \u007d",
+    "  prefix + repl + suffix",
     "",
     "fn rs_list_skip_while<T>(xs: List<T>, f: fn(T) -> Bool) -> List<T>",
     "  var i = 0",
@@ -541,7 +541,7 @@ fn r64j_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
         None =>
           if r2_j_str(a0, "kind") == "range"
             if r2_j_is_some(a0, "left") and not r2_j_is_some(a0, "right")
-              return Some(r2_expr_ok_pre(s1, "rs_str_get(" + r_code + ", " + ac0 + ", text::chars(" + r_code + ").len())", r_pre + ap))
+              return Some(r2_expr_ok_pre(s1, "rs_str_get(" + r_code + ", " + ac0 + ", " + r_code + ".len())", r_pre + ap))
             if r2_j_is_some(a0, "right") and not r2_j_is_some(a0, "left")
               return Some(r2_expr_ok_pre(s1, "rs_str_get(" + r_code + ", 0, " + ac0 + ")", r_pre + ap))
           else

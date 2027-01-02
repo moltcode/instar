@@ -10,6 +10,13 @@ fn int::narrow(value: Int, bits: Int, signed: Bool) -> Int
     return (value << shift) >> shift
   value & (9223372036854775807 >> (63 - bits))
 
+fn int::try_narrow(value: Int, bits: Int, signed: Bool, source_unsigned: Bool) -> Result<Int, String>
+  let result = int::narrow(value, bits, signed)
+  if result != value or (value < 0 and signed == source_unsigned)
+    Err("integer is out of range")
+  else
+    Ok(result)
+
 fn int::wrapping_add(a: Int, b: Int, bits: Int, signed: Bool) -> Int
   int::narrow(instar_int_wrapping_add(a, b), bits, signed)
 

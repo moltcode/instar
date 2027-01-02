@@ -114,7 +114,8 @@ test v3b_bytes_helpers_const_match_and_mut_buf
     Ok(s) => s
     Err(_) => ""
   assert(hsrc.contains("fn rs_bytes_rev("))
-  assert(hsrc.contains("fn rs_bytes_copy_slice("))
+  let emitted = fs::read_file(path::join(out_dir, "src/lib.ins")).unwrap_or("")
+  assert(emitted.contains("bytes::copy_slice("))
   assert(hsrc.contains("fn rs_bytes_from_list("))
   assert(hsrc.contains("fn rs_collect_map_results"))
   let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "import std::bytes\nfn main() -> Unit\n  assert(classify(10) == 1)\n  assert(classify(20) == 2)\n  assert(classify(99) == 0)\n  assert(build_len() == 2)\n  assert(rev_first(rs_bytes_from_list([1, 2, 9])) == 9)\n")

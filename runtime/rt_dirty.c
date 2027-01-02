@@ -28,8 +28,9 @@ typedef struct DirtyPool {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     pthread_t *threads;
+    int worker_limit;
     int worker_count;
-    bool started;
+    int busy_workers;
     bool stop;
 
     DirtyTask **queue;
@@ -61,11 +62,16 @@ static void *dirty_worker_main(void *arg) {
         DirtyTask *task = g_dirty.queue[g_dirty.head];
         g_dirty.head = (g_dirty.head + 1) % g_dirty.cap;
         g_dirty.len--;
+        g_dirty.busy_workers++;
         pthread_mutex_unlock(&g_dirty.mu);
 
         if (task->fn) task->fn(task->ud);
         // Count the completed op before waking the caller so callers observe it immediately.
         atomic_fetch_add_explicit(&g_dirty.stat_ops, 1, memory_order_release);
+
+        pthread_mutex_lock(&g_dirty.mu);
+        g_dirty.busy_workers--;
+        pthread_mutex_unlock(&g_dirty.mu);
 
         RtSched *s = task->sched;
         bool caller_gone = false;
@@ -105,37 +111,35 @@ void rt_dirty_init(int workers, int queue_cap) {
     memset(&g_dirty, 0, sizeof(g_dirty));
     pthread_mutex_init(&g_dirty.mu, NULL);
     pthread_cond_init(&g_dirty.cv, NULL);
-    g_dirty.worker_count = workers > 0 ? workers : 4;
+    g_dirty.worker_limit = workers > 0 ? workers : 4;
     g_dirty.cap = queue_cap > 0 ? queue_cap : 1024;
     g_dirty.queue = (DirtyTask **)calloc((size_t)g_dirty.cap, sizeof(DirtyTask *));
     atomic_init(&g_dirty.stat_ops, 0);
     g_dirty_inited = true;
 }
 
-static void rt_dirty_ensure_started_locked(void) {
-    if (g_dirty.started) return;
-    g_dirty.threads = (pthread_t *)calloc((size_t)g_dirty.worker_count, sizeof(pthread_t));
-    for (int i = 0; i < g_dirty.worker_count; i++) {
-        pthread_create(&g_dirty.threads[i], NULL, dirty_worker_main, NULL);
-    }
-    g_dirty.started = true;
+static void rt_dirty_grow_locked(void) {
+    // Cover the incoming job only if the queued jobs already need all idle workers.
+    if (g_dirty.worker_count >= g_dirty.worker_limit ||
+        g_dirty.len < g_dirty.worker_count - g_dirty.busy_workers) return;
+    if (!g_dirty.threads)
+        g_dirty.threads = calloc((size_t)g_dirty.worker_limit, sizeof(pthread_t));
+    if (g_dirty.threads &&
+        pthread_create(&g_dirty.threads[g_dirty.worker_count], NULL, dirty_worker_main, NULL) == 0)
+        g_dirty.worker_count++;
 }
 
 void rt_dirty_shutdown(void) {
     if (!g_dirty_inited) return;
     rt_net_signal_shutdown();
-    if (g_dirty.started) {
-        pthread_mutex_lock(&g_dirty.mu);
-        g_dirty.stop = true;
-        pthread_cond_broadcast(&g_dirty.cv);
-        pthread_mutex_unlock(&g_dirty.mu);
-        for (int i = 0; i < g_dirty.worker_count; i++) {
-            pthread_join(g_dirty.threads[i], NULL);
-        }
-        free(g_dirty.threads);
-        g_dirty.threads = NULL;
-        g_dirty.started = false;
+    pthread_mutex_lock(&g_dirty.mu);
+    g_dirty.stop = true;
+    pthread_cond_broadcast(&g_dirty.cv);
+    pthread_mutex_unlock(&g_dirty.mu);
+    for (int i = 0; i < g_dirty.worker_count; i++) {
+        pthread_join(g_dirty.threads[i], NULL);
     }
+    free(g_dirty.threads);
     free(g_dirty.queue);
     g_dirty.queue = NULL;
     pthread_cond_destroy(&g_dirty.cv);
@@ -174,7 +178,7 @@ bool rt_io_has_pending(bool include_net) {
     if (include_net && rt_netpoll_has_pending()) return true;
     if (g_dirty_inited) {
         pthread_mutex_lock(&g_dirty.mu);
-        bool p = (g_dirty.started && g_dirty.inflight > 0);
+        bool p = g_dirty.inflight > 0;
         pthread_mutex_unlock(&g_dirty.mu);
         if (p) return true;
     }
@@ -204,6 +208,14 @@ int64_t rt_stat_dirty_rejected(void) {
     int64_t v = g_dirty.stat_rejected;
     pthread_mutex_unlock(&g_dirty.mu);
     return v;
+}
+
+int rt_dirty_worker_count(void) {
+    if (!g_dirty_inited) return 0;
+    pthread_mutex_lock(&g_dirty.mu);
+    int count = g_dirty.worker_count;
+    pthread_mutex_unlock(&g_dirty.mu);
+    return count;
 }
 
 static _Thread_local RtHeld held_outside_actors;
@@ -246,6 +258,10 @@ bool rt_dirty_submit_cancellable(void (*fn)(void *), void (*cancel)(void *),
 
     InstarProc *self = rt_sched->current;
     DirtyTask *task = (DirtyTask *)calloc(1, sizeof(DirtyTask));
+    if (!task) {
+        rt_release();
+        return false;
+    }
     task->fn = fn;
     task->cancel = cancel;
     task->cleanup = cleanup;
@@ -255,8 +271,9 @@ bool rt_dirty_submit_cancellable(void (*fn)(void *), void (*cancel)(void *),
     task->done = false;
 
     pthread_mutex_lock(&g_dirty.mu);
-    rt_dirty_ensure_started_locked();
-    if (g_dirty.len >= g_dirty.cap) {
+    if (!g_dirty.stop && g_dirty.queue && g_dirty.len < g_dirty.cap)
+        rt_dirty_grow_locked();
+    if (g_dirty.stop || !g_dirty.queue || g_dirty.len >= g_dirty.cap || g_dirty.worker_count == 0) {
         g_dirty.stat_rejected++;
         pthread_mutex_unlock(&g_dirty.mu);
         free(task);

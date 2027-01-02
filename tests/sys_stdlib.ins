@@ -1,6 +1,8 @@
 import std::bytes
 import std::env
 import std::int
+import std::io
+import std::net
 import std::notify
 import std::task
 import std::watch
@@ -782,3 +784,80 @@ test endian_bytes_and_wrapping_integers
   assert(int::wrapping_neg(255, 8, false) == 1)
   assert(int::wrapping_shl(1, 9, 8, false) == 2)
   assert(int::wrapping_shr(-1, 1, 64, false) == 9223372036854775807)
+
+test cursor_reads_and_overwrites_byte_ranges
+  let cursor = Cursor::new(bytes("abcd"))
+  assert(cursor.seek(SeekEnd(-3)) == Ok(1))
+  assert(cursor.read_bytes(2) == Ok(bytes("bc")))
+  assert(cursor.write_all(bytes("XY")) == Ok(()))
+  assert(cursor.into_inner() == bytes("abcXY"))
+  assert(cursor.read_bytes(1) == Ok(bytes("")))
+  assert(cursor.seek(SeekCurrent(-6)) == Err(IoError::new(IoInvalidInput, "invalid cursor position")))
+  assert(cursor.position() == 5)
+  let cursor_list = Cursor::new([7])
+  cursor_list.set_position(3)
+  assert(cursor_list.write_bytes(bytes::from_list([8])) == Ok(1))
+  assert(cursor_list.into_inner() == [7, 0, 0, 8])
+
+test join_set_reports_completion_and_cancellation
+  let jobs = JoinSet::new()
+  assert(jobs.join_next() == None)
+  let slow = jobs.spawn_task(|| { sleep(10s); 1 })
+  let _ = jobs.spawn_task(|| 2)
+  assert(jobs.len() == 2)
+  assert(jobs.join_next() == Some(Ok(2)))
+  slow.abort()
+  assert(jobs.join_next() == Some(Err("task exited: Killed")))
+  assert(jobs.is_empty())
+  let _ = jobs.spawn_task(|| panic("broken worker"))
+  assert(jobs.join_next() == Some(Err("task panicked: broken worker")))
+  jobs.close()
+
+test unix_stream_pair_and_udp_datagrams
+  let (first, second) = match UnixStream::pair() { Ok(pair) => pair, Err(e) => panic(e.display_str()) }
+  assert(second.set_nonblocking(true) == Ok(()))
+  match second.read_bytes(8)
+    Err(error) => assert(error.kind() == IoWouldBlock)
+    Ok(_) => assert(false)
+  assert(first.write_all(bytes("hello")) == Ok(()))
+  assert(second.read_bytes(8) == Ok(bytes("hello")))
+  assert(first.shutdown(SocketWrite) == Ok(()))
+  assert(second.read_bytes(8) == Ok(bytes("")))
+  assert(first.close() == Ok(()))
+  assert(second.close() == Ok(()))
+
+  let sender = match UdpSocket::bind("127.0.0.1:0") { Ok(sock) => sock, Err(e) => panic(e.display_str()) }
+  let receiver = match UdpSocket::bind("127.0.0.1:0") { Ok(sock) => sock, Err(e) => panic(e.display_str()) }
+  let address = match receiver.local_addr() { Ok(addr) => addr, Err(e) => panic(e.display_str()) }
+  let source = match sender.local_addr() { Ok(addr) => addr, Err(e) => panic(e.display_str()) }
+  assert(receiver.set_read_timeout(Some(1s)) == Ok(()))
+  assert(sender.send_to(bytes("abcdef"), address) == Ok(6))
+  assert(sender.send_to(bytes(""), address) == Ok(0))
+  assert(receiver.recv_bytes(3) == Ok((bytes("abc"), source)))
+  assert(receiver.recv_bytes(3) == Ok((bytes(""), source)))
+  assert(sender.close() == Ok(()))
+  assert(receiver.close() == Ok(()))
+
+test unix_stream_connect_preserves_os_error_kind
+  let path = match fs::temp_dir("is-") { Ok(dir) => dir, Err(e) => panic(e) }
+  match UnixStream::connect(path + "/missing.sock")
+    Err(error) => assert(error.kind() == IoNotFound and error.raw_os_error() != None)
+    Ok(stream) =>
+      let _ = stream.close()
+      assert(false)
+  let socket_path = path + "/listen.sock"
+  let listener = match net::listen_unix(socket_path) { Ok(server) => server, Err(e) => panic(e) }
+  let client = match UnixStream::connect(socket_path) { Ok(stream) => stream, Err(e) => panic(e.display_str()) }
+  let server = match net::accept(listener, 1000) { Ok(Some(conn)) => conn, _ => panic("Unix accept failed") }
+  assert(client.write_all(bytes("ping")) == Ok(()))
+  assert(net::read_exact(server, 4, 1000) == Ok(Some(bytes("ping"))))
+  assert(net::close(server) == Ok(()))
+  assert(net::close_listener(listener) == Ok(()))
+  assert(client.close() == Ok(()))
+
+  match fs::open_ro_io(path + "/missing-file")
+    Err(error) => assert(error.kind() == IoNotFound and error.raw_os_error() != None)
+    Ok(file) =>
+      let _ = fs::close(file)
+      assert(false)
+  assert(fs::remove_all(path) == Ok(()))

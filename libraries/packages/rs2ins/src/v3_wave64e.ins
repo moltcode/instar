@@ -303,6 +303,12 @@ fn r64e_lookup_map_val(fkey: String, st: R2State) -> Option<String>
   match st.dep_map_val_types.get(fkey)
     Some(v) => return Some(v)
     None => ()
+  if starts_with(fkey, "__fn_opt_ret__::") or starts_with(fkey, "__fn_result_err__::")
+    let parts = text::split(fkey, "::")
+    if parts.len() > 3
+      let dep = List::at(parts, 1)
+      let member = text::join(list::drop(parts, 2), "::")
+      return st.dep_map_val_types.get(dep + "::" + List::at(parts, 0) + "::" + member)
   if fkey.contains("::")
     let parts = text::split(fkey, "::")
     if parts.len() >= 3
@@ -588,7 +594,7 @@ fn r64e_export_pub_field_meta(cat: R3CrateCatalog) -> (Map<String, String>, Map<
   var pfk: Map<String, String> = Map::new()
   for fk in map::keys(cat.field_kinds)
     let owner = List::at(text::split(fk, "::"), 0)
-    if pub_type_set.get(owner) == Some(true) or public_payloads.get(owner) == Some(true)
+    if pub_type_set.get(owner) == Some(true) or public_payloads.get(owner) == Some(true) or owner == "__call_param__"
       pfk = match cat.field_kinds.get(fk)
         Some(v) => pfk.insert(fk, v)
         None => pfk
@@ -602,7 +608,7 @@ fn r64e_export_pub_field_meta(cat: R3CrateCatalog) -> (Map<String, String>, Map<
   var pmv: Map<String, String> = Map::new()
   for mk in map::keys(cat.map_val_types)
     let owner = List::at(text::split(mk, "::"), 0)
-    if pub_type_set.get(owner) == Some(true) or owner == "__fn_opt_ret__"
+    if pub_type_set.get(owner) == Some(true) or owner == "__fn_opt_ret__" or owner == "__fn_result_err__"
       pmv = match cat.map_val_types.get(mk)
         Some(v) => pmv.insert(mk, v)
         None => pmv

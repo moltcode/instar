@@ -1,6 +1,7 @@
 // Extended atomic, streaming, POSIX metadata, open-file, recursive walk, glob, and temporary
 // filesystem helpers complementing prelude fs::{read_file, write_file, list_dir, exists, is_dir, mkdir_all}.
 
+import std::io
 import std::list
 
 struct StatInfo
@@ -48,6 +49,8 @@ extern fn instar_sys_fs_mkdir(path: String, mode: Int) -> Result<Unit, String>
 extern fn instar_sys_fs_clone(src: String, dst: String) -> Result<Unit, String>
 extern fn instar_sys_fs_is_case_insensitive(path: String) -> Bool
 extern fn instar_sys_fs_open_ro(path: String) -> Result<Int, String>
+extern fn instar_sys_fs_open_ro_errno(path: String) -> Result<Int, Int>
+extern fn instar_sys_fs_read_bytes_errno(path: String) -> Result<Bytes, Int>
 extern fn instar_sys_fs_open_rw(path: String, create: Bool, excl: Bool, mode: Int) -> Result<Int, String>
 extern fn instar_sys_fs_pread(handle: Int, offset: Int, count: Int) -> Result<Bytes, String>
 extern fn instar_sys_fs_pwrite(handle: Int, offset: Int, data: Bytes) -> Result<Int, String>
@@ -152,6 +155,19 @@ fn fs::is_case_insensitive(path: String) -> Bool
 fn fs::open_ro(path: String) -> Result<File, String>
   let h = instar_sys_fs_open_ro(path)?
   Ok(File { handle: h })
+
+fn fs::open_ro_io(path: String) -> Result<File, IoError>
+  let handle = io::os_result(instar_sys_fs_open_ro_errno(path))?
+  Ok(File { handle: handle })
+
+fn fs::read_bytes_io(path: String) -> Result<Bytes, IoError>
+  io::os_result(instar_sys_fs_read_bytes_errno(path))
+
+fn fs::read_text_io(path: String) -> Result<String, IoError>
+  let data = fs::read_bytes_io(path)?
+  match utf8(data)
+    Some(value) => Ok(value)
+    None => Err(IoError::from_kind(IoInvalidData))
 fn fs::open_rw(path: String, create: Bool, excl: Bool, mode: Int) -> Result<File, String>
   let h = instar_sys_fs_open_rw(path, create, excl, mode)?
   Ok(File { handle: h })

@@ -1,5 +1,7 @@
 fn result::unwrap_or<T, E>(value: Result<T, E>, fallback: T) -> T
   match value { Ok(x) => x, Err(_) => fallback }
+fn result::expect<T, E>(value: Result<T, E>, message: String) -> T
+  match value { Ok(x) => x, Err(_) => panic(message) }
 fn result::map<T, U, E>(value: Result<T, E>, f: fn(T) -> U) -> Result<U, E>
   match value { Ok(x) => Ok(f(x)), Err(e) => Err(e) }
 fn result::map_or<T, U, E>(value: Result<T, E>, fallback: U, f: fn(T) -> U) -> U

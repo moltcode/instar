@@ -455,6 +455,9 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           if nvt != "" { return nvt }
           return vt
         None => ()
+      let declaration = st.consts.get(raw_v).unwrap_or(st.const_renames.get(raw_v).unwrap_or(""))
+      if declaration != "" and st.fn_ret_kinds.get(declaration) == Some("Duration")
+        return "Duration"
     return ""
   if k == "field"
     match r3_expr_is_self_field(ex)
@@ -516,6 +519,13 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
         if r2_j_str(r, "kind") == "path"
           let segs = r2_join_path(r, "path")
           let last = r2_last_seg(segs)
+          match r2_std_path(segs, st)
+            "tokio::task::JoinSet::new" => return "JoinSet"
+            "std::io::Cursor::new" => return "Cursor"
+            "std::io::Error::new" | "std::io::Error::from" | "std::io::Error::from_raw_os_error" => return "IoError"
+            "std::net::SocketAddr::new" => return "SocketAddress"
+            _ => ()
+          if r2_std_result_kind(ex, st) != "" { return "result" }
           if last == "from"
             if segs.len() > 1 and ["f32", "f64"].contains(List::at(segs, segs.len() - 2))
               return "float"
@@ -556,6 +566,9 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     return ""
   if k == "method_call"
     let m = r2_j_str(ex, "name")
+    if ["unwrap", "expect"].contains(m)
+      let inner = r2_std_result_kind(r2_j_get(ex, "receiver").unwrap_or(Null), st)
+      if inner != "" { return inner }
     if ["elapsed", "duration_since", "saturating_duration_since"].contains(m)
       let clock = r2_clock_kind(r2_j_get(ex, "receiver").unwrap_or(Null), st)
       if clock == "SystemTime" { return "result" }
@@ -761,6 +774,8 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
         None => ()
     return ""
   if k == "try"
+    let inner_kind = r2_std_result_kind(r2_j_get(ex, "expr").unwrap_or(Null), st)
+    if inner_kind != "" { return inner_kind }
     match r2_j_get(ex, "expr")
       Some(inner) =>
         let ik = r3_infer_expr_kind(inner, self_ty, st)

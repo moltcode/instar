@@ -1,4 +1,10 @@
 // Bounded TCP and Unix-domain socket networking (dirty-pool offloaded, full-duplex, zero fd-reuse races).
+import std::bytes
+import std::io
+import std::list
+import std::option
+import std::text
+import std::time
 
 struct TcpListener
   handle: Int
@@ -76,3 +82,135 @@ fn net::close(conn: TcpConn) -> Result<Unit, String>
 
 fn net::close_listener(listener: TcpListener) -> Result<Unit, String>
   instar_net_close(listener.handle)
+
+struct UnixStream
+  handle: Int
+
+struct UdpSocket
+  handle: Int
+
+struct SocketAddress
+  host: String
+  port: Int
+
+type SocketShutdown
+  SocketRead
+  SocketWrite
+  SocketBoth
+
+extern fn instar_unix_stream_connect(path: String, timeout_ms: Int) -> Result<Int, Int>
+extern fn instar_unix_stream_pair() -> Result<(Int, Int), Int>
+extern fn instar_udp_bind(host: String, port: Int) -> Result<Int, Int>
+extern fn instar_socket_local_addr(handle: Int) -> Result<(String, Int), Int>
+extern fn instar_socket_config(handle: Int, option_id: Int, value: Int) -> Result<Unit, Int>
+extern fn instar_socket_shutdown(handle: Int, mode: Int) -> Result<Unit, Int>
+extern fn instar_socket_read(handle: Int, count: Int) -> Result<Bytes, Int>
+extern fn instar_socket_recv_from(handle: Int, count: Int) -> Result<((String, Int), Bytes), Int>
+extern fn instar_socket_write(handle: Int, data: Bytes, datagram: Bool, host: String, port: Int) -> Result<Int, Int>
+
+fn UnixStream::connect(path: String) -> Result<UnixStream, IoError>
+  let handle = io::os_result(instar_unix_stream_connect(path, -1))?
+  Ok(UnixStream { handle: handle })
+
+fn UnixStream::pair() -> Result<(UnixStream, UnixStream), IoError>
+  let (first, second) = io::os_result(instar_unix_stream_pair())?
+  Ok((UnixStream { handle: first }, UnixStream { handle: second }))
+
+fn UnixStream::read_bytes(self, count: Int) -> Result<Bytes, IoError>
+  if count == 0 { return Ok(bytes::empty()) }
+  io::os_result(instar_socket_read(self.handle, count))
+
+fn UnixStream::write_bytes(self, data: Bytes) -> Result<Int, IoError>
+  io::os_result(instar_socket_write(self.handle, data, false, "", 0))
+
+fn UnixStream::write_all(self, data: Bytes) -> Result<Unit, IoError>
+  var offset = 0
+  while offset < data.len()
+    let chunk = bytes::drop(data, offset).unwrap_or(bytes::empty())
+    let count = self.write_bytes(chunk)?
+    if count == 0 { return Err(IoError::from_kind(IoWriteZero)) }
+    offset = offset + count
+  Ok(())
+
+fn UnixStream::set_nonblocking(self, enabled: Bool) -> Result<Unit, IoError>
+  io::os_result(instar_socket_config(self.handle, 0, if enabled { 1 } else { 0 }))
+
+fn UnixStream::set_read_timeout(self, timeout: Option<Duration>) -> Result<Unit, IoError>
+  net::socket_timeout(self.handle, 1, timeout)
+
+fn UnixStream::set_write_timeout(self, timeout: Option<Duration>) -> Result<Unit, IoError>
+  net::socket_timeout(self.handle, 2, timeout)
+
+fn UnixStream::shutdown(self, how: SocketShutdown) -> Result<Unit, IoError>
+  let mode = match how
+    SocketRead => 0
+    SocketWrite => 1
+    SocketBoth => 2
+  io::os_result(instar_socket_shutdown(self.handle, mode))
+
+fn UnixStream::close(self) -> Result<Unit, String>
+  instar_net_close(self.handle)
+
+fn SocketAddress::new(host: String, port: Int) -> SocketAddress
+  SocketAddress { host: host, port: port }
+
+fn SocketAddress::ip(self) -> String
+  self.host
+
+fn SocketAddress::port(self) -> Int
+  self.port
+
+fn SocketAddress::display_str(self) -> String
+  let host = if self.host.contains(":") { "[" + self.host + "]" } else { self.host }
+  host + ":" + text(self.port)
+
+fn SocketAddress::parse(endpoint: String) -> Result<SocketAddress, IoError>
+  let segments = text::split(endpoint, ":")
+  if segments.len() < 2 { return Err(IoError::from_kind(IoInvalidInput)) }
+  let host = text::join(list::take(segments, segments.len() - 1), ":")
+  let port = match text::parse_int(list::at(segments, segments.len() - 1))
+    Some(number) if number >= 0 and number <= 65535 => number
+    _ => return Err(IoError::from_kind(IoInvalidInput))
+  if starts_with(host, "[") and ends_with(host, "]")
+    let bare = text::slice_utf8(host, 1, host.len() - 1).unwrap_or("")
+    return Ok(SocketAddress::new(bare, port))
+  if host == "" or host.contains(":") { return Err(IoError::from_kind(IoInvalidInput)) }
+  Ok(SocketAddress::new(host, port))
+
+fn UdpSocket::bind(endpoint: String) -> Result<UdpSocket, IoError>
+  let address = SocketAddress::parse(endpoint)?
+  UdpSocket::bind_addr(address)
+
+fn UdpSocket::bind_addr(address: SocketAddress) -> Result<UdpSocket, IoError>
+  let handle = io::os_result(instar_udp_bind(address.host, address.port))?
+  Ok(UdpSocket { handle: handle })
+
+fn UdpSocket::local_addr(self) -> Result<SocketAddress, IoError>
+  let (host, port) = io::os_result(instar_socket_local_addr(self.handle))?
+  Ok(SocketAddress::new(host, port))
+
+fn UdpSocket::recv_bytes(self, count: Int) -> Result<(Bytes, SocketAddress), IoError>
+  let ((host, port), data) = io::os_result(instar_socket_recv_from(self.handle, count))?
+  Ok((data, SocketAddress::new(host, port)))
+
+fn UdpSocket::send_to(self, data: Bytes, address: SocketAddress) -> Result<Int, IoError>
+  io::os_result(instar_socket_write(self.handle, data, true, address.host, address.port))
+
+fn UdpSocket::set_nonblocking(self, enabled: Bool) -> Result<Unit, IoError>
+  io::os_result(instar_socket_config(self.handle, 0, if enabled { 1 } else { 0 }))
+
+fn UdpSocket::set_read_timeout(self, timeout: Option<Duration>) -> Result<Unit, IoError>
+  net::socket_timeout(self.handle, 1, timeout)
+
+fn UdpSocket::set_write_timeout(self, timeout: Option<Duration>) -> Result<Unit, IoError>
+  net::socket_timeout(self.handle, 2, timeout)
+
+fn UdpSocket::close(self) -> Result<Unit, String>
+  instar_net_close(self.handle)
+
+fn net::socket_timeout(handle: Int, direction: Int, timeout: Option<Duration>) -> Result<Unit, IoError>
+  match timeout
+    Some(span) =>
+      let millis = time::duration_millis(span)
+      if millis <= 0 { Err(IoError::from_kind(IoInvalidInput)) } else { io::os_result(instar_socket_config(handle, direction, millis)) }
+    None => io::os_result(instar_socket_config(handle, direction, 0))

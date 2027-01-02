@@ -11,18 +11,60 @@ struct Task<T>
 struct TaskAbortHandle
   cancel_work: fn() -> Unit
 
+type JoinSetMsg<T>
+  JoinSetAdd(fn() -> T, Reply<AnyPid>)
+  JoinSetNext(Reply<Option<Result<T, String>>>)
+  JoinSetLen(Reply<Int>)
+  JoinSetAbort
+  JoinSetClose
+
+struct JoinSet<T>
+  manager: Pid<JoinSetMsg<T>>
+
 extern fn instar_task_cores() -> Int
 extern fn instar_task_async<T>(work: fn() -> T) -> Pid<TaskHolder<T>>
 extern fn instar_task_await<T>(holder: Pid<TaskHolder<T>>, timeout: Duration) -> Result<T, String>
 extern fn instar_task_await_result<T>(holder: Pid<TaskHolder<T>>) -> Result<T, String>
 extern fn instar_task_value<T>(outcome: Result<T, String>) -> T
 extern fn instar_task_cancel<T>(holder: Pid<TaskHolder<T>>) -> Unit
+extern fn instar_task_pending<T>() -> T
+extern fn instar_join_set_new<T>() -> Pid<JoinSetMsg<T>>
+extern fn instar_join_set_add<T>(manager: Pid<JoinSetMsg<T>>, work: fn() -> T) -> AnyPid
+extern fn instar_join_set_next<T>(manager: Pid<JoinSetMsg<T>>) -> Option<Result<T, String>>
+extern fn instar_join_set_len<T>(manager: Pid<JoinSetMsg<T>>) -> Int
+extern fn instar_join_set_abort<T>(manager: Pid<JoinSetMsg<T>>) -> Unit
+extern fn instar_join_set_close<T>(manager: Pid<JoinSetMsg<T>>) -> Unit
+
+fn JoinSet::new<T>() -> JoinSet<T>
+  JoinSet { manager: instar_join_set_new() }
+
+fn JoinSet<T>::spawn_task(self, work: fn() -> T) -> TaskAbortHandle
+  let worker = instar_join_set_add(self.manager, work)
+  TaskAbortHandle { cancel_work: || { kill(worker); () } }
+
+fn JoinSet<T>::join_next(self) -> Option<Result<T, String>>
+  instar_join_set_next(self.manager)
+
+fn JoinSet<T>::len(self) -> Int
+  instar_join_set_len(self.manager)
+
+fn JoinSet<T>::is_empty(self) -> Bool
+  self.len() == 0
+
+fn JoinSet<T>::abort_all(self) -> Unit
+  instar_join_set_abort(self.manager)
+
+fn JoinSet<T>::close(self) -> Unit
+  instar_join_set_close(self.manager)
 
 fn task::cores() -> Int
   instar_task_cores()
 
 fn task::async<T>(work: fn() -> T) -> Task<T>
   Task { holder: instar_task_async(work) }
+
+fn task::pending<T>() -> Task<T>
+  task::async(|| instar_task_pending())
 
 fn task::await<T>(t: Task<T>, timeout: Duration) -> Result<T, String>
   instar_task_await(t.holder, timeout)

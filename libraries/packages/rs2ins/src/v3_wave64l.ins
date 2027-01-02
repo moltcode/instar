@@ -290,11 +290,11 @@ fn r64l_is_bytes_arg(arg_ex: Json, ac: String, self_ty: String, st: R2State) -> 
   let rc = r64c_strip_parens(ac)
   if starts_with(rc, "bytes::to_list(") or starts_with(rc, "rs_bytes_to_list(")
     return false
-  if starts_with(rc, "bytes::") or starts_with(rc, "rs_bytes_from_list(") or starts_with(rc, "rs_bytes_slice(") or starts_with(rc, "rs_bytes_get(")
+  if ["bytes(", "bytes::empty(", "bytes::from_list(", "bytes::concat(", "bytes::copy_slice(", "bytes::join(", "bytes::zeroes(", "bytes::finish(", "bytes::to_le_bytes(", "bytes::to_be_bytes(", "bytes::u32_be(", "bytes::u64_be(", "rs_bytes_from_list("].any(|prefix| starts_with(rc, prefix))
     return true
   if st.var_types.get(rc) == Some("Bytes") or st.var_kinds.get(rc) == Some("bytes")
     return true
-  r3_infer_expr_kind(arg_ex, self_ty, st) == "bytes"
+  ["bytes", "Bytes"].contains(r3_infer_expr_kind(arg_ex, self_ty, st))
 
 fn r64l_is_pair_expr(ex: Json) -> Bool
   let k = r2_j_str(ex, "kind")

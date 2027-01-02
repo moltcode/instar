@@ -863,6 +863,11 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     if pub_type_syms.get(sym_p) == None
       pub_type_syms = pub_type_syms.insert(sym_p, q)
   let dfk_raw = r64b_json_str_map(doc, "field_kinds")
+  for k in map::keys(dmv_raw)
+    if starts_with(k, "__fn_result_err__::")
+      let value = dmv_raw.get(k).unwrap_or("")
+      let qualified = r64g_qualify_dep_alias_types(value, pkg_key, pub_type_syms)
+      dmv = dmv.insert(pkg_key + "::" + k, qualified)
   var dfk = cat.dep_field_kinds
   for k in map::keys(dfk_raw)
     dfk = match dfk_raw.get(k)

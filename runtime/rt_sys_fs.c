@@ -101,6 +101,7 @@ static void sys_fs_worker(void *ud) {
         if ((uint64_t)st.st_size > RT_SYS_MAX_FILE_BYTES) { op->err = EFBIG; close(fd); return; }
         size_t cap = st.st_size > 0 ? (size_t)st.st_size : 4096;
         op->buf = (uint8_t *)malloc(cap + 1);
+        if (!op->buf) { op->err = ENOMEM; close(fd); return; }
         uint8_t chunk[32768];
         for (;;) {
             ssize_t r = read(fd, chunk, sizeof(chunk));
@@ -110,7 +111,9 @@ static void sys_fs_worker(void *ud) {
             if (op->len + (size_t)r > RT_SYS_MAX_FILE_BYTES) { op->err = EFBIG; break; }
             if (op->len + (size_t)r > cap) {
                 while (op->len + (size_t)r > cap) cap *= 2;
-                op->buf = (uint8_t *)realloc(op->buf, cap + 1);
+                uint8_t *next = realloc(op->buf, cap + 1);
+                if (!next) { op->err = ENOMEM; break; }
+                op->buf = next;
             }
             memcpy(op->buf + op->len, chunk, (size_t)r);
             op->len += (size_t)r;
@@ -262,21 +265,35 @@ static V sys_run_fs_unit(SysFsOpKind code, V p1, V p2, const uint8_t *data, size
     return err == 0 ? rt_ok(VUNIT) : rt_err(vs(strerror(err)));
 }
 
-V instar_sys_fs_read_bytes(int n, V *args) {
-    if (n < 1) return rt_err(vs("invalid arguments"));
-    if (!rt_c_string(args[0])) return rt_err(vs(RT_ERR_NUL));
+static V sys_fs_read_bytes(int n, V *args, bool typed_error) {
+    if (n < 1) return rt_err(typed_error ? vi(EINVAL) : vs("invalid arguments"));
+    if (!rt_c_string(args[0])) return rt_err(typed_error ? vi(EINVAL) : vs(RT_ERR_NUL));
     SysFsOp *op = (SysFsOp *)calloc(1, sizeof(SysFsOp));
+    if (!op) return rt_err(typed_error ? vi(ENOMEM) : vs("out of memory"));
     op->op = FS_READ;
     op->p1 = strdup(str(args[0]));
+    if (!op->p1) {
+        free(op);
+        return rt_err(typed_error ? vi(ENOMEM) : vs("out of memory"));
+    }
     bool ran = rt_dirty_submit_owned(sys_fs_worker, sys_fs_cleanup, op);
     if (!ran || op->err != 0) {
-        V e = rt_err(vs(!ran ? "dirty pool overloaded" : strerror(op->err)));
+        V e = rt_err(typed_error ? vi(ran ? op->err : EAGAIN) :
+                                  vs(!ran ? "dirty pool overloaded" : strerror(op->err)));
         rt_release();
         return e;
     }
     V res = rt_ok(v_bytes(op->buf ? op->buf : (const uint8_t *)"", op->len));
     rt_release();
     return res;
+}
+
+V instar_sys_fs_read_bytes(int n, V *args) {
+    return sys_fs_read_bytes(n, args, false);
+}
+
+V instar_sys_fs_read_bytes_errno(int n, V *args) {
+    return sys_fs_read_bytes(n, args, true);
 }
 
 V instar_sys_fs_write_bytes(int n, V *args) {

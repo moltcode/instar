@@ -10,23 +10,33 @@ import std::list
 import std::map
 import std::text
 
+fn r64n_is_unescaped_quote(chars: List<String>, index: Int) -> Bool
+  if chars[index] != "\"" { return false }
+  var i = index - 1
+  while i >= 0 and chars[i] == "\\"
+    i = i - 1
+  (index - i) % 2 == 1
+
 fn r64n_strip_param_get_line(ln: String, p0n: String) -> String
   if p0n == "" or p0n == "_" or not ln.contains(p0n + ".get()")
     return ln
   let target = p0n + ".get()"
-  let tlen = target.len()
-  let llen = ln.len()
+  let tlen = text::chars(target).len()
+  let chars = text::chars(ln)
+  let llen = chars.len()
   var out = ""
   var i = 0
+  var in_str = false
   while i < llen
-    if i + tlen <= llen and text::slice(ln, i, tlen) == target
-      let prev_ok = i == 0 or (not r64m_is_ident_char(text::slice(ln, i - 1, 1)) and text::slice(ln, i - 1, 1) != ".")
-      let next_ok = i + tlen >= llen or not r64m_is_ident_char(text::slice(ln, i + tlen, 1))
+    if r64n_is_unescaped_quote(chars, i) { in_str = not in_str }
+    if not in_str and i + tlen <= llen and text::slice(ln, i, tlen) == target
+      let prev_ok = i == 0 or (not r64m_is_ident_char(chars[i - 1]) and chars[i - 1] != ".")
+      let next_ok = i + tlen >= llen or not r64m_is_ident_char(chars[i + tlen])
       if prev_ok and next_ok
         out = out + p0n
         i = i + tlen
         continue
-    out = out + text::slice(ln, i, 1)
+    out = out + chars[i]
     i = i + 1
   out
 
@@ -187,12 +197,13 @@ fn r64n_replace_inline_var_assign_pat(cur: String, v: String, needle: String) ->
     return cur
   var out = ""
   var i = 0
-  let n = cur.len()
-  let nl = needle.len()
+  let chars = text::chars(cur)
+  let n = chars.len()
+  let nl = text::chars(needle).len()
   var in_str = false
   while i < n
-    let ch = text::slice(cur, i, 1)
-    if ch == "\"" and (i == 0 or text::slice(cur, i - 1, 1) != "\\")
+    let ch = chars[i]
+    if r64n_is_unescaped_quote(chars, i)
       in_str = not in_str
       out = out + ch
       i = i + 1
@@ -201,14 +212,14 @@ fn r64n_replace_inline_var_assign_pat(cur: String, v: String, needle: String) ->
       let prefix_trim = text::trim(out)
       let at_stmt = prefix_trim == "" or ends_with(prefix_trim, "{") or ends_with(prefix_trim, ";")
       let prev_not_decl = not ends_with(prefix_trim, "var") and not ends_with(prefix_trim, "let") and not ends_with(prefix_trim, ".")
-      let prev_ok = i == 0 or (not r64m_is_ident_char(text::slice(cur, i - 1, 1)) and text::slice(cur, i - 1, 1) != ".")
+      let prev_ok = i == 0 or (not r64m_is_ident_char(chars[i - 1]) and chars[i - 1] != ".")
       if at_stmt and prev_not_decl and prev_ok
         var j = i + nl
         var depth = 0
         var s_in = false
         while j < n
-          let c2 = text::slice(cur, j, 1)
-          if c2 == "\"" and (j == 0 or text::slice(cur, j - 1, 1) != "\\")
+          let c2 = chars[j]
+          if r64n_is_unescaped_quote(chars, j)
             s_in = not s_in
           else if not s_in
             if c2 == "(" or c2 == "{" or c2 == "["
@@ -251,13 +262,14 @@ fn r64n_is_weak_entity_var(r_code: String, base_k: String, st: R2State) -> Bool
 fn r64n_split_top_semicolons(ln: String) -> List<String>
   var parts: List<String> = []
   var i = 0
-  let n = ln.len()
+  let chars = text::chars(ln)
+  let n = chars.len()
   var start = 0
   var depth = 0
   var in_str = false
   while i < n
-    let ch = text::slice(ln, i, 1)
-    if ch == "\"" and (i == 0 or text::slice(ln, i - 1, 1) != "\\")
+    let ch = chars[i]
+    if r64n_is_unescaped_quote(chars, i)
       in_str = not in_str
     else if not in_str
       if ch == "(" or ch == "{" or ch == "["
@@ -524,7 +536,7 @@ fn r64n_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let (sft, s_sf) = r2_fresh_temp(r2_add_import(st, "std::list"), "_sf")
     return Some(r2_expr_ok_pre(s_sf, "(if " + sft + ".len() == 0 \u007b None \u007d else \u007b Some((List::at(" + sft + ", 0), list::drop(" + sft + ", 1))) \u007d)", r_pre + ["let " + sft + " = " + r_code]))
   if mname == "pop" and margs.len() == 0 and r64n_is_string_recv_strict(recv, r_eff_kind, r_code, self_ty, st)
-    return Some(r2_expr_ok_pre(r2_add_import(r2_add_import(st, "std::text"), "std::math"), "text::slice(" + r_code + ", 0, math::max(0, " + r_code + ".len() - 1))", r_pre))
+    return Some(r2_expr_ok_pre(r2_add_import(r2_add_import(st, "std::text"), "std::math"), "text::slice(" + r_code + ", 0, math::max(0, text::chars(" + r_code + ").len() - 1))", r_pre))
   if mname == "as_bytes" and margs.len() == 0 and r64n_is_string_recv_strict(recv, r_eff_kind, r_code, self_ty, st)
     return Some(r2_expr_ok_pre(st, "bytes(" + r_code + ")", r_pre))
   if mname == "with_borrow" and margs.len() == 1 and starts_with(r_eff_kind, "Ref<")

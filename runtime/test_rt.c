@@ -828,6 +828,43 @@ static V main_test_dirty_pool(V *env, V *args) {
     return VUNIT;
 }
 
+static _Atomic int dirty_gate_entered;
+static _Atomic bool dirty_gate_open;
+
+static void gated_dirty_job(void *ud) {
+    (void)ud;
+    atomic_fetch_add(&dirty_gate_entered, 1);
+    while (!atomic_load(&dirty_gate_open)) usleep(100);
+}
+
+static V gated_dirty_actor(V *env, V *args) {
+    (void)env;
+    CHECK(rt_dirty_run(gated_dirty_job, NULL));
+    (void)rt_send(args[0], vb(true));
+    return VUNIT;
+}
+
+static V main_test_dirty_pool_grows_on_demand(V *env, V *args) {
+    (void)env; (void)args;
+    CHECK(rt_dirty_worker_count() == 0);
+    for (int i = 0; i < 20; i++) CHECK(rt_dirty_run(NULL, NULL));
+    CHECK(rt_dirty_worker_count() == 1);
+
+    V self = rt_self();
+    atomic_store(&dirty_gate_entered, 0);
+    atomic_store(&dirty_gate_open, false);
+    for (int i = 0; i < 3; i++) (void)rt_spawn(false, gated_dirty_actor, 1, &self);
+    for (int i = 0; i < 1000 && atomic_load(&dirty_gate_entered) < 2; i++) rt_sleep(1);
+    int started = atomic_load(&dirty_gate_entered);
+    atomic_store(&dirty_gate_open, true);
+    CHECK(started == 2 && rt_dirty_worker_count() == 2);
+    for (int i = 0; i < 3; i++) {
+        int sel = -1;
+        CHECK(rt_receive(1000, NULL, NULL, &sel).i == 1 && sel == 0);
+    }
+    return VUNIT;
+}
+
 // ---------------------------------------------------------------------------
 // Test 9: GC Stress Across Context Switches (lm_collect on every actor turn)
 // ---------------------------------------------------------------------------
@@ -4838,6 +4875,7 @@ int main(void) {
     run_case("06 supervisor rollback, strategies, max_restarts & dynamic sup", main_test_supervisors, true, 2, 16);
     run_case("07 registry, ordered/hash table, heir transfer & capacity", main_test_registry_and_table, true, 2, 16);
     run_case("08 dirty FFI pool concurrency, saturation & FS I/O", main_test_dirty_pool, false, 1, 2);
+    run_case("dirty FFI workers grow with concurrent demand", main_test_dirty_pool_grows_on_demand, false, 2, 4);
     run_case("09 GC root stress across 16 suspended actor stacks", main_test_gc_stress, true, 2, 16);
     run_case("empty objects consume major GC mark budget", main_test_empty_objects_consume_gc_budget, true, 2, 16);
     run_case("10 two-node distribution, hash-collision verify & split/reconnect", main_test_distribution, true, 2, 16);

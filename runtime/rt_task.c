@@ -166,3 +166,128 @@ V instar_task_cancel(int n, V *args) {
     (void)rt_send(args[0], tag("TaskCancel", 0, NULL));
     return VUNIT;
 }
+
+V instar_task_pending(int n, V *args) {
+    (void)n; (void)args;
+    for (;;) {
+        int sel = -1;
+        (void)rt_receive(-1, NULL, NULL, &sel);
+    }
+}
+
+enum { JS_OWNER, JS_RUNNING, JS_DONE, JS_WAITER, JS_MSG, JS_TMP, JS_SLOTS };
+
+static V join_set_down(V *env, V *args) {
+    V fields[2] = {env[0], args[0]};
+    return tag("JoinSetDown", 2, fields);
+}
+
+static V join_set_work(V *env, V *args) {
+    (void)env;
+    V value = invoke(args[0], 0, NULL);
+    rt_stop_reason(tag("JoinSetValue", 1, &value));
+}
+
+static void join_set_abort(V running) {
+    for (int i = 0; i < lm_map_len(running); i++)
+        (void)rt_kill(at(lm_map_pair_at(running, i), 1));
+}
+
+static V join_set_entry(V *env, V *args) {
+    (void)env;
+    V slots[JS_SLOTS] = {args[0], VUNIT, VUNIT, VUNIT, VUNIT, VUNIT};
+    LmFrame frame = {lm_top, slots, JS_SLOTS};
+    lm_top = &frame;
+    slots[JS_RUNNING] = lm_map_from(v_list(0, NULL));
+    slots[JS_DONE] = lm_map_from(v_list(0, NULL));
+    (void)rt_monitor(slots[JS_OWNER], closure(task_owner_tagger, 0, NULL, 1));
+    int64_t next_id = 0, head = 0, tail = 0;
+    for (;;) {
+        int sel = -1;
+        slots[JS_MSG] = rt_receive(-1, NULL, NULL, &sel);
+        V msg = slots[JS_MSG];
+        if (is_tag(msg, "TaskOwnerDown") || is_tag(msg, "JoinSetClose")) break;
+        if (is_tag(msg, "JoinSetAdd")) {
+            V id = vi(next_id++);
+            V tagger = closure(join_set_down, 1, &id, 1);
+            V work = at(slots[JS_MSG], 0);
+            V monitor_ref = VUNIT;
+            slots[JS_TMP] = rt_spawn_monitored(join_set_work, 1, &work, tagger, &monitor_ref);
+            slots[JS_RUNNING] = B_insert(slots[JS_RUNNING], id, slots[JS_TMP]);
+            (void)rt_reply(at(slots[JS_MSG], 1), slots[JS_TMP]);
+        } else if (is_tag(msg, "JoinSetDown")) {
+            V id = at(msg, 0);
+            V reason = at(msg, 1);
+            slots[JS_TMP] = is_tag(reason, "JoinSetValue") ? rt_ok(at(reason, 0)) : rt_err(task_format_exit(reason));
+            slots[JS_RUNNING] = B_remove(slots[JS_RUNNING], id);
+            slots[JS_DONE] = B_insert(slots[JS_DONE], vi(tail++), slots[JS_TMP]);
+        } else if (is_tag(msg, "JoinSetNext")) {
+            if (rt_reply_pending(slots[JS_WAITER])) {
+                (void)rt_reply(at(msg, 0), rt_some(rt_err(vs("join set already has a waiter"))));
+            } else {
+                slots[JS_WAITER] = at(msg, 0);
+            }
+        } else if (is_tag(msg, "JoinSetLen")) {
+            (void)rt_reply(at(msg, 0), vi(lm_map_len(slots[JS_RUNNING]) + tail - head));
+        } else if (is_tag(msg, "JoinSetAbort")) {
+            join_set_abort(slots[JS_RUNNING]);
+        }
+
+        if (rt_reply_pending(slots[JS_WAITER])) {
+            if (head < tail) {
+                V result = at(B_Map_get(slots[JS_DONE], vi(head)), 0);
+                (void)rt_reply(slots[JS_WAITER], rt_some(result));
+                slots[JS_DONE] = B_remove(slots[JS_DONE], vi(head++));
+                slots[JS_WAITER] = VUNIT;
+            } else if (lm_map_len(slots[JS_RUNNING]) == 0) {
+                (void)rt_reply(slots[JS_WAITER], rt_none());
+                slots[JS_WAITER] = VUNIT;
+            }
+        }
+        slots[JS_MSG] = slots[JS_TMP] = VUNIT;
+    }
+    join_set_abort(slots[JS_RUNNING]);
+    return lm_return(&frame, VUNIT);
+}
+
+V instar_join_set_new(int n, V *args) {
+    (void)n; (void)args;
+    V owner = rt_self();
+    return rt_spawn_on_self(false, join_set_entry, 1, &owner);
+}
+
+static V join_set_call(V set, const char *operation, int count, V *fields) {
+    V outcome = rt_call_forever(set, tag(operation, count, fields));
+    if (is_tag(outcome, "Ok")) return at(outcome, 0);
+    lm_fail("join set is closed");
+}
+
+V instar_join_set_add(int n, V *args) {
+    (void)n;
+    V fields[2] = {args[1], VUNIT};
+    return join_set_call(args[0], "JoinSetAdd", 2, fields);
+}
+
+V instar_join_set_next(int n, V *args) {
+    (void)n;
+    V field = VUNIT;
+    return join_set_call(args[0], "JoinSetNext", 1, &field);
+}
+
+V instar_join_set_len(int n, V *args) {
+    (void)n;
+    V field = VUNIT;
+    return join_set_call(args[0], "JoinSetLen", 1, &field);
+}
+
+V instar_join_set_abort(int n, V *args) {
+    (void)n;
+    (void)rt_send(args[0], tag("JoinSetAbort", 0, NULL));
+    return VUNIT;
+}
+
+V instar_join_set_close(int n, V *args) {
+    (void)n;
+    (void)rt_send(args[0], tag("JoinSetClose", 0, NULL));
+    return VUNIT;
+}

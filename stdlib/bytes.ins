@@ -37,6 +37,13 @@ fn bytes::concat(a: Bytes, b: Bytes) -> Bytes
 fn bytes::join(parts: List<Bytes>) -> Bytes
   instar_bytes_join(parts)
 
+fn bytes::copy_slice(data: Bytes, start: Int, end: Int, source: Bytes) -> Bytes
+  if start < 0 or start > end or end > data.len() or source.len() != end - start
+    panic("invalid destination range or mismatched source length")
+  match (data.slice(0, start), data.slice(end, data.len() - end))
+    (Some(prefix), Some(suffix)) => bytes::join([prefix, source, suffix])
+    _ => panic("invalid destination range")
+
 fn bytes::index_of_byte(data: Bytes, byte: Int, offset: Int) -> Int
   instar_bytes_index_of(data, byte, offset)
 
@@ -105,6 +112,9 @@ fn bytes::from_list(items: List<Int>) -> Bytes
 
 fn bytes::to_list(data: Bytes) -> List<Int>
   List::build(data.len(), |i| data[i])
+
+fn bytes::fixed_list(data: Bytes, count: Int) -> Result<List<Int>, String>
+  if data.len() == count { Ok(bytes::to_list(data)) } else { Err("byte array length mismatch") }
 
 fn bytes::encode_integer(value: Int, width: Int, little_endian: Bool) -> Bytes
   if width < 1 or width > 8 { panic("invalid integer byte width") }

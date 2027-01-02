@@ -596,17 +596,22 @@ V instar_sys_fs_is_case_insensitive(int n, V *args) {
 #endif
 }
 
-V instar_sys_fs_open_ro(int n, V *args) {
-    if (n < 1 || !rt_c_string(args[0])) return rt_err(vs("fs::open_ro expects (path)"));
+static V sys_fs_open_ro(int n, V *args, bool typed_error) {
+    if (n < 1 || !rt_c_string(args[0]))
+        return rt_err(typed_error ? vi(EINVAL) : vs("fs::open_ro expects (path)"));
     FsPosixJob *j = (FsPosixJob *)calloc(1, sizeof(FsPosixJob));
-    if (!j) return rt_err(vs("out of memory"));
+    if (!j) return rt_err(typed_error ? vi(ENOMEM) : vs("out of memory"));
     j->op = FSX_OPEN;
     j->p1 = strdup(str(args[0]));
+    if (!j->p1) {
+        free(j);
+        return rt_err(typed_error ? vi(ENOMEM) : vs("out of memory"));
+    }
     j->a1 = O_RDONLY;
     j->a2 = 0;
     bool ran = rt_dirty_submit_owned(fsx_worker, fsx_cleanup, j);
     if (!ran || j->err != 0) {
-        V e = fsx_err_v(j, ran);
+        V e = typed_error ? rt_err(vi(ran ? j->err : EAGAIN)) : fsx_err_v(j, ran);
         rt_release();
         return e;
     }
@@ -614,6 +619,14 @@ V instar_sys_fs_open_ro(int n, V *args) {
     j->handle_out = 0;
     rt_release();
     return rt_ok(vi(h));
+}
+
+V instar_sys_fs_open_ro(int n, V *args) {
+    return sys_fs_open_ro(n, args, false);
+}
+
+V instar_sys_fs_open_ro_errno(int n, V *args) {
+    return sys_fs_open_ro(n, args, true);
 }
 
 V instar_sys_fs_open_rw(int n, V *args) {

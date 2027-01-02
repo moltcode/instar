@@ -35,6 +35,11 @@ extern fn instar_list_tally<T>(xs: List<T>) -> Map<T, Int>
 fn list::tally<T>(xs: List<T>) -> Map<T, Int>
   instar_list_tally(xs)
 
+fn list::copy_slice<T>(xs: List<T>, start: Int, end: Int, source: List<T>) -> List<T>
+  if start < 0 or start > end or end > xs.len() or source.len() != end - start
+    panic("invalid destination range or mismatched source length")
+  list::take(xs, start) + source + list::drop(xs, end)
+
 fn list::min<T>(xs: List<T>) -> T
   List::extreme(xs, false)
 fn list::max<T>(xs: List<T>) -> T

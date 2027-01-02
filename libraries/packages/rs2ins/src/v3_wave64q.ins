@@ -254,14 +254,15 @@ fn r64q_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
         let a0_c = List::at(ac_c, 0)
         if not ends_with(a0_c, ".to_rgba()") and not a0_c.contains("gpui::rgba(")
           return Some(r2_expr_ok_pre(s_c, r_code + "." + mname + "((" + a0_c + ").to_rgba())", r_pre + ap_c))
-  // String::split_at(n) -> (slice(0, n), slice(n, len-n)).
+  // Rust string offsets are UTF-8 byte offsets.
   if mname == "split_at" and margs.len() == 1 and (r_eff_kind == "string" or r_eff_kind == "String")
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::text"))
+    let (ac, ap, s1) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(st, "std::text"), "std::option"))
     let (st_t, s2) = r2_fresh_temp(s1, "_sa")
     let (si_t, s3) = r2_fresh_temp(s2, "_sai")
     let p_s = "let " + st_t + " = " + r_code
     let p_i = "let " + si_t + " = " + List::at(ac, 0)
-    return Some(r2_expr_ok_pre(s3, "(text::slice(" + st_t + ", 0, " + si_t + "), text::slice(" + st_t + ", " + si_t + ", " + st_t + ".len() - " + si_t + "))", r_pre + ap + [p_s, p_i]))
+    let invalid = ".unwrap_or_else(|| panic(\"invalid UTF-8 split offset\"))"
+    return Some(r2_expr_ok_pre(s3, "(text::slice_utf8(" + st_t + ", 0, " + si_t + ")" + invalid + ", text::slice_utf8(" + st_t + ", " + si_t + ", " + st_t + ".len())" + invalid + ")", r_pre + ap + [p_s, p_i]))
   // Float::sub / Float::add fallback when Pixels lowering emitted .sub/.add on Float.
   if (mname == "sub" or mname == "add") and margs.len() == 1 and (r_eff_kind == "float" or r_eff_kind == "Float" or r_eff_kind == "f32" or r_eff_kind == "f64" or ends_with(r_code, ".to_float()") or ends_with(r_code, ".as_float()"))
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)

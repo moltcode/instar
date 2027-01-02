@@ -183,7 +183,8 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
     if r64d_is_identity_closure_expr(a0)
       return Some(r2_expr_ok_pre(st, r_code, r_pre))
     let (tmp, s1) = r2_fresh_temp(st, "_me")
-    match r2_inline_closure1(a0, "_oe", self_ty, s1)
+    let error_kind = r2_rust_result_error(recv, self_ty, s1)
+    match r2_inline_closure1_k(a0, "_oe", error_kind, self_ty, s1)
       Some((cpre, ccode, s2)) =>
         let body = text::join(cpre + ["Err(" + ccode + ")"], "\n")
         let stmt = "let " + tmp + " = match " + r_code + "\n  Ok(_ov) => Ok(_ov)\n  Err(_oe) =>\n" + r2_indent(body, 4)
@@ -395,8 +396,9 @@ fn r2_lower_let_chain(conds: List<Json>, tbody: String, ebody_opt: Option<String
                     (vn + "(_)", [], cur)
                   else
                     let (ev, s_ev) = r2_fresh_temp(cur, "_ev")
-                    let (ls, _cs, _fm) = r3b_extract_struct_pat_fields(pat, ev, self_ty, s_ev)
-                    (vn + "(" + ev + ")", ls, s_ev)
+                    let (ls, conditions, _fm) = r3b_extract_struct_pat_fields(pat, ev, self_ty, s_ev)
+                    let guard = if conditions.len() == 0 { "" } else { " if " + text::join(conditions, " and ") }
+                    (vn + "(" + ev + ")" + guard, ls, s_ev)
                 None => (r2_lower_pat(pat, self_ty, cur), [], cur)
               var mut_lets = elets
               if r2_j_str(pat, "kind") != "struct"
@@ -628,7 +630,7 @@ fn r2_lower_method_opt_ext(recv_code: String, method: String, acodes: List<Strin
     return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st1, needs_position_helper: true }, "std::list"), "rs_rposition(" + recv_code + ", " + arg_str + ")", apre))
   if method == "split_once" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_so")
-    let stmt = "let " + tmp + " = match " + recv_code + ".find(" + arg_str + ")\n  Some(_i) => Some((text::slice(" + recv_code + ", 0, _i), text::slice(" + recv_code + ", _i + " + arg_str + ".len(), " + recv_code + ".len() - _i - " + arg_str + ".len())))\n  None => None"
+    let stmt = "let " + tmp + " = text::split_once_any(" + recv_code + ", [" + arg_str + "])"
     return Some(r2_expr_ok_pre(r2_add_import(st2, "std::text"), tmp, apre + [stmt]))
   if method == "rsplit_once" and acodes.len() == 1
     let (tmp, st2) = r2_fresh_temp(st1, "_rso")

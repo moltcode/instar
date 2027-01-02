@@ -21,19 +21,6 @@ fn r3b_bytes_helper_source() -> String
     "    i = i - 1",
     "  bytes::finish(b)",
     "",
-    "fn rs_bytes_copy_slice(dst: Bytes, src: Bytes) -> Bytes",
-    "  let n = dst.len()",
-    "  let m = src.len()",
-    "  let b = bytes::builder()",
-    "  var i = 0",
-    "  while i < n",
-    "    if i < m",
-    "      bytes::push_u8(b, src[i])",
-    "    else",
-    "      bytes::push_u8(b, dst[i])",
-    "    i = i + 1",
-    "  bytes::finish(b)",
-    "",
     "fn rs_bytes_slice(data: Bytes, start: Int, end: Int) -> Option<Bytes>",
     "  if start < 0 or end < start or end > data.len() \u007b return None \u007d",
     "  slice(data, start, end - start)",
@@ -431,6 +418,9 @@ fn r3b_extract_struct_pat_fields(pat: Json, ev_var: String, self_ty: String, st:
           conds = match r2_j_get(fp, "lit")
             Some(l) => conds + ["(" + fexpr + " == " + r2_lower_lit(l) + ")"]
             None => conds
+        else if pk == "path"
+          let variant = r2_lower_pat(fp, self_ty, st)
+          conds = conds + ["(match " + fexpr + " \u007b " + variant + " => true, _ => false \u007d)"]
         else if pk == "tuple_struct"
           let tag = r2_last_seg(r2_join_path(fp, "path"))
           let elems = r2_j_arr(fp, "elems")
@@ -689,19 +679,22 @@ fn r3b_scan_ref_arg_expr(ex: Json, self_ty: String, st: R2State, out: Map<String
     _ => ()
   cur
 
-fn r2_record_call_param_types(sig: Json, st: R2State) -> R2State
-  let name = r3_resolve_fn_name(r2_j_str(sig, "name"), st)
-  let (bounds, scope) = r64d_apply_callable_bounds(sig, "", st)
+fn r2_record_call_param_types(sig: Json, owner: String, st: R2State) -> R2State
+  let raw_name = r2_j_str(sig, "name")
+  let name = if owner == "" { r3_resolve_fn_name(raw_name, st) } else { owner + "::" + r2_safe_member_name(raw_name) }
+  let (bounds, scope) = r64d_apply_callable_bounds(sig, owner, st)
   var fields = st.field_kinds
   var index = 0
   for param in r2_j_arr(sig, "params")
+    if r2_j_str(param, "kind") == "self" { continue }
     match r2_j_get(param, "ty")
       Some(ty) =>
         let kind = r2_j_str(ty, "kind")
         let raw = r2_j_str(ty, "name")
         if ["impl_trait", "dyn_trait", "slice", "array", "fn_ptr", "ref"].contains(kind) or ["Bytes", "BytesMut", "Vec"].contains(raw) or bounds.contains(raw)
-          let lowered = r2_lower_type(ty, "", scope)
-          if starts_with(lowered.code, "fn(") or starts_with(lowered.code, "Task<") or ["Bytes", "List<Int>"].contains(lowered.code)
+          let lowered = r2_lower_type(ty, owner, scope)
+          let borrowed_mutably = kind == "ref" and r2_j_bool(ty, "is_mut")
+          if starts_with(lowered.code, "fn(") or starts_with(lowered.code, "Task<") or (not borrowed_mutably and ["Bytes", "List<Int>"].contains(lowered.code))
             fields = fields.insert("__call_param__::" + name + "::" + text(index), lowered.code)
       None => ()
     index = index + 1
@@ -709,13 +702,34 @@ fn r2_record_call_param_types(sig: Json, st: R2State) -> R2State
 
 fn r3b_lower_ref_call_args(callee: Json, args: List<Json>, self_ty: String, st: R2State) -> (List<String>, List<String>, R2State)
   let name = r3b_ref_callee(callee, self_ty, st)
+  r2_lower_typed_call_args(name, args, self_ty, st)
+
+fn r2_call_param_type(name: String, index: Int, st: R2State) -> String
+  let key = "__call_param__::" + name + "::" + text(index)
+  match st.field_kinds.get(key)
+    Some(value) => return value
+    None => ()
+  let parts = text::split(name, "::")
+  if parts.len() >= 2
+    let dep = List::at(parts, 0)
+    let member = text::join(list::drop(parts, 1), "::")
+    return st.dep_field_kinds.get(dep + "::__call_param__::" + member + "::" + text(index)).unwrap_or("")
+  ""
+
+fn r2_has_byte_param(name: String, count: Int, st: R2State) -> Bool
+  for index in 0..count
+    if ["Bytes", "List<Int>"].contains(r2_call_param_type(name, index, st))
+      return true
+  false
+
+fn r2_lower_typed_call_args(name: String, args: List<Json>, self_ty: String, st: R2State) -> (List<String>, List<String>, R2State)
   var codes: List<String> = []
   var prelude: List<String> = []
   var cur = st
   var index = 0
   for arg in args
     let key = name + "::" + text(index)
-    let expected = cur.field_kinds.get("__call_param__::" + key).unwrap_or("")
+    let expected = r2_call_param_type(name, index, cur)
     let kind = r2_j_str(arg, "kind")
     let scoped_ret = if expected != "" and (kind == "closure" or kind == "async") { expected } else { cur.expected_ret_ty }
     let lowered = r2_lower_expr(arg, self_ty, R2State { ..cur, expected_ret_ty: scoped_ret }, false)
@@ -747,13 +761,30 @@ fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
     return r_code + ".set(" + rhs + ")"
   r64e_assign_recv_code(r_code, rhs)
 
+fn r2_lower_copy_slice(recv: Json, source: Json, self_ty: String, st: R2State) -> R2ExprOut
+  let range = r2_j_get(recv, "expr").unwrap_or(Null)
+  let sliced = r2_j_str(recv, "kind") == "index" and r2_j_str(range, "kind") == "range"
+  let base = if sliced { r2_j_get(recv, "receiver").unwrap_or(recv) } else { recv }
+  let original = r2_lower_expr(base, self_ty, st, false)
+  let low = match r2_j_get(range, "left")
+    Some(value) if sliced => r2_lower_expr(value, self_ty, original.state, false)
+    _ => r2_expr_ok(original.state, "0")
+  let high = match r2_j_get(range, "right")
+    Some(value) if sliced => r2_lower_expr(value, self_ty, low.state, false)
+    _ => r2_expr_ok(low.state, original.code + ".len()")
+  let end = if sliced and r2_j_bool(range, "inclusive") { "(" + high.code + " + 1)" } else { high.code }
+  let input = r2_lower_expr(source, self_ty, high.state, false)
+  let byte_dest = r64l_is_bytes_arg(base, original.code, self_ty, input.state)
+  let representation = if byte_dest { "Bytes" } else { "List<Int>" }
+  let (data, next) = r2_coerce_byte_collection(representation, source, input.code, self_ty, input.state)
+  let module = if byte_dest { "bytes" } else { "list" }
+  let replacement = module + "::copy_slice(" + original.code + ", " + low.code + ", " + end + ", " + data + ")"
+  let pre = original.prelude + low.prelude + high.prelude + input.prelude
+  r64e_assign_recv_ast(base, original.code, replacement, self_ty, r2_add_import(next, "std::" + module), pre)
+
 fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mname: String, margs: List<Json>, self_ty: String, st: R2State, recv_ast: Json) -> Option<R2ExprOut>
-  let is_bytes_recv = rkind == "bytes"
+  let is_bytes_recv = r64l_is_bytes_arg(recv_ast, r_code, self_ty, st)
   let rv = r_code
-  if mname == "copy_from_slice" and margs.len() == 1
-    let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    let src = List::at(ac, 0)
-    return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, r3b_assign_bytes_expr(r_code, "rs_bytes_copy_slice(" + rv + ", " + src + ")", s1), r_pre + ap))
   if mname == "enumerate" and margs.len() == 0 and is_bytes_recv
     return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st, needs_bytes_helper: true }, "std::list"), "list::indexed(rs_bytes_to_list(" + rv + "))", r_pre))
   if mname == "rev" and margs.len() == 0 and is_bytes_recv
@@ -827,19 +858,22 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
   if mname == "push" and margs.len() == 1 and is_bytes_recv
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     return Some(r2_expr_ok_pre(R2State { ..s1, needs_bytes_helper: true }, r3b_assign_bytes_expr(r_code, "rs_bytes_push_u8(" + rv + ", " + List::at(ac, 0) + ")", s1), r_pre + ap))
-  if mname == "extend_from_slice" and margs.len() == 1 and is_bytes_recv
+  if mname == "extend_from_slice" and margs.len() == 1 and (is_bytes_recv or rkind == "list")
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    let ak = r3_infer_expr_kind(List::at(margs, 0), self_ty, s1)
-    let arg_c = if ak == "list" { "rs_bytes_from_list(" + List::at(ac, 0) + ")" } else { List::at(ac, 0) }
-    let s2 = if ak == "list" { R2State { ..s1, needs_bytes_helper: true } } else { s1 }
-    return Some(r2_expr_ok_pre(r2_add_import(s2, "std::bytes"), r3b_assign_bytes_expr(r_code, "bytes::concat(" + rv + ", " + arg_c + ")", s2), r_pre + ap))
+    let (data, scope) = r2_coerce_byte_collection(if is_bytes_recv { "Bytes" } else { "List<Int>" }, List::at(margs, 0), List::at(ac, 0), self_ty, s1)
+    let next = if is_bytes_recv { r2_add_import(scope, "std::bytes") } else { scope }
+    let value = if is_bytes_recv { "bytes::concat(" + rv + ", " + data + ")" } else { rv + " + " + data }
+    return Some(r2_expr_ok_pre(next, r3b_assign_bytes_expr(r_code, value, next), r_pre + ap))
   if mname == "truncate" and margs.len() == 1 and (rkind == "list" or rkind == "string" or is_bytes_recv)
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     if rkind == "list"
       return Some(r2_expr_ok_pre(r2_add_import(s1, "std::list"), r3b_assign_bytes_expr(r_code, "list::take(" + rv + ", " + List::at(ac, 0) + ")", s1), r_pre + ap))
     if is_bytes_recv
       return Some(r2_expr_ok_pre(r2_add_import(s1, "std::bytes"), r3b_assign_bytes_expr(r_code, "bytes::take(" + rv + ", " + List::at(ac, 0) + ").unwrap_or(" + rv + ")", s1), r_pre + ap))
-    return Some(r2_expr_ok_pre(r2_add_import(s1, "std::text"), r3b_assign_bytes_expr(r_code, "text::slice(" + rv + ", 0, " + List::at(ac, 0) + ")", s1), r_pre + ap))
+    let scope = r2_add_import(r2_add_import(s1, "std::text"), "std::option")
+    let (limit, cur) = r2_fresh_temp(scope, "_truncate")
+    let result = "if " + limit + " >= " + rv + ".len() \u007b " + rv + " \u007d else \u007b text::slice_utf8(" + rv + ", 0, " + limit + ").unwrap_or_else(|| panic(\"invalid UTF-8 truncation\")) \u007d"
+    return Some(r2_expr_ok_pre(cur, r3b_assign_bytes_expr(r_code, result, cur), r_pre + ap + ["let " + limit + " = " + List::at(ac, 0)]))
   None
 
 fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>, apre: List<String>, st1: R2State) -> Option<R2ExprOut>

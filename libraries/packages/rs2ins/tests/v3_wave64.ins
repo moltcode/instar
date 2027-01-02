@@ -20,7 +20,7 @@ test v3_w64_set_lazylock_chain_slice_and_index_assign
   assert(src.contains("set::has("))
   assert(src.contains("Ref<Option<Int>>"))
   assert(src.contains("rs_list_set("))
-  assert(src.contains("text::slice("))
+  assert(src.contains("text::slice_utf8("))
   let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  assert(not mark_and_check(\"alpha\"))\n  let s = const_seen()\n  s.set(set::add(s.get(), \"alpha\"))\n  assert(set::has(s.get(), \"alpha\"))\n  let c = combine([1, 2], [3])\n  assert(c == [99, 2, 3])\n  assert(head_slice(\"hello\", 3) == \"hel\")\n")
   match os::capture(v2_root() + "/instar", ["check", out_dir])
     Ok(_) => ()
@@ -702,7 +702,7 @@ test v3_w64k_utf8_helpers_and_alias_qualify
     Err(_) => ""
   assert(src.contains("rs_str_replace_range("))
   assert(src.contains("rs_str_get("))
-  assert(hsrc.contains("let n = text::chars(s).len()"))
+  assert(hsrc.contains("text::slice_utf8(s, start, end)"))
   let _ = os::capture("rm", ["-rf", root])
 
 test v3_w64k_refcell_assign_replace_nested_read_and_default
@@ -1085,7 +1085,7 @@ test v3_w64q_mouse_down_out_elem_id_and_text_ops
     Err(_) => ""
   assert(src.contains(".on_mouse_down_out(|_e, _w, _app|"))
   assert(src.contains(".with_animation(gpui::element_id(\"spin\")"))
-  assert(src.contains("text::slice("))
+  assert(src.contains("text::slice_utf8("))
   assert(src.contains("math::trunc("))
   let _ = os::capture("rm", ["-rf", root])
 
@@ -1155,3 +1155,8 @@ test v3_w64r_div_mouse_down_and_app_closure_update
   assert(not src.contains(".on_mouse_down_for(gpui::MouseButton::Right"))
   assert(src.contains("cx.as_context()"))
   let _ = os::capture("rm", ["-rf", root])
+
+test v3_rewrites_inline_unicode_without_splitting_codepoints
+  assert(r64n_strip_param_get_line("label(\"⌘\", value.get())", "value") == "label(\"⌘\", value)")
+  assert(r64n_replace_inline_var_assign("if flag \u007b value = \"·⌘\"; \u007d", "value") == "if flag \u007b let _ = value.set(\"·⌘\"); \u007d")
+  assert(r64n_split_top_semicolons("var value = \"é;\"; value = \"⌘\"") == ["var value = \"é;\"", "value = \"⌘\""])

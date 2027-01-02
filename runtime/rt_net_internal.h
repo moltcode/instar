@@ -20,6 +20,9 @@ struct RtNetSlot {
     int fd;
     uint16_t local_port;
     uint16_t index;
+    _Atomic bool socket_nonblocking;
+    _Atomic int64_t socket_read_ms;
+    _Atomic int64_t socket_write_ms;
     uint32_t next_free;
     uint64_t poll_cookie;
     unsigned poll_mask;

@@ -832,6 +832,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                 let mname = r2_safe_member_name(r2_j_str(sig, "name"))
                 if trait_name == ""
                   cur = r3_collect_callback_kinds(sig, owner, cur)
+                  cur = r2_record_call_param_types(sig, owner, cur)
                   cur = R2State { ..cur, inherent_methods: cur.inherent_methods.insert(owner + "::" + mname, true) }
                   match r2_j_get(sig, "ret")
                     Some(raw_rt) =>
@@ -883,7 +884,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
     else if kind == "fn"
       match r2_j_get(item, "sig")
         Some(sig) =>
-          cur = r2_record_call_param_types(sig, cur)
+          cur = r2_record_call_param_types(sig, "", cur)
         None => ()
     else if kind == "mod" and r2_j_bool(item, "is_inline") and not r2_j_bool(item, "cfg_test")
       cur = r3_collect_struct_meta(r2_j_arr(item, "items"), cur)

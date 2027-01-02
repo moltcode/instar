@@ -316,6 +316,16 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   if name == "Instant"
     return R2TypeOut { code: "Int", state: st }
   let std_path = r2_std_path(path, st)
+  if args.len() == 1
+    let (target, module) = match std_path
+      "tokio::task::JoinSet" => ("JoinSet", "std::task")
+      "std::io::Cursor" => ("Cursor", "std::io")
+      "std::io::Result" => ("Result", "std::io")
+      _ => ("", "")
+    if target != ""
+      let inner = r2_lower_type(List::at(args, 0), self_ty, r2_add_import(st, module))
+      let tail = if target == "Result" { ", IoError>" } else { ">" }
+      return R2TypeOut { code: target + "<" + inner.code + tail, state: inner.state }
   if ends_with(std_path, "watch::Receiver") and args.len() == 1
     let inner_ty = r2_lower_type(List::at(args, 0), self_ty, st)
     return R2TypeOut { code: "WatchReceiver<" + inner_ty.code + ">", state: r2_add_import(inner_ty.state, "std::watch") }

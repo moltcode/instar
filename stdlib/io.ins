@@ -1,0 +1,169 @@
+import std::bytes
+import std::option
+
+type ErrorKind
+  IoNotFound
+  IoPermissionDenied
+  IoConnectionRefused
+  IoConnectionReset
+  IoConnectionAborted
+  IoNotConnected
+  IoAddrInUse
+  IoAddrNotAvailable
+  IoBrokenPipe
+  IoAlreadyExists
+  IoWouldBlock
+  IoInvalidInput
+  IoInvalidData
+  IoTimedOut
+  IoWriteZero
+  IoInterrupted
+  IoUnsupported
+  IoUnexpectedEof
+  IoOutOfMemory
+  IoOther
+
+struct IoError
+  category: ErrorKind
+  message: String
+  os_code: Option<Int>
+
+extern fn instar_io_kind(code: Int) -> ErrorKind
+extern fn instar_io_message(code: Int) -> String
+
+fn IoError::new(kind: ErrorKind, message: String) -> IoError
+  IoError { category: kind, message: message, os_code: None }
+
+fn IoError::from_kind(kind: ErrorKind) -> IoError
+  let message = match kind
+    IoNotFound => "entity not found"
+    IoPermissionDenied => "permission denied"
+    IoConnectionRefused => "connection refused"
+    IoConnectionReset => "connection reset"
+    IoConnectionAborted => "connection aborted"
+    IoNotConnected => "not connected"
+    IoAddrInUse => "address in use"
+    IoAddrNotAvailable => "address unavailable"
+    IoBrokenPipe => "broken pipe"
+    IoAlreadyExists => "entity already exists"
+    IoWouldBlock => "operation would block"
+    IoInvalidInput => "invalid input"
+    IoInvalidData => "invalid data"
+    IoTimedOut => "operation timed out"
+    IoWriteZero => "wrote zero bytes"
+    IoInterrupted => "operation interrupted"
+    IoUnsupported => "operation unsupported"
+    IoUnexpectedEof => "unexpected end of file"
+    IoOutOfMemory => "out of memory"
+    IoOther => "I/O error"
+  IoError::new(kind, message)
+
+fn IoError::from_raw_os_error(code: Int) -> IoError
+  IoError { category: instar_io_kind(code), message: instar_io_message(code), os_code: Some(code) }
+
+fn IoError::kind(self) -> ErrorKind
+  self.category
+
+fn IoError::raw_os_error(self) -> Option<Int>
+  self.os_code
+
+fn IoError::display_str(self) -> String
+  self.message
+
+fn io::os_result<T>(result: Result<T, Int>) -> Result<T, IoError>
+  match result
+    Ok(value) => Ok(value)
+    Err(code) => Err(IoError::from_raw_os_error(code))
+
+type SeekFrom
+  SeekStart(Int)
+  SeekEnd(Int)
+  SeekCurrent(Int)
+
+struct Cursor<T>
+  data: Ref<T>
+  offset: Ref<Int>
+  encode: fn(T) -> Bytes
+  replace: fn(T, Bytes) -> T
+
+trait CursorData
+  fn cursor_bytes(self) -> Bytes
+  fn cursor_replace(self, bytes: Bytes) -> Self
+
+impl CursorData for Bytes
+  fn cursor_bytes(self) -> Bytes
+    self
+  fn cursor_replace(self, bytes: Bytes) -> Bytes
+    bytes
+
+impl CursorData for List<Int>
+  fn cursor_bytes(self) -> Bytes
+    bytes::from_list(self)
+  fn cursor_replace(self, bytes: Bytes) -> List<Int>
+    bytes::to_list(bytes)
+
+fn Cursor::new<T: CursorData>(data: T) -> Cursor<T>
+  Cursor { data: Ref::new(data), offset: Ref::new(0),
+    encode: |value| value.cursor_bytes(),
+    replace: |value, incoming| value.cursor_replace(incoming) }
+
+fn Cursor<T>::position(self) -> Int
+  self.offset.get()
+
+fn Cursor<T>::set_position(self, offset: Int) -> Unit
+  if offset < 0 { panic("negative cursor position") }
+  self.offset.set(offset)
+  ()
+
+fn Cursor<T>::into_inner(self) -> T
+  self.data.get()
+
+fn Cursor<T>::get_ref(self) -> T
+  self.data.get()
+
+fn Cursor<T>::seek(self, from: SeekFrom) -> Result<Int, IoError>
+  let encode = self.encode
+  let (base, delta) = match from
+    SeekStart(index) => (0, index)
+    SeekCurrent(index) => (self.position(), index)
+    SeekEnd(index) => (encode(self.data.get()).len(), index)
+  if delta < -base or delta > 9223372036854775807 - base
+    return Err(IoError::new(IoInvalidInput, "invalid cursor position"))
+  let position = base + delta
+  self.set_position(position)
+  Ok(position)
+
+fn Cursor<T>::read_bytes(self, count: Int) -> Result<Bytes, IoError>
+  if count < 0 { return Err(IoError::from_kind(IoInvalidInput)) }
+  let encode = self.encode
+  let data = encode(self.data.get())
+  let start = self.position()
+  if start >= data.len() { return Ok(bytes::empty()) }
+  let remaining = data.len() - start
+  let size = if count < remaining { count } else { remaining }
+  let read = data.slice(start, size).unwrap_or(bytes::empty())
+  self.set_position(start + size)
+  Ok(read)
+
+fn Cursor<T>::write_bytes(self, incoming: Bytes) -> Result<Int, IoError>
+  if incoming.len() == 0 { return Ok(0) }
+  let data = self.data.get()
+  let encode = self.encode
+  let replace = self.replace
+  let existing = encode(data)
+  let start = self.position()
+  if start > 9223372036854775807 - incoming.len()
+    return Err(IoError::from_kind(IoInvalidInput))
+  let end = start + incoming.len()
+  let prefix = if start <= existing.len()
+    existing.slice(0, start).unwrap_or(bytes::empty())
+  else
+    bytes::concat(existing, bytes::zeroes(start - existing.len()))
+  let suffix = bytes::drop(existing, end).unwrap_or(bytes::empty())
+  self.data.set(replace(data, bytes::join([prefix, incoming, suffix])))
+  self.set_position(end)
+  Ok(incoming.len())
+
+fn Cursor<T>::write_all(self, incoming: Bytes) -> Result<Unit, IoError>
+  let _ = self.write_bytes(incoming)?
+  Ok(())

@@ -405,3 +405,127 @@ pub fn milliseconds(n: u64) -> u128 \u007b Duration::from_millis(n + 1).as_milli
     Err(reason) =>
       eprint(result.source + "\n" + reason)
       assert(false)
+
+test v2_while_let_rechecks_the_scrutinee_and_utf8_byte_offsets
+  let rust = "
+fn count(mut rest: &str) -> usize \u007b
+    let mut count = 0;
+    while let Some((before, after)) = rest.split_once('·') \u007b
+        assert!(before == \"é\" || before == \"⌘\");
+        count += 1;
+        assert!(count <= 2);
+        rest = after;
+    \u007d
+    count
+\u007d
+fn first(s: &str) -> &str \u007b s.split_at(2).0 \u007d
+fn main() \u007b
+    assert!(count(\"é·⌘·end\") == 2);
+    assert!(count(\"end\") == 0);
+    assert!(first(\"é⌘\") == \"é\");
+\u007d
+"
+  check_v2_run(v2_lower_sample(rust, rs2ins::wave5_options()).source)
+
+test v2_rust_io_and_join_set
+  let rust = "
+use std::io::\u007bself, Cursor, Error, ErrorKind, SeekFrom, Read, Write\u007d;
+use std::os::unix::net::UnixStream;
+use std::net::UdpSocket;
+use tokio::task::JoinSet;
+fn cursor_check() -> io::Result<usize> \u007b
+    let mut cursor = Cursor::new(vec![1u8, 2, 3]);
+    cursor.seek(SeekFrom::Start(1))?;
+    cursor.write_all(&[5u8])?;
+    cursor.set_position(0);
+    let mut buffer = vec![0u8; 3];
+    let read = cursor.read(&mut buffer)?;
+    assert!(buffer[1] == 5);
+    Ok(read)
+\u007d
+fn pair_check() -> io::Result<usize> \u007b
+    let (mut first, mut second) = UnixStream::pair()?;
+    first.write_all(&[3u8, 7])?;
+    let mut buffer = vec![0u8; 2];
+    let read = second.read(&mut buffer)?;
+    assert!(buffer[1] == 7);
+    let bind = UdpSocket::bind((\"127.0.0.1\", 0))?;
+    assert!(bind.local_addr()?.port() > 0);
+    Ok(read)
+\u007d
+async fn jobs() -> i64 \u007b
+    let mut set = JoinSet::new();
+    set.spawn(async \u007b 8i64 \u007d);
+    match set.join_next().await \u007b
+        Some(Ok(value)) => value,
+        _ => 0,
+    \u007d
+\u007d
+fn is_missing(kind: ErrorKind) -> bool \u007b
+    match kind \u007b
+        ErrorKind::NotFound => true,
+        _ => false,
+    \u007d
+\u007d
+fn main() \u007b
+    assert!(cursor_check() == Ok(3));
+    assert!(pair_check() == Ok(2));
+    assert!(is_missing(Error::from(ErrorKind::NotFound).kind()));
+\u007d
+"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  assert(lowered.source.contains(".spawn_task("))
+  check_v2_run(lowered.source + "\n  assert(task::join(jobs()) == 8)\n")
+
+test v2_rust_inherent_expect_preserves_receiver_call
+  let rust = "
+struct Parser;
+impl Parser \u007b
+    fn expect(&self, want: i64) -> Result<i64, String> \u007b Ok(want + 1) \u007d
+    fn run(&self) -> Result<i64, String> \u007b Ok(self.expect(7)?) \u007d
+\u007d
+fn check(p: Parser) -> Result<i64, String> \u007b p.run() \u007d
+"
+  let emitted = v2_lower_sample(rust, rs2ins::wave5_options()).source
+  assert(emitted.contains("self.expect(7)"))
+  check_v2_run(emitted + "\nfn main() -> Unit\n  assert(check(Parser \u007b\u007d) == Ok(8))\n")
+
+test v2_mutable_byte_slices_copy_into_the_original
+  let rust = "
+fn list_bytes(source: &[u8]) -> [u8; 5] \u007b
+    let mut fixed: [u8; 5] = [0; 5];
+    fixed[1..3].copy_from_slice(source);
+    fixed
+\u007d
+fn vector_bytes() -> Vec<u8> \u007b
+    let mut output: Vec<u8> = vec![0u8; 5];
+    output[2..4].copy_from_slice(&[9u8, 8]);
+    output
+\u007d
+fn fixed_or_default(raw: &[u8]) -> u16 \u007b
+    u16::from_le_bytes(raw.try_into().unwrap_or([0, 0]))
+\u007d
+fn main() \u007b
+    assert!(list_bytes(&[7u8, 6]) == [0, 7, 6, 0, 0]);
+    let output = vector_bytes();
+    assert!(output[1] == 0 && output[2] == 9 && output[3] == 8);
+    assert!(fixed_or_default(&[1u8, 2]) == 513);
+    assert!(fixed_or_default(&[1u8]) == 0);
+\u007d
+"
+  check_v2_run(v2_lower_sample(rust, rs2ins::wave5_options()).source)
+
+test v2_enum_field_pattern_checks_the_inner_variant
+  let rust = "
+enum Kind \u007b First, Second \u007d
+enum Record \u007b Item \u007b kind: Kind, value: i64 \u007d, Missing \u007d
+fn first(record: Record) -> i64 \u007b
+    if let Record::Item \u007b kind: Kind::First, value \u007d = record \u007b value \u007d else \u007b 0 \u007d
+\u007d
+fn main() \u007b
+    assert!(first(Record::Item \u007b kind: Kind::First, value: 7 \u007d) == 7);
+    assert!(first(Record::Item \u007b kind: Kind::Second, value: 9 \u007d) == 0);
+    assert!(first(Record::Missing) == 0);
+\u007d
+"
+  check_v2_run(v2_lower_sample(rust, rs2ins::wave5_options()).source)

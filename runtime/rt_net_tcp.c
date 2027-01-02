@@ -435,6 +435,7 @@ typedef struct NetUnixConnectJob {
     int64_t timeout_ms;
     int64_t handle;
     bool ok;
+    int error_code;
     char err[256];
 } NetUnixConnectJob;
 
@@ -450,6 +451,7 @@ static void net_unix_connect_worker(void *ud) {
     su.sun_family = AF_UNIX;
     size_t plen = strlen(j->path);
     if (plen == 0 || plen >= sizeof(su.sun_path)) {
+        j->error_code = EINVAL;
         snprintf(j->err, sizeof(j->err), "unix socket path too long or empty");
         return;
     }
@@ -457,6 +459,7 @@ static void net_unix_connect_worker(void *ud) {
 
     int fd = net_socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) {
+        j->error_code = errno;
         snprintf(j->err, sizeof(j->err), "unix socket failed: %s", strerror(errno));
         return;
     }
@@ -467,6 +470,7 @@ static void net_unix_connect_worker(void *ud) {
     int rc = connect(fd, (struct sockaddr *)&su, sizeof(su));
     if (rc != 0) {
         if (errno != EINPROGRESS) {
+            j->error_code = errno;
             snprintf(j->err, sizeof(j->err), "unix connect failed: %s", strerror(errno));
             close(fd);
             return;
@@ -474,6 +478,7 @@ static void net_unix_connect_worker(void *ud) {
         int64_t deadline = net_make_deadline(j->timeout_ms);
         int pr = net_poll_raw(fd, RT_NET_WRITE, deadline);
         if (pr <= 0) {
+            j->error_code = pr == 0 ? ETIMEDOUT : ECANCELED;
             snprintf(j->err, sizeof(j->err), "%s", pr == 0 ? "timeout" : "unix connect cancelled");
             close(fd);
             return;
@@ -481,6 +486,7 @@ static void net_unix_connect_worker(void *ud) {
         int so_err = 0;
         socklen_t elen = sizeof(so_err);
         if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &so_err, &elen) != 0 || so_err != 0) {
+            j->error_code = so_err ? so_err : errno;
             snprintf(j->err, sizeof(j->err), "unix connect failed: %s", strerror(so_err ? so_err : errno));
             close(fd);
             return;
@@ -488,6 +494,7 @@ static void net_unix_connect_worker(void *ud) {
     }
     int64_t h = net_alloc_slot(fd, false, false, 0, j->err, sizeof(j->err));
     if (h < 0) {
+        j->error_code = ENFILE;
         close(fd);
         return;
     }
@@ -495,25 +502,33 @@ static void net_unix_connect_worker(void *ud) {
     j->ok = true;
 }
 
-V instar_net_connect_unix(int n, V *args) {
+static V net_connect_unix(int n, V *args, bool typed_error) {
     if (n < 2 || args[0].kind != V_STRING || args[1].kind != V_INT) {
-        return rt_err(vs("net::connect_unix expects (path, timeout_ms)"));
+        return rt_err(typed_error ? vi(EINVAL) : vs("net::connect_unix expects (path, timeout_ms)"));
     }
     size_t plen = (size_t)size(args[0]);
     if (plen == 0 || plen >= 256 || !rt_c_string(args[0])) {
-        return rt_err(vs("invalid unix socket path"));
+        return rt_err(typed_error ? vi(EINVAL) : vs("invalid unix socket path"));
     }
     NetUnixConnectJob *job = (NetUnixConnectJob *)calloc(1, sizeof(NetUnixConnectJob));
-    if (!job) return rt_err(vs("out of memory"));
+    if (!job) return rt_err(typed_error ? vi(ENOMEM) : vs("out of memory"));
     memcpy(job->path, str(args[0]), plen);
     job->path[plen] = '\0';
     job->timeout_ms = args[1].i;
 
     if (!rt_dirty_submit_owned(net_unix_connect_worker, net_unix_connect_cleanup, job)) {
-        return rt_err(vs("dirty pool overloaded"));
+        return rt_err(typed_error ? vi(EAGAIN) : vs("dirty pool overloaded"));
     }
-    V res = job->ok ? rt_ok(vi(job->handle)) : rt_err(vs(job->err));
+    V res = job->ok ? rt_ok(vi(job->handle)) : rt_err(typed_error ? vi(job->error_code) : vs(job->err));
     job->handle = 0;
     rt_release();
     return res;
+}
+
+V instar_net_connect_unix(int n, V *args) {
+    return net_connect_unix(n, args, false);
+}
+
+V instar_unix_stream_connect(int n, V *args) {
+    return net_connect_unix(n, args, true);
 }

@@ -337,6 +337,9 @@ fn r2_lower_format_call(fmt_args: List<Json>, self_ty: String, st: R2State) -> (
       None => ()
   (text::join(parts, " + \" \" + "), fmt_pre, cur_st)
 
+fn r2_pat_has_struct(pat: Json) -> Bool
+  r2_j_str(pat, "kind") == "struct" or r2_j_arr(pat, "elems").any(r2_pat_has_struct)
+
 fn r2_matches_pattern(pat: Json, self_ty: String, st: R2State) -> (String, List<String>, List<String>, R2State)
   if r64h_pat_is_range(pat)
     let (value, cur) = r2_fresh_temp(st, "_range")
@@ -2127,11 +2130,41 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
     return r2_expr_ok(st, "continue")
   r2_lower_expr_ctrl(ex, kind, self_ty, st, stmt_pos)
 
+fn r2_if_let_pattern(ex: Json, pat: Json, self_ty: String, st_if: R2State) -> (String, List<String>, R2State)
+  match r3b_struct_pat_enum_key(pat, self_ty, st_if)
+    Some((vn, _comp)) =>
+      if r2_j_arr(pat, "fields").len() == 0
+        (vn + "(_)", [], st_if)
+      else
+        let (ev, s_ev) = r2_fresh_temp(st_if, "_ev")
+        let tb_muts = match r2_j_get(ex, "then_branch")
+          Some(tb) => r3b_block_assigned_vars(tb, Map::new())
+          None => Map::new()
+        let (lets, _conds, _fm) = r3b_extract_struct_pat_fields_mut(pat, ev, self_ty, s_ev, tb_muts)
+        (vn + "(" + ev + ")", lets, s_ev)
+    None =>
+      let mut_lets_if = match r2_j_get(ex, "then_branch")
+        Some(tb) =>
+          let tb_muts = r3b_block_assigned_vars(tb, Map::new())
+          var mls: List<String> = []
+          for vn in r64c_collect_pat_idents(pat)
+            if tb_muts.get(vn) == Some(true)
+              mls = mls + ["var " + vn + " = " + vn]
+          mls
+        None => []
+      (r2_lower_pat(pat, self_ty, st_if), mut_lets_if, st_if)
 fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt_pos: Bool) -> R2ExprOut
   if kind == "if"
     match r2_j_get(ex, "cond")
       Some(cond) =>
         let is_lc_if = r2_has_let_expr(cond)
+        if is_lc_if and not r2_j_is_some(ex, "else_branch")
+          match r2_j_get(ex, "then_branch")
+            Some(body) =>
+              match r2_lower_mutable_let_chain(cond, body, self_ty, st, stmt_pos)
+                Some(result) => return result
+                None => ()
+            None => ()
         let saved_lc_vk = st.var_kinds
         var st_tb = st
         if is_lc_if
@@ -2200,51 +2233,34 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
             let map_scope = match r2_j_get(ex, "then_branch")
               Some(tb) => r2_map_mutation_scope(target, pat, tb, self_ty, st)
               None => None
-            let has_map_scope = match map_scope { Some(_) => true, None => false }
-            let (to, map_pre, writebacks) = match map_scope
-              Some(plan) => plan
-              None => (r2_lower_expr(target, self_ty, st, false), [], st.map_writebacks)
+            let to = match map_scope
+              Some(plan) => plan.lookup
+              None => r2_lower_expr(target, self_ty, st, false)
             let saved_if_vk = to.state.var_kinds
             let saved_if_cm = to.state.closure_mut_vars
             let tkind = r3_infer_opt_inner_kind(target, self_ty, to.state.var_kinds, to.state)
             var st_if = r3_bind_pat_kinds(pat, to.state)
             for name in r64c_collect_pat_idents(pat)
-              let written = has_map_scope and writebacks.get(name) != None
-              let bindings = if written { st_if.closure_mut_vars.insert(name, true) } else { st_if.closure_mut_vars.remove(name) }
-              st_if = R2State { ..st_if, closure_mut_vars: bindings }
+              st_if = R2State { ..st_if, closure_mut_vars: st_if.closure_mut_vars.remove(name), map_writebacks: st_if.map_writebacks.remove(name) }
+            match map_scope
+              Some(plan) =>
+                for (name, field_kind) in plan.fields
+                  let kinds = if field_kind == "" { st_if.var_kinds } else { st_if.var_kinds.insert(name, field_kind) }
+                  st_if = R2State { ..st_if, var_kinds: kinds, closure_mut_vars: st_if.closure_mut_vars.insert(name, true) }
+                st_if = R2State { ..st_if, map_writebacks: plan.writebacks }
+              None => ()
             if tkind != "" and tkind != "option" and tkind != "result"
               let elems = r2_j_arr(pat, "elems")
               if r2_j_str(pat, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(pat, "path")) == "Some" and elems.len() == 1 and r2_j_str(List::at(elems, 0), "kind") == "ident"
                 st_if = R2State { ..st_if, var_kinds: st_if.var_kinds.insert(r2_safe_ident(r2_j_str(List::at(elems, 0), "name")), tkind) }
-            let (pat_code, extra_lets, st_p) = match r3b_struct_pat_enum_key(pat, self_ty, st_if)
-              Some((vn, _comp)) =>
-                if r2_j_arr(pat, "fields").len() == 0
-                  (vn + "(_)", [], st_if)
-                else
-                  let (ev, s_ev) = r2_fresh_temp(st_if, "_ev")
-                  let tb_muts = match r2_j_get(ex, "then_branch")
-                    Some(tb) => r3b_block_assigned_vars(tb, Map::new())
-                    None => Map::new()
-                  let (lets, _conds, _fm) = r3b_extract_struct_pat_fields_mut(pat, ev, self_ty, s_ev, tb_muts)
-                  (vn + "(" + ev + ")", lets, s_ev)
-              None =>
-                let mut_lets_if = match r2_j_get(ex, "then_branch")
-                  Some(tb) =>
-                    let tb_muts = r3b_block_assigned_vars(tb, Map::new())
-                    var mls: List<String> = []
-                    for vn in r64c_collect_pat_idents(pat)
-                      if tb_muts.get(vn) == Some(true)
-                        if has_map_scope and writebacks.get(vn) != None
-                          mls = mls + ["let " + vn + " = Ref::new(" + vn + ")"]
-                        else
-                          mls = mls + ["var " + vn + " = " + vn]
-                    mls
-                  None => []
-                (r2_lower_pat(pat, self_ty, st_if), mut_lets_if, st_if)
+            let (pat_code, extra_lets, st_p) = match map_scope
+              Some(plan) => (plan.pattern, plan.bindings, st_if)
+              None => r2_if_let_pattern(ex, pat, self_ty, st_if)
             let (tlines, s1) = match r2_j_get(ex, "then_branch")
-              Some(tb) => r2_lower_block_lines(tb, self_ty, R2State { ..st_p, map_writebacks: writebacks })
+              Some(tb) => r2_lower_block_lines(tb, self_ty, st_p)
               None => (["()"], st_p)
-            let all_tlines = extra_lets + map_pre + tlines
+            let all_tlines = extra_lets + tlines
+
             let tbody = if all_tlines.len() == 0 { "()" } else { text::join(all_tlines, "\n") }
             let s1_clean = R2State { ..s1, var_kinds: saved_if_vk, closure_mut_vars: saved_if_cm, map_writebacks: st.map_writebacks }
             let (code, s2) = match r2_j_get(ex, "else_branch")
@@ -2376,7 +2392,17 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
                                 None => cur
                             None => cur
                         (wrap + "(" + vn + "(" + ev + "))", conds, lets)
-                    None => (r2_lower_pat(p, pat_self_ty, cur), [], [])
+                    None =>
+                      if r2_pat_has_struct(inner_p)
+                        let (pattern, conditions, bindings, scope) = r2_matches_pattern(p, pat_self_ty, cur)
+                        cur = scope
+                        (pattern, conditions, bindings)
+                      else
+                        (r2_lower_pat(p, pat_self_ty, cur), [], [])
+                else if r2_j_arr(p, "elems").any(r2_pat_has_struct)
+                  let (pattern, conditions, bindings, scope) = r2_matches_pattern(p, pat_self_ty, cur)
+                  cur = scope
+                  (pattern, conditions, bindings)
                 else
                   (r2_lower_pat(p, pat_self_ty, cur), [], [])
             let pcode = if is_utf8_target

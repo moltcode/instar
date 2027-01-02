@@ -46,7 +46,11 @@ fn r64e_assign_recv_ast(recv_ast: Json, recv_code: String, rhs: String, self_ty:
       "Map::new()"
     else
       rhs
-    return r2_expr_ok_pre(st, base + ".set(" + eff_rhs + ")", pre)
+    let update = base + ".set(" + eff_rhs + ")"
+    match st.map_writebacks.get(base)
+      Some(writeback) => return r2_expr_ok_pre(st, "()", pre + [update, writeback])
+      None => ()
+    return r2_expr_ok_pre(st, update, pre)
   if r2_j_str(recv_ast, "kind") == "field"
     return r64b_lower_field_assign_fallback(recv_ast, rhs, self_ty, st, pre)
   if r2_j_str(recv_ast, "kind") == "index"

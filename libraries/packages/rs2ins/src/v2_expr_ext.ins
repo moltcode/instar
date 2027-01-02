@@ -322,6 +322,27 @@ fn r2_has_let_expr(ex: Json) -> Bool
       None => false
   false
 
+fn r2_lower_mutable_let_chain(cond: Json, body: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> Option<R2ExprOut>
+  let conditions = r2_collect_let_chain(cond)
+  let has_mutable_lookup = conditions.any(|entry| {
+    if r2_j_str(entry, "kind") != "let" { return false }
+    match r2_j_get(entry, "expr") { Some(target) => r2_j_str(target, "name") == "get_mut", None => false }
+  })
+  if not has_mutable_lookup { return None }
+  var block = body
+  var i = conditions.len() - 1
+  while i >= 0
+    let condition = List::at(conditions, i)
+    let branch = if r2_j_str(condition, "kind") == "let"
+      Object({"kind": Text("if_let"), "pat": r2_j_get(condition, "pat").unwrap_or(Null),
+        "expr": r2_j_get(condition, "expr").unwrap_or(Null), "then_branch": block})
+    else
+      Object({"kind": Text("if"), "cond": condition, "then_branch": block})
+    if i == 0 { return Some(r2_lower_expr(branch, self_ty, st, stmt_pos)) }
+    block = Object({"stmts": Array([Object({"kind": Text("expr"), "expr": branch, "has_semi": Boolean(false)})])})
+    i = i - 1
+  None
+
 fn r2_lower_let_chain(conds: List<Json>, tbody: String, ebody_opt: Option<String>, self_ty: String, st: R2State) -> (String, List<String>, R2State)
   var cur = st
   var pre: List<String> = []
@@ -763,9 +784,51 @@ fn r2_impl_params_ok(g_opt: Option<Json>, receiver_code: String) -> Bool
             return false
       true
 
-// Bind a mutable Rust map lookup to a saved key and emit an insert whenever
-// the matched binding is assigned. Other tuple positions retain their values.
-fn r2_map_mutation_scope(target: Json, pat: Json, body: Json, self_ty: String, st: R2State) -> Option<(R2ExprOut, List<String>, Map<String, String>)>
+struct MapMutationScope
+  lookup: R2ExprOut
+  pattern: String
+  bindings: List<String>
+  fields: Map<String, String>
+  writebacks: Map<String, String>
+
+struct MapMutationPart
+  pattern: String
+  value: String
+  conditions: List<String>
+  bindings: List<String>
+  fields: Map<String, String>
+  state: R2State
+
+fn r2_map_mutation_part(pat: Json, original: String, assigned: Map<String, Bool>, self_ty: String, st: R2State) -> MapMutationPart
+  let name = match r2_pat_is_simple_ident(pat) { Some(name) => name, None => "" }
+  if name != "" and name != "_" and assigned.get(name) == Some(true)
+    return MapMutationPart { pattern: name, value: name + ".get()", conditions: [],
+      bindings: ["let " + name + " = Ref::new(" + name + ")"], fields: {name: ""}, state: st }
+  match r3b_struct_pat_enum_key(pat, self_ty, st)
+    Some((variant, owner)) =>
+      let (part, cur) = r2_fresh_temp(st, "_map_part")
+      let (lets, conditions, fields) = r3b_extract_struct_pat_fields(pat, part, self_ty, cur)
+      var edits: List<String> = []
+      var variables: Map<String, String> = Map::new()
+      var bindings: List<String> = []
+      for (variable, field) in fields
+        if assigned.get(variable) == Some(true)
+          edits = edits + [field + ": " + variable + ".get()"]
+          variables = variables.insert(variable, st.field_kinds.get(owner + "::" + field).unwrap_or(""))
+      for binding in lets
+        let name = List::at(text::split(text::slice(binding, 4, binding.len() - 4), " = "), 0)
+        if not variables.contains(name)
+          bindings = bindings + [binding]
+      let rewritten = bindings + map::keys(variables).map(|variable| "let " + variable + " = Ref::new(" + part + "." + fields.get(variable).unwrap_or("") + ")")
+      let value = if edits.len() == 0 { variant + "(" + part + ")" } else
+        variant + "(" + owner + " \u007b .." + part + ", " + text::join(edits, ", ") + " \u007d)"
+      return MapMutationPart { pattern: variant + "(" + part + ")", value, bindings: rewritten, conditions, fields: variables, state: cur }
+    None => ()
+  MapMutationPart { pattern: r2_lower_pat(pat, self_ty, st), value: original, conditions: [], bindings: [], fields: {}, state: st }
+
+// Bind the receiver and key once. Assignments update the local Ref and
+// immediately put the rebuilt tuple or record back in the original map.
+fn r2_map_mutation_scope(target: Json, pat: Json, body: Json, self_ty: String, st: R2State) -> Option<MapMutationScope>
   if r2_j_str(target, "kind") != "method_call" or r2_j_str(target, "name") != "get_mut" { return None }
   let args = r2_j_arr(target, "args")
   let matched = r2_j_arr(pat, "elems")
@@ -774,8 +837,6 @@ fn r2_map_mutation_scope(target: Json, pat: Json, body: Json, self_ty: String, s
   let tuple = r2_j_str(value, "kind") == "tuple"
   let elements = if tuple { r2_j_arr(value, "elems") } else { [value] }
   let assigned = r3b_block_assigned_vars(body, Map::new())
-  let names = elements.map(|p| match r2_pat_is_simple_ident(p) { Some(name) => name, None => "" })
-  if not names.any(|name| name != "" and assigned.get(name) == Some(true)) { return None }
   let receiver = match r2_j_get(target, "receiver") { Some(ex) => ex, None => return None }
   let kind = r3_infer_expr_kind(receiver, self_ty, st)
   if kind != "map" and r3_base_type_name(kind) != "Map" { return None }
@@ -784,34 +845,49 @@ fn r2_map_mutation_scope(target: Json, pat: Json, body: Json, self_ty: String, s
   let (key, s1) = r2_fresh_temp(index.state, "_map_key")
   let (lookup, s2) = r2_fresh_temp(s1, "_map_entry")
   let (original, s3) = r2_fresh_temp(s2, "_map_original")
+  var fields: Map<String, String> = Map::new()
+  var patterns: List<String> = []
+  var values: List<String> = []
+  var bindings: List<String> = []
+  var conditions: List<String> = []
+  var state = s3
+  var needs_original = false
+  for i in 0..elements.len()
+    let fallback = if tuple { original + "." + text(i) } else { original }
+    let part = r2_map_mutation_part(List::at(elements, i), fallback, assigned, self_ty, state)
+    patterns = patterns + [part.pattern]
+    values = values + [part.value]
+    bindings = bindings + part.bindings
+    conditions = conditions + part.conditions
+    for (name, field_kind) in part.fields
+      fields = fields.insert(name, field_kind)
+    state = part.state
+    needs_original = needs_original or part.value == fallback
+  if fields.keys().len() == 0 { return None }
   let (owner, map_code, prefix, cur) = if ends_with(map.code, ".get()")
-    let (owner, s4) = r2_fresh_temp(s3, "_map_owner")
+    let (owner, s4) = r2_fresh_temp(state, "_map_owner")
     (owner, owner + ".get()", ["let " + owner + " = " + r64f_drop_suffix(map.code, 6)], s4)
   else if r64f_is_ident(map.code)
-    ("", map.code, [], s3)
+    ("", map.code, [], state)
   else
     return None
   let statements = map.prelude + prefix + index.prelude + ["let " + key + " = " + index.code,
     "let " + lookup + " = " + map_code + ".get(" + key + ")"]
-  let rebuilt = if tuple
-    var parts: List<String> = []
-    for i in 0..names.len()
-      let name = List::at(names, i)
-      let part = if name != "" and assigned.get(name) == Some(true) { name + ".get()" } else { original + "." + text(i) }
-      parts = parts + [part]
-    "(" + text::join(parts, ", ") + ")"
-  else
-    List::at(names, 0) + ".get()"
+  let rebuilt = if tuple { "(" + text::join(values, ", ") + ")" } else { List::at(values, 0) }
   let updated = map_code + ".insert(" + key + ", " + rebuilt + ")"
   let writeback = if owner != "" { owner + ".set(" + updated + ")" } else { map_code + " = " + updated }
-  var bindings = st.map_writebacks
-  for name in names
-    if assigned.get(name) == Some(true) { bindings = bindings.insert(name, writeback) }
-  let pre = if tuple and not names.all(|name| name != "" and assigned.get(name) == Some(true))
+  var writebacks = st.map_writebacks
+  for name in r64c_collect_pat_idents(pat)
+    writebacks = writebacks.remove(name)
+  for name in map::keys(fields)
+    writebacks = writebacks.insert(name, writeback)
+  let pre = if needs_original
     ["let " + original + " = match " + lookup + " \u007b Some(_value) => _value, None => panic(\"missing map entry\") \u007d"]
   else
     []
-  Some((r2_expr_ok_pre(cur, lookup, statements), pre, bindings))
+  let inner = if tuple { "(" + text::join(patterns, ", ") + ")" } else { List::at(patterns, 0) }
+  let pattern = "Some(" + inner + ")" + (if conditions.len() == 0 { "" } else { " if " + text::join(conditions, " and ") })
+  Some(MapMutationScope { lookup: r2_expr_ok_pre(cur, lookup, statements), pattern, bindings: pre + bindings, fields, writebacks })
 
 fn r2_map_binding_assignment(left: Json, code: String, rhs: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
   let place = if r2_j_str(left, "kind") == "deref" { r2_j_get(left, "expr") } else { Some(left) }

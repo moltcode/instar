@@ -639,6 +639,16 @@ fn r64c_collect_pat_idents(p: Json) -> List<String>
     match r2_j_get(p, "subpat")
       Some(sp) => return r64c_collect_pat_idents(sp)
       None => return []
+  if pk == "struct"
+    var out: List<String> = []
+    for field in r2_j_arr(p, "fields")
+      match r2_j_get(field, "pat")
+        Some(inner) if inner != Null =>
+          out = out + r64c_collect_pat_idents(inner)
+        _ =>
+          let name = r2_safe_ident(r2_j_str(field, "name"))
+          if name != "" and name != "_" { out = out + [name] }
+    return out
   if pk == "tuple" or pk == "tuple_struct"
     var out: List<String> = []
     for e in r2_j_arr(p, "elems")

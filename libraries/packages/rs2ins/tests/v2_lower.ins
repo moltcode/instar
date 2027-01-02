@@ -180,3 +180,8 @@ test v2_wave15_watch_and_notify_lowering_runs
   let rust = "\nuse tokio::sync::\u007bNotify, watch\u007d;\nasync fn reactive() -> bool \u007b\n    let (tx, mut rx) = watch::channel(0);\n    tx.send_modify(|v| *v += 7);\n    if rx.changed().await.is_err() \u007b return false; \u007d\n    let wake = Notify::new();\n    wake.notify_one();\n    wake.notified().await;\n    *rx.borrow() == 7\n\u007d\n"
   let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
   check_v2_run(lowered.source + "\n\nfn main() -> Unit\n  assert(task::join(reactive()))\n")
+
+test v2_wave15_map_let_chain_named_variant_writeback
+  let rust = "\nuse std::collections::HashMap;\nenum Entry \u007b Present \u007b records: Vec<i64>, marker: i64 \u007d, Empty \u007d\nfn demo(flag: bool) -> i64 \u007b\n    let mut map: HashMap<i64, (i64, Entry)> = HashMap::new();\n    map.insert(0, (8, Entry::Present \u007b records: vec![3], marker: 7 \u007d));\n    let mut update = || \u007b\n        if flag && let Some((revision, Entry::Present \u007b records, .. \u007d)) = map.get_mut(&0) \u007b\n            *revision += 2;\n            records.push(4);\n        \u007d\n    \u007d;\n    update();\n    match map.get(&0) \u007b\n        Some((revision, Entry::Present \u007b records, marker \u007d)) => revision * 100 + records.len() as i64 * 10 + marker,\n        _ => 0\n    \u007d\n\u007d\nfn main() \u007b assert!(demo(true) == 1027); assert!(demo(false) == 817); \u007d\n"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  check_v2_run(lowered.source)

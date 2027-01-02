@@ -148,6 +148,15 @@ and call `update` with the view's `Context` to schedule another frame. A
 `FocusHandle` scopes key bindings to a pane. The live AppKit shell supplies
 printable keys and named keys such as Return and Escape.
 
+`App::spawn_task` and `TypedContext::spawn_task` run their bodies in Instar
+actors. Use `AsyncApp::update`, `WeakEntity::update_async`, or
+`AsyncWindowContext::update` to apply a short mutation on the UI turn. These
+updates return an error when their target has closed or been released.
+`Task::await_result` waits cooperatively for completion, and `Task::cancel`
+cancels the work. Use `Entity::try_read` for liveness checks and
+`App::try_global` to look up an optional global. A strong entity handle's
+`read` returns its last initialized snapshot after release.
+
 ```sh
 ./instar pkg sync examples/gpui_demo
 ./instar test examples/gpui_demo

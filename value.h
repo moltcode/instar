@@ -45,6 +45,9 @@ V B_Ref_new(V value);
 V B_Ref_get(V ref);
 V B_Ref_set(V ref, V value);
 V B_Ref_update(V ref, V update);
+V lm_weakable_ref(V value);
+V lm_ref_downgrade(V ref);
+V lm_ref_upgrade(V weak);
 #define VUNIT ((V){0})
 static inline V lm_trait_evidence(LmVtable table) { return (V){V_UNIT, .ptr = (void *)table}; }
 static inline InstarFn lm_trait_method(V dict, int method) { return ((LmVtable)dict.ptr)[method]; }

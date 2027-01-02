@@ -281,8 +281,8 @@ V v_resource(int kind, void *p) {
     o->arity = (uint16_t)kind;
     o->ptr = p;
 #ifndef INSTAR_TOOL
-    if (kind == RT_RES_TABLE && p) {
-        rt_table_retain(p);
+    if (retained_resource(o)) {
+        resource_retain(kind, p);
         if (o->region_id == 0)
             heap_note_external(h, o);
         else if (h->region_depth > 0)
@@ -705,6 +705,48 @@ V B_Ref_update(V ref, V update) {
 #ifndef INSTAR_TOOL
 static const LmStaticTag none_tag = {"None"};
 static V optional(bool some, V v) { return some ? tag("Some", 1, &v) : lm_static_tag(&none_tag); }
+
+V lm_weakable_ref(V value) {
+    LmHeap *heap = cur_heap();
+    size_t bytes = sizeof(Obj) + sizeof(V);
+    Obj *ref = alloc_in_persistent_heap(heap, V_REF, 1, sizeof(V), bytes);
+    ref->data[0] = value;
+    lm_check_escape(ref, value);
+    sync_actor_bytes(heap, (int64_t)bytes);
+    return (V){V_REF, .ptr = ref};
+}
+
+V lm_ref_downgrade(V value) {
+    Obj *ref = obj(value);
+    LmHeap *heap = cur_heap();
+    if (ref->kind != V_REF || ref->region_id != 0 || obj_owner_heap(ref) != heap)
+        lm_fail("weak reference requires an owned persistent Ref");
+    LmWeakRef *weak = ref->ptr;
+    if (!weak) {
+        weak = zalloc(sizeof(*weak));
+        atomic_init(&weak->refs, 1);
+        weak->owner = rt_current_pid_raw();
+        weak->target = ref;
+        ref->ptr = weak;
+        heap_note_external(heap, ref);
+    }
+    return v_resource(RT_RES_WEAK_REF, weak);
+}
+
+V lm_ref_upgrade(V value) {
+    if (v_res_kind(value) != RT_RES_WEAK_REF) return optional(false, VUNIT);
+    LmWeakRef *weak = v_res_ptr(value);
+    LmHeap *heap = cur_heap();
+    if (weak->owner != rt_current_pid_raw() || !weak->target) return optional(false, VUNIT);
+    Obj *ref = weak->target;
+    if (heap->inc_phase == INC_SWEEP && (ref->flags & OBJ_OLD) && !(ref->flags & OBJ_MARKED)) {
+        LmOldPage *page = (LmOldPage *)((uintptr_t)ref & LM_PAGE_MASK);
+        if (page->sweep_cycle != heap->sweep_cycle) return optional(false, VUNIT);
+    }
+    V target = {V_REF, .ptr = ref};
+    if (heap->inc_phase == INC_MARK) mark_in(heap, target);
+    return optional(true, target);
+}
 #endif
 
 // Keep the heap representation and GC state private to this translation unit.

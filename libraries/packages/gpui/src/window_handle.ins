@@ -42,14 +42,16 @@ pub fn WindowHandle<T>::into_any(self) -> AnyWindowHandle
 
 pub fn WindowHandle<T>::read(self) -> Result<T, String>
   match self.handle.snapshot()
-    Some(_) => Ok(self.root.read())
+    Some(_) =>
+      match self.root.try_read()
+        Some(root) => Ok(root)
+        None => Err("entity was released")
     None => Err("window closed")
 
 pub fn WindowHandle<T>::update(self, work: fn(T, Window) -> T) -> Result<Unit, String>
   match self.handle.snapshot()
     Some(window) =>
-      self.root.update(self.handle.context, |value| work(value, window))
-      Ok(())
+      self.root.downgrade().update(self.handle.context, |value| work(value, window))
     None => Err("window closed")
 
 pub fn WindowHandle<T>::close(self) -> Unit
@@ -84,9 +86,10 @@ pub fn App::open_window<T: Render>(self, options: WindowOptions, build: fn(Windo
   let window = current.get().unwrap_or(options.window)
   let root = entity(build(window, cx))
   let draw: fn(Context) -> AnyElement = |cx| {
+    let value = match root.try_read() { Some(value) => value, None => return div().into_any_element() }
     let previous = cx.current_entity.get()
     cx.current_entity.set(Some(gpui::erase_global(root)))
-    let rendered = root.read().render(cx)
+    let rendered = value.render(cx)
     cx.current_entity.set(previous)
     rendered
   }
@@ -100,6 +103,6 @@ pub fn Window::open_window<T: Render>(self, app: App, options: WindowOptions, bu
   app.open_window(options, build)
 
 pub fn Window::spawn_task<T>(self, app: App, handle: AnyWindowHandle, work: fn(AsyncWindowContext) -> T) -> gpui::Task<T>
-  let scoped = Context { ..handle.context, app_state: app.context.app_state }.as_app()
-  let cx = AsyncWindowContext { app: scoped.to_async(), window: handle }
-  app.foreground_executor().spawn_task(|| work(cx))
+  let cx = app.to_async()
+  let window = AsyncWindowContext { app: AsyncApp { ..cx, window: Some(handle.id) } }
+  app.foreground_executor().spawn_task(|| work(window))

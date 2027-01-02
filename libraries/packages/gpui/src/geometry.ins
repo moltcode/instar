@@ -134,9 +134,7 @@ pub struct ElementId
   value: String
 
 pub fn element_id<S: TextValue>(value: S) -> ElementId
-  let value = value.as_text()
-  assert(value != "")
-  ElementId { value }
+  ElementId { value: value.as_text() }
 
 pub fn Pixels::add(self, other: Pixels) -> Pixels
   px(self.f0 + other.f0)

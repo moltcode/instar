@@ -25,6 +25,7 @@ pub struct Scene
   outside_listeners: List<Listeners>
   retained: Option<RetainedScene>
   scroll_handles: List<ScrollHandle>
+  nested_scroll: Bool
 
 pub fn App::scene(self, width: Int, height: Int, controls: ui::Interaction) -> Scene
   let mask = match self.context.window()
@@ -164,7 +165,7 @@ fn App::build_scene(self, width: Int, height: Int, controls: ui::Interaction, co
   let controls = update_scroll_handles(frame, handles, input)
   let outside_listeners = listeners.filter(|listener| listener.mouse_down_out.len() > 0)
   Scene { frame, viewport, clip: viewport.clip(mask), listeners: handlers, mouse_window, outside_listeners,
-    controls, retained, scroll_handles: handles }
+    controls, retained, scroll_handles: handles, nested_scroll: node.has_nested_scroll(false) }
 
 fn update_scroll_handles(frame: ui::Frame, handles: List<ScrollHandle>, input: ui::Interaction) -> ui::Interaction
   var offsets = input.offsets

@@ -1529,29 +1529,14 @@ fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2Ex
         let aw_k = r3_infer_expr_kind(inner, self_ty, s1)
         let aw_vt = match s1.var_types.get(r64c_strip_parens(o.code)) { Some(t) => t, None => "" }
         let is_gpui_task = s1.needs_gpui_import and (aw_k == "gpui::Task" or starts_with(aw_vt, "gpui::Task<") or o.code.contains(".timer(") or o.code.contains(".background_executor().spawn_task(") or o.code.contains(".prompt_for_paths(") or o.code.contains(".spawn_task("))
-        let aw_expr = if is_gpui_task { o.code + ".result(5s)" } else { "task::await(" + o.code + ", 5s)" }
-        if not starts_with(s1.expected_ret_ty, "Result<")
-          let (atmp, s2) = r2_fresh_temp(s1, "_aw")
-          let stmt = "let " + atmp + " = match " + aw_expr + " \u007b Ok(_av) => _av, Err(_ae) => panic(_ae) \u007d"
-          return r2_expr_ok_pre(s2, atmp, o.prelude + [stmt])
-        if s1.expected_ret_ty.contains(", ")
-          let ep0 = List::at(text::split(s1.expected_ret_ty, ", "), 1)
-          let ety = text::slice(ep0, 0, ep0.len() - 1)
-          if ety != "String" and ety != ""
-            match s1.type_default_exprs.get(ety)
-              Some(de) =>
-                let (atmp, s2) = r2_fresh_temp(s1, "_aw")
-                let stmt = "let " + atmp + " = match " + aw_expr + "\n  Ok(_av) => _av\n  Err(_) => return Err(" + de + ")"
-                return r2_expr_ok_pre(s2, atmp, o.prelude + [stmt])
-              None => ()
-        return r2_expr_ok_pre(s1, aw_expr + "?", o.prelude)
+        let aw_expr = if is_gpui_task { o.code + ".join()" } else { "task::join(" + o.code + ")" }
+        return r2_expr_ok_pre(s1, aw_expr, o.prelude)
       None => return r2_expr_ok(st, "()")
   if kind == "async"
     match r2_j_get(ex, "block")
       Some(blk) =>
         let (lines, s1) = r2_lower_block_lines(blk, self_ty, r2_add_import(st, "std::task"))
-        let cleaned = lines.map { if ends_with(it, ")?") and starts_with(it, "let _ = task::await(") { text::slice(it, 0, it.len() - 1) } else { it } }
-        let body = if cleaned.len() == 0 { "()" } else { text::join(cleaned, "; ") }
+        let body = if lines.len() == 0 { "()" } else { text::join(lines, "; ") }
         return r2_expr_ok(s1, "task::async(|| \u007b " + body + " \u007d)")
       None => return r2_expr_ok(st, "task::async(|| ())")
   if kind == "unsafe"

@@ -28,7 +28,7 @@ typedef struct UiX11Window {
     cairo_surface_t *output, *image;
     UiVulkan *vulkan;
     UiLinuxBackend backend;
-    uint64_t pid;
+    UiEventTarget events;
     int width, height;
     bool closed, mapped;
     Cursor cursor;
@@ -56,7 +56,7 @@ static int modifiers(unsigned state) {
 }
 
 static void post(int event, int x, int y, int flags) {
-    if (!ui_post(shell.pid, event, x, y, flags, "", 0)) shell.closed = true;
+    if (!ui_post(shell.events, event, x, y, flags, "", 0)) shell.closed = true;
 }
 
 static void repaint(void) {
@@ -131,7 +131,7 @@ static const char *named_key(KeySym key) {
 
 static void paste(void) {
     if (XGetSelectionOwner(shell.display, shell.clipboard) == shell.window) {
-        if (shell.text) ui_post(shell.pid, UI_INSERT, 0, 0, 0, shell.text, shell.text_size);
+        if (shell.text) ui_post(shell.events, UI_INSERT, 0, 0, 0, shell.text, shell.text_size);
     } else {
         XConvertSelection(shell.display, shell.clipboard, shell.utf8, shell.paste,
                           shell.window, CurrentTime);
@@ -169,16 +169,16 @@ static void key_down(XKeyEvent *event) {
     if ((state & ControlMask) && length == 1) {
         switch (text[0]) {
         case 'v': paste(); break;
-        case 'c': ui_post(shell.pid, UI_KEY, 0, 0, flags, "copy", 4); break;
-        case 'x': ui_post(shell.pid, UI_KEY, 0, 0, flags, "cut", 3); break;
+        case 'c': ui_post(shell.events, UI_KEY, 0, 0, flags, "copy", 4); break;
+        case 'x': ui_post(shell.events, UI_KEY, 0, 0, flags, "cut", 3); break;
         default: break;
         }
     }
     const char *key = named_key(symbol);
     if (key) {
-        ui_post(shell.pid, UI_KEY, 0, 0, flags, key, strlen(key));
+        ui_post(shell.events, UI_KEY, 0, 0, flags, key, strlen(key));
     } else if (length > 0 && (unsigned char)text[0] >= 32) {
-        ui_post(shell.pid, state & (ControlMask | Mod1Mask | Mod4Mask) ? UI_KEY : UI_INSERT,
+        ui_post(shell.events, state & (ControlMask | Mod1Mask | Mod4Mask) ? UI_KEY : UI_INSERT,
                 0, 0, flags, text, (size_t)length);
     }
 }
@@ -229,7 +229,7 @@ static void selection_notify(const XSelectionEvent *event) {
     int result = XGetWindowProperty(shell.display, shell.window, event->property, 0, 1024 * 1024,
                                     True, shell.utf8, &type, &format, &count, &left, &data);
     if (result == Success && type == shell.utf8 && format == 8 && left == 0 && data) {
-        if (paste_requested) ui_post(shell.pid, UI_INSERT, 0, 0, 0, (const char *)data, count);
+        if (paste_requested) ui_post(shell.events, UI_INSERT, 0, 0, 0, (const char *)data, count);
         else clipboard_save((const char *)data, count);
     }
     if (data) XFree(data);
@@ -247,7 +247,8 @@ void ui_wake_frame(void) {
     if (wake_fd >= 0) (void)eventfd_write(wake_fd, 1);
 }
 
-void ui_wait_frame(bool active) {
+void ui_wait_frame(bool active, void (*yield_runtime)(void)) {
+    yield_runtime();
     pthread_once(&init_wake, initialize_wake);
     struct pollfd input[65] = {{.fd = wake_fd, .events = POLLIN}};
     nfds_t count = 1;
@@ -272,7 +273,7 @@ static bool open_software(void) {
     return false;
 }
 
-bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id, bool unified_titlebar) {
+bool ui_open(const char *title, int width, int height, UiEventTarget target, int64_t id, bool unified_titlebar) {
     (void)unified_titlebar;
     if (ui_select_window(id)) return false;
     selected = calloc(1, sizeof(*selected));
@@ -289,7 +290,7 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id,
     int screen = DefaultScreen(shell.display);
     shell.window = XCreateSimpleWindow(shell.display, RootWindow(shell.display, screen),
                                        0, 0, (unsigned)width, (unsigned)height, 0, 0, WhitePixel(shell.display, screen));
-    shell.pid = pid;
+    shell.events = target;
     shell.width = width;
     shell.height = height;
     shell.wm_delete = XInternAtom(shell.display, "WM_DELETE_WINDOW", False);

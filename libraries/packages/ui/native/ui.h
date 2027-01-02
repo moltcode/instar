@@ -35,15 +35,16 @@ static inline float ui_asset_opacity(UiDraw draw) {
 }
 
 bool ui_png(const char *path, int width, int height, const uint8_t *rgba, size_t stride);
-bool ui_post(uint64_t pid, int kind, int a, int b, int c, const char *value, size_t length);
+typedef struct { uint64_t pid; int64_t window_id; } UiEventTarget;
+bool ui_post(UiEventTarget target, int kind, int a, int b, int c, const char *value, size_t length);
 
-bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id, bool unified_titlebar);
+bool ui_open(const char *title, int width, int height, UiEventTarget target, int64_t id, bool unified_titlebar);
 bool ui_select_window(int64_t id);
 void ui_activate(bool force);
 void ui_configure(bool resizable, int min_width, int min_height);
 bool ui_pump(void);
 #ifdef __APPLE__
-void ui_wait_frame(bool active);
+void ui_wait_frame(bool active, void (*yield_runtime)(void));
 void ui_wake_frame(void);
 #endif
 

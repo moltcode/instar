@@ -614,7 +614,7 @@ fn r3b_lower_select_macro(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
       let pc = r2_lower_pat(pat, self_ty, cur)
       if pc != "_" and pc != "()" and pc != ""
         let rhs_aw = if f0.code == "fut" or f0.code == "future"
-          "match task::await(" + f0.code + ", 5s)\n  Ok(_sv) => _sv\n  Err(_se) => panic(_se)"
+          "task::join(" + f0.code + ")"
         else
           f0.code
         pre = pre + ["let " + pc + " = " + rhs_aw]

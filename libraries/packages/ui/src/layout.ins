@@ -607,6 +607,14 @@ fn placement_outputs(layout: Layout) -> Layout
 fn offsets_for(input: Interaction, id: String) -> (Int, Int)
   (input.horizontal_offsets[id].unwrap_or(0), input.offsets[id].unwrap_or(0))
 
+pub fn hover_regions_changed(regions: List<Rect>, previous: Option<(Int, Int)>, next: Option<(Int, Int)>) -> Bool
+  if previous == next { return false }
+  for region in regions
+    let before = previous.map_or(false, |p| region.contains(p.0, p.1))
+    let after_hover = next.map_or(false, |p| region.contains(p.0, p.1))
+    if before != after_hover { return true }
+  false
+
 fn place_cached(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
   if not item.cacheable or not intersects(box, clip)
     return place(item, box, clip, layout)
@@ -628,7 +636,9 @@ fn place_cached(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
     opacity: layout.opacity, text_color: layout.text_color, groups: layout.groups, bands: layout.bands,
     path: layout.path, keys: layout.keys, offsets: item.scrolls.map(|id| offsets_for(input, id)) }
   let placed = match retained.placed.get()[item.path]
-    Some(value) if value.context == context => value
+    Some(value) if value.context == context or
+        (PlacementContext { ..value.context, mouse: context.mouse } == context and
+          not hover_regions_changed(value.hover_regions, value.context.mouse, context.mouse)) => value
     _ =>
       let target = placement_outputs(Layout { ..layout, cache_placements: false })
       place(item, box, clip, target)

@@ -5,6 +5,7 @@ import std::option
 import std::text
 import std::time
 import std::vec
+import std::vec
 import ui
 
 pub struct Window
@@ -55,14 +56,16 @@ fn new_keyed_states() -> Ref<Map<String, GlobalValue>>
 
 // A key identifies one state type for the lifetime of this window.
 pub fn Window::use_keyed_state<T>(self, key: ElementId, cx: App, init: fn(Window, TypedContext<T>) -> T) -> Entity<T>
+  let context = Context { ..cx.context, current_window: Ref::new(Some(self)) }
+  if key.value == ""
+    return context.as_app().new(|typed| init(self, typed))
   match self.keyed_states.get()[key.value]
     Some(value) => gpui::restore_global(value)
     None =>
       let item: Entity<T> = new_entity(None)
       let value = gpui::erase_global(item)
       self.keyed_states.update(|states| states.insert(key.value, value))
-      let context = Context { ..cx.context, current_window: Ref::new(Some(self)) }
-      item.cell.set(Some(init(self, context.typed(item))))
+      item.initialize(init(self, context.typed(item)))
       item
 
 pub fn Window::modifiers(self) -> Modifiers
@@ -293,7 +296,9 @@ fn Scene::mouse_phase(self, event: WindowMouseEvent, phase: DispatchPhase, cx: C
 
 fn Scene::mouse_down_out(self, event: MouseDownEvent, cx: Context) -> Unit
   if self.outside_listeners.len() == 0 { return () }
-  let window = cx.window().unwrap_or_else(|| panic("missing mouse window"))
+  let window = match cx.window()
+    Some(window) => window
+    None => return ()
   let hits = at_pointer(self, pixel_int(event.position.x.f0), pixel_int(event.position.y.f0))
   let app = cx.as_app()
   for listener in self.outside_listeners
@@ -425,7 +430,7 @@ fn Desktop::needs_redraw(self) -> Bool
     self.global_revision != self.app.context.app_state.global_revision.get()
 
 fn Desktop::flush_scroll(self) -> Desktop
-  if not self.scroll_pending { return self }
+  if not self.scroll_pending and not self.hover_changed(self.controls.mouse) { return self }
   if self.needs_redraw() or self.scene.mouse_window.map_or(false, |window| window.animation_requested.get())
     return self.redraw()
   match self.scene.scroll_frame(self.app, self.controls)
@@ -492,17 +497,17 @@ struct PlatformEvent
   wheel_x: Int
   wheel_y: Int
 
-type WindowMsg
+type NativePlatformEvent
   Platform(Int, Int, Int, Int, String)
-  Drain(Reply<List<PlatformEvent>>)
-  Finish
 
-extern fn gpui::shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>, id: Int, unified_titlebar: Bool) -> Bool
+extern fn gpui::shell_open(title: String, width: Int, height: Int, id: Int, unified_titlebar: Bool) -> Bool
 extern fn gpui::shell_select(id: Int) -> Bool
 extern fn gpui::shell_pump() -> Bool
+extern fn gpui::shell_next_event(id: Int) -> Option<NativePlatformEvent>
 extern fn gpui::shell_wait(active: Bool) -> Bool
 extern fn gpui::shell_wake() -> Unit
 extern fn gpui::shell_sample(events: Int, layout: Int, paint: Int) -> Unit
+extern fn gpui::shell_sample_turn(start: Int, elapsed: Int) -> Unit
 extern fn gpui::shell_close() -> Unit
 extern fn gpui::shell_activate(force: Bool) -> Unit
 extern fn gpui::shell_visibility(request: Int) -> Unit
@@ -514,13 +519,11 @@ extern fn gpui::shell_is_paced() -> Bool
 extern fn gpui::shell_present(commands: List<ui::Paint>) -> Bool
 
 fn Desktop::hover_changed(self, mouse: Option<(Int, Int)>) -> Bool
-  if self.controls.mouse == mouse { return false }
-  for region in self.scene.frame.hover_regions.unwrap_or([])
-    let old = self.controls.mouse.map_or(false, |p| region.contains(p.0, p.1))
-    let new = mouse.map_or(false, |p| region.contains(p.0, p.1))
-    if old != new { return true }
+  let previous_mouse = self.scene.controls.mouse
+  if previous_mouse == mouse { return false }
+  if ui::hover_regions_changed(self.scene.frame.hover_regions.unwrap_or([]), previous_mouse, mouse) { return true }
   let at = mouse.unwrap_or((-1, -1))
-  let previous = self.controls.mouse.unwrap_or((-1, -1))
+  let previous = previous_mouse.unwrap_or((-1, -1))
   for hit in self.scene.frame.hits
     match self.scene.listeners[hit.element]
       Some(listener) =>
@@ -531,10 +534,12 @@ fn Desktop::hover_changed(self, mouse: Option<(Int, Int)>) -> Bool
   false
 
 fn Desktop::pointer(self, x: Int, y: Int, flags: Int) -> Desktop
-  let mouse = Some((x, y))
   let event = MouseMoveEvent { position: position(x, y), modifiers: modifiers(flags), pressed_button: self.pressed_button }
   self.scene.dispatch_mouse(PointerMove(event), self.app, (), |model| move_at(model, self.scene, x, y, event))
-  Desktop { ..self, dirty: self.dirty or self.hover_changed(mouse), controls: ui::Interaction { ..self.controls, mouse } }
+  self
+
+fn Desktop::move_hover(self, mouse: Option<(Int, Int)>) -> Desktop
+  Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse } }
 
 fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
   let hits = at_pointer(self.scene, x, y)
@@ -546,7 +551,7 @@ fn Desktop::button_down(self, x: Int, y: Int, flags: Int) -> Desktop
     mouse_down(model, self.scene, hits, event)
     if model.context.propagating.get() { hits } else { [] }
   })
-  Desktop { ..self, dirty: true, pressed_targets: targets, pressed_button: Some(button_from_code(button)),
+  Desktop { ..self, scroll_pending: true, pressed_targets: targets, pressed_button: Some(button_from_code(button)),
     controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: true } }
 
 fn same_target(first: ui::Hit, second: ui::Hit) -> Bool
@@ -564,7 +569,7 @@ fn Desktop::button_up(self, x: Int, y: Int, flags: Int) -> Desktop
         button, modifiers: event.modifiers, count: event.click_count })
     }
   })
-  Desktop { ..self, dirty: true, pressed_targets: [], pressed_button: None,
+  Desktop { ..self, scroll_pending: true, pressed_targets: [], pressed_button: None,
     controls: ui::Interaction { ..self.controls, mouse: Some((x, y)), pressed: false } }
 
 fn Desktop::wheel(self, x: Int, y: Int, dx: Int, dy: Int) -> Desktop
@@ -575,8 +580,7 @@ fn Desktop::wheel(self, x: Int, y: Int, dx: Int, dy: Int) -> Desktop
   let input = ui::Interaction { ..self.controls, mouse }
   let (controls, residual_x, residual_y, moved) = self.scene.dispatch_mouse(event, self.app,
     (input, 0, 0, false), |_| ui::scroll_motion(self.scene.frame, input, x, y, dx + self.wheel_x, dy + self.wheel_y))
-  Desktop { ..self, dirty: self.dirty or (not moved and self.hover_changed(mouse)), controls,
-    scroll_pending: self.scroll_pending or moved,
+  Desktop { ..self, controls, scroll_pending: self.scroll_pending or moved,
     wheel_x: residual_x, wheel_y: residual_y }
 
 fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String) -> Desktop
@@ -588,7 +592,7 @@ fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String)
           self.app.context.current_window.set(Some(Window { ..window, width: x, height: y, scale }))
         None => ()
       Desktop { ..self, width: x, height: y, dirty: true }
-    1 => self.pointer(x, y, delta)
+    1 => self.move_hover(Some((x, y))).pointer(x, y, delta)
     2 => self.button_down(x, y, delta)
     4 => self.key(value, delta, Some(value))
     5 => self.key(value, delta, None)
@@ -596,7 +600,7 @@ fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String)
       let at = self.controls.mouse.unwrap_or((x, y))
       let event = PointerExit(MouseExitEvent { position: position(at.0, at.1), modifiers: modifiers(delta), pressed_button: self.pressed_button })
       self.scene.dispatch_mouse(event, self.app, (), |_| ())
-      Desktop { ..self, dirty: self.dirty or self.hover_changed(None), controls: ui::Interaction { ..self.controls, mouse: None } }
+      self.move_hover(None)
     7 => self.button_up(x, y, delta)
     8 =>
       self.app.context.clipboard.set(if x == 0 { None } else { Some(clipboard_item(value)) })
@@ -619,29 +623,21 @@ fn Desktop::cursor(self) -> Int
         if hit.cursor != 0 { return hit.cursor }
       0
 
-actor window_events(queue: List<PlatformEvent>) receives WindowMsg
-  receive
-    Platform(kind, x, y, flags, value) =>
-      let wheel = kind == 3 or kind == 9 or kind == 11
-      let wheel_x = if kind == 11 { text::parse_int(value).unwrap_or(0) } else if kind == 9 { flags * 1024 } else { 0 }
-      let wheel_y = if kind == 11 { flags } else if kind == 3 { flags * 1024 } else { 0 }
-      let kind = if wheel { 11 } else { kind }
-      let event = PlatformEvent { kind, x, y, flags, value, wheel_x, wheel_y }
-      match list::first(queue)
-        Some(last) if kind == 1 and last.kind == 1 =>
-          window_events([event] + list::drop(queue, 1))
-        Some(last) if kind == 11 and last.kind == 11 and x == last.x and y == last.y =>
-          let combined = PlatformEvent { ..event, wheel_x: last.wheel_x + wheel_x, wheel_y: last.wheel_y + wheel_y }
-          window_events([combined] + list::drop(queue, 1))
-        _ => window_events([event] + queue)
-    Drain(reply_to) =>
-      reply(reply_to, list::reverse(queue))
-      window_events([])
-    Finish => stop
+fn platform_events(id: Int) -> List<PlatformEvent>
+  let events: Vec<PlatformEvent> = vec::new()
+  for index in 0..128
+    match gpui::shell_next_event(id)
+      Some(Platform(kind, x, y, flags, value)) =>
+        let wheel_x = if kind == 11 { text::parse_int(value).unwrap_or(0) } else if kind == 9 { flags * 1024 } else { 0 }
+        let wheel_y = if kind == 11 { flags } else if kind == 3 { flags * 1024 } else { 0 }
+        let kind = if kind == 3 or kind == 9 { 11 } else { kind }
+        events.push(PlatformEvent { kind, x, y, flags, value, wheel_x, wheel_y })
+        if index == 127 { gpui::shell_wake() }
+      None => break
+  events.to_list()
 
 struct LiveWindow
   handle: AnyWindowHandle
-  events: Pid<WindowMsg>
   desktop: Desktop
   seen: Int
   clipboard: Option<String>
@@ -649,13 +645,11 @@ struct LiveWindow
 fn open_native(request: OpenWindow) -> Result<LiveWindow, String>
   let options = request.options
   let window = options.window
-  let events = spawn window_events([])
-  if not gpui::shell_open(window.title, window.width, window.height, events, request.handle.id, options.unified_titlebar)
-    let _ = send(events, Finish)
+  if not gpui::shell_open(window.title, window.width, window.height, request.handle.id, options.unified_titlebar)
     request.handle.context.current_window.set(None)
     return Err("could not open a GPUI desktop window")
   gpui::shell_configure(options.resizable, options.min_width, options.min_height)
-  Ok(LiveWindow { handle: request.handle, events, desktop: desktop(request.model, window.width, window.height),
+  Ok(LiveWindow { handle: request.handle, desktop: desktop(request.model, window.width, window.height),
     seen: -1, clipboard: None })
 
 fn LiveWindow::close_native(self) -> Unit
@@ -663,13 +657,38 @@ fn LiveWindow::close_native(self) -> Unit
   if gpui::shell_select(self.handle.id)
     gpui::shell_close()
   self.handle.context.current_window.set(None)
-  let _ = send(self.events, Finish)
+  while true
+    match gpui::shell_next_event(self.handle.id)
+      Some(_) => ()
+      None => break
+
+fn Desktop::dispatch_pending_pointer(self, pending: Option<PlatformEvent>) -> Desktop
+  match pending
+    Some(event) => self.pointer(event.x, event.y, event.flags)
+    None => self
+
+fn Desktop::apply_events(self, events: List<PlatformEvent>) -> (Desktop, Option<PlatformEvent>)
+  var state = self
+  var pointer: Option<PlatformEvent> = None
+  for event in events
+    match event.kind
+      1 =>
+        pointer = Some(event)
+        state = state.move_hover(Some((event.x, event.y)))
+      11 =>
+        // Scrolling an outer region can move an inner wheel target.
+        if state.scroll_pending and state.scene.nested_scroll { state = state.flush_scroll() }
+        state = state.wheel(event.x, event.y, event.wheel_x, event.wheel_y)
+      _ =>
+        // Presses, key actions and resize events observe the preceding input.
+        state = state.flush_scroll().dispatch_pending_pointer(pointer)
+        pointer = None
+        state = state.platform(event.kind, event.x, event.y, event.flags, event.value)
+  (state, pointer)
 
 fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
   let start = if profile { time::mono_ns() } else { 0 }
-  let events = match call(self.events, |reply| Drain(reply), 5s)
-    Ok(value) => value
-    Err(_) => return Err("GPUI window did not provide its events")
+  let events = platform_events(self.handle.id)
   var state = self.desktop
   // X11's clipboard-owner exchange is asynchronous.
   let system = if gpui::shell_is_paced() { self.clipboard } else { gpui::shell_pasteboard() }
@@ -678,13 +697,8 @@ fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
       Some(value) => { state = state.platform(8, 1, 0, 0, value) }
       None => { state = state.platform(8, 0, 0, 0, "") }
   let animate = self.handle.snapshot().map_or(false, |window| window.animation_requested.get())
-  for event in events
-    // A later event in this batch must hit-test against the scrolled frame.
-    state = state.flush_scroll()
-    if event.kind == 11
-      state = state.wheel(event.x, event.y, event.wheel_x, event.wheel_y)
-    else
-      state = state.platform(event.kind, event.x, event.y, event.flags, event.value)
+  let (next, pointer) = state.apply_events(events)
+  state = next
   let pending = state.app.context.pending_clipboard.get()
   state.app.context.pending_clipboard.set(None)
   match pending
@@ -695,6 +709,8 @@ fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
     state = state.redraw()
   else
     state = state.flush_scroll()
+  state = state.dispatch_pending_pointer(pointer)
+  if state.needs_redraw() { state = state.redraw() }
   let layout_end = if profile { time::mono_ns() } else { 0 }
   if events.len() > 0 or self.seen != state.revision { gpui::shell_cursor(state.cursor()) }
   if self.seen != state.revision
@@ -706,9 +722,12 @@ fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
 
 fn present_windows(model: App, live: Ref<List<LiveWindow>>) -> Result<Unit, String>
   let app = model.context.app_state
-  let profile = env::get("INSTAR_UI_BENCH").map_or(false, |value| value != "" and value != "0")
+  let benchmark = env::get("INSTAR_UI_BENCH").unwrap_or("")
+  let profile = benchmark != "" and benchmark != "0"
+  let profile_turns = benchmark == "csv"
   while live.get().len() > 0 or app.pending_windows.get().len() > 0
-    app.foreground.run_pending()
+    let start = if profile_turns { time::mono_ns() } else { 0 }
+    app.foreground.run_pending(model)
     if app.quitting.get() { return Ok(()) }
     let requests = app.pending_windows.get()
     app.pending_windows.set([])
@@ -741,8 +760,9 @@ fn present_windows(model: App, live: Ref<List<LiveWindow>>) -> Result<Unit, Stri
         live.update(|windows| windows.map(|item| if item.handle.id == id { next } else { item }))
     app.window_registry.update(|windows| windows.filter(|item| item.snapshot().map_or(false, |_| true)))
     let windows = live.get()
+    if profile_turns { gpui::shell_sample_turn(start, time::mono_ns() - start) }
     if windows.len() > 0 and not app.quitting.get()
-      let active = app.foreground.pending.get().len() > 0 or app.pending_windows.get().len() > 0 or
+      let active = app.pending_windows.get().len() > 0 or
         windows.any(|window| window.handle.snapshot().map_or(true, |current| current.animation_requested.get()))
       if not gpui::shell_wait(active) { sleep(12ms) }
   Ok(())
@@ -789,7 +809,7 @@ fn run_shot(window: Window, model: App) -> Result<Unit, String>
   let height = math::clamp(env_int("INSTAR_UI_HEIGHT", window.height), 1, 4096)
   let scale = math::clamp(env_int("INSTAR_UI_SCALE", 1), 1, 4)
   model.context.current_window.set(Some(Window { ..window, width, height, scale: scale.to_float() }))
-  model.foreground_executor().run_pending()
+  model.foreground_executor().run_pending(model)
   var state = desktop(model, width, height)
   let count = env_int("INSTAR_UI_ACTION_COUNT", 0)
   for i in 0..count
@@ -821,6 +841,7 @@ fn run_window(options: WindowOptions, model: App) -> Result<Unit, String>
   if env::get("INSTAR_UI_SHOT") == Some("1")
     let window = model.context.window().unwrap_or(options.window)
     let result = run_shot(window, model)
+    app.foreground.close()
     handle.close()
     model.context.current_window.set(None)
     app.window_registry.update(|windows| windows.filter(|item| item.id != handle.id))
@@ -828,6 +849,7 @@ fn run_window(options: WindowOptions, model: App) -> Result<Unit, String>
   app.pending_windows.update(|windows| [OpenWindow { handle, options, model }] + windows)
   let live = Ref::new<List<LiveWindow>>([])
   let result = present_windows(model, live)
+  app.foreground.close()
   for opened in live.get()
     opened.close_native()
   for registered in app.window_registry.get()

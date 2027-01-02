@@ -13,7 +13,7 @@ pub struct TypedContext<T>
   entity: Entity<T>
 
 pub fn Context::typed<T>(self, item: Entity<T>) -> TypedContext<T>
-  TypedContext { app: self, entity: item }
+  TypedContext { app: self.local_context(), entity: item }
 
 pub fn TypedContext<T>::as_context(self) -> Context
   self.app
@@ -21,7 +21,7 @@ pub fn TypedContext<T>::as_context(self) -> Context
 pub fn TypedContext<T>::as_app(self) -> App
   self.app.as_app()
 
-pub fn TypedContext<T>::global<U>(self, key: GlobalKey<U>) -> U
+pub fn TypedContext<T>::global<U>(self, key: GlobalKey<U>) -> Option<U>
   self.as_app().global(key)
 
 pub fn TypedContext<T>::try_global<U>(self, key: GlobalKey<U>) -> Option<U>
@@ -44,6 +44,9 @@ pub fn TypedContext<T>::read_from_clipboard(self) -> Option<ClipboardItem>
 
 pub fn TypedContext<T>::read(self) -> T
   self.entity.read()
+
+pub fn TypedContext<T>::try_read(self) -> Option<T>
+  self.entity.try_read()
 
 pub fn TypedContext<T>::weak_entity(self) -> WeakEntity<T>
   self.entity.downgrade()
@@ -182,7 +185,7 @@ pub fn TypedContext<T>::emit_event<E>(self, event: E) -> Unit
 
 pub fn TypedContext<T>::subscribe_entity<U, E>(self, target: Entity<U>, handler: fn(T, Entity<U>, E, TypedContext<T>) -> Unit) -> Subscription
   let listener: fn(E, Context) -> Unit = |event, _cx| {
-    match self.entity.cell.get() {
+    match self.entity.try_read() {
       Some(value) => handler(value, target, event, self),
       None => ()
     }
@@ -197,44 +200,70 @@ pub fn TypedContext<T>::subscribe_in<U, E>(self, target: Entity<U>, window: Wind
 // Notification uses a private slot distinct from default and keyed events.
 pub fn TypedContext<T>::observe_entity<U>(self, target: Entity<U>, handler: fn(T, Entity<U>, TypedContext<T>) -> Unit) -> Subscription
   let listener: fn(Unit, Context) -> Unit = |_event, _cx| {
-    match self.entity.cell.get() {
+    match self.entity.try_read() {
       Some(value) => handler(value, target, self),
       None => ()
     }
   }
   subscribe_event(target.event_observers, -1, listener)
 
+struct WeakRef<T>
+  opaque: Unit
+
+extern fn gpui::downgrade_ref<T>(value: Ref<T>) -> WeakRef<T>
+extern fn gpui::upgrade_ref<T>(value: WeakRef<T>) -> Option<Ref<T>>
+
 pub struct WeakEntity<T>
   id: EntityId
-  cell: Ref<Option<T>>
-  event_observers: Ref<List<EventObserver>>
+  cell: WeakRef<EntityState<T>>
+  event_observers: WeakRef<List<EventObserver>>
 
 pub fn Entity<T>::downgrade(self) -> WeakEntity<T>
-  WeakEntity { id: self.id, cell: self.cell, event_observers: self.event_observers }
+  self.weak
 
 pub fn WeakEntity<T>::upgrade(self) -> Option<Entity<T>>
-  match self.cell.get()
-    Some(_) => Some(Entity { id: self.id, cell: self.cell, event_observers: self.event_observers })
-    None => None
+  let cell = gpui::upgrade_ref(self.cell)?
+  let state = cell.get()
+  if state.released { return None }
+  match state.value
+    Some(_) => ()
+    None => return None
+  let event_observers = gpui::upgrade_ref(self.event_observers)?
+  Some(Entity { id: self.id, cell, event_observers, weak: self })
 
 pub fn WeakEntity<T>::update(self, cx: Context, apply: fn(T) -> T) -> Result<Unit, String>
+  match cx.async_app
+    Some(async_app) => return self.update_async(async_app, |value, _typed| apply(value))
+    None => ()
   match self.upgrade()
     Some(item) =>
       item.update(cx, apply)
       Ok(())
     None => Err("entity was released")
 
-// Ref is actor-local and has no GC weak reference primitive. Releasing the
-// entity clears the value and invalidates all handles, including upgrades.
+pub fn WeakEntity<T>::update_async(self, cx: AsyncApp, apply: fn(T, TypedContext<T>) -> T) -> Result<Unit, String>
+  cx.update(|app| {
+    match self.upgrade() {
+      Some(item) => {
+        item.update(app.context, |value| apply(value, app.context.typed(item)))
+        Ok(())
+      },
+      None => Err("entity was released"),
+    }
+  })?
+
+pub fn Entity<T>::update_async(self, cx: AsyncApp, apply: fn(T, TypedContext<T>) -> T) -> Result<Unit, String>
+  self.weak.update_async(cx, apply)
+
+// Releasing the entity clears the value and invalidates all handles.
 pub fn Entity<T>::release(self, cx: AppContext) -> Unit
-  match self.cell.get()
-    Some(_) =>
-      self.cell.set(None)
-      for observer in self.event_observers.get()
-        observer.subscription.cancel()
-      self.event_observers.set([])
-      cx.notify()
-    None => ()
+  let state = self.cell.get()
+  if state.released { return () }
+  self.cell.set(EntityState { ..state, released: true })
+  for observer in self.event_observers.get()
+    observer.subscription.cancel()
+  self.event_observers.set([])
+  cx.notify()
 
 type ScrollRequest
   AxisOffset(Int)
@@ -338,6 +367,7 @@ pub fn ListState::bounds_for_item(self, index: Int) -> Option<Bounds<Pixels>>
 
 pub struct gpui::Task<T>
   wait_for_result: fn(Duration) -> Result<T, String>
+  await_result: fn() -> Result<T, String>
   cancel_work: fn() -> Unit
   detach_work: fn() -> Unit
 
@@ -349,10 +379,10 @@ pub fn spawn_task<T>(apply: fn() -> T) -> gpui::Task<T>
   let job = task::async(apply)
   let discard: fn() -> Unit = || {
     // The task holder keeps its result until awaited or until its owner exits.
-    let _ = task::await(job, Duration::ms(9223372036854775807))
+    let _ = task::await_result(job)
   }
   let detach: fn() -> Unit = || { let _ = spawn discard_task_result(discard) }
-  gpui::Task { wait_for_result: |timeout| task::await(job, timeout),
+  gpui::Task { wait_for_result: |timeout| task::await(job, timeout), await_result: || task::await_result(job),
     cancel_work: || task::cancel(job), detach_work: detach }
 
 pub fn gpui::Task<T>::detach(self) -> Unit
@@ -362,6 +392,13 @@ pub fn gpui::Task<T>::detach(self) -> Unit
 pub fn gpui::Task<T>::result(self, timeout: Duration) -> Result<T, String>
   let wait = self.wait_for_result
   wait(timeout)
+
+pub fn gpui::Task<T>::await_result(self) -> Result<T, String>
+  let wait = self.await_result
+  wait()
+
+pub fn gpui::Task<T>::join(self) -> T
+  task::value(self.await_result())
 
 pub fn gpui::Task<T>::cancel(self) -> Unit
   let cancel = self.cancel_work

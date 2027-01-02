@@ -878,6 +878,7 @@ void rt_call_watch_add_local(InstarProc *target, uintptr_t tok_packed, uint64_t 
 void rt_call_watch_remove_local(InstarProc *target, uintptr_t tok_packed);
 RtCallSlot *rt_call_slot_alloc(InstarProc *caller, uint64_t target_pid, V *tok_out);
 RtCallSlot *rt_call_slot_lookup(V tok);
+uint64_t rt_reply_waiter(V tok);
 RtCallSlot *rt_call_slot_lookup_packed(uintptr_t packed, uint32_t *tok_gen_out);
 void rt_call_slot_release(RtCallSlot *slot);
 bool rt_call_slot_fail_noproc(uintptr_t tok_packed, uint64_t caller_pid);

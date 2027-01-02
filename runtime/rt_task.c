@@ -22,6 +22,11 @@ static V task_owner_tagger(V *env, V *args) {
     return tag("TaskOwnerDown", 0, NULL);
 }
 
+static V task_waiter_tagger(V *env, V *args) {
+    (void)env; (void)args;
+    return tag("TaskWaiterDown", 0, NULL);
+}
+
 static V task_worker_entry(V *env, V *args) {
     (void)env;
     V slots[3] = {args[0], args[1], VUNIT}; // [0]=holder_pid, [1]=work_fn, [2]=result
@@ -34,6 +39,7 @@ static V task_worker_entry(V *env, V *args) {
 }
 
 static V task_format_exit(V reason) {
+    if (is_tag(reason, "TaskFailed") && size(reason) == 1) return at(reason, 0);
     if (is_tag(reason, "Panic") && size(reason) == 1 && at(reason, 0).kind == V_STRING) {
         char buf[256];
         snprintf(buf, sizeof(buf), "task panicked: %.*s",
@@ -46,11 +52,6 @@ static V task_format_exit(V reason) {
         return vs(buf);
     }
     return vs("task exited abnormally");
-}
-
-static bool task_still_awaited(V reply) {
-    RtCallSlot *slot = rt_call_slot_lookup(reply);
-    return slot && (atomic_load_explicit(&slot->gen_state, memory_order_acquire) & 0xFFU) == CALL_OPEN;
 }
 
 static V task_holder_entry(V *env, V *args) {
@@ -96,21 +97,28 @@ static V task_holder_entry(V *env, V *args) {
             } else {
                 slots[4] = at(msg, 0);
                 has_waiter = true;
+                uint64_t waiter = rt_reply_waiter(slots[4]);
+                if (waiter) {
+                    (void)rt_monitor(v_pid_make(waiter), closure(task_waiter_tagger, 0, NULL, 1));
+                } else {
+                    (void)rt_kill(slots[1]);
+                    break;
+                }
             }
-        } else if (is_tag(msg, "TaskGiveUp") && has_waiter && task_still_awaited(slots[4])) {
+        } else if (is_tag(msg, "TaskGiveUp") && has_waiter && rt_reply_pending(slots[4])) {
             // Another process gave up. The one that awaits the task still wants it.
-        } else if (is_tag(msg, "TaskCancel") || is_tag(msg, "TaskGiveUp")) {
-            (void)rt_demonitor(slots[2]);
+        } else if (is_tag(msg, "TaskCancel") || is_tag(msg, "TaskGiveUp") || is_tag(msg, "TaskWaiterDown")) {
             (void)rt_kill(slots[1]);
-            lm_top = f.prev;
-            rt_stop();
+            if (has_waiter) (void)rt_reply(slots[4], rt_err(vs("task cancelled")));
+            break;
         }
         if (finished && (has_waiter || owner_gone)) {
             if (has_waiter) (void)rt_reply(slots[4], slots[3]);
-            lm_top = f.prev;
-            rt_stop();
+            break;
         }
     }
+    lm_top = f.prev;
+    rt_stop();
 }
 
 V instar_task_async(int n, V *args) {
@@ -121,13 +129,10 @@ V instar_task_async(int n, V *args) {
     return rt_spawn_on_self(false, task_holder_entry, 2, holder_args);
 }
 
-V instar_task_await(int n, V *args) {
-    if (n < 2) return rt_err(vs("task::await expects (holder, timeout)"));
-    V holder = args[0];
-    int64_t timeout_ms = args[1].i;
+static V task_await(V holder, bool timed, int64_t timeout_ms) {
     V dummy = VUNIT;
     V req = tag("TaskAwait", 1, &dummy);
-    V res = rt_call(holder, req, timeout_ms);
+    V res = timed ? rt_call(holder, req, timeout_ms) : rt_call_forever(holder, req);
     if (is_tag(res, "Ok") && size(res) == 1) {
         return at(res, 0);
     }
@@ -137,6 +142,23 @@ V instar_task_await(int n, V *args) {
         return rt_err(vs("task timeout"));
     }
     return rt_err(vs("task already awaited or cancelled"));
+}
+
+V instar_task_await(int n, V *args) {
+    if (n < 2) return rt_err(vs("task::await expects (holder, timeout)"));
+    return task_await(args[0], true, args[1].i);
+}
+
+V instar_task_await_result(int n, V *args) {
+    (void)n;
+    return task_await(args[0], false, 0);
+}
+
+V instar_task_value(int n, V *args) {
+    (void)n;
+    V value = at(args[0], 0);
+    if (is_tag(args[0], "Ok")) return value;
+    rt_stop_reason(tag("TaskFailed", 1, &value));
 }
 
 V instar_task_cancel(int n, V *args) {

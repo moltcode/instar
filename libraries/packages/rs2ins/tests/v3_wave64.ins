@@ -874,7 +874,7 @@ test v3_w64m_async_update_on_action_and_set_list_helpers
   let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
     Ok(s) => s
     Err(_) => ""
-  assert(src.contains(".as_context(), |_u_self|"))
+  assert(src.contains(".update_async(cx, |_u_self, cx|"))
   assert(not src.contains("|_cp_this.get()|"))
   assert(src.contains(".on_action(\"View\", |_oa_cx|"))
   assert(src.contains("set::to_list("))

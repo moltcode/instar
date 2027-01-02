@@ -135,6 +135,8 @@ void rt_uncharge_pid_bytes(uint64_t packed_pid, int64_t bytes);
 V rt_send(V pid, V msg);
 bool instar_ffi_send_raw(uint64_t pid, V message);
 V rt_call(V pid, V msg_or_builder, int64_t timeout_ms);
+V rt_call_forever(V pid, V msg_or_builder);
+bool rt_reply_pending(V tok);
 V rt_reply(V tok, V val);
 V rt_self(void);
 V rt_any(V pid);
@@ -294,6 +296,7 @@ enum {
     RT_RES_DIST_PID = 4,
     RT_RES_CODE_MOD = 5,
     RT_RES_SUP_HANDLE = 6,
+    RT_RES_WEAK_REF = 7,
 };
 
 #ifdef __cplusplus

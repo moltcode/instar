@@ -237,12 +237,12 @@ void rt_call_slot_release(RtCallSlot *slot) {
     s->call_free_head = slot->idx;
 }
 
-V rt_call(V pid, V msg_or_builder, int64_t timeout_ms) {
+static V call_local(V pid, V msg_or_builder, int64_t timeout_ms, bool timed) {
     RtSched *s = rt_sched;
     if (!s || !s->current) rt_panic("call invoked outside actor context");
     InstarProc *self = s->current;
 
-    if (timeout_ms <= 0)
+    if (timed && timeout_ms <= 0)
         return rt_err(tag("Timeout", 0, NULL));
     if (pid.kind != V_PID)
         return rt_err(tag("NoProc", 0, NULL));
@@ -269,13 +269,13 @@ V rt_call(V pid, V msg_or_builder, int64_t timeout_ms) {
         }
     }
 
-    int64_t deadline = rt_deadline_add(rt_now_ms(), timeout_ms);
+    int64_t deadline = timed ? rt_deadline_add(rt_now_ms(), timeout_ms) : 0;
     V tok = VUNIT;
     RtCallSlot *slot = rt_call_slot_alloc(self, target_packed, &tok);
     uintptr_t tok_packed = (uintptr_t)tok.ptr;
     uint32_t slot_gen = slot->gen;
     atomic_store_explicit(&slot->deadline_ms, deadline, memory_order_relaxed);
-    atomic_store_explicit(&slot->has_deadline, true, memory_order_release);
+    atomic_store_explicit(&slot->has_deadline, timed, memory_order_release);
     slot->prev_active = self->active_call;
     self->active_call = slot;
 
@@ -341,9 +341,7 @@ V rt_call(V pid, V msg_or_builder, int64_t timeout_ms) {
             RT_GC_POP(err_frame);
             return rt_err(tag("Exited", 1, &early_err));
         }
-        if (early_st == CALL_TIMEDOUT && rt_now_ms() >= deadline)
-            return rt_err(tag("Timeout", 0, NULL));
-        if (rt_now_ms() >= deadline)
+        if (timed && rt_now_ms() >= deadline)
             return rt_err(tag("Timeout", 0, NULL));
         if (killed) {
             V ov = rt_exit_mailbox_overflow();
@@ -375,7 +373,7 @@ V rt_call(V pid, V msg_or_builder, int64_t timeout_ms) {
             rt_check_pending_exit();
             rt_oom();
         }
-        if (rt_now_ms() >= deadline) {
+        if (timed && rt_now_ms() >= deadline) {
             uint64_t exp = rt_call_pack_gs(slot_gen, CALL_OPEN);
             if (atomic_compare_exchange_strong_explicit(&slot->gen_state, &exp,
                                                         rt_call_pack_gs(slot_gen, CALL_TIMEDOUT),
@@ -384,7 +382,7 @@ V rt_call(V pid, V msg_or_builder, int64_t timeout_ms) {
             // Replier/exit transitioned gen_state right before timeout CAS; read its outcome!
             break;
         }
-        rt_timer_add(&self->timer, deadline);
+        if (timed) rt_timer_add(&self->timer, deadline);
         self->state = PROC_CALL_WAITING;
         rt_switch_to_sched(self);
     }
@@ -439,6 +437,29 @@ V rt_call(V pid, V msg_or_builder, int64_t timeout_ms) {
     default:
         return rt_err(tag("Timeout", 0, NULL));
     }
+}
+
+V rt_call(V pid, V msg_or_builder, int64_t timeout_ms) {
+    return call_local(pid, msg_or_builder, timeout_ms, true);
+}
+
+V rt_call_forever(V pid, V msg_or_builder) {
+    return call_local(pid, msg_or_builder, 0, false);
+}
+
+uint64_t rt_reply_waiter(V tok) {
+    if (tok.kind != V_REPLY) return 0;
+    uint32_t gen;
+    RtCallSlot *slot = rt_call_slot_lookup_packed((uintptr_t)tok.ptr, &gen);
+    if (!slot) return 0;
+    uint64_t caller = atomic_load_explicit(&slot->caller_pid, memory_order_relaxed);
+    if (atomic_load_explicit(&slot->gen_state, memory_order_acquire) != rt_call_pack_gs(gen, CALL_OPEN) ||
+        rt_call_slot_expired_gen(slot, gen) || !rt_pid_is_alive_raw(caller)) return 0;
+    return caller;
+}
+
+bool rt_reply_pending(V tok) {
+    return rt_reply_waiter(tok) != 0;
 }
 
 // ---------------------------------------------------------------------------

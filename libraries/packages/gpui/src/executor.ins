@@ -17,73 +17,153 @@ pub fn BackgroundExecutor::timer(self, delay: Duration) -> gpui::Task<Unit>
 pub fn BackgroundExecutor::now(self) -> Int
   time::mono_ns()
 
-pub struct ForegroundExecutor
-  pending: Ref<List<fn() -> Unit>>
-  running: Ref<Bool>
+type UiTurn
+  UiWork(Option<Int>, fn(App) -> GlobalValue, fn(Result<GlobalValue, String>) -> Unit)
 
-fn task_pending<T>(outcome: Option<Result<T, String>>) -> Bool
-  match outcome
-    None => true
-    Some(_) => false
+type UiTurnMessage
+  GpuiUiTurn(Int, UiTurn)
+
+type UiTurnRequest
+  GpuiStopTurns(Reply<Unit>)
+
+extern fn gpui::turn_owner() -> Pid<UiTurnMessage>
+extern fn gpui::turn_worker(id: Int) -> Pid<UiTurnRequest>
+extern fn gpui::next_turn(id: Int) -> Option<UiTurn>
+extern fn gpui::request_turn(worker: Pid<UiTurnRequest>, owner: Pid<UiTurnMessage>, window: Option<Int>, apply: fn(App) -> GlobalValue) -> Result<GlobalValue, String>
+
+pub struct ForegroundExecutor
+  id: Int
+  worker: Ref<Option<Pid<UiTurnRequest>>>
+  owner_context: Ref<Option<Context>>
+  running: Ref<Bool>
+  closed: Ref<Bool>
 
 fn foreground_executor() -> ForegroundExecutor
-  ForegroundExecutor { pending: Ref::new<List<fn() -> Unit>>([]), running: Ref::new(false) }
+  ForegroundExecutor { id: gpui::next_id(), worker: Ref::new<Option<Pid<UiTurnRequest>>>(None),
+    owner_context: gpui::entity_ref<Option<Context>>(None), running: Ref::new(false), closed: Ref::new(false) }
 
 pub fn App::foreground_executor(self) -> ForegroundExecutor
   self.context.app_state.foreground
 
-// Execute one batch. Work queued by a callback runs on the next turn.
-pub fn ForegroundExecutor::run_pending(self) -> Unit
-  if self.running.get() { return () }
+fn ForegroundExecutor::endpoint(self) -> Option<Pid<UiTurnRequest>>
+  if self.closed.get() { return None }
+  match self.worker.get()
+    Some(worker) => Some(worker)
+    None =>
+      let worker = gpui::turn_worker(self.id)
+      self.worker.set(Some(worker))
+      Some(worker)
+
+fn run_ui_turn(turn: UiTurn, model: App) -> Unit
+  match turn
+    UiWork(window, apply, complete) =>
+      let result = match window
+        None => Ok(apply(model))
+        Some(id) =>
+          match list::first(model.window_handles().filter(|handle| handle.id == id))
+            Some(handle) => Ok(apply(handle.context.as_app()))
+            None => Err("window closed")
+      complete(result)
+
+pub fn ForegroundExecutor::run_pending(self, model: App) -> Unit
+  if self.running.get() or self.worker.get() == None { return () }
+  self.owner_context.set(Some(model.context))
   self.running.set(true)
-  let queue = self.pending.get()
-  self.pending.set([])
-  for work in queue
-    work()
+  // Bound queue work per turn so input can be handled under a burst of completions.
+  let deadline = time::mono_ns() + 2000000
+  for index in 0..32
+    match gpui::next_turn(self.id)
+      Some(turn) => run_ui_turn(turn, model)
+      None => break
+    if index == 31 or time::mono_ns() >= deadline
+      gpui::shell_wake()
+      break
   self.running.set(false)
 
+fn ForegroundExecutor::close(self) -> Unit
+  self.closed.set(true)
+  self.owner_context.set(None)
+  match self.worker.get()
+    Some(worker) =>
+      let _ = call(worker, |response| GpuiStopTurns(response), 1s)
+      self.worker.set(None)
+      while true
+        match gpui::next_turn(self.id)
+          Some(UiWork(_, _, complete)) => complete(Err("app is closed"))
+          None => break
+    None => ()
+
 pub fn ForegroundExecutor::spawn_task<T>(self, work: fn() -> T) -> gpui::Task<T>
-  let outcome = Ref::new<Option<Result<T, String>>>(None)
-  let run: fn() -> Unit = || {
-    if task_pending(outcome.get()) {
-      let value = work()
-      if task_pending(outcome.get()) { outcome.set(Some(Ok(value))) }
-    }
-  }
-  self.pending.update(|queue| queue + [run])
-  gpui::shell_wake()
-  let wait: fn(Duration) -> Result<T, String> = |timeout| {
-    self.run_pending()
-    outcome.get().unwrap_or(Err("foreground task is still queued"))
-  }
-  let cancel: fn() -> Unit = || {
-    if task_pending(outcome.get()) { outcome.set(Some(Err("task cancelled"))) }
-  }
-  // The executor queue already owns the work and runs it on a foreground turn.
-  gpui::Task { wait_for_result: wait, cancel_work: cancel, detach_work: || () }
+  spawn_task(work)
 
 pub struct AsyncApp
-  app: App
+  worker: Option<Pid<UiTurnRequest>>
+  owner: Pid<UiTurnMessage>
+  window: Option<Int>
+  context: WeakRef<Option<Context>>
 
 pub fn App::to_async(self) -> AsyncApp
-  AsyncApp { app: self }
+  match self.context.async_app
+    Some(handle) => return handle
+    None => ()
+  let window = self.context.window().and_then(|window| window.handle).map(|handle| handle.id)
+  let executor = self.foreground_executor()
+  let worker = executor.endpoint()
+  if worker != None and executor.owner_context.get().map_or(true, |_| false)
+    executor.owner_context.set(Some(self.context))
+  AsyncApp { worker, owner: gpui::turn_owner(), window, context: gpui::downgrade_ref(executor.owner_context) }
 
+fn AsyncApp::local_context(self) -> Option<Context>
+  let cell = gpui::upgrade_ref(self.context)?
+  let cx = cell.get()?
+  match self.window
+    None => Some(cx)
+    Some(id) =>
+      let handle = list::first(cx.app_state.window_registry.get().filter(|item| item.id == id and not item.closing.get()))?
+      Some(handle.context)
+
+fn Context::local_context(self) -> Context
+  self.async_app.and_then(|handle| handle.local_context()).unwrap_or(self)
+
+struct AsyncContextRoot {}
+
+impl Render for AsyncContextRoot
+  fn render(self, _cx: Context) -> AnyElement
+    div().into_any_element()
+
+// Legacy calls carry a route to the owner. The proxy holds no live window or entity state.
 pub fn AsyncApp::as_context(self) -> Context
-  self.app.context
+  match self.local_context()
+    Some(cx) => cx
+    None => Context { ..app(AsyncContextRoot {}).context, async_app: Some(self) }
 
 pub fn AsyncApp::background_executor(self) -> BackgroundExecutor
-  self.app.background_executor()
+  BackgroundExecutor {}
 
-pub fn AsyncApp::update<T>(self, work: fn(App) -> T) -> T
-  work(self.app)
+pub fn AsyncApp::update<T>(self, work: fn(App) -> T) -> Result<T, String>
+  if gpui::turn_owner() == self.owner
+    match self.local_context()
+      Some(cx) => return Ok(work(cx.as_app()))
+      None => return Err("app or window is closed")
+  let worker = match self.worker
+    Some(pid) => pid
+    None => return Err("app is closed")
+  let apply: fn(App) -> GlobalValue = |app| gpui::erase_global(work(app))
+  let result = gpui::request_turn(worker, self.owner, self.window, apply)?
+  Ok(gpui::restore_global(result))
+
+pub fn AsyncApp::notify(self) -> Unit
+  let _ = self.update(|app| app.notify())
+
+pub fn AsyncApp::refresh_windows(self) -> Unit
+  let _ = self.update(|app| app.refresh_windows())
 
 pub fn App::spawn_task<T>(self, work: fn(AsyncApp) -> T) -> gpui::Task<T>
   let cx = self.to_async()
-  self.context.app_state.foreground.spawn_task(|| work(cx))
+  self.foreground_executor().spawn_task(|| work(cx))
 
 pub struct AsyncWindowContext
   app: AsyncApp
-  window: AnyWindowHandle
 
 pub fn AsyncWindowContext::as_context(self) -> Context
   self.app.as_context()
@@ -92,9 +172,12 @@ pub fn AsyncWindowContext::background_executor(self) -> BackgroundExecutor
   self.app.background_executor()
 
 pub fn AsyncWindowContext::update<T>(self, work: fn(Window, App) -> T) -> Result<T, String>
-  match self.window.snapshot()
-    Some(window) => Ok(work(window, self.app.app))
-    None => Err("window closed")
+  self.app.update(|app| {
+    match app.context.window() {
+      Some(window) => Ok(work(window, app)),
+      None => Err("window closed"),
+    }
+  })?
 
 pub fn TypedContext<T>::spawn_task<U>(self, work: fn(WeakEntity<T>, AsyncApp) -> U) -> gpui::Task<U>
   let weak = self.weak_entity()
@@ -136,6 +219,11 @@ pub fn global_key<T>() -> GlobalKey<T>
   GlobalKey { read_value: get, write_value: set }
 
 pub fn App::set_global<T>(self, key: GlobalKey<T>, value: T) -> Unit
+  match self.context.async_app
+    Some(handle) =>
+      let _ = handle.update(|app| app.set_global(key, value))
+      return ()
+    None => ()
   let write = key.write_value
   write(self, value)
   self.context.app_state.global_revision.update(|revision| revision + 1)
@@ -143,13 +231,14 @@ pub fn App::set_global<T>(self, key: GlobalKey<T>, value: T) -> Unit
   self.context.notify()
 
 pub fn App::try_global<T>(self, key: GlobalKey<T>) -> Option<T>
+  match self.context.async_app
+    Some(handle) => return handle.update(|app| app.try_global(key)).unwrap_or(None)
+    None => ()
   let read = key.read_value
   read(self)
 
-pub fn App::global<T>(self, key: GlobalKey<T>) -> T
-  match self.try_global(key)
-    Some(value) => value
-    None => panic("global has not been set")
+pub fn App::global<T>(self, key: GlobalKey<T>) -> Option<T>
+  self.try_global(key)
 
 pub fn App::has_global<T>(self, key: GlobalKey<T>) -> Bool
   match self.try_global(key)

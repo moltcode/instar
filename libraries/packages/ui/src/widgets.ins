@@ -237,6 +237,11 @@ pub fn Node::has_regular_scroll(self) -> Bool
     return true
   self.children.any(|child| child.has_regular_scroll())
 
+pub fn Node::has_nested_scroll(self, inside: Bool) -> Bool
+  let scrolls = self.kind == Scroll or self.flow.scroll_x or self.flow.scroll_y
+  if inside and scrolls { return true }
+  self.children.any(|child| child.has_nested_scroll(inside or scrolls))
+
 fn node(kind: Widget, children: List<Node>, label: String) -> Node
   Node {
     gradient: None, group: "", group_hover: [], kind, children, label, placeholder: "", click_id: "", input_id: "", scroll_id: "",

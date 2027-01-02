@@ -11,6 +11,8 @@ struct Task<T>
 extern fn instar_task_cores() -> Int
 extern fn instar_task_async<T>(work: fn() -> T) -> Pid<TaskHolder<T>>
 extern fn instar_task_await<T>(holder: Pid<TaskHolder<T>>, timeout: Duration) -> Result<T, String>
+extern fn instar_task_await_result<T>(holder: Pid<TaskHolder<T>>) -> Result<T, String>
+extern fn instar_task_value<T>(outcome: Result<T, String>) -> T
 extern fn instar_task_cancel<T>(holder: Pid<TaskHolder<T>>) -> Unit
 
 fn task::cores() -> Int
@@ -21,6 +23,16 @@ fn task::async<T>(work: fn() -> T) -> Task<T>
 
 fn task::await<T>(t: Task<T>, timeout: Duration) -> Result<T, String>
   instar_task_await(t.holder, timeout)
+
+fn task::await_result<T>(t: Task<T>) -> Result<T, String>
+  instar_task_await_result(t.holder)
+
+// Unwind the current task on infrastructure failure without manufacturing a T.
+fn task::value<T>(outcome: Result<T, String>) -> T
+  instar_task_value(outcome)
+
+fn task::join<T>(t: Task<T>) -> T
+  task::value(task::await_result(t))
 
 fn task::cancel<T>(t: Task<T>) -> Unit
   instar_task_cancel(t.holder)

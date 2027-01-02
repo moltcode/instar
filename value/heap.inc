@@ -77,7 +77,7 @@ static void copy_group_layout(Obj *dst, const Obj *src, size_t key_bytes) {
     } else if (src->flags & OBJ_STATIC_RECORD) {
         dst->layout = src->layout;
         dst->flags |= OBJ_STATIC_RECORD;
-    } else {
+    } else if (src->kind != V_REF) {
         dst->label = src->label;
         if (key_bytes > 0)
             memcpy(dst->data + src->n, src->data + src->n, key_bytes);
@@ -102,7 +102,8 @@ typedef struct LmOldPage {
     uint16_t bump_idx;
     uint16_t ext_count;
     uint8_t class_idx;
-    uint8_t pad8[7];
+    uint8_t pad8[3];
+    uint32_t sweep_cycle;
     _Alignas(16) uint8_t data[];
 } LmOldPage;
 
@@ -190,6 +191,7 @@ struct LmHeap {
 
     // Incremental Tri-Color Major Collector state (uses OBJ_MARKED)
     int inc_phase;
+    uint32_t sweep_cycle;
     bool mark_young_only;
     bool inc_roots_rechecked;
     LmGray *gray_vec;
@@ -324,6 +326,29 @@ static inline void heap_note_external(LmHeap *h, Obj *o) {
     }
 }
 
+#ifndef INSTAR_TOOL
+typedef struct {
+    _Atomic unsigned refs;
+    uint64_t owner;
+    // Only the owning actor can read or clear this pointer.
+    Obj *target;
+} LmWeakRef;
+
+static void resource_retain(int kind, void *ptr) {
+    if (kind == RT_RES_TABLE) rt_table_retain(ptr);
+    else if (kind == RT_RES_WEAK_REF)
+        atomic_fetch_add_explicit(&((LmWeakRef *)ptr)->refs, 1, memory_order_relaxed);
+}
+
+static void weak_ref_release(LmWeakRef *weak) {
+    if (atomic_fetch_sub_explicit(&weak->refs, 1, memory_order_acq_rel) == 1) free(weak);
+}
+
+static bool retained_resource(const Obj *o) {
+    return o->kind == V_RESOURCE && o->ptr && (o->arity == RT_RES_TABLE || o->arity == RT_RES_WEAK_REF);
+}
+#endif
+
 static inline void release_obj_externals(Obj *o) {
     bool had_ext = false;
     if (o->flags & OBJ_BLOB) {
@@ -336,8 +361,15 @@ static inline void release_obj_externals(Obj *o) {
         o->buf = NULL;
         had_ext = true;
 #ifndef INSTAR_TOOL
-    } else if (o->kind == V_RESOURCE && o->arity == RT_RES_TABLE && o->ptr) {
-        rt_table_release(o->ptr);
+    } else if (retained_resource(o)) {
+        if (o->arity == RT_RES_TABLE) rt_table_release(o->ptr);
+        else weak_ref_release(o->ptr);
+        o->ptr = NULL;
+        had_ext = true;
+    } else if (o->kind == V_REF && o->ptr) {
+        LmWeakRef *weak = o->ptr;
+        weak->target = NULL;
+        weak_ref_release(weak);
         o->ptr = NULL;
         had_ext = true;
 #endif
@@ -530,6 +562,7 @@ static Obj *heap_alloc_persistent_slot(LmHeap *h, size_t total, uint8_t *cls_out
             pg->cap_slots = (uint16_t)(avail / pg->slot_size);
             pg->bump_idx = 0;
             pg->ext_count = 0;
+            pg->sweep_cycle = h->sweep_cycle;
             pg->class_idx = (uint8_t)cls;
             pg->pad8[0] = 0;
             h->old_pages = pg;
@@ -963,6 +996,7 @@ static bool inc_transition_to_sweep(LmHeap *h, size_t edge_budget, size_t *edges
         h->free_list[c] = NULL;
         h->active_page[c] = NULL;
     }
+    h->sweep_cycle++;
     h->inc_phase = INC_SWEEP;
     return true;
 }
@@ -1001,6 +1035,7 @@ static size_t sweep_one_page(LmHeap *h, LmOldPage *pg) {
         // Entire 64 KiB page is empty -> return straight to bounded page cache / OS!
         page64k_free(pg);
     } else {
+        pg->sweep_cycle = h->sweep_cycle;
         uint8_t cls = pg->class_idx;
         if (page_free_tail) {
             page_free_tail->link = h->free_list[cls];
@@ -1771,8 +1806,8 @@ static V copy_shallow(CopyCtx *ctx, V v) {
         o->arity = src->arity;
         o->ptr = src->ptr;
 #ifndef INSTAR_TOOL
-        if (src->arity == RT_RES_TABLE && src->ptr) {
-            rt_table_retain(src->ptr);
+        if (retained_resource(src)) {
+            resource_retain(src->arity, src->ptr);
             heap_note_external(dst_h, o);
         }
 #endif
@@ -1849,7 +1884,7 @@ static size_t copy_rollback_young_tail(LmHeap *h, size_t entry_young_len, LmOldP
         freed += b;
         bool had_ext = (o->flags & OBJ_BLOB) || (o->kind == V_BUFFER && o->buf != NULL)
 #ifndef INSTAR_TOOL
-                       || (o->kind == V_RESOURCE && o->arity == RT_RES_TABLE && o->ptr != NULL)
+                       || retained_resource(o)
 #endif
             ;
         release_obj_externals(o);

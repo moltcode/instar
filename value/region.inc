@@ -559,8 +559,8 @@ static V evacuate_obj(LmHeap *h, uint16_t exp_id, V v) {
         dst->arity = src->arity;
         dst->ptr = src->ptr;
 #ifndef INSTAR_TOOL
-        if (src->arity == RT_RES_TABLE && src->ptr) {
-            rt_table_retain(src->ptr);
+        if (retained_resource(src)) {
+            resource_retain(src->arity, src->ptr);
             if (dst->region_id == 0)
                 heap_note_external(h, dst);
             else if (h->region_depth > 0)

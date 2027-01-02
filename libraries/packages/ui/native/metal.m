@@ -816,7 +816,7 @@ bool ui_capture(const char *path, int width, int height, int scale, const UiDraw
 }
 
 @interface InstarView : NSView
-@property(nonatomic) uint64_t actor;
+@property(nonatomic) UiEventTarget events;
 @property(nonatomic) BOOL paced;
 @property(nonatomic) int scrollModifiers;
 @property(nonatomic) double scrollX, scrollY;
@@ -832,22 +832,22 @@ static int modifiers(NSEvent *event) {
         (!!(flags & NSEventModifierFlagFunction) << 5);
 }
 
-static void post_modified_text(uint64_t pid, int kind, NSString *value, int flags) {
+static void post_modified_text(UiEventTarget target, int kind, NSString *value, int flags) {
     NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
-    if (data) ui_post(pid, kind, 0, 0, flags, data.length ? data.bytes : "", data.length);
+    if (data) ui_post(target, kind, 0, 0, flags, data.length ? data.bytes : "", data.length);
 }
 
 static NSString *pasteboard_text(void) {
     return [[NSPasteboard generalPasteboard] stringForType:NSPasteboardTypeString];
 }
 
-static void post_clipboard(uint64_t pid, NSString *value) {
+static void post_clipboard(UiEventTarget target, NSString *value) {
     NSData *data = [value dataUsingEncoding:NSUTF8StringEncoding];
-    ui_post(pid, UI_CLIPBOARD, data != nil, 0, 0, data.length ? data.bytes : "", data.length);
+    ui_post(target, UI_CLIPBOARD, data != nil, 0, 0, data.length ? data.bytes : "", data.length);
 }
 
-static void post_text(uint64_t pid, int kind, NSString *value) {
-    post_modified_text(pid, kind, value, 0);
+static void post_text(UiEventTarget target, int kind, NSString *value) {
+    post_modified_text(target, kind, value, 0);
 }
 
 @implementation InstarView
@@ -872,17 +872,17 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 
 - (void)postMouse:(NSEvent *)event kind:(int)kind delta:(int)delta {
     NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-    ui_post(self.actor, kind, (int)floor(point.x), (int)floor(point.y), delta, "", 0);
+    ui_post(self.events, kind, (int)floor(point.x), (int)floor(point.y), delta, "", 0);
 }
 
 - (void)flagsChanged:(NSEvent *)event {
     self.scrollModifiers = modifiers(event);
-    ui_post(self.actor, UI_MODIFIERS, 0, 0, self.scrollModifiers, "", 0);
+    ui_post(self.events, UI_MODIFIERS, 0, 0, self.scrollModifiers, "", 0);
 }
 - (void)mouseMoved:(NSEvent *)event { [self postMouse:event kind:UI_POINTER delta:modifiers(event)]; }
 - (void)mouseEntered:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)mouseExited:(NSEvent *)event {
-    ui_post(self.actor, UI_LEAVE, 0, 0, modifiers(event), "", 0);
+    ui_post(self.events, UI_LEAVE, 0, 0, modifiers(event), "", 0);
 }
 - (void)postButton:(NSEvent *)event kind:(int)kind {
     int flags = MIN(event.buttonNumber, 15) | (modifiers(event) << 4) | ((int)MIN(event.clickCount, 255) << 12);
@@ -903,7 +903,7 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
     int flags = modifiers(event);
     if (flags != self.scrollModifiers) {
         self.scrollModifiers = flags;
-        ui_post(self.actor, UI_MODIFIERS, 0, 0, flags, "", 0);
+        ui_post(self.events, UI_MODIFIERS, 0, 0, flags, "", 0);
     }
     double units = self.paced ? 1024 : 1;
     double x = dx * units + self.scrollX, y = dy * units + self.scrollY;
@@ -915,7 +915,7 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
         NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
         char horizontal[24];
         int length = snprintf(horizontal, sizeof(horizontal), "%d", movementX);
-        ui_post(self.actor, UI_PRECISE_SCROLL, (int)floor(point.x), (int)floor(point.y), movementY, horizontal, length);
+        ui_post(self.events, UI_PRECISE_SCROLL, (int)floor(point.x), (int)floor(point.y), movementY, horizontal, length);
     } else {
         if (movementY) [self postMouse:event kind:UI_WHEEL delta:movementY];
         if (movementX) [self postMouse:event kind:UI_WHEEL_X delta:movementX];
@@ -927,12 +927,12 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
     NSString *key = event.charactersIgnoringModifiers.lowercaseString;
     if ([key isEqualToString:@"v"]) {
         NSString *value = pasteboard_text();
-        if (self.paced) post_clipboard(self.actor, value);
-        post_text(self.actor, UI_INSERT, value);
+        if (self.paced) post_clipboard(self.events, value);
+        post_text(self.events, UI_INSERT, value);
     } else if ([key isEqualToString:@"c"]) {
-        post_text(self.actor, UI_KEY, @"copy");
+        post_text(self.events, UI_KEY, @"copy");
     } else if ([key isEqualToString:@"x"]) {
-        post_text(self.actor, UI_KEY, @"cut");
+        post_text(self.events, UI_KEY, @"cut");
     } else if ([key isEqualToString:@"w"] || [key isEqualToString:@"q"]) {
         [self.window performClose:self];
     } else {
@@ -964,9 +964,9 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
     default: break;
     }
     if (key || (flags & 10)) {
-        post_modified_text(self.actor, UI_KEY, key ?: value, flags);
+        post_modified_text(self.events, UI_KEY, key ?: value, flags);
     } else if (c >= 32 && (c < 0xf700 || c > 0xf8ff)) {
-        post_modified_text(self.actor, UI_INSERT, value, flags);
+        post_modified_text(self.events, UI_INSERT, value, flags);
     }
 }
 @end
@@ -978,7 +978,7 @@ static void post_text(uint64_t pid, int kind, NSString *value) {
 - (void)windowDidBecomeKey:(NSNotification *)notification {
     NSWindow *window = notification.object;
     InstarView *view = (InstarView *)window.contentView;
-    if (view.paced) post_clipboard(view.actor, pasteboard_text());
+    if (view.paced) post_clipboard(view.events, pasteboard_text());
 }
 - (void)windowWillClose:(NSNotification *)notification {
     (void)notification;
@@ -1018,7 +1018,7 @@ static bool update_viewport(void) {
         return true;
     selected->layer.contentsScale = scale;
     selected->layer.drawableSize = [selected->view convertSizeToBacking:NSMakeSize(width, height)];
-    if (!ui_post(selected->view.actor, UI_RESIZE, width, height, (int)lroundf(scale * 1000), "", 0)) return false;
+    if (!ui_post(selected->view.events, UI_RESIZE, width, height, (int)lroundf(scale * 1000), "", 0)) return false;
     selected->width = width;
     selected->height = height;
     selected->scale = scale;
@@ -1026,7 +1026,7 @@ static bool update_viewport(void) {
     return true;
 }
 
-bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id, bool unified_titlebar) {
+bool ui_open(const char *title, int width, int height, UiEventTarget target, int64_t id, bool unified_titlebar) {
     if (![NSThread isMainThread] || ui_select_window(id)) return false;
     selected = calloc(1, sizeof(*selected));
     if (!selected) return false;
@@ -1059,7 +1059,7 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id,
         selected->delegate = [[InstarWindowDelegate alloc] init];
         selected->window.delegate = selected->delegate;
         selected->view = [[InstarView alloc] initWithFrame:frame];
-        selected->view.actor = pid;
+        selected->view.events = target;
         selected->view.paced = id != 0;
         selected->layer = [CAMetalLayer layer];
         selected->layer.device = selected->renderer.device;
@@ -1203,7 +1203,7 @@ void ui_wake_frame(void) {
     }
 }
 
-void ui_wait_frame(bool active) {
+void ui_wait_frame(bool active, void (*yield_runtime)(void)) {
     if (![NSThread isMainThread] || !windows) return;
     @autoreleasepool {
         update_display_clock(NSApp.keyWindow.screen ?: windows->window.screen ?: NSScreen.mainScreen);
@@ -1214,14 +1214,21 @@ void ui_wait_frame(bool active) {
         NSDate *deadline = nil;
         for (;;) {
             @autoreleasepool {
+                // AppKit owns the main thread. Give its Instar worker a turn
+                // even when no display tick or platform input is pending.
+                yield_runtime();
                 bool pending = atomic_load(&work_pending);
                 if (pending && !deadline) {
                     double interval = screen_link || fallback_link ? 0.1 : 1.0 / 60;
                     deadline = [[NSDate alloc] initWithTimeIntervalSinceNow:interval];
                 }
+                NSDate *pulse = [NSDate dateWithTimeIntervalSinceNow:0.004];
                 NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
-                    untilDate:pending ? deadline : NSDate.distantFuture inMode:NSDefaultRunLoopMode dequeue:YES];
-                if (!event) break;
+                    untilDate:pending ? [deadline earlierDate:pulse] : pulse inMode:NSDefaultRunLoopMode dequeue:YES];
+                if (!event) {
+                    if (pending && deadline.timeIntervalSinceNow <= 0) break;
+                    continue;
+                }
                 if (frame_event(event, FRAME_TICK)) {
                     tick_queued = false;
                     if (pending) break;

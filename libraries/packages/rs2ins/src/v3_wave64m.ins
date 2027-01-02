@@ -325,11 +325,11 @@ fn r64m_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
   if mname == "notify" and margs.len() == 0 and st.needs_gpui_import
     let rc_nt = r64c_strip_parens(r_code)
     if r_eff_kind == "gpui::AsyncApp" or r_eff_kind == "AsyncApp" or st.var_types.get(rc_nt) == Some("gpui::AsyncApp")
-      return Some(r2_expr_ok_pre(st, r_code + ".as_context().notify()", r_pre))
+      return Some(r2_expr_ok_pre(st, r_code + ".notify()", r_pre))
   if mname == "refresh_windows" and margs.len() == 0 and st.needs_gpui_import
     let rc_rw = r64c_strip_parens(r_code)
     if r_eff_kind == "gpui::AsyncApp" or r_eff_kind == "AsyncApp" or st.var_types.get(rc_rw) == Some("gpui::AsyncApp")
-      return Some(r2_expr_ok_pre(st, r_code + ".as_context().refresh_windows()", r_pre))
+      return Some(r2_expr_ok_pre(st, r_code + ".refresh_windows()", r_pre))
   if mname == "unwrap" and margs.len() == 0 and r2_j_str(recv, "kind") == "method_call" and r2_j_str(recv, "name") == "lock" and r2_j_arr(recv, "args").len() == 0
     if starts_with(r_code, "Ok(") and ends_with(r_code, ")")
       return Some(r2_expr_ok_pre(st, r64f_drop_suffix(r64f_drop_prefix(r_code, 3), 1), r_pre))
@@ -428,7 +428,6 @@ fn r64m_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
             None => r64e_lookup_field_kind_from_code(r_code, self_ty, st)
           let u_inner0 = r64n_extract_entity_inner(u_recv_ty)
           let u_inner = if u_inner0 != "" { u_inner0 } else if r_code == "this" and self_ty != "" { r3_base_type_name(self_ty) } else { "" }
-          let u_is_weak = r64n_is_weak_entity_var(r_code, u_recv_ty, st) or (not starts_with(u_recv_ty, "gpui::Entity<") and not starts_with(u_recv_ty, "Entity<") and (r_code == "this" or r_code == "weak" or r_code == "me" or r_code == "w2"))
           let u_cx_ty = if u_inner != "" { "gpui::TypedContext<" + u_inner + ">" } else { "gpui::Context" }
           let u_in0 = R2State { ..st, var_types: st.var_types.insert(p1_u, u_cx_ty), var_kinds: st.var_kinds.insert(p1_u, u_cx_ty), closure_mut_vars: st.closure_mut_vars.remove(p0_u).remove(p1_u) }
           let u_in = if u_inner != "" and p0_u != "" and p0_u != "_"
@@ -444,24 +443,10 @@ fn r64m_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
               let bl_u_raw = r64n_strip_param_get(if p0_u == "this" { bl_u.map { r64i_replace_ident_tok(it, "this", "_u_self") } } else { bl_u }, safe_p0_u)
               let bl_u_safe = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params([safe_p0_u], bl_u_raw, r2_j_str(b_u, "kind") == "assign"))
               let bl_u_ret = if r64n_body_definitely_returns_unit(bl_u_safe, b_u) { bl_u_safe + [safe_p0_u] } else { bl_u_safe }
-              var pre_u_list = r_pre
-              var bind_cx = ""
-              var s_u2 = s_u
-              if p1_u != "" and p1_u != "_"
-                if u_inner != ""
-                  let (ucx_t, s_ut) = r2_fresh_temp(s_u, "_ucx")
-                  s_u2 = s_ut
-                  pre_u_list = pre_u_list + ["let " + ucx_t + " = " + a0_n + ".as_context()"]
-                  bind_cx = if u_is_weak
-                    "let " + p1_u + " = match " + r_code + ".upgrade() \u007b Some(_ue) => " + ucx_t + ".typed(_ue), None => return " + safe_p0_u + " \u007d; "
-                  else
-                    "let " + p1_u + " = " + ucx_t + ".typed(" + r_code + "); "
-                else
-                  bind_cx = "let " + p1_u + " = " + a0_n + ".as_context(); "
-              return Some(r2_expr_ok_pre(s_u2, r_code + ".update(" + a0_n + ".as_context(), |" + safe_p0_u + "| \u007b " + bind_cx + text::join(bl_u_ret, "; ") + " \u007d)", pre_u_list))
+              return Some(r2_expr_ok_pre(s_u, r_code + ".update_async(" + a0_n + ", |" + safe_p0_u + ", " + p1_u + "| \u007b " + text::join(bl_u_ret, "; ") + " \u007d)", r_pre))
             None => ()
         let (ac_up, ap_up, s_up) = r2_lower_args(margs, self_ty, st)
-        return Some(r2_expr_ok_pre(s_up, r_code + ".update(" + List::at(ac_up, 0) + ".as_context(), " + List::at(ac_up, 1) + ")", r_pre + ap_up))
+        return Some(r2_expr_ok_pre(s_up, r_code + ".update_async(" + List::at(ac_up, 0) + ", " + List::at(ac_up, 1) + ")", r_pre + ap_up))
   if mname == "as_str" and margs.len() == 0 and r_code != "self"
     let rc_as = r64c_strip_parens(r_code)
     let vt_as = match st.var_types.get(rc_as) { Some(t) => t, None => "" }

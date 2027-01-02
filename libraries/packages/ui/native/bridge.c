@@ -64,13 +64,19 @@ bool ui_png(const char *path, int width, int height, const uint8_t *rgba, size_t
     return ok;
 }
 
-bool ui_post(uint64_t pid, int kind, int a, int b, int c, const char *value, size_t length) {
-    V slots[] = {instar_ffi_int(kind), instar_ffi_int(a), instar_ffi_int(b), instar_ffi_int(c), VUNIT, VUNIT};
-    LmFrame frame = {lm_top, slots, 6};
+bool ui_post(UiEventTarget target, int kind, int a, int b, int c, const char *value, size_t length) {
+    V slots[] = {instar_ffi_int(kind), instar_ffi_int(a), instar_ffi_int(b), instar_ffi_int(c), VUNIT, VUNIT, VUNIT};
+    LmFrame frame = {lm_top, slots, 7};
     lm_top = &frame;
     slots[4] = instar_ffi_string(value, length);
     slots[5] = tag("Platform", 5, slots);
-    bool accepted = instar_ffi_send_raw(pid, slots[5]);
+    V event = slots[5];
+    if (target.window_id) {
+        V fields[] = {vi(target.window_id), event};
+        slots[6] = tag("GpuiPlatform", 2, fields);
+        event = slots[6];
+    }
+    bool accepted = instar_ffi_send_raw(target.pid, event);
     lm_top = frame.prev;
     return accepted;
 }
@@ -220,17 +226,21 @@ V ui_native_capture(int argc, V *args) {
     return instar_ffi_bool(ok);
 }
 
-V ui_native_open(int argc, V *args) {
+static V open_window(int argc, V *args, bool owner_events) {
     if (argc < 4 || argc > 6) return instar_ffi_bool(false);
     int64_t id = argc >= 5 ? instar_ffi_as_int(args[4]) : 0;
     int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
     if (!dimensions(width, height, 1)) return instar_ffi_bool(false);
     char *title = copy_c_string(args[0]);
     bool unified_titlebar = argc == 6 && instar_ffi_as_bool(args[5]);
-    bool ok = title && ui_open(title, (int)width, (int)height, instar_ffi_pid(args[3]), id, unified_titlebar);
+    UiEventTarget target = {instar_ffi_pid(args[3]), owner_events ? id : 0};
+    bool ok = title && ui_open(title, (int)width, (int)height, target, id, unified_titlebar);
     free(title);
     return instar_ffi_bool(ok);
 }
+
+V ui_native_open(int argc, V *args) { return open_window(argc, args, false); }
+V ui_native_open_gpui(int argc, V *args) { return open_window(argc, args, true); }
 
 V ui_native_select(int argc, V *args) {
     return instar_ffi_bool(argc == 1 && ui_select_window(instar_ffi_as_int(args[0])));

@@ -92,6 +92,14 @@ test v2_async_tokio_and_control_flow
   assert(r.stats.coverage_pct >= 95.0)
   assert(v2_check_instar(r.source) == Ok(()))
 
+test v2_await_preserves_the_future_output
+  let src = "pub async fn make_value() -> Result<i64, String> \u007b Ok(42) \u007d\npub async fn fetch() -> Result<i64, String> \u007b let value = make_value().await?; Ok(value + 1) \u007d\npub async fn number() -> i64 \u007b 1 \u007d\npub async fn use_number() -> i64 \u007b number().await + 1 \u007d\n"
+  let r = v2_lower_sample(src, rs2ins::default_options())
+  assert(r.source.contains("task::join(make_value())"))
+  assert(r.source.contains("task::join(number())"))
+  assert(not r.source.contains("5s") and not r.source.contains("panic("))
+  assert(v2_check_instar(r.source) == Ok(()))
+
 test v2_unsafe_and_extern_c_stubs
   let src = "extern \"C\" \u007b\n  pub fn c_add(a: i32, b: i32) -> i32;\n\u007d\npub fn call_add(x: i32) -> i32 \u007b\n  unsafe \u007b c_add(x, 1) \u007d\n\u007d\n"
   let r = v2_lower_sample(src, rs2ins::default_options())

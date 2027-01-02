@@ -6,7 +6,6 @@ pub struct FocusHandle
   id: String
 
 pub fn focus_handle(id: String) -> FocusHandle
-  assert(id != "")
   FocusHandle { id }
 
 pub struct Keystroke
@@ -69,6 +68,7 @@ fn Keymap::resolve_exact(self, focus: Option<FocusHandle>, contexts: List<String
 
 pub struct Context
   app_state: AppState
+  async_app: Option<AsyncApp>
   active: Ref<Option<FocusHandle>>
   current_window: Ref<Option<Window>>
   revision: Ref<Int>
@@ -80,6 +80,9 @@ pub struct Context
   current_entity: Ref<Option<GlobalValue>>
 
 pub fn Context::window(self) -> Option<Window>
+  match self.async_app
+    Some(handle) => return handle.update(|app| app.context.window()).unwrap_or(None)
+    None => ()
   self.current_window.get()
 
 pub fn Context::current_entity<T>(self) -> Option<Entity<T>>
@@ -115,6 +118,9 @@ fn Context::set_focus(self, active: Ref<Option<FocusHandle>>, handle: Option<Foc
     self.notify()
 
 pub fn Context::notify(self) -> Unit
+  match self.async_app
+    Some(handle) => return handle.notify()
+    None => ()
   self.revision.update(|current| current + 1)
   gpui::shell_wake()
   if self.notifying.get() { return () }
@@ -132,11 +138,19 @@ pub fn Context::observe(self, on_notify: fn() -> Unit) -> Subscription
   subscription
 
 pub fn Context::write_to_clipboard(self, item: ClipboardItem) -> Unit
+  match self.async_app
+    Some(handle) =>
+      let _ = handle.update(|app| app.write_to_clipboard(item))
+      return ()
+    None => ()
   self.clipboard.set(Some(item))
   self.pending_clipboard.set(Some(item))
   gpui::shell_wake()
 
 pub fn Context::read_from_clipboard(self) -> Option<ClipboardItem>
+  match self.async_app
+    Some(handle) => return handle.update(|app| app.read_from_clipboard()).unwrap_or(None)
+    None => ()
   self.clipboard.get()
 
 pub struct EntityId
@@ -144,11 +158,25 @@ pub struct EntityId
 
 pub struct Entity<T>
   id: EntityId
-  cell: Ref<Option<T>>
+  cell: Ref<EntityState<T>>
   event_observers: Ref<List<EventObserver>>
+  weak: WeakEntity<T>
+
+struct EntityState<T>
+  value: Option<T>
+  released: Bool
+
+extern fn gpui::entity_ref<T>(value: T) -> Ref<T>
 
 fn new_entity<T>(value: Option<T>) -> Entity<T>
-  Entity { id: EntityId { id: gpui::next_id() }, cell: Ref::new(value), event_observers: Ref::new<List<EventObserver>>([]) }
+  let id = EntityId { id: gpui::next_id() }
+  let cell = gpui::entity_ref(EntityState { value, released: false })
+  let event_observers = gpui::entity_ref<List<EventObserver>>([])
+  let weak = WeakEntity { id, cell: gpui::downgrade_ref(cell), event_observers: gpui::downgrade_ref(event_observers) }
+  Entity { id, cell, event_observers, weak }
+
+fn Entity<T>::initialize(self, value: T) -> Unit
+  self.cell.set(EntityState { ..self.cell.get(), value: Some(value) })
 
 pub fn entity<T>(value: T) -> Entity<T>
   new_entity(Some(value))
@@ -156,18 +184,27 @@ pub fn entity<T>(value: T) -> Entity<T>
 pub fn Entity<T>::entity_id(self) -> EntityId
   self.id
 
+pub fn Entity<T>::try_read(self) -> Option<T>
+  let state = self.cell.get()
+  if state.released { None } else { state.value }
+
+// Strong handles keep the final snapshot after an explicit release.
 pub fn Entity<T>::read(self) -> T
-  match self.cell.get()
-    Some(value) => value
-    None => panic("entity was released")
+  self.cell.get().value.unwrap_or_else(|| panic("entity is still initializing"))
 
 pub fn Entity<T>::update(self, cx: Context, apply: fn(T) -> T) -> Unit
-  let value = apply(self.read())
-  match self.cell.get()
+  match cx.async_app
     Some(_) =>
-      self.cell.set(Some(value))
-      self.notify(cx)
+      let _ = self.weak.update(cx, apply)
+      return ()
     None => ()
+  let previous = match self.try_read()
+    Some(value) => value
+    None => return ()
+  let value = apply(previous)
+  if not self.cell.get().released
+    self.cell.set(EntityState { value: Some(value), released: false })
+    self.notify(cx)
 
 pub fn Entity<T>::notify(self, cx: Context) -> Unit
   dispatch_event(self.event_observers, -1, (), cx)
@@ -221,9 +258,10 @@ impl Element for EntityElement
 // Render with the enclosing scene context each time the element is prepared.
 pub fn Entity::into_any_element<T: Render>(self: Entity<T>) -> AnyElement
   let draw: fn(Context) -> AnyElement = |cx| {
+    let value = match self.try_read() { Some(value) => value, None => return div().into_any_element() }
     let previous = cx.current_entity.get()
     cx.current_entity.set(Some(gpui::erase_global(self)))
-    let rendered = self.read().render(cx)
+    let rendered = value.render(cx)
     cx.current_entity.set(previous)
     rendered
   }
@@ -252,7 +290,7 @@ struct AppState
   visibility_requests: Ref<List<AppVisibilityRequest>>
 
 fn context(window: Ref<Option<Window>>, app_state: AppState) -> Context
-  Context { app_state, active: Ref::new<Option<FocusHandle>>(None), current_window: window,
+  Context { app_state, async_app: None, active: Ref::new<Option<FocusHandle>>(None), current_window: window,
     revision: Ref::new(0), observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false), propagating: Ref::new(true),
     clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None),
     current_entity: Ref::new<Option<GlobalValue>>(None) }
@@ -271,7 +309,7 @@ pub fn App::with_assets<S: AssetSource>(self, source: S) -> App
   self
 
 pub fn Context::as_app(self) -> App
-  App { context: self }
+  App { context: self.local_context() }
 
 pub fn App::as_context(self) -> Context
   self.context
@@ -283,6 +321,9 @@ pub fn App::stop_propagation(self) -> Unit
   self.context.stop_propagation()
 
 pub fn App::refresh_windows(self) -> Unit
+  match self.context.async_app
+    Some(handle) => return handle.refresh_windows()
+    None => ()
   for handle in self.window_handles()
     match handle.snapshot()
       Some(window) => window.request_animation_frame()
@@ -303,7 +344,7 @@ pub fn App::unhide_other_apps(self) -> Unit
 
 pub fn App::new<T>(self, build: fn(TypedContext<T>) -> T) -> Entity<T>
   let item: Entity<T> = new_entity(None)
-  item.cell.set(Some(build(self.context.typed(item))))
+  item.initialize(build(self.context.typed(item)))
   item
 
 pub fn App::activate(self, ignoring_other_apps: Bool) -> Unit

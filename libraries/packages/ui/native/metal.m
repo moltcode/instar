@@ -12,6 +12,7 @@
 #include <simd/simd.h>
 
 #include "ui.h"
+#include "color.h"
 #include "svg_render.h"
 #include "shaders.h"
 
@@ -20,7 +21,7 @@ enum { ATLAS_SIZE = 2048, BUFFER_COUNT = 3, TEXTURE_LIMIT = 1024 };
 enum { ASSET_BUDGET = 28 * 1024 * 1024 };
 
 typedef struct {
-    simd_float4 box, clip, fill, stroke, uv, flags;
+    simd_float4 box, clip, fill, stroke, uv, flags, geometry;
 } Instance;
 
 typedef struct { int x, y, w, h, left, top; } Glyph;
@@ -351,7 +352,7 @@ static bool get_glyph(Atlas *atlas, CTFontRef font, NSMutableDictionary *glyphs,
 static simd_float4 vector_rect(UiRect r) { return (simd_float4){r.x, r.y, r.w, r.h}; }
 
 static simd_float4 vector_color(uint32_t rgba) {
-    UiColor c = ui_color(rgba);
+    UiColor c = ui_color_linear(rgba);
     return (simd_float4){c.r, c.g, c.b, c.a};
 }
 
@@ -360,6 +361,7 @@ static Instance shape(UiDraw d) {
         .box = vector_rect(d.box), .clip = vector_rect(d.clip),
         .fill = vector_color(d.fill), .stroke = vector_color(d.stroke),
         .flags = {d.kind, d.radius, d.border, d.blur},
+        .geometry = {d.first_clip, ui_clip_end(d), d.curve, d.size},
         .uv = {d.kind == UI_GRADIENT ? d.size : 0, 0, 0, 0},
     };
 }
@@ -527,7 +529,15 @@ static id<MTLTexture> upload_texture(id<MTLDevice> device, MTLPixelFormat format
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                   width:w height:h mipmapped:NO];
     id<MTLTexture> texture = [[device newTextureWithDescriptor:desc] autorelease];
-    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:pixels bytesPerRow:w * 4];
+    uint8_t *linear = malloc(w * h * 4);
+    if (!texture || !linear) {
+        free(linear);
+        return nil;
+    }
+    memcpy(linear, pixels, w * h * 4);
+    for (size_t i = 0; i < w * h; i++) ui_linearize_pixel(linear + 4 * i);
+    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:linear bytesPerRow:w * 4];
+    free(linear);
     return texture;
 }
 
@@ -535,7 +545,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
     if (d.kind == UI_SVG || d.kind == UI_SVG_PATH) {
         SvgImage *svg = ui_svg_image(d, scale, &ui_svg_backend);
         if (!svg) return nil;
-        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatBGRA8Unorm, ui_svg_width(svg),
+        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatBGRA8Unorm_sRGB, ui_svg_width(svg),
                                                 ui_svg_height(svg), ui_svg_pixels(svg));
         ui_svg_release(svg);
         return texture;
@@ -544,7 +554,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
         int w, h;
         uint8_t *pixels = ui_decode_rgba(d, &w, &h);
         if (!pixels) return nil;
-        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm, w, h, pixels);
+        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm_sRGB, w, h, pixels);
         free(pixels);
         return texture;
     }
@@ -563,7 +573,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
         CGContextRelease(ctx);
         return nil;
     }
-    id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm, w, h, CGBitmapContextGetData(ctx));
+    id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm_sRGB, w, h, CGBitmapContextGetData(ctx));
     CGContextRelease(ctx);
     return texture;
 }
@@ -734,9 +744,14 @@ static bool render(Renderer *r, id<MTLCommandBuffer> commands, id<MTLTexture> ta
 
     uint64_t start = ui_render_metrics.enabled ? ui_frame_clock() : 0;
     size_t bytes = r->instances.length;
-    FrameSlot *slot = acquire_slot(r, bytes);
+    size_t clip_count = 0;
+    for (size_t i = 0; i < count; i++)
+        if (ui_clip_end(draws[i]) > clip_count) clip_count = ui_clip_end(draws[i]);
+    size_t clip_bytes = clip_count * sizeof(UiRoundedClip);
+    FrameSlot *slot = acquire_slot(r, bytes ? bytes + (clip_bytes ? clip_bytes : sizeof(UiRoundedClip)) : 0);
     if (!slot || !upload_atlas(r, commands)) return false;
     if (bytes) memcpy(slot->instances.contents, r->instances.bytes, bytes);
+    if (bytes && clip_bytes) memcpy((uint8_t *)slot->instances.contents + bytes, draws[0].clips, clip_bytes);
     if (start) ui_render_metrics.upload_ns += ui_frame_clock() - start;
     MTLRenderPassDescriptor *pass = [MTLRenderPassDescriptor renderPassDescriptor];
     pass.colorAttachments[0].texture = target;
@@ -751,6 +766,7 @@ static bool render(Renderer *r, id<MTLCommandBuffer> commands, id<MTLTexture> ta
         [encoder setVertexBytes:&screen length:sizeof(screen) atIndex:1];
         [encoder setFragmentBuffer:slot->instances offset:0 atIndex:0];
         [encoder setFragmentBytes:&screen length:sizeof(screen) atIndex:1];
+        [encoder setFragmentBuffer:slot->instances offset:bytes atIndex:2];
         [encoder setFragmentTexture:r->mask atIndex:0];
         [encoder setFragmentTexture:r->mask atIndex:1];
         NSUInteger first = 0;
@@ -771,13 +787,13 @@ static bool render(Renderer *r, id<MTLCommandBuffer> commands, id<MTLTexture> ta
 bool ui_capture(const char *path, int width, int height, int scale, const UiDraw *draws, size_t count) {
     @autoreleasepool {
         Renderer r = {0};
-        if (!renderer_init(&r, MTLPixelFormatRGBA8Unorm)) {
+        if (!renderer_init(&r, MTLPixelFormatRGBA8Unorm_sRGB)) {
             renderer_release(r);
             return false;
         }
         NSUInteger w = (NSUInteger)width * scale, h = (NSUInteger)height * scale;
         NSUInteger stride = (w * 4 + 255) & ~(NSUInteger)255;
-        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+        MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB
                                                                                       width:w height:h mipmapped:NO];
         desc.storageMode = MTLStorageModePrivate;
         desc.usage = MTLTextureUsageRenderTarget;
@@ -800,9 +816,7 @@ bool ui_capture(const char *path, int width, int height, int scale, const UiDraw
                 for (NSUInteger y = 0; y < h; y++) {
                     for (NSUInteger x = 0; x < w; x++) {
                         uint8_t *p = rgba + y * stride + 4 * x;
-                        if (p[3] && p[3] < 255) {
-                            for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * 255 + p[3] / 2) / p[3]);
-                        }
+                        ui_straight_pixel(p);
                     }
                 }
                 ok = ui_png(path, (int)w, (int)h, rgba, stride);
@@ -1034,7 +1048,7 @@ bool ui_open(const char *title, int width, int height, UiEventTarget target, int
     selected->next = windows;
     windows = selected;
     @autoreleasepool {
-        if (!renderer_init(&selected->renderer, MTLPixelFormatBGRA8Unorm)) {
+        if (!renderer_init(&selected->renderer, MTLPixelFormatBGRA8Unorm_sRGB)) {
             ui_close();
             return false;
         }
@@ -1063,7 +1077,7 @@ bool ui_open(const char *title, int width, int height, UiEventTarget target, int
         selected->view.paced = id != 0;
         selected->layer = [CAMetalLayer layer];
         selected->layer.device = selected->renderer.device;
-        selected->layer.pixelFormat = MTLPixelFormatBGRA8Unorm;
+        selected->layer.pixelFormat = MTLPixelFormatBGRA8Unorm_sRGB;
         selected->layer.opaque = YES;
         selected->layer.displaySyncEnabled = YES;
         selected->view.wantsLayer = YES;

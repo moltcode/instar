@@ -40,7 +40,7 @@ impl gpui::Render for Sample
     let blue = gpui::linear_color_stop(gpui::hsla(2.0 / 3.0, 1.0, 0.5, 1.0), 0.75)
     let gradient = gpui::div().absolute().left_0().top_0().size(40.0).rounded_t(gpui::px(10.0))
       .bg(gpui::linear_gradient(90.0, red, blue))
-    let clip = gpui::div().absolute().right_0().top_0().size(40.0).rounded_clip(gpui::px(10.0))
+    let clip = gpui::div().absolute().right_0().top_0().size(40.0).rounded_clip(gpui::px(10.0)).squircle(gpui::px(10.0))
       .child(gpui::div().size_full().bg(gpui::rgb(0, 255, 0)))
     gpui::div().bg(gpui::Rgba::black()).child(gradient).child(clip).into_any_element()
 
@@ -198,15 +198,18 @@ assert paint(0, 0) == (0, 0, 0, 255)
 assert paint(0, 39) == (255, 0, 0, 255)
 assert paint(4, 20) == (255, 0, 0, 255)
 r, g, b, a = paint(20, 20)
-assert 115 <= r <= 132 and g == 0 and 123 <= b <= 140 and a == 255
+assert 182 <= r <= 188 and g <= 1 and 188 <= b <= 194 and a == 255
 assert paint(35, 20) == (0, 0, 255, 255)
 assert paint(40, 0) == (0, 0, 0, 255)
+assert paint(42, 2) == (0, 255, 0, 255)
+r, g, b, a = paint(41, 1)
+assert r == b == 0 and 0 < g < 255 and a == 255
 assert paint(60, 20) == (0, 255, 0, 255)
 _, image = capture("image", 80, 40)
 assert image(4, 4) == (0, 0, 0, 255)
 assert image(24, 4) == (255, 0, 0, 255)
 assert image(55, 4) == (0, 255, 0, 255)
-assert image(24, 35) == (0, 0, 128, 255)
+assert image(24, 35) == (0, 0, 188, 255)
 assert image(55, 35) == (255, 255, 255, 255)
 for theme, ink, tile in [
     ("light", (29, 79, 153, 255), [(238, 231, 217, 255), (243, 237, 225, 255),

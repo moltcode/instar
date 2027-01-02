@@ -101,12 +101,12 @@ static bool dimensions(int64_t width, int64_t height, int64_t scale) {
 
 enum PaintField {
     PAINT_KIND, PAINT_BOX, PAINT_CLIP, PAINT_FILL, PAINT_STROKE,
-    PAINT_BORDER, PAINT_RADIUS, PAINT_BLUR, PAINT_SIZE, PAINT_LABEL, PAINT_PIXELS,
+    PAINT_BORDER, PAINT_RADIUS, PAINT_BLUR, PAINT_SIZE, PAINT_LABEL, PAINT_PIXELS, PAINT_CURVE, PAINT_CLIPS,
     PAINT_FIELDS
 };
 
 static const char *const paint_fields[] = {
-    "kind", "box", "clip", "fill", "stroke", "stroke_width", "radius", "blur", "size", "label", "image_pixels",
+    "kind", "box", "clip", "fill", "stroke", "stroke_width", "radius", "blur", "size", "label", "image_pixels", "corner_curve", "rounded_clips",
 };
 static const char *const rect_fields[] = {"x", "y", "w", "h"};
 
@@ -172,6 +172,11 @@ static bool decode_draw(V paint, UiDraw *draw, DrawFields *fields, DrawFields *r
         .fill = (uint32_t)d[9], .stroke = (uint32_t)d[10], .border = d[11],
         .radius = d[12], .blur = d[13], .size = d[14],
     };
+    V curve;
+    if (instar_ffi_as_some(draw_field(paint, layout, fields, paint_fields, PAINT_CURVE), &curve)) {
+        if (curve.kind != V_FLOAT || !(curve.f >= 0 && curve.f <= 1)) return false;
+        draw->curve = (float)curve.f;
+    }
     V label = draw_field(paint, layout, fields, paint_fields, PAINT_LABEL);
     if (label.kind != V_STRING) return false;
     draw->label = instar_ffi_as_string(label, &draw->length);
@@ -190,7 +195,41 @@ static bool decode_draw(V paint, UiDraw *draw, DrawFields *fields, DrawFields *r
 typedef struct {
     UiDraw *draws;
     size_t capacity;
+    UiRoundedClip *clips;
+    size_t clip_capacity;
 } DrawBuffer;
+
+static bool append_clips(DrawBuffer *buffer, V masks, UiDraw *draw, size_t *used,
+                         DrawFields *mask_fields, DrawFields *rects) {
+    static const char *const keys[] = {"box", "top", "bottom", "curve"};
+    size_t n = (size_t)instar_ffi_list_len(masks);
+    if (n > 0xffffff - *used) return false; // Clip indices travel through float instance data.
+    size_t end = *used + n;
+    if (end > buffer->clip_capacity) {
+        size_t capacity = buffer->clip_capacity ? buffer->clip_capacity : 64;
+        while (capacity < end) capacity *= 2;
+        UiRoundedClip *clips = realloc(buffer->clips, capacity * sizeof(*clips));
+        if (!clips) return false;
+        buffer->clips = clips;
+        buffer->clip_capacity = capacity;
+    }
+    for (size_t i = 0; i < n; i++) {
+        V mask = v_list_at(masks, (int)i);
+        const LmRecordLayout *layout = draw_layout(mask_fields, mask, keys, 4);
+        int64_t r[4];
+        if (!draw_rect(draw_field(mask, layout, mask_fields, keys, 0), rects, r)) return false;
+        V top = draw_field(mask, layout, mask_fields, keys, 1);
+        V bottom = draw_field(mask, layout, mask_fields, keys, 2);
+        V curve = draw_field(mask, layout, mask_fields, keys, 3);
+        if (top.kind != V_INT || bottom.kind != V_INT || curve.kind != V_FLOAT ||
+            top.i < 0 || bottom.i < 0 || !(curve.f >= 0 && curve.f <= 1)) return false;
+        buffer->clips[*used + i] = (UiRoundedClip){{r[0], r[1], r[2], r[3]}, top.i, bottom.i, (float)curve.f, 0};
+    }
+    draw->first_clip = *used;
+    draw->clip_count = n;
+    *used = end;
+    return true;
+}
 
 static _Thread_local DrawBuffer present_buffer;
 
@@ -202,12 +241,31 @@ static bool commands(V paint, DrawBuffer *buffer, size_t *count) {
         if (length > SIZE_MAX / sizeof(*buffer->draws)) return false;
         UiDraw *draws = realloc(buffer->draws, length * sizeof(*draws));
         if (!draws) return false;
-        *buffer = (DrawBuffer){draws, length};
+        buffer->draws = draws;
+        buffer->capacity = length;
     }
-    DrawFields fields = {0}, rects = {0};
+    DrawFields fields = {0}, rects = {0}, mask_fields = {0};
+    V previous = VUNIT;
+    size_t used = 0, first = 0, n = 0;
     for (size_t i = 0; i < length; i++) {
-        if (!decode_draw(v_list_at(paint, (int)i), &buffer->draws[i], &fields, &rects)) return false;
+        V command = v_list_at(paint, (int)i);
+        UiDraw *draw = &buffer->draws[i];
+        if (!decode_draw(command, draw, &fields, &rects)) return false;
+        V masks;
+        const LmRecordLayout *layout = lm_record_layout(command);
+        if (!instar_ffi_as_some(draw_field(command, layout, &fields, paint_fields, PAINT_CLIPS), &masks)) continue;
+        if (masks.kind != V_LIST) return false;
+        if (previous.kind == V_LIST && previous.ptr == masks.ptr) {
+            draw->first_clip = first;
+            draw->clip_count = n;
+        } else {
+            if (!append_clips(buffer, masks, draw, &used, &mask_fields, &rects)) return false;
+            previous = masks;
+            first = draw->first_clip;
+            n = draw->clip_count;
+        }
     }
+    for (size_t i = 0; i < length; i++) buffer->draws[i].clips = buffer->clips;
     *count = length;
     return true;
 }
@@ -223,6 +281,7 @@ V ui_native_capture(int argc, V *args) {
     bool ok = path && commands(args[4], &buffer, &count) &&
         ui_capture(path, (int)width, (int)height, (int)scale, buffer.draws, count);
     free(buffer.draws);
+    free(buffer.clips);
     free(path);
     return instar_ffi_bool(ok);
 }
@@ -258,6 +317,7 @@ V ui_native_close(int argc, V *args) {
     (void)args;
     ui_close();
     free(present_buffer.draws);
+    free(present_buffer.clips);
     present_buffer = (DrawBuffer){0};
     return instar_ffi_unit();
 }

@@ -149,6 +149,7 @@ pub struct Decoration
   border_right: Int
   rounding_top: Option<Int>
   rounding_bottom: Option<Int>
+  corner_curve: Option<Float>
   rounded_clip: Bool
   ellipsis: Bool
   text_wrap: Bool
@@ -300,6 +301,10 @@ pub fn Node::muted(self, color: Int) -> Node
 
 pub fn Node::radius(self, pixels: Int) -> Node
   Node { ..self, rounding: math::max(0, pixels) }
+
+// Zero selects circular corners. One selects quartic squircle corners.
+pub fn Node::corner_curve(self, curve: Float) -> Node
+  Node { ..self, decoration: Decoration { ..self.decoration, corner_curve: Some(math::clamp_f(curve, 0.0, 1.0)) } }
 
 pub fn Node::border(self, pixels: Int, color: Int) -> Node
   Node { ..self, stroke_width: math::max(0, pixels), stroke: color }

@@ -2,6 +2,7 @@
 #include "linux_render.h"
 #include "vk_abi.h"
 #include "vk_shaders.h"
+#include "color.h"
 
 #include <dlfcn.h>
 #include <math.h>
@@ -66,8 +67,11 @@ typedef struct {
     UiRect box, clip;
     UiColor fill, stroke;
     UiRect uv;
-    float flags[4];
+    float flags[4], geometry[4];
 } Instance;
+
+_Static_assert(sizeof(Instance) == 7 * 16, "Vulkan instance stride");
+_Static_assert(sizeof(UiRoundedClip) == 2 * 16, "Vulkan clip stride");
 
 typedef struct {
     VkDescriptorSet set;
@@ -82,6 +86,8 @@ typedef struct {
 
 typedef struct {
     VkCommandBuffer commands;
+    VkDescriptorSet clip_set;
+    size_t clip_range;
     VkFence fence;
     VkSemaphore acquired;
     Buffer instances, staging;
@@ -161,7 +167,7 @@ struct UiVulkan {
     VkQueue graphics, present;
     VkCommandPool command_pool;
     VkSampler linear, repeat;
-    VkDescriptorSetLayout descriptors;
+    VkDescriptorSetLayout descriptors, clip_layout;
     VkDescriptorPool descriptor_pool;
     VkPipelineLayout layout;
     VkRenderPass pass;
@@ -292,8 +298,8 @@ static bool surface_format(UiVulkan *vk, VkPhysicalDevice physical, VkSurfaceFor
     if (ok) {
         for (uint32_t i = 0; i < count; i++) {
             VkFormat format = formats[i].format;
-            if (format == VK_FORMAT_UNDEFINED) format = VK_FORMAT_B8G8R8A8_UNORM;
-            if (format != VK_FORMAT_R8G8B8A8_UNORM && format != VK_FORMAT_B8G8R8A8_UNORM) continue;
+            if (format == VK_FORMAT_UNDEFINED) format = VK_FORMAT_B8G8R8A8_SRGB;
+            if (format != VK_FORMAT_R8G8B8A8_SRGB && format != VK_FORMAT_B8G8R8A8_SRGB) continue;
             *chosen = (VkSurfaceFormatKHR){format, formats[i].colorSpace};
             if (chosen->colorSpace == VK_COLOR_SPACE_SRGB_NONLINEAR_KHR) break;
         }
@@ -327,7 +333,7 @@ static bool open_device(UiVulkan *vk) {
             vk->GetPhysicalDeviceProperties(candidate.physical, &candidate.properties);
             if (candidate.properties.limits.maxImageDimension2D < ATLAS_SIZE ||
                 !sample_format(vk, candidate.physical, VK_FORMAT_R8_UNORM) ||
-                !sample_format(vk, candidate.physical, VK_FORMAT_R8G8B8A8_UNORM) ||
+                !sample_format(vk, candidate.physical, VK_FORMAT_R8G8B8A8_SRGB) ||
                 (vk->surface && (!swapchain_supported(vk, candidate.physical) ||
                     !surface_format(vk, candidate.physical, &candidate.format))) ||
                 !queue_families(vk, candidate.physical, &candidate.graphics, &candidate.present)) continue;
@@ -497,10 +503,17 @@ static bool create_descriptors(UiVulkan *vk) {
     VkDescriptorSetLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
         .bindingCount = 2, .pBindings = bindings};
     if (vk->CreateDescriptorSetLayout(vk->device, &layout, NULL, &vk->descriptors) != VK_SUCCESS) return false;
-    VkDescriptorPoolSize sizes = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * (2 * ASSET_LIMIT + 1)};
+    VkDescriptorSetLayoutBinding clip = {0, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+    layout.bindingCount = 1;
+    layout.pBindings = &clip;
+    if (vk->CreateDescriptorSetLayout(vk->device, &layout, NULL, &vk->clip_layout) != VK_SUCCESS) return false;
+    VkDescriptorPoolSize sizes[] = {
+        {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * (2 * ASSET_LIMIT + 1)},
+        {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, FRAME_COUNT},
+    };
     VkDescriptorPoolCreateInfo pool = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
         .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
-        .maxSets = 2 * ASSET_LIMIT + 1, .poolSizeCount = 1, .pPoolSizes = &sizes};
+        .maxSets = 2 * ASSET_LIMIT + 1 + FRAME_COUNT, .poolSizeCount = 2, .pPoolSizes = sizes};
     return vk->CreateDescriptorPool(vk->device, &pool, NULL, &vk->descriptor_pool) == VK_SUCCESS;
 }
 
@@ -543,10 +556,11 @@ static bool graphics_pipeline(UiVulkan *vk, VkShaderModule vertex, VkShaderModul
         {3, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Instance, stroke)},
         {4, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Instance, uv)},
         {5, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Instance, flags)},
+        {6, 0, VK_FORMAT_R32G32B32A32_SFLOAT, offsetof(Instance, geometry)},
     };
     VkPipelineVertexInputStateCreateInfo input = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO,
         .vertexBindingDescriptionCount = 1, .pVertexBindingDescriptions = &binding,
-        .vertexAttributeDescriptionCount = 6, .pVertexAttributeDescriptions = attributes};
+        .vertexAttributeDescriptionCount = 7, .pVertexAttributeDescriptions = attributes};
     VkPipelineInputAssemblyStateCreateInfo assembly = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
         .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_STRIP};
     VkPipelineViewportStateCreateInfo viewport = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO,
@@ -572,9 +586,10 @@ static bool graphics_pipeline(UiVulkan *vk, VkShaderModule vertex, VkShaderModul
 }
 
 static bool create_pipeline(UiVulkan *vk) {
-    VkPushConstantRange screen = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 3 * sizeof(float)};
+    VkPushConstantRange screen = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 4 * sizeof(float)};
+    VkDescriptorSetLayout sets[] = {vk->descriptors, vk->clip_layout};
     VkPipelineLayoutCreateInfo layout = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
-        .setLayoutCount = 1, .pSetLayouts = &vk->descriptors, .pushConstantRangeCount = 1, .pPushConstantRanges = &screen};
+        .setLayoutCount = 2, .pSetLayouts = sets, .pushConstantRangeCount = 1, .pPushConstantRanges = &screen};
     if (vk->CreatePipelineLayout(vk->device, &layout, NULL, &vk->layout) != VK_SUCCESS || !render_pass(vk)) return false;
     VkShaderModule vertex = VK_NULL_HANDLE, fragment = VK_NULL_HANDLE;
     bool ok = shader(vk, vk_ui_vert, sizeof(vk_ui_vert), &vertex) &&
@@ -599,10 +614,13 @@ static bool create_frames(UiVulkan *vk) {
     VkCommandBuffer buffers[FRAME_COUNT];
     if (vk->AllocateCommandBuffers(vk->device, &alloc, buffers) != VK_SUCCESS) return false;
     VkFenceCreateInfo fence = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    VkDescriptorSetAllocateInfo descriptors = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+        .descriptorPool = vk->descriptor_pool, .descriptorSetCount = 1, .pSetLayouts = &vk->clip_layout};
     for (uint32_t i = 0; i < alloc.commandBufferCount; i++) {
         Frame *frame = &vk->frames[i];
         frame->commands = buffers[i];
-        if (vk->CreateFence(vk->device, &fence, NULL, &frame->fence) != VK_SUCCESS ||
+        if (vk->AllocateDescriptorSets(vk->device, &descriptors, &frame->clip_set) != VK_SUCCESS ||
+            vk->CreateFence(vk->device, &fence, NULL, &frame->fence) != VK_SUCCESS ||
             (vk->surface && !semaphore(vk, &frame->acquired))) return false;
     }
     return true;
@@ -874,9 +892,10 @@ static bool text_instances(UiVulkan *vk, UiDraw draw, int scale) {
             (roundf(draw.box.y * scale + (float)position.y) + glyph->top) / scale,
             (float)glyph->w / scale, (float)glyph->h / scale};
         if (!visible(box, draw.clip, 0)) continue;
-        Instance instance = {.box = box, .clip = draw.clip, .fill = ui_color(draw.fill),
+        Instance instance = {.box = box, .clip = draw.clip, .fill = ui_color_linear(draw.fill),
             .uv = {(float)glyph->x / ATLAS_SIZE, (float)glyph->y / ATLAS_SIZE,
-                   (float)glyph->w / ATLAS_SIZE, (float)glyph->h / ATLAS_SIZE}, .flags = {UI_TEXT}};
+                   (float)glyph->w / ATLAS_SIZE, (float)glyph->h / ATLAS_SIZE}, .flags = {UI_TEXT},
+            .geometry = {draw.first_clip, ui_clip_end(draw), 0, draw.size}};
         ok = append_instance(vk, instance, vk->atlas.set);
     }
     free_text(&temporary);
@@ -973,6 +992,7 @@ static bool upload_asset(UiVulkan *vk, Frame *frame, Asset *asset, cairo_surface
             out[1] = (uint8_t)(argb >> 8);
             out[2] = (uint8_t)argb;
             out[3] = opaque ? 255 : (uint8_t)(argb >> 24);
+            ui_linearize_pixel(out);
         }
     }
     return true;
@@ -991,7 +1011,7 @@ static cairo_surface_t *scale_asset(cairo_surface_t *source, VkExtent2D size) {
 }
 
 static bool asset_image(UiVulkan *vk, Image *image, VkExtent2D *size) {
-    while (create_image(vk, image, *size, VK_FORMAT_R8G8B8A8_UNORM,
+    while (create_image(vk, image, *size, VK_FORMAT_R8G8B8A8_SRGB,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         if (image->requirements.size <= ASSET_BYTES) return true;
         destroy_image(vk, image);
@@ -1003,7 +1023,7 @@ static bool asset_image(UiVulkan *vk, Image *image, VkExtent2D *size) {
 }
 
 static bool store_asset(UiVulkan *vk, Frame *frame, Asset **slot, Asset *asset, cairo_surface_t *surface) {
-    const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
+    const VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
     VkExtent2D size = {(uint32_t)asset->width, (uint32_t)asset->height};
     uint32_t max = vk->properties.limits.maxImageDimension2D;
     while (size.width > max || size.height > max) {
@@ -1115,11 +1135,12 @@ static bool collect(UiVulkan *vk, Frame *frame, VkExtent2D size, int scale, cons
             if (draw.length && !text_instances(vk, draw, scale)) return false;
             continue;
         }
-        float spread = draw.kind == UI_SHADOW ? draw.blur : 1.f / scale;
+        float spread = draw.kind == UI_SHADOW ? draw.blur * (4.f / 3.f) : 1.f / scale;
         if (draw.box.w <= 0 || draw.box.h <= 0 || !visible(draw.box, draw.clip, spread)) continue;
-        Instance item = {.box = draw.box, .clip = draw.clip, .fill = ui_color(draw.fill),
-            .stroke = ui_color(draw.stroke), .uv = {.x = draw.size},
-            .flags = {(float)draw.kind, draw.radius, draw.border, draw.blur}};
+        Instance item = {.box = draw.box, .clip = draw.clip, .fill = ui_color_linear(draw.fill),
+            .stroke = ui_color_linear(draw.stroke), .uv = {.x = draw.size},
+            .flags = {(float)draw.kind, draw.radius, draw.border, draw.blur},
+            .geometry = {draw.first_clip, ui_clip_end(draw), draw.curve, 0}};
         if (draw.kind >= UI_SVG && draw.kind <= UI_PATH) {
             if (!asset_instance(vk, frame, draw, scale, item)) return false;
         } else if (!append_instance(vk, item, vk->atlas.set)) return false;
@@ -1163,14 +1184,17 @@ static void record_pass(UiVulkan *vk, Frame *frame, VkFramebuffer target, VkExte
     vk->CmdBeginRenderPass(cmd, &info, VK_SUBPASS_CONTENTS_INLINE);
     if (vk->instance_count) {
         VkViewport viewport = {.width = (float)size.width, .height = (float)size.height, .maxDepth = 1};
-        float screen[] = {viewport.width / scale, viewport.height / scale, (float)scale};
+        struct { float width, height, scale; int clip_base; } screen = {
+            viewport.width / scale, viewport.height / scale, (float)scale, (int)(vk->instance_count * 7),
+        };
         VkDeviceSize offset = 0;
         vk->CmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->pipeline);
         vk->CmdSetViewport(cmd, 0, 1, &viewport);
         vk->CmdSetScissor(cmd, 0, 1, &area);
         vk->CmdBindVertexBuffers(cmd, 0, 1, &frame->instances.buffer, &offset);
         vk->CmdPushConstants(cmd, vk->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
-            0, sizeof(screen), screen);
+            0, sizeof(screen), &screen);
+        vk->CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->layout, 1, 1, &frame->clip_set, 0, NULL);
         for (size_t i = 0; i < vk->batch_count; i++) {
             Batch *batch = &vk->batches[i];
             vk->CmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, vk->layout, 0, 1, &batch->set, 0, NULL);
@@ -1202,9 +1226,28 @@ static bool prepare_frame(UiVulkan *vk, Frame *frame, VkExtent2D size, int scale
     }
     uint64_t start = ui_render_metrics.enabled ? ui_frame_clock() : 0;
     size_t bytes = vk->instance_count * sizeof(Instance);
-    if (!reserve_buffer(vk, &frame->instances, bytes, 0, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT) || !stage_atlas(vk, frame))
-        return false;
-    if (bytes) memcpy(frame->instances.mapping, vk->instances, bytes);
+    size_t clip_count = 0;
+    for (size_t i = 0; i < count; i++)
+        if (ui_clip_end(draws[i]) > clip_count) clip_count = ui_clip_end(draws[i]);
+    size_t clip_bytes = clip_count * sizeof(UiRoundedClip);
+    size_t total = bytes ? bytes + clip_bytes : 0;
+    VkBuffer previous = frame->instances.buffer;
+    if (total > vk->properties.limits.maxStorageBufferRange ||
+        !reserve_buffer(vk, &frame->instances, total, 0,
+                        VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT)) return false;
+    if (bytes) {
+        memcpy(frame->instances.mapping, vk->instances, bytes);
+        if (clip_bytes) memcpy((uint8_t *)frame->instances.mapping + bytes, draws[0].clips, clip_bytes);
+        if (frame->instances.buffer != previous || frame->clip_range != total) {
+            VkDescriptorBufferInfo buffer = {frame->instances.buffer, 0, total};
+            VkWriteDescriptorSet write = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                .dstSet = frame->clip_set, .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+                .pBufferInfo = &buffer};
+            vk->UpdateDescriptorSets(vk->device, 1, &write, 0, NULL);
+            frame->clip_range = total;
+        }
+    }
+    if (!stage_atlas(vk, frame)) return false;
     if (start) ui_render_metrics.upload_ns += ui_frame_clock() - start;
     return true;
 }
@@ -1247,7 +1290,7 @@ UiVulkan *ui_vulkan_open(Display *display, Window window) {
         ui_vulkan_close(vk);
         return NULL;
     }
-    if (!display) vk->format = VK_FORMAT_R8G8B8A8_UNORM;
+    if (!display) vk->format = VK_FORMAT_R8G8B8A8_SRGB;
     if (!create_descriptors(vk) ||
         !create_pipeline(vk) || !create_frames(vk) || !create_atlas(vk)) {
         ui_vulkan_close(vk);
@@ -1277,6 +1320,7 @@ void ui_vulkan_close(UiVulkan *vk) {
         if (vk->layout) vk->DestroyPipelineLayout(vk->device, vk->layout, NULL);
         if (vk->descriptor_pool) vk->DestroyDescriptorPool(vk->device, vk->descriptor_pool, NULL);
         if (vk->descriptors) vk->DestroyDescriptorSetLayout(vk->device, vk->descriptors, NULL);
+        if (vk->clip_layout) vk->DestroyDescriptorSetLayout(vk->device, vk->clip_layout, NULL);
         if (vk->linear) vk->DestroySampler(vk->device, vk->linear, NULL);
         if (vk->repeat) vk->DestroySampler(vk->device, vk->repeat, NULL);
         destroy_image(vk, &vk->atlas.image);
@@ -1335,10 +1379,7 @@ static bool write_capture(const char *path, VkExtent2D size, uint8_t *rgba) {
     size_t length = (size_t)size.width * size.height;
     for (size_t i = 0; i < length; i++) {
         uint8_t *pixel = rgba + i * 4;
-        unsigned alpha = pixel[3];
-        if (alpha && alpha < 255) {
-            for (int c = 0; c < 3; c++) pixel[c] = (uint8_t)((pixel[c] * 255 + alpha / 2) / alpha);
-        }
+        ui_straight_pixel(pixel);
     }
     return ui_png(path, (int)size.width, (int)size.height, rgba, (size_t)size.width * 4);
 }

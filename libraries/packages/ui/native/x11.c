@@ -1,4 +1,5 @@
 #include "linux_render.h"
+#include "color.h"
 
 #include <X11/Xlib.h>
 #include <X11/Xatom.h>
@@ -505,8 +506,10 @@ bool ui_present(const UiDraw *draws, size_t count) {
     size_t length = (size_t)shell.width * shell.height;
     for (size_t i = 0; i < length; i++) {
         unsigned char *p = pixels + i * 4;
-        ((uint32_t *)pixels)[i] = (uint32_t)p[3] << 24 | (uint32_t)p[0] << 16 |
-                                 (uint32_t)p[1] << 8 | p[2];
+        ui_straight_pixel(p);
+        unsigned alpha = p[3];
+        ((uint32_t *)pixels)[i] = alpha << 24 | ((p[0] * alpha + 127) / 255) << 16 |
+                                 ((p[1] * alpha + 127) / 255) << 8 | (p[2] * alpha + 127) / 255;
     }
     cairo_surface_mark_dirty(img);
     if (shell.image) cairo_surface_destroy(shell.image);

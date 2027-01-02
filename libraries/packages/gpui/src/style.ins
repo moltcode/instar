@@ -560,6 +560,14 @@ pub fn Div::rounded_b(self, pixels: Pixels) -> Div
   let style = self.style
   self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, round_full: false, rounding_bottom: Some(pixel_int(pixels.f0)) } })
 
+// Set the curve independently of radius, including for rounded overflow clips.
+pub fn Div::corner_curve(self, curve: Float) -> Div
+  self.with_style(Style { ..self.style,
+    decoration: ui::Decoration { ..self.style.decoration, corner_curve: Some(math::clamp_f(curve, 0.0, 1.0)) } })
+
+pub fn Div::squircle(self, pixels: Pixels) -> Div
+  self.rounded(pixels.f0).corner_curve(1.0)
+
 pub fn Div::rounded_clip(self, pixels: Pixels) -> Div
   let style = self.rounded(pixels.f0).overflow_hidden().style
   self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, rounded_clip: true } })

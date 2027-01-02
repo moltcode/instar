@@ -8,6 +8,12 @@
 typedef struct { float x, y, w, h; } UiRect;
 typedef struct { float r, g, b, a; } UiColor;
 
+// Layout shared by the Metal and Vulkan clip tables.
+typedef struct {
+    UiRect box;
+    float top, bottom, curve, padding;
+} UiRoundedClip;
+
 enum { UI_RECT, UI_SHADOW, UI_TEXT, UI_SVG, UI_SVG_PATH, UI_IMAGE, UI_RGBA_IMAGE, UI_PATH, UI_GRADIENT };
 enum { UI_IMAGE_CONTAIN, UI_IMAGE_COVER, UI_IMAGE_FILL, UI_IMAGE_SCALE_DOWN, UI_IMAGE_REPEAT };
 enum { UI_RESIZE, UI_POINTER, UI_PRESS, UI_WHEEL, UI_INSERT, UI_KEY, UI_LEAVE, UI_RELEASE, UI_CLIPBOARD, UI_WHEEL_X, UI_MODIFIERS, UI_PRECISE_SCROLL };
@@ -21,7 +27,14 @@ typedef struct {
     size_t length;
     uint64_t image_handle;
     const uint8_t *image_pixels;
+    const UiRoundedClip *clips; // Shared frame table. Each draw selects a contiguous range.
+    size_t first_clip, clip_count;
+    float curve;
 } UiDraw;
+
+static inline size_t ui_clip_end(UiDraw draw) {
+    return draw.first_clip + draw.clip_count;
+}
 
 static inline UiColor ui_color(uint32_t rgba) {
     return (UiColor){(rgba >> 24) / 255.f, ((rgba >> 16) & 255) / 255.f,

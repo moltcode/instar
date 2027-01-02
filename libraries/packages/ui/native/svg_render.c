@@ -1,4 +1,5 @@
 #include "svg_render.h"
+#include "edge_math.h"
 
 #include <ctype.h>
 #include <math.h>
@@ -800,7 +801,23 @@ static bool render_content(Raster *r, Target *target, const Node *node, Space sp
     return ok;
 }
 
+static void clip_aligned_mask(Raster *r, Target *mask, SvgMatrix matrix, double x, double y, double w, double h) {
+    Point a = project(matrix, (Point){x, y}), b = project(matrix, (Point){x + w, y + h});
+    EdgeShape region = edge_shape(fmin(a.x, b.x), fmin(a.y, b.y), fabs(a.x - b.x), fabs(a.y - b.y), 0, 0, 0);
+    for (int row = 0; row < r->height; row++) {
+        for (int col = 0; col < r->width; col++) {
+            float area = edge_area(region, col, row, col + 1, row + 1, 0, 0, NULL);
+            size_t i = (size_t)row * r->width + col;
+            mask->pixels[i] = attenuate(mask->pixels[i], (unsigned)lroundf(255 * area));
+        }
+    }
+}
+
 static void clip_mask(Raster *r, Target *mask, SvgMatrix matrix, double x, double y, double w, double h) {
+    if (w > 0 && h > 0 && matrix.b == 0 && matrix.c == 0) {
+        clip_aligned_mask(r, mask, matrix, x, y, w, h);
+        return;
+    }
     double inv = 1 / (matrix.a * matrix.d - matrix.b * matrix.c);
     for (int row = 0; row < r->height; row++) {
         for (int col = 0; col < r->width; col++) {

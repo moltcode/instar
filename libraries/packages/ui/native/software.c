@@ -1,6 +1,8 @@
 #define _GNU_SOURCE
 #include "linux_render.h"
 #include "svg_render.h"
+#include "color.h"
+#include "edge_math.h"
 
 #include <cairo.h>
 #include <dlfcn.h>
@@ -122,70 +124,83 @@ int64_t ui_measure_text(const char *value, size_t length, int size, int weight,
 
 static void over(uint8_t *dst, UiColor src, float coverage) {
     float alpha = src.a * coverage;
+    if (alpha <= 0) return;
+    if (alpha >= 1) {
+        dst[0] = ui_srgb_byte(src.r);
+        dst[1] = ui_srgb_byte(src.g);
+        dst[2] = ui_srgb_byte(src.b);
+        dst[3] = 255;
+        return;
+    }
     float keep = 1 - alpha;
-    dst[0] = (uint8_t)lroundf(255 * src.r * alpha + dst[0] * keep);
-    dst[1] = (uint8_t)lroundf(255 * src.g * alpha + dst[1] * keep);
-    dst[2] = (uint8_t)lroundf(255 * src.b * alpha + dst[2] * keep);
+    dst[0] = ui_srgb_byte(src.r * alpha + ui_srgb_decode(dst[0] / 255.f) * keep);
+    dst[1] = ui_srgb_byte(src.g * alpha + ui_srgb_decode(dst[1] / 255.f) * keep);
+    dst[2] = ui_srgb_byte(src.b * alpha + ui_srgb_decode(dst[2] / 255.f) * keep);
     dst[3] = (uint8_t)lroundf(255 * alpha + dst[3] * keep);
 }
 
-static float unit(float x) {
-    return fminf(1, fmaxf(0, x));
+static float pixel_area(Surface s, UiDraw d, EdgeShape shape, int x, int y) {
+    float l = fmaxf((float)x / s.scale, d.clip.x);
+    float t = fmaxf((float)y / s.scale, d.clip.y);
+    float r = fminf((float)(x + 1) / s.scale, d.clip.x + d.clip.w);
+    float b = fminf((float)(y + 1) / s.scale, d.clip.y + d.clip.h);
+    return edge_unit(edge_area(shape, l, t, r, b, (int)d.first_clip, (int)ui_clip_end(d), d.clips)
+                     * s.scale * s.scale);
 }
 
-static float distance(UiRect box, float radius, float x, float y) {
-    float dx = fabsf(x - box.x - box.w / 2) - box.w / 2 + radius;
-    float dy = fabsf(y - box.y - box.h / 2) - box.h / 2 + radius;
-    return hypotf(fmaxf(dx, 0), fmaxf(dy, 0)) + fminf(fmaxf(dx, dy), 0) - radius;
+static EdgeShape clip_shape(UiDraw d) {
+    return edge_shape(d.clip.x, d.clip.y, d.clip.w, d.clip.h, 0, 0, 0);
 }
 
 static void shape(Surface s, UiDraw d) {
     if (d.box.w <= 0 || d.box.h <= 0) return;
-    float spread = d.kind == UI_SHADOW ? d.blur : 1.f / s.scale;
+    float spread = d.kind == UI_SHADOW ? d.blur * (4.f / 3.f) : 1.f / s.scale;
     int x0 = (int)fmaxf(0, floorf(fmaxf(d.clip.x, d.box.x - spread) * s.scale));
     int y0 = (int)fmaxf(0, floorf(fmaxf(d.clip.y, d.box.y - spread) * s.scale));
     int x1 = (int)fminf(s.width, ceilf(fminf(d.clip.x + d.clip.w, d.box.x + d.box.w + spread) * s.scale));
     int y1 = (int)fminf(s.height, ceilf(fminf(d.clip.y + d.clip.h, d.box.y + d.box.h + spread) * s.scale));
-    float radius = fminf(d.radius, fminf(d.box.w, d.box.h) / 2);
-    float radius_top = radius, radius_bottom = radius;
-    if (d.radius < 0) {
-        int packed = (int)(-1 - d.radius);
-        radius_top = packed % 1000;
-        radius_bottom = packed / 1000;
-    }
+    EdgeShape caster = edge_packed(d.box.x, d.box.y, d.box.w, d.box.h, d.radius, d.curve);
+    bool shadow = d.kind == UI_SHADOW;
+    EdgeShape outer_shape = shadow ? clip_shape(d) : caster;
+    EdgeShape inner_shape = edge_inset(caster, d.border);
     bool gradient = d.kind == UI_GRADIENT;
     float angle = d.blur * (3.14159265358979323846f / 180000.f);
     float direction_x = gradient ? sinf(angle) : 0;
     float direction_y = gradient ? -cosf(angle) : 0;
     float extent = fabsf(direction_x) * d.box.w + fabsf(direction_y) * d.box.h;
-    UiColor fill = ui_color(d.fill), stroke = ui_color(d.stroke);
+    UiColor fill = ui_color_linear(d.fill), stroke = ui_color_linear(d.stroke);
     for (int y = y0; y < y1; y++) {
         for (int x = x0; x < x1; x++) {
             float px = (x + .5f) / s.scale, py = (y + .5f) / s.scale;
-            float edge = distance(d.box, py < d.box.y + d.box.h / 2 ? radius_top : radius_bottom, px, py);
+            float outer = pixel_area(s, d, outer_shape, x, y);
+            if (outer <= 0) continue;
             uint8_t *dst = s.rgba + ((size_t)y * s.width + x) * 4;
-            if (d.kind == UI_SHADOW) {
-                float a = unit(1 - edge / spread);
-                over(dst, fill, a * a * (3 - 2 * a));
+            if (shadow) {
+                over(dst, fill, outer * edge_shadow(caster, px, py, d.blur));
                 continue;
             }
-            float outer = unit(.5f - edge * s.scale);
             if (gradient) {
                 float projection = (px - d.box.x - d.box.w / 2) * direction_x +
                                    (py - d.box.y - d.box.h / 2) * direction_y;
                 float position = (projection / extent + .5f) * 1000;
-                float t = d.size > d.border ? unit((position - d.border) / (d.size - d.border)) : position >= d.size;
+                float t = d.size > d.border ? edge_unit((position - d.border) / (d.size - d.border)) : position >= d.size;
                 float first = (1 - t) * fill.a, last = t * stroke.a;
                 float alpha = first + last;
                 if (alpha > 0) {
                     UiColor color = {(first * fill.r + last * stroke.r) / alpha,
                                      (first * fill.g + last * stroke.g) / alpha,
                                      (first * fill.b + last * stroke.b) / alpha, alpha};
+                    if (t > 0 && t < 1) {
+                        float noise = edge_noise(x + .5f, y + .5f) / 255.f;
+                        color.r = edge_unit(color.r + noise * fmaxf(.0774f, 2.275f * sqrtf(color.r)));
+                        color.g = edge_unit(color.g + noise * fmaxf(.0774f, 2.275f * sqrtf(color.g)));
+                        color.b = edge_unit(color.b + noise * fmaxf(.0774f, 2.275f * sqrtf(color.b)));
+                    }
                     over(dst, color, outer);
                 }
                 continue;
             }
-            float inner = unit(.5f - (edge + d.border) * s.scale);
+            float inner = d.border > 0 ? fminf(outer, pixel_area(s, d, inner_shape, x, y)) : outer;
             // The border and fill occupy disjoint coverage of the same pixel.
             float a = inner * fill.a, b = (outer - inner) * stroke.a;
             float coverage = a + b;
@@ -201,10 +216,10 @@ static void shape(Surface s, UiDraw d) {
 
 static bool label(Surface s, UiDraw d) {
     if (!d.length || d.clip.w <= 0 || d.clip.h <= 0) return true;
-    int x0 = (int)fmaxf(d.clip.x * s.scale, 0);
-    int y0 = (int)fmaxf(d.clip.y * s.scale, 0);
-    int x1 = (int)fminf((d.clip.x + d.clip.w) * s.scale, s.width);
-    int y1 = (int)fminf((d.clip.y + d.clip.h) * s.scale, s.height);
+    int x0 = (int)fmaxf(floorf(d.clip.x * s.scale), 0);
+    int y0 = (int)fmaxf(floorf(d.clip.y * s.scale), 0);
+    int x1 = (int)fminf(ceilf((d.clip.x + d.clip.w) * s.scale), s.width);
+    int y1 = (int)fminf(ceilf((d.clip.y + d.clip.h) * s.scale), s.height);
     if (x1 <= x0 || y1 <= y0) return true;
     size_t family_len = (size_t)d.blur;
     char *text = ui_cairo_string(d.label + family_len, d.length - family_len);
@@ -222,11 +237,17 @@ static bool label(Surface s, UiDraw d) {
         cairo_surface_flush(mask);
         const uint8_t *pixels = cairo_image_surface_get_data(mask);
         int stride = cairo_image_surface_get_stride(mask);
-        UiColor color = ui_color(d.fill);
+        UiColor color = ui_color_linear(d.fill);
+        float luma = .2126f * color.r + .7152f * color.g + .0722f * color.b;
+        EdgeShape clip = clip_shape(d);
         for (int y = y0; y < y1; y++) {
             for (int x = x0; x < x1; x++) {
                 float coverage = pixels[(y - y0) * stride + x - x0] / 255.f;
-                if (coverage) over(s.rgba + ((size_t)y * s.width + x) * 4, color, coverage);
+                if (coverage > 0) {
+                    float area = pixel_area(s, d, clip, x, y);
+                    over(s.rgba + ((size_t)y * s.width + x) * 4, color,
+                         area * edge_glyph(coverage, luma, d.size * s.scale));
+                }
             }
         }
     }
@@ -417,20 +438,6 @@ static void asset(Surface s, UiDraw d) {
         cairo_t *ctx = cairo_create(layer);
         cairo_translate(ctx, -x0, -y0);
         cairo_scale(ctx, s.scale, s.scale);
-        double radius = d.kind == UI_PATH ? 0 : fmin(d.blur, fmin(d.box.w, d.box.h) / 2);
-        if (radius > 0) {
-            const double quarter = 1.5707963267948966;
-            double left = d.box.x + radius, right = d.box.x + d.box.w - radius;
-            double top = d.box.y + radius, bottom = d.box.y + d.box.h - radius;
-            cairo_arc(ctx, right, top, radius, -quarter, 0);
-            cairo_arc(ctx, right, bottom, radius, 0, quarter);
-            cairo_arc(ctx, left, bottom, radius, quarter, 2 * quarter);
-            cairo_arc(ctx, left, top, radius, 2 * quarter, 3 * quarter);
-            cairo_close_path(ctx);
-        } else {
-            cairo_rectangle(ctx, d.box.x, d.box.y, d.box.w, d.box.h);
-        }
-        cairo_clip(ctx);
         bool drawn = true;
         if (d.kind == UI_PATH) {
             drawn = ui_cairo_path(ctx, d);
@@ -459,15 +466,18 @@ static void asset(Surface s, UiDraw d) {
             unsigned char *pixels = cairo_image_surface_get_data(layer);
             int stride = cairo_image_surface_get_stride(layer);
             float opacity = ui_asset_opacity(d);
+            float radius = d.kind == UI_PATH ? 0 : d.blur;
+            EdgeShape bounds = edge_packed(d.box.x, d.box.y, d.box.w, d.box.h, radius, d.curve);
             for (int y = y0; y < y1; y++) {
                 const uint32_t *row = (const uint32_t *)(pixels + (y - y0) * stride);
                 for (int x = x0; x < x1; x++) {
                     uint32_t p = row[x - x0];
                     unsigned alpha = p >> 24;
                     if (alpha) {
-                        UiColor c = {(float)((p >> 16) & 255) / alpha, (float)((p >> 8) & 255) / alpha,
-                                     (float)(p & 255) / alpha, alpha / 255.f * opacity};
-                        over(s.rgba + ((size_t)y * s.width + x) * 4, c, 1);
+                        UiColor c = {ui_srgb_decode((float)((p >> 16) & 255) / alpha),
+                                     ui_srgb_decode((float)((p >> 8) & 255) / alpha),
+                                     ui_srgb_decode((float)(p & 255) / alpha), alpha / 255.f * opacity};
+                        over(s.rgba + ((size_t)y * s.width + x) * 4, c, pixel_area(s, d, bounds, x, y));
                     }
                 }
             }
@@ -498,12 +508,7 @@ bool ui_software_capture(const char *path, int width, int height, int scale, con
     s.rgba = calloc(pixels, 4);
     if (!s.rgba) return false;
     bool ok = ui_rasterize(s.rgba, s.width, s.height, scale, draws, count);
-    for (size_t i = 0; ok && i < pixels; i++) {
-        uint8_t *p = s.rgba + 4 * i;
-        if (p[3] && p[3] < 255) {
-            for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * 255 + p[3] / 2) / p[3]);
-        }
-    }
+    for (size_t i = 0; ok && i < pixels; i++) ui_straight_pixel(s.rgba + 4 * i);
     if (ok) ok = ui_png(path, s.width, s.height, s.rgba, (size_t)s.width * 4);
     free(s.rgba);
     return ok;

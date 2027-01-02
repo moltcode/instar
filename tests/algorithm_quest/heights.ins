@@ -1,0 +1,43 @@
+// This file is appended to GPUI's row_heights.ins by algorithm_quest.sh.
+import std::time
+
+fn scan_row(heights: Vec<Int>, offset: Int) -> (Int, Int)
+  var remaining = offset
+  for index in 0..heights.len()
+    let height = heights[index]
+    if remaining < height { return (index, remaining) }
+    remaining = remaining - height
+  (heights.len(), remaining)
+
+fn probe(heights: Vec<Int>, indexed: Option<RowHeights>) -> Unit
+  let samples = 41
+  let times = vec::with_capacity<Int>(samples)
+  var checksum = 0
+  for sample in 0..samples + 5
+    let target = sample * 7919 % heights.len()
+    let offset = sample * 38191 % 1100000
+    let new_height = 9 + sample % 7
+    let start = time::mono_ns()
+    let (row, remainder) = match indexed
+      Some(index) =>
+        let _ = index.set_height(target, new_height)
+        index.row_at(offset)
+      None =>
+        heights.set(target, new_height)
+        scan_row(heights, offset)
+    let elapsed = time::mono_ns() - start
+    checksum = checksum + row + remainder
+    if sample >= 5 { times.push(elapsed) }
+  let sorted = times.to_list().sort { it }
+  print("variable_heights rows={heights.len()} samples={samples} p50_ns={sorted[20]} p95_ns={sorted[38]} checksum={checksum}")
+
+fn main() -> Unit
+  let count = 100003
+  if args().get(1) == Some("after")
+    let indexed = row_heights(count, |row| 10 + row % 3)
+    probe(indexed.heights, Some(indexed))
+  else
+    let heights = vec::with_capacity<Int>(count)
+    for row in 0..count
+      heights.push(10 + row % 3)
+    probe(heights, None)

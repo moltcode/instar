@@ -1,0 +1,71 @@
+import std::math
+import std::vec
+
+struct RowHeights
+  heights: Vec<Int>
+  sums: Vec<Int>
+  step: Int
+
+fn row_heights(count: Int, height: fn(Int) -> Int) -> RowHeights
+  let heights = vec::with_capacity<Int>(count)
+  let sums = vec::with_capacity<Int>(count)
+  for index in 0..count
+    let value = math::max(1, height(index))
+    heights.push(value)
+    sums.push(value)
+  // At each level feed every left bucket into its right neighbor. The
+  // number of writes halves each level, so initial construction is linear.
+  var step = 1
+  while step <= count / 2
+    let pair = 2 * step
+    var end = pair
+    while end <= count
+      sums.set(end - 1, sums[end - 1] + sums[end - step - 1])
+      if count - end < pair { break }
+      end = end + pair
+    step = pair
+  RowHeights { heights, sums, step }
+
+fn RowHeights::set_height(self, index: Int, height: Int) -> Bool
+  let delta = height - self.heights[index]
+  if delta == 0 { return false }
+  self.heights.set(index, height)
+  let count = self.sums.len()
+  var span = 1
+  // The bucket ending at an odd multiple of span represents exactly span rows.
+  while span <= self.step
+    let bucket = index / span + 1
+    if bucket % 2 == 1 and bucket <= count / span
+      let end = bucket * span - 1
+      self.sums.set(end, self.sums[end] + delta)
+    if span == self.step { break }
+    span = span * 2
+  true
+
+// Descend by row count to get the height of the first count rows.
+fn RowHeights::prefix(self, count: Int) -> Int
+  var index = 0
+  var sum = 0
+  var span = self.step
+  while span > 0
+    if span <= count - index
+      index = index + span
+      sum = sum + self.sums[index - 1]
+    span = span / 2
+  sum
+
+// Descend by height to find the row containing offset. At the end, return count.
+fn RowHeights::row_at(self, offset: Int) -> (Int, Int)
+  var index = 0
+  var remaining = offset
+  let count = self.sums.len()
+  var span = self.step
+  while span > 0
+    if span <= count - index
+      let next = index + span
+      let height = self.sums[next - 1]
+      if height <= remaining
+        index = next
+        remaining = remaining - height
+    span = span / 2
+  (index, remaining)

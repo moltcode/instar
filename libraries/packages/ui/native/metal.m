@@ -12,11 +12,12 @@
 #include <simd/simd.h>
 
 #include "ui.h"
+#include "atlas_shelves.h"
 #include "color.h"
 #include "svg_render.h"
 #include "shaders.h"
 
-enum { ATLAS_SIZE = 2048, BUFFER_COUNT = 3, TEXTURE_LIMIT = 1024 };
+enum { ATLAS_SIZE = UI_ATLAS_SIZE, BUFFER_COUNT = 3, TEXTURE_LIMIT = 1024 };
 // Leave room for the 4 MiB glyph atlas alongside the shared asset cache.
 enum { ASSET_BUDGET = 28 * 1024 * 1024 };
 
@@ -29,7 +30,7 @@ typedef struct { int x, y, w, h, left, top; } Glyph;
 typedef struct {
     CFMutableDictionaryRef fonts;
     uint8_t *pixels;
-    int x, y, row;
+    UiAtlasShelves shelves;
     int dirty_x0, dirty_y0, dirty_x1, dirty_y1;
     bool full;
     float scale;
@@ -293,12 +294,8 @@ static bool raster_glyph(Atlas *atlas, CTFontRef font, CGGlyph id, Glyph *glyph)
     int top = (int)ceil(CGRectGetMaxY(bounds) * scale) + 1;
     int width = right - left, height = top - bottom;
     if (width > ATLAS_SIZE || height > ATLAS_SIZE) return false;
-    if (atlas->x + width > ATLAS_SIZE) {
-        atlas->x = 0;
-        atlas->y += atlas->row;
-        atlas->row = 0;
-    }
-    if (atlas->y + height > ATLAS_SIZE) {
+    int x, y;
+    if (!ui_atlas_place(&atlas->shelves, width, height, &x, &y)) {
         atlas->full = true;
         return false;
     }
@@ -322,17 +319,15 @@ static bool raster_glyph(Atlas *atlas, CTFontRef font, CGGlyph id, Glyph *glyph)
     CGPoint point = CGPointMake(-left / scale, -bottom / scale);
     CTFontDrawGlyphs(font, &id, &point, 1, ctx);
     CGContextRelease(ctx);
-    for (int y = 0; y < height; y++) {
-        memcpy(atlas->pixels + (atlas->y + y) * ATLAS_SIZE + atlas->x, mask + y * stride, (size_t)width);
+    for (int row = 0; row < height; row++) {
+        memcpy(atlas->pixels + (y + row) * ATLAS_SIZE + x, mask + row * stride, (size_t)width);
     }
     free(mask);
-    *glyph = (Glyph){atlas->x, atlas->y, width, height, left, top};
-    atlas->dirty_x0 = MIN(atlas->dirty_x0, atlas->x);
-    atlas->dirty_y0 = MIN(atlas->dirty_y0, atlas->y);
-    atlas->dirty_x1 = MAX(atlas->dirty_x1, atlas->x + width);
-    atlas->dirty_y1 = MAX(atlas->dirty_y1, atlas->y + height);
-    atlas->x += width;
-    if (height > atlas->row) atlas->row = height;
+    *glyph = (Glyph){x, y, width, height, left, top};
+    atlas->dirty_x0 = MIN(atlas->dirty_x0, x);
+    atlas->dirty_y0 = MIN(atlas->dirty_y0, y);
+    atlas->dirty_x1 = MAX(atlas->dirty_x1, x + width);
+    atlas->dirty_y1 = MAX(atlas->dirty_y1, y + height);
     return true;
 }
 
@@ -641,7 +636,7 @@ static id<MTLTexture> cached_texture(Renderer *r, UiDraw draw, float scale) {
 
 static void reset_atlas(Atlas *atlas, float scale) {
     CFDictionaryRemoveAllValues(atlas->fonts);
-    atlas->x = atlas->y = atlas->row = 0;
+    ui_atlas_reset(&atlas->shelves);
     atlas->dirty_x0 = atlas->dirty_y0 = ATLAS_SIZE;
     atlas->dirty_x1 = atlas->dirty_y1 = 0;
     atlas->full = false;

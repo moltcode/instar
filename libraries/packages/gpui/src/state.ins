@@ -313,11 +313,13 @@ pub struct ListState
   scroll: ScrollHandle
   count: Ref<Int>
   row_height: Int
+  heights: Ref<Option<RowHeights>>
   following_tail: Ref<Bool>
 
 pub fn list_state(id: String, count: Int, row_height: Int) -> ListState
   ListState { scroll: scroll_handle(id), count: Ref::new(math::max(0, count)),
-    row_height: math::max(1, row_height), following_tail: Ref::new(false) }
+    row_height: math::max(1, row_height), heights: Ref::new<Option<RowHeights>>(None),
+    following_tail: Ref::new(false) }
 
 pub fn ListState::viewport_bounds(self) -> Bounds<Pixels>
   self.scroll.bounds()
@@ -326,28 +328,70 @@ pub fn ListState::item_count(self) -> Int
   self.count.get()
 
 pub fn ListState::reset(self, count: Int, cx: AppContext) -> Unit
+  self.heights.set(None)
   self.count.set(math::max(0, count))
   self.scroll.scroll_to(0, cx)
+
+// Replace the measured heights in order. Unmeasured lists keep the estimate
+// passed to list_state, and reset restores that estimate for every row.
+pub fn ListState::set_row_heights(self, heights: List<Int>, cx: AppContext) -> Unit
+  let index = row_heights(heights.len(), |row| heights[row])
+  let _ = index.prefix(heights.len())
+  self.heights.set(Some(index))
+  self.count.set(heights.len())
+  cx.notify()
+
+pub fn ListState::set_row_height(self, index: Int, height: Int, cx: AppContext) -> Unit
+  let count = self.count.get()
+  if index < 0 or index >= count { return () }
+  let height = math::max(1, height)
+  let heights = match self.heights.get()
+    Some(values) => values
+    None =>
+      if height == self.row_height { return () }
+      row_heights(count, |_row| self.row_height)
+  // Validate the new total before changing any bucket.
+  let _ = heights.prefix(count) - heights.heights[index] + height
+  if heights.set_height(index, height)
+    self.heights.set(Some(heights))
+    cx.notify()
+
+fn ListState::row_top(self, index: Int) -> Int
+  match self.heights.get()
+    Some(heights) => heights.prefix(index)
+    None => index * self.row_height
+
+fn ListState::height_at(self, index: Int) -> Int
+  match self.heights.get()
+    Some(heights) => heights.heights[index]
+    None => self.row_height
+
+fn ListState::row_at(self, offset: Int) -> (Int, Int)
+  match self.heights.get()
+    Some(heights) => heights.row_at(offset)
+    None => (math::min(self.count.get(), offset / self.row_height), offset % self.row_height)
 
 pub fn ListState::scroll_to(self, index: Int, cx: AppContext) -> Unit
   self.following_tail.set(false)
   let row = math::clamp(index, 0, math::max(0, self.count.get() - 1))
-  self.scroll.scroll_to(row * self.row_height, cx)
+  self.scroll.scroll_to(self.row_top(row), cx)
+
+fn ListState::range_at(self, offset: Int, viewport: Int, extent: Int) -> (Int, Int)
+  let (first, _) = self.row_at(offset)
+  let end = offset + math::min(math::max(0, extent - offset), math::max(0, viewport))
+  let (last, inside) = self.row_at(end)
+  (first, if inside > 0 and last < self.count.get() { last + 1 } else { last })
 
 pub fn ListState::visible_range(self, viewport: Int) -> (Int, Int)
-  let offset = self.scroll.offset()
-  let first = offset / self.row_height
-  let last = (offset + math::max(0, viewport) + self.row_height - 1) / self.row_height
-  (math::min(first, self.count.get()), math::min(last, self.count.get()))
+  self.range_at(self.scroll.offset(), viewport, self.row_top(self.count.get()))
 
 pub struct ListOffset
   item_ix: Int
   offset_in_item: Pixels
 
 pub fn ListState::logical_scroll_top(self) -> ListOffset
-  let offset = self.scroll.offset()
-  ListOffset { item_ix: math::min(self.count.get(), offset / self.row_height),
-    offset_in_item: px((offset % self.row_height).to_float()) }
+  let (index, inside) = self.row_at(self.scroll.offset())
+  ListOffset { item_ix: index, offset_in_item: px(inside.to_float()) }
 
 pub fn ListState::is_following_tail(self) -> Bool
   self.following_tail.get()
@@ -360,7 +404,7 @@ pub fn ListState::bounds_for_item(self, index: Int) -> Option<Bounds<Pixels>>
   if index < 0 or index >= self.count.get() { return None }
   match self.scroll.viewport.get()
     Some((bounds, visible)) =>
-      let row = ui::rect(bounds.x, bounds.y + index * self.row_height - self.scroll.offset(), bounds.w, self.row_height)
+      let row = ui::rect(bounds.x, bounds.y + (self.row_top(index) - self.scroll.offset()), bounds.w, self.height_at(index))
       let clipped = row.clip(visible)
       if clipped.w > 0 and clipped.h > 0 { Some(rect_bounds(row)) } else { None }
     None => None

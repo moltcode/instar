@@ -878,7 +878,9 @@ impl Element for ScrollView
     self.child.record_scroll_paint(callbacks)
 
   fn as_node(self) -> ui::Node
-    ui::scroll(self.id, self.child.as_node()).h(self.height)
+    let content = self.child.as_node()
+    let node = ui::scroll(self.id, content).h(self.height)
+    if content.kind == Column { ui::Node { ..node, virtual_scroll: content.virtual_scroll } } else { node }
 
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.child.prepare(controls)
@@ -902,15 +904,67 @@ pub fn tracked_scroll<E: Element>(handle: ScrollHandle, height: Int, child: E) -
   ScrollView { ..scroll(handle.id, height, child), handle: Some(handle) }
 
 pub fn gpui::list(state: ListState, height: Pixels, row: fn(Int) -> AnyElement) -> ScrollView
-  let rows: Vec<AnyElement> = vec::new()
-  let count = state.item_count()
-  for index in 0..count
-    let item = row(index)
-    rows.push(div().h(state.row_height.to_float()).role(ListItemRole).children([item]).into_any_element())
   let viewport = math::max(0, pixel_int(height.f0))
-  if state.following_tail.get()
-    state.scroll.requested.set(Some(AxisOffset(math::max(0, count * state.row_height - viewport))))
-  tracked_scroll(state.scroll, viewport, div().role(ListRole).children(rows.to_list()))
+  let rows = ListRows { state, viewport, row, visible: Ref::new(VisibleListRows { leading: 0, trailing: 0, rows: [] }) }
+  tracked_scroll(state.scroll, viewport, rows)
+
+struct ListRows
+  state: ListState
+  viewport: Int
+  row: fn(Int) -> AnyElement
+  visible: Ref<VisibleListRows>
+
+struct VisibleListRows
+  leading: Int
+  trailing: Int
+  rows: List<AnyElement>
+
+impl Element for ListRows
+  fn prepare(self, controls: ui::Interaction) -> Unit
+    self.prepare_in(controls, None)
+
+  fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
+    let state = self.state
+    let content = state.row_top(state.item_count())
+    let max_offset = math::max(0, content - self.viewport)
+    let old_offset = controls.offsets[state.scroll.id].unwrap_or(0)
+    let offset = if state.following_tail.get() { max_offset } else { math::clamp(old_offset, 0, max_offset) }
+    if offset != old_offset { state.scroll.requested.set(Some(AxisOffset(offset))) }
+    let (first, last) = state.range_at(offset, self.viewport, content)
+    let render_row = self.row
+    let rows = List::build(last - first, |index| {
+      let row = first + index
+      div().h(state.height_at(row).to_float()).role(ListItemRole).children([render_row(row)]).into_any_element()
+    })
+    for row in rows
+      row.prepare_in(controls, cx)
+    self.visible.set(VisibleListRows { rows, leading: state.row_top(first), trailing: content - state.row_top(last) })
+
+  fn as_node(self) -> ui::Node
+    let visible = self.visible.get()
+    let leading = if visible.leading > 0 { [ui::col([]).h(visible.leading)] } else { [] }
+    let trailing = if visible.trailing > 0 { [ui::col([]).h(visible.trailing)] } else { [] }
+    let rows = visible.rows.map(|row| row.as_node())
+    let list = div().role(ListRole).as_node()
+    ui::Node { ..list, children: leading + rows + trailing, virtual_scroll: Some(true) }
+
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    for row in self.visible.get().rows
+      row.record_scroll_paint(callbacks)
+
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    for row in self.visible.get().rows
+      row.prepaint(window, cx)
+
+  fn paint_in(self, window: Window, cx: App) -> Unit
+    for row in self.visible.get().rows
+      row.paint(window, cx)
+
+  fn listeners(self) -> List<Listeners>
+    list::fold(self.visible.get().rows, [], |all, row| all + row.listeners())
+
+  fn scroll_handles(self) -> List<ScrollHandle>
+    list::fold(self.visible.get().rows, [], |all, row| all + row.scroll_handles())
 
 pub fn TextElement::into_any_element(self) -> AnyElement
   any_element(self)

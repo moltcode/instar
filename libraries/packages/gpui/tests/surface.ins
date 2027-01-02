@@ -226,6 +226,50 @@ test scroll_handle_and_list_state
   let _ = model.scene(100, 40, next.controls)
   assert(state.scroll.offset() == 0 and state.scroll.max_offset() == 0 and state.item_count() == 1)
 
+test variable_list_height_updates_and_visible_rows
+  let state = list_state("variable", 0, 20)
+  let model = app(Rows { state })
+  state.set_row_heights(List::build(100003, |index| 10 + index % 3), model.context)
+  let start = model.scene(100, 40, ui::interaction())
+  assert(state.visible_range(40) == (0, 4))
+  assert(state.scroll.max_offset() == 1100032 - 40)
+  state.scroll_to(90000, model.context)
+  let middle = model.scene(100, 40, start.controls)
+  assert(state.scroll.offset() == 990000)
+  assert(state.visible_range(40) == (90000, 90004))
+  assert(middle.frame.nodes.any(|item| item.text == "Row 90000"))
+  assert(not middle.frame.nodes.any(|item| item.text == "Row 0"))
+  state.set_row_height(300, 18, model.context)
+  state.set_row_height(90000, 40, model.context)
+  state.scroll_to(90000, model.context)
+  let resized = model.scene(100, 40, middle.controls)
+  assert(state.scroll.offset() == 990008)
+  assert(state.visible_range(40) == (90000, 90001))
+  assert(state.bounds_for_item(90000) == Some(rect_bounds(ui::rect(0, 0, 100, 40))))
+  assert(state.bounds_for_item(90001) == None)
+  state.follow_tail(true, model.context)
+  let tail = model.scene(100, 40, resized.controls)
+  assert(state.scroll.offset() == state.scroll.max_offset())
+  assert(state.visible_range(40).1 == 100003)
+  state.reset(2, model.context)
+  let _ = model.scene(100, 40, tail.controls)
+  assert(state.scroll.offset() == 0 and state.visible_range(40) == (0, 2))
+
+test row_height_index_matches_prefix_scan
+  for count in [0, 1, 2, 5, 16, 23, 64, 65]
+    let index = row_heights(count, |row| 1 + row % 9)
+    for row in 0..count
+      assert(index.set_height(row, 20 - row % 7))
+      assert(not index.set_height(row, 20 - row % 7))
+      var prefix = 0
+      for cursor in 0..count
+        assert(index.prefix(cursor) == prefix)
+        assert(index.row_at(prefix) == (cursor, 0))
+        prefix = prefix + index.heights[cursor]
+        assert(index.row_at(prefix - 1) == (cursor, index.heights[cursor] - 1))
+      assert(index.prefix(count) == prefix)
+      assert(index.row_at(prefix) == (count, 0))
+
 test task_result
   let job = spawn_task(|| 42)
   assert(job.result(2s) == Ok(42))

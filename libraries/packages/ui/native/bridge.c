@@ -1,5 +1,6 @@
 #include "instar_ffi.h"
 #include "ui.h"
+#include "clip_cache.h"
 #include "svg_render.h"
 #include <pthread.h>
 
@@ -245,8 +246,8 @@ static bool commands(V paint, DrawBuffer *buffer, size_t *count) {
         buffer->capacity = length;
     }
     DrawFields fields = {0}, rects = {0}, mask_fields = {0};
-    V previous = VUNIT;
-    size_t used = 0, first = 0, n = 0;
+    UiClipRange recent[UI_CLIP_CACHE_SLOTS] = {0}, previous = {0};
+    size_t used = 0;
     for (size_t i = 0; i < length; i++) {
         V command = v_list_at(paint, (int)i);
         UiDraw *draw = &buffer->draws[i];
@@ -255,15 +256,19 @@ static bool commands(V paint, DrawBuffer *buffer, size_t *count) {
         const LmRecordLayout *layout = lm_record_layout(command);
         if (!instar_ffi_as_some(draw_field(command, layout, &fields, paint_fields, PAINT_CLIPS), &masks)) continue;
         if (masks.kind != V_LIST) return false;
-        if (previous.kind == V_LIST && previous.ptr == masks.ptr) {
-            draw->first_clip = first;
-            draw->clip_count = n;
-        } else {
-            if (!append_clips(buffer, masks, draw, &used, &mask_fields, &rects)) return false;
-            previous = masks;
-            first = draw->first_clip;
-            n = draw->clip_count;
+        if (!masks.ptr) continue;
+        // Pointer identity is valid while this immutable paint list is borrowed.
+        // Keep the adjacent fast path and reuse stacks revisited after child clips.
+        if (previous.key != masks.ptr) {
+            UiClipRange *range = &recent[ui_clip_cache_slot(masks.ptr)];
+            if (range->key != masks.ptr) {
+                if (!append_clips(buffer, masks, draw, &used, &mask_fields, &rects)) return false;
+                *range = (UiClipRange){masks.ptr, draw->first_clip, draw->clip_count};
+            }
+            previous = *range;
         }
+        draw->first_clip = previous.first;
+        draw->clip_count = previous.count;
     }
     for (size_t i = 0; i < length; i++) buffer->draws[i].clips = buffer->clips;
     *count = length;

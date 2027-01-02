@@ -3,6 +3,7 @@
 #include "vk_abi.h"
 #include "vk_shaders.h"
 #include "color.h"
+#include "atlas_shelves.h"
 
 #include <dlfcn.h>
 #include <math.h>
@@ -41,7 +42,7 @@
 
 enum {
     FRAME_COUNT = 3,
-    ATLAS_SIZE = 2048,
+    ATLAS_SIZE = UI_ATLAS_SIZE,
     GLYPH_LIMIT = 8192,
     TEXT_CACHE_SIZE = 512,
     TEXT_KEY_LIMIT = 1024,
@@ -145,7 +146,8 @@ typedef struct {
     VkDescriptorSet set;
     uint8_t *pixels;
     Glyph glyphs[GLYPH_LIMIT];
-    int x, y, row, left, top, right, bottom;
+    UiAtlasShelves shelves;
+    int left, top, right, bottom;
     bool initialized, full;
 } Atlas;
 
@@ -733,7 +735,7 @@ static void clear_atlas(Atlas *atlas) {
         if (atlas->glyphs[i].font) cairo_scaled_font_destroy(atlas->glyphs[i].font);
     }
     memset(atlas->glyphs, 0, sizeof(atlas->glyphs));
-    atlas->x = atlas->y = atlas->row = 0;
+    ui_atlas_reset(&atlas->shelves);
     atlas->left = atlas->top = ATLAS_SIZE;
     atlas->right = atlas->bottom = 0;
     atlas->full = false;
@@ -796,12 +798,8 @@ static bool raster_glyph(Atlas *atlas, Glyph *entry, cairo_scaled_font_t *font, 
         *entry = (Glyph){.font = cairo_scaled_font_reference(font), .index = index};
         return true;
     }
-    if (atlas->x + w > ATLAS_SIZE) {
-        atlas->x = 0;
-        atlas->y += atlas->row;
-        atlas->row = 0;
-    }
-    if (atlas->y + h > ATLAS_SIZE) {
+    int x, y;
+    if (!ui_atlas_place(&atlas->shelves, w, h, &x, &y)) {
         atlas->full = true;
         return false;
     }
@@ -816,7 +814,6 @@ static bool raster_glyph(Atlas *atlas, Glyph *entry, cairo_scaled_font_t *font, 
     cairo_destroy(ctx);
     if (ok) {
         cairo_surface_flush(surface);
-        int x = atlas->x, y = atlas->y;
         const uint8_t *pixels = cairo_image_surface_get_data(surface);
         int stride = cairo_image_surface_get_stride(surface);
         for (int row = 0; row < h; row++) {
@@ -827,8 +824,6 @@ static bool raster_glyph(Atlas *atlas, Glyph *entry, cairo_scaled_font_t *font, 
         if (y < atlas->top) atlas->top = y;
         if (x + w > atlas->right) atlas->right = x + w;
         if (y + h > atlas->bottom) atlas->bottom = y + h;
-        atlas->x += w;
-        if (h > atlas->row) atlas->row = h;
     }
     cairo_surface_destroy(surface);
     return ok;

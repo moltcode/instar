@@ -1,0 +1,43 @@
+import gpui
+import std::text
+import std::time
+import std::vec
+import ui
+
+struct Rows
+  state: gpui::ListState
+  renders: Ref<Int>
+
+impl gpui::Render for Rows
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    let renders = self.renders
+    let row: fn(Int) -> gpui::AnyElement = |index| {
+      renders.update(|count| count + 1)
+      gpui::label("Row {index}").into_any_element()
+    }
+    gpui::any_element(gpui::list(self.state, gpui::px(480.0), row))
+
+fn main() -> Unit
+  let count = text::parse_int(args().get(1).unwrap_or("2048")).unwrap_or(2048)
+  let samples = text::parse_int(args().get(2).unwrap_or("41")).unwrap_or(41)
+  assert(count > 24 and samples > 0)
+  let state = gpui::list_state("benchmark", count, 20)
+  let renders = Ref::new(0)
+  let app = gpui::app(Rows { state, renders })
+  var controls = ui::interaction()
+  let timings = vec::with_capacity<Int>(samples)
+  for sample in 0..samples + 5
+    let row = (sample * 137) % (count - 24)
+    state.scroll_to(row, app.context)
+    let start = time::mono_ns()
+    let scene = app.scene(420, 480, controls)
+    let elapsed = time::mono_ns() - start
+    assert(state.visible_range(480) == (row, row + 24))
+    assert(scene.frame.nodes.any(|node| node.text == "Row {row}"))
+    controls = scene.controls
+    if sample >= 5 { timings.push(elapsed) }
+    if sample == 4 { renders.set(0) }
+  let sorted = timings.to_list().sort { it }
+  let p50 = (samples + 1) / 2 - 1
+  let p95 = (samples * 95 + 99) / 100 - 1
+  print("gpui_list rows={count} samples={samples} p50_ns={sorted[p50]} p95_ns={sorted[p95]} row_builds_per_frame={renders.get() / samples}")

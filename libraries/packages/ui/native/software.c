@@ -70,6 +70,12 @@ static void font(cairo_t *ctx, float size, int weight, const char *family, size_
     cairo_select_font_face(ctx, name ? name : "Sans", tilt,
                           weight >= 600 ? CAIRO_FONT_WEIGHT_BOLD : CAIRO_FONT_WEIGHT_NORMAL);
     free(name);
+    cairo_font_options_t *options = cairo_font_options_create();
+    if (options) {
+        cairo_font_options_set_hint_metrics(options, CAIRO_HINT_METRICS_OFF);
+        cairo_set_font_options(ctx, options);
+        cairo_font_options_destroy(options);
+    }
     cairo_set_font_size(ctx, size);
 }
 

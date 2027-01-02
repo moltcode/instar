@@ -703,6 +703,7 @@ impl Converter {
                 kind: "array".to_string(),
                 elem: Some(Box::new(self.convert_type(&ta.elem))),
                 len: Some(compact_tokens(&ta.len, 60)),
+                len_expr: Some(Box::new(self.convert_expr(&ta.len))),
                 ..Default::default()
             },
             Type::Tuple(tt) => {
@@ -963,27 +964,24 @@ impl Converter {
                 if path.iter().any(|s| s == "gpui") {
                     self.markers.has_gpui = true;
                 }
-                let turbofish = ep
-                    .path
-                    .segments
-                    .last()
-                    .and_then(|s| match &s.arguments {
-                        PathArguments::AngleBracketed(ab) => Some(
-                            ab.args
-                                .iter()
-                                .filter_map(|a| match a {
-                                    GenericArgument::Type(t) => Some(self.convert_type(t)),
-                                    _ => None,
-                                })
-                                .collect(),
-                        ),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
+                let mut turbofish = Vec::new();
+                let mut const_args = Vec::new();
+                if let Some(PathArguments::AngleBracketed(arguments)) =
+                    ep.path.segments.last().map(|segment| &segment.arguments)
+                {
+                    for argument in &arguments.args {
+                        match argument {
+                            GenericArgument::Type(ty) => turbofish.push(self.convert_type(ty)),
+                            GenericArgument::Const(expr) => const_args.push(self.convert_expr(expr)),
+                            _ => {}
+                        }
+                    }
+                }
                 ExprAst {
                     kind: "path".to_string(),
                     path,
                     turbofish,
+                    const_args,
                     ..Default::default()
                 }
             }
@@ -1264,6 +1262,7 @@ impl Converter {
                 kind: "repeat".to_string(),
                 expr: Some(Box::new(self.convert_expr(&er.expr))),
                 right: Some(Box::new(self.convert_expr(&er.len))),
+                repeat_const: is_const_block(&er.expr),
                 ..Default::default()
             },
             Expr::Range(er) => ExprAst {
@@ -1992,6 +1991,15 @@ fn extract_serde(attrs: &[Attribute], derives: &[String]) -> Option<SerdeMeta> {
         Some(meta)
     } else {
         None
+    }
+}
+
+fn is_const_block(expr: &Expr) -> bool {
+    match expr {
+        Expr::Const(_) => true,
+        Expr::Paren(paren) => is_const_block(&paren.expr),
+        Expr::Group(group) => is_const_block(&group.expr),
+        _ => false,
     }
 }
 

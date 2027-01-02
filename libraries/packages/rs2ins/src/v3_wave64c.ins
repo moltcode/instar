@@ -251,8 +251,8 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
     return Some(r2_expr_ok_pre(st1, "args()", apre))
   if (joined == "process::exit" or joined == "std::process::exit") and acodes.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::cli"), "cli::exit(" + arg_str + ")", apre))
-  if (joined == "Command::new" or joined == "std::process::Command::new") and acodes.len() == 1
-    return Some(r2_expr_ok_pre(st1, arg_str, apre))
+  if ["Command::new", "std::process::Command::new", "process::Command::new"].contains(joined) and acodes.len() == 1 and st1.known_types.get("Command") == None and st1.type_renames.get("Command") == None
+    return Some(r2_expr_ok_pre(r2_add_import(st1, "std::process"), "process::command(" + arg_str + ")", apre))
   if segs.len() == 2 and List::at(segs, 0).len() == 1 and last == "byte_size"
     return Some(r2_expr_ok_pre(st1, "0", apre))
   if segs.len() == 2 and List::at(segs, 0).len() == 1 and last == "policy"

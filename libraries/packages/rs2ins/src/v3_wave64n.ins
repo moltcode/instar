@@ -80,6 +80,11 @@ fn r64n_body_definitely_returns_unit(lines: List<String>, body_ex: Json) -> Bool
       None => ()
   false
 
+fn r64n_update_calls_on_model(body: Json, name: String) -> Bool
+  match r2_j_get(body, "receiver")
+    Some(receiver) => r2_j_str(receiver, "kind") == "path" and r2_safe_ident(r2_last_seg(r2_join_path(receiver, "path"))) == name
+    None => false
+
 fn r64n_drop_update_closure_param(r_code: String, is_weak: Bool, cx_arg: String, clos_ex: Json, self_ty: String, st: R2State) -> Option<(String, List<String>, R2State)>
   if r2_j_str(clos_ex, "kind") != "closure"
     return None
@@ -132,7 +137,11 @@ fn r64n_drop_update_closure_param(r_code: String, is_weak: Bool, cx_arg: String,
   let raw_lines = r64n_strip_param_get(extra0 + bo.prelude + [bo.code], pn0)
   let braced0 = r64n_rewrite_inline_closure_var_assigns(r64i_fix_mut_closure_params([pn0], r64_braced_closure_lines(raw_lines), r2_j_str(body, "kind") == "assign"))
   let braced1 = braced0.map { r64n_replace_top_return_unit(it, pn0) }
-  let need_ret_self = r64n_body_definitely_returns_unit(braced1, body)
+  let method = r2_safe_member_name(r2_j_str(body, "name"))
+  let owner_method = r3_base_type_name(if inner_ty == "" { self_ty } else { inner_ty }) + "::" + method
+  let direct_mutator = r2_j_str(body, "kind") == "method_call" and r64n_update_calls_on_model(body, pn0) and
+    st.inherent_methods.get(owner_method) == Some(true) and st.fn_ret_kinds.get(owner_method) == None
+  let need_ret_self = direct_mutator or r64n_body_definitely_returns_unit(braced1, body)
   let final_lines = cx_bind + (if need_ret_self { braced1 + [pn0] } else { braced1 })
   if final_lines.len() == 1 and not List::at(final_lines, 0).contains("\n") and not starts_with(text::trim(List::at(final_lines, 0)), "let ") and not starts_with(text::trim(List::at(final_lines, 0)), "var ")
     return Some(("|" + pn0 + "| " + List::at(final_lines, 0), pre_hoist, s_res))

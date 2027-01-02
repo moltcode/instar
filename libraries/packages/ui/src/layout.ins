@@ -891,7 +891,9 @@ fn place_flow_and_absolute(item: Measured, children: List<Measured>, flow_childr
   let available = if horizontal { inner.w } else { inner.h }
   let spacing = item.node.spacing
   let allocation = allocate_flow(flow_children, horizontal, available, basis_size, spacing)
-  let remaining = allocation.remaining
+  let auto_margins = if horizontal { 0 } else { flow_children.filter(|child| child.node.flow.margin_top_auto).len() }
+  let remaining = if auto_margins == 0 { allocation.remaining } else { 0 }
+  var auto_index = 0
   let justification = item.node.flow.justify
   let gap_count = math::max(1, flow_children.len() - 1)
   let start = match justification
@@ -915,9 +917,15 @@ fn place_flow_and_absolute(item: Measured, children: List<Measured>, flow_childr
       continue
     let main = allocation.sizes.get(position).unwrap_or(0)
     let margin = child.node.flow.margin
+    if not horizontal and child.node.flow.margin_top_auto and auto_margins > 0
+      let free = allocation.remaining
+      cursor = cursor + free * (auto_index + 1) / auto_margins - free * auto_index / auto_margins
+      auto_index = auto_index + 1
     let cross_room = if horizontal { math::max(0, inner.h - margin.top - margin.bottom) } else { math::max(0, inner.w - margin.left - margin.right) }
     let cross = cross_size(child, align, horizontal, cross_room)
-    let shift = if horizontal and align == AlignBaseline
+    let shift = if horizontal and child.node.flow.margin_top_auto
+      math::max(0, cross_room - cross)
+    else if horizontal and align == AlignBaseline
       baseline - margin.top - item_baseline(child, cross)
     else
       cross_offset(align, horizontal, cross_room - cross)
@@ -1119,7 +1127,10 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
     if target.groups[name].unwrap_or(false)
       node = apply(node)
   let text_color = if node.decoration.text_color != text_color_before { node.decoration.text_color } else { inherited }
-  let opacity = target.opacity * node.decoration.opacity
+  if node.decoration.hover_opacity != None
+    target.hover_regions.push(visible)
+  let own_opacity = if over(target.input, visible) { node.decoration.hover_opacity.unwrap_or(node.decoration.opacity) } else { node.decoration.opacity }
+  let opacity = target.opacity * own_opacity
   let layout = if node.group == "" and node.element_id == "" and opacity == target.opacity and
       text_color == target.text_color and node.key_scope == "" and not node.key_listener
     target

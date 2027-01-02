@@ -871,34 +871,63 @@ static bool render_node(Raster *r, Target *target, int index, Space space, Style
     return ok;
 }
 
+static void svg_geometry(const Node *root, double fallback_w, double fallback_h,
+                         double view[4], double *width, double *height) {
+    Span view_box = attr(root, "viewBox");
+    double explicit_view[4];
+    bool has_view = numbers(&view_box, explicit_view, 4) && explicit_view[2] > 0 && explicit_view[3] > 0;
+    *width = length(attr(root, "width"), 0, has_view && fallback_w == 0 ? explicit_view[2] : fallback_w);
+    *height = length(attr(root, "height"), 0, has_view && fallback_h == 0 ? explicit_view[3] : fallback_h);
+    if (has_view) {
+        memcpy(view, explicit_view, sizeof(explicit_view));
+    } else {
+        view[0] = view[1] = 0;
+        view[2] = *width;
+        view[3] = *height;
+    }
+}
+
+bool ui_svg_dimensions(const uint8_t *markup, size_t length, double *width, double *height) {
+    if (!markup || !length || length > MAX_SVG_BYTES) return false;
+    Document *doc = calloc(1, sizeof(*doc));
+    if (!doc) return false;
+    bool ok = parse_document(doc, (Span){(const char *)markup, (const char *)markup + length});
+    if (ok) {
+        double view[4];
+        svg_geometry(&doc->nodes[1], 0, 0, view, width, height);
+        ok = isfinite(*width) && isfinite(*height) && *width > 0 && *height > 0;
+    }
+    free(doc);
+    return ok;
+}
+
 static bool paint_svg(uint32_t *pixels, int width, int height, Span markup, bool tinted, uint32_t tint,
-                      int fit, const SvgBackend *backend) {
+                      int fit, const SvgBackend *backend, const SvgMatrix *output_transform) {
     Document *doc = calloc(1, sizeof(*doc));
     if (!doc) return false;
     bool ok = parse_document(doc, markup);
     if (ok) {
         const Node *root = &doc->nodes[1];
-        double intrinsic_w = length(attr(root, "width"), 0, width);
-        double intrinsic_h = length(attr(root, "height"), 0, height);
-        double view[] = {0, 0, intrinsic_w, intrinsic_h};
-        double explicit_view[4];
-        Span view_box = attr(root, "viewBox");
-        if (numbers(&view_box, explicit_view, 4) && explicit_view[2] > 0 && explicit_view[3] > 0)
-            memcpy(view, explicit_view, sizeof(view));
-        double w = view[2] > 0 ? view[2] : width, h = view[3] > 0 ? view[3] : height;
+        double intrinsic_w, intrinsic_h, view[4];
+        svg_geometry(root, output_transform ? 0 : width, output_transform ? 0 : height, view,
+                     &intrinsic_w, &intrinsic_h);
+        double viewport_w = output_transform && intrinsic_w > 0 ? intrinsic_w : width;
+        double viewport_h = output_transform && intrinsic_h > 0 ? intrinsic_h : height;
+        double w = view[2] > 0 ? view[2] : viewport_w, h = view[3] > 0 ? view[3] : viewport_h;
         Span aspect = attr(root, "preserveAspectRatio");
         Span align = name(&aspect);
         aspect = trim(aspect);
-        double sx = width / w, sy = height / h, x = 0, y = 0;
+        double sx = viewport_w / w, sy = viewport_h / h, x = 0, y = 0;
         if (fit != 2 && !is(align, "none")) {
             sx = sy = fit == 1 || is(aspect, "slice") ? fmax(sx, sy) : fmin(sx, sy);
             if (fit == 3 && intrinsic_w > 0 && intrinsic_h > 0)
                 sx = sy = fmin(sx, fmin(intrinsic_w / w, intrinsic_h / h));
-            x = (width - w * sx) * (starts(align, "xMin") ? 0 : starts(align, "xMax") ? 1 : 0.5);
-            y = (height - h * sy) * (align.end - align.at == 8 && memcmp(align.at + 5, "Min", 3) == 0 ? 0 :
+            x = (viewport_w - w * sx) * (starts(align, "xMin") ? 0 : starts(align, "xMax") ? 1 : 0.5);
+            y = (viewport_h - h * sy) * (align.end - align.at == 8 && memcmp(align.at + 5, "Min", 3) == 0 ? 0 :
                                     align.end - align.at == 8 && memcmp(align.at + 5, "Max", 3) == 0 ? 1 : 0.5);
         }
         Space space = {{sx, 0, 0, sy, x - view[0] * sx, y - view[1] * sy}, w, h};
+        if (output_transform) space.matrix = multiply(*output_transform, space.matrix);
         Raster raster = {.doc = doc, .backend = backend, .width = width, .height = height,
                          .count = (size_t)width * height};
         Target target = {.pixels = pixels};
@@ -985,7 +1014,7 @@ static SvgImage *cached_svg(UiDraw draw, int w, int h, const SvgBackend *backend
                         .references = 1, .tint = draw.fill, .width = w, .height = h,
                         .fit = (int)draw.size, .tinted = tinted, .bytes = bytes + draw.length + sizeof(*image)};
     Span xml = {draw.label, draw.label + draw.length};
-    if (!image->pixels || !paint_svg(image->pixels, w, h, xml, tinted, image->tint, image->fit, backend)) {
+    if (!image->pixels || !paint_svg(image->pixels, w, h, xml, tinted, image->tint, image->fit, backend, NULL)) {
         free_ref(image);
         return NULL;
     }
@@ -1047,6 +1076,32 @@ static uint8_t straight_channel(unsigned channel, unsigned alpha) {
     if (!alpha) return 0;
     unsigned value = (channel * 255 + alpha / 2) / alpha;
     return value < 255 ? (uint8_t)value : 255;
+}
+
+uint8_t *ui_svg_render_premultiplied(const uint8_t *markup, size_t length, int64_t width, int64_t height,
+                                    double sx, double sy, double tx, double ty) {
+    if (width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE ||
+        width * height > MAX_PIXELS || !markup || !length || length > MAX_SVG_BYTES ||
+        !isfinite(sx) || !isfinite(sy) || !isfinite(tx) || !isfinite(ty))
+        return NULL;
+    size_t count = (size_t)width * (size_t)height;
+    uint32_t *pixels = calloc(count, sizeof(*pixels));
+    if (!pixels) return NULL;
+    const SvgMatrix matrix = {sx, 0, 0, sy, tx, ty};
+    Span xml = {(const char *)markup, (const char *)markup + length};
+    if (!paint_svg(pixels, (int)width, (int)height, xml, false, 0, 0, &ui_svg_backend, &matrix)) {
+        free(pixels);
+        return NULL;
+    }
+    uint8_t *rgba = (uint8_t *)pixels;
+    for (size_t i = 0; i < count; i++) {
+        uint32_t pixel = pixels[i];
+        rgba[4 * i] = (uint8_t)(pixel >> 16);
+        rgba[4 * i + 1] = (uint8_t)(pixel >> 8);
+        rgba[4 * i + 2] = (uint8_t)pixel;
+        rgba[4 * i + 3] = (uint8_t)(pixel >> 24);
+    }
+    return rgba;
 }
 
 uint8_t *ui_svg_rgba(const uint8_t *markup, size_t markup_length, int64_t width, int64_t height) {

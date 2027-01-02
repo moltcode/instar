@@ -82,6 +82,10 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
               ()
       let tag = if all_self and fn_count > 0 { "wave5" } else { "assoc" }
       cur = R2State { ..cur, trait_info: cur.trait_info.insert(tname, tag) }
+      if tag == "wave5" and r2_j_arr(item, "supertraits").len() > 0
+        let defaults = r2_j_arr(item, "items").filter(|entry| r2_j_str(entry, "kind") == "fn" and r2_j_is_some(entry, "default_body"))
+        if defaults.len() > 0
+          cur = R2State { ..cur, trait_defaults: cur.trait_defaults.insert(tname, defaults) }
       if tag == "assoc"
         for ti in r2_j_arr(item, "items")
           if r2_j_str(ti, "kind") == "fn"
@@ -409,12 +413,12 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
                   if r64h_extract_range_elem_tag(lt.code) == "range"
                     cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert("__local_list__::" + pname, "range") }
                   if starts_with(lt.code, "Option<") and ends_with(lt.code, ">")
-                    let po_raw = r3_base_type_name(text::slice(lt.code, 7, lt.code.len() - 8))
+                    let po_raw = r3_base_type_name(r2_slice_bytes(lt.code, 7, lt.code.len() - 8))
                     let po_in = if po_raw == "String" { "string" } else { po_raw }
                     if po_in != ""
                       cur = R2State { ..cur, map_val_types: cur.map_val_types.insert("__param_opt__::" + pname, po_in) }
                   if starts_with(lt.code, "List<") and ends_with(lt.code, ">")
-                    let pl_inner = text::trim(text::slice(lt.code, 5, lt.code.len() - 6))
+                    let pl_inner = text::trim(r2_slice_bytes(lt.code, 5, lt.code.len() - 6))
                     let pl_raw = r3_base_type_name(pl_inner)
                     let pl_in = if starts_with(pl_inner, "(") and ends_with(pl_inner, ")")
                       pl_inner
@@ -492,7 +496,8 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
     cur = R2State { ..cur, stats: { ..cur.stats, unsafe_markers: cur.stats.unsafe_markers + 1 } }
   let (header, is_async, has_mut_self, ret_code, param_defs, helper_gp, st1) = r2_lower_fn_sig(sig, owner, owner_generics, vis, trait_prefix, cur)
   let fn_scope = (if owner != "" { r2_snake_case(r3_base_type_name(owner)) + "_" } else { "" }) + r2_safe_member_name(r2_j_str(sig, "name"))
-  cur = R2State { ..st1, expected_ret_ty: ret_code, cur_fn_name: fn_scope, current_mut_self: has_mut_self }
+  let array_len = r2_array_length(r2_j_get(sig, "ret").unwrap_or(Null))
+  cur = R2State { ..st1, expected_ret_ty: ret_code, expected_array_len: array_len, cur_fn_name: fn_scope, current_mut_self: has_mut_self }
   if has_mut_self
     if cur.opts.target_wave >= 5 and owner != ""
       notes = notes + ["// [&mut self] mutated fields lowered to Ref<T>"]
@@ -572,7 +577,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
       let d_hdr = "fn " + owner + owner_generics + "::display_str(self) -> String"
       let d_body = text::replace(text::replace(text::replace(body_text, "var f = f", "var f = \"\""), "Ok(())", "f"), "let _ = (f)?", "()")
       fn_out = fn_out + [d_hdr + "\n" + r2_indent(d_body, 2)]
-  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_vec_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, const_renames: saved_cr, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
+  let st3 = R2State { ..st2, var_types: saved_vt, var_kinds: saved_vk, closure_mut_vars: saved_cm, expected_ret_ty: saved_ret, expected_array_len: st.expected_array_len, cur_fn_name: saved_fn, current_mut_self: saved_ms, enum_self_var: saved_esv, ref_vec_vars: saved_rbv, generic_assoc_bounds: saved_gab, hoisted_items: saved_hoist, consts: saved_consts, const_renames: saved_cr, local_fns: saved_lfns, type_aliases: saved_ta, stats: { ..st2.stats, items_total: st2.stats.items_total + 1, items_lowered: st2.stats.items_lowered + 1, functions: st2.stats.functions + 1, async_functions: st2.stats.async_functions + (if is_async { 1 } else { 0 }) } }
   let out = if st.opts.emit_comments { notes + fn_out } else { fn_out }
   return (out, st3)
 
@@ -590,18 +595,20 @@ fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
       if r2_j_str(ti, "kind") == "fn"
         match r2_j_get(ti, "sig")
           Some(sig) =>
-            let (hdr, _a, _m, _r, _params, _gp, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
+            let specializes_defaults = cur.trait_defaults.get(name) != None
+            let receiver = if specializes_defaults { "Self" } else { "" }
+            let (hdr, _a, _m, _r, _params, _gp, s_next) = r2_lower_fn_sig(sig, receiver, "", "", "__wave5_trait__", cur)
             cur = s_next
             lines = lines + ["  " + hdr]
             match r2_j_get(ti, "default_body")
-              Some(def_blk) =>
+              Some(def_blk) if cur.trait_defaults.get(name) == None =>
                 let saved_tret = cur.expected_ret_ty
                 cur = R2State { ..cur, expected_ret_ty: _r }
                 let (dlines, s_def) = r2_lower_block_lines(def_blk, "Self", cur)
                 cur = R2State { ..s_def, expected_ret_ty: saved_tret }
                 let dtext = if dlines.len() == 0 { "()" } else { text::join(dlines, "\n") }
                 lines = lines + [r2_indent(dtext, 4)]
-              None => ()
+              _ => ()
           None => ()
     let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, traits: cur.stats.traits + 1 } }
     return ([text::join(lines, "\n")], s_done)
@@ -669,7 +676,13 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
           ""
       None => ""
     var lines: List<String> = ["impl" + og + " " + safe_trait + trait_args_res + " for " + self_out.code]
-    for ii in r2_j_arr(item, "items")
+    let explicit_items = r2_j_arr(item, "items")
+    let known_names = explicit_items.map(|entry| r2_j_str(r2_j_get(entry, "sig").unwrap_or(Null), "name"))
+    let default_items = cur.trait_defaults.get(safe_trait).unwrap_or([]).filter(|entry| {
+      let name = r2_j_str(r2_j_get(entry, "sig").unwrap_or(Null), "name")
+      not known_names.contains(name)
+    }).map(|entry| json::put(entry, "body", r2_j_get(entry, "default_body").unwrap_or(Null)))
+    for ii in explicit_items + default_items
       if r2_j_str(ii, "kind") == "fn"
         let (fn_blocks, s_next) = r2_lower_fn_item(ii, self_out.code, "", "__wave5_trait__", cur)
         cur = s_next
@@ -737,15 +750,16 @@ fn r2_lower_const(item: Json, st: R2State) -> (List<String>, R2State)
   let cname = match st.const_renames.get(raw_name)
     Some(m) => m
     None => r2_const_fn_name(raw_name)
-  let vis = if r2_j_str(item, "vis") == "pub" { "pub " } else { "" }
+  let vis = r64_item_vis(item, st)
   let ty_out = match r2_j_get(item, "ty")
     Some(t) => r2_lower_type(t, "", st)
     None => R2TypeOut { code: "Json", state: st }
-  var cur = ty_out.state
+  let array_len = r2_array_length(r2_j_get(item, "ty").unwrap_or(Null))
+  var cur = R2State { ..ty_out.state, expected_ret_ty: ty_out.code, expected_array_len: array_len }
   let val_out = match r2_j_get(item, "value")
     Some(v) => r2_lower_expr(v, "", cur, false)
     None => r2_expr_ok(cur, "()")
-  cur = val_out.state
+  cur = R2State { ..val_out.state, expected_ret_ty: st.expected_ret_ty, expected_array_len: st.expected_array_len }
   let body = text::join(val_out.prelude + [val_out.code], "\n")
   let code = vis + "fn " + cname + "() -> " + ty_out.code + "\n" + r2_indent(body, 2)
   let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, consts: cur.stats.consts + 1 } }
@@ -760,7 +774,7 @@ fn r2_lower_extern(item: Json, st: R2State) -> (List<String>, R2State)
       match r2_j_get(fi, "sig")
         Some(sig) =>
           let name = r2_safe_fn_name(r2_j_str(sig, "name"))
-          let vis = if r2_j_str(fi, "vis") == "pub" { "pub " } else { "" }
+          let vis = r64_item_vis(fi, cur)
           var params: List<String> = []
           var idx = 0
           for p in r2_j_arr(sig, "params")
@@ -849,7 +863,7 @@ fn r3_lower_parsed_macro_item(item: Json, st: R2State) -> (List<String>, R2State
       cur = val_out.state
       let fty = if starts_with(ty_out.code, "Ref<") { ty_out.code } else { "Ref<" + ty_out.code + ">" }
       let inner_t = if starts_with(ty_out.code, "Ref<") and ends_with(ty_out.code, ">")
-        text::slice(ty_out.code, 4, ty_out.code.len() - 5)
+        r2_slice_bytes(ty_out.code, 4, ty_out.code.len() - 5)
       else
         ty_out.code
       let ik_tag = r3_type_kind_tag(inner_t)

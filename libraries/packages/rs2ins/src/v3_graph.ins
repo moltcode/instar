@@ -29,6 +29,7 @@ struct R3CrateCatalog
   type_home: Map<String, String>       // "mod::RawName" -> final Instar type name
   fn_home: Map<String, String>         // "mod::raw_name" -> final Instar fn name
   const_home: Map<String, String>      // "mod::RAW_NAME" -> final Instar const fn name
+  trait_defaults: Map<String, List<Json>>
   trait_info: Map<String, String>
   trait_assoc_rets: Map<String, String>
   type_default_exprs: Map<String, String>
@@ -52,6 +53,7 @@ struct R3CrateCatalog
   ref_fn_params: Map<String, String>
   mod_uses: Map<String, List<Json>>    // base_path -> merged UseEntryAst list
   reexports: Map<String, String>       // "mod::Name" -> "target_mod::TargetName"
+  public_reexports: Map<String, String>
   glob_reexports: Map<String, List<String>> // "mod" -> ["target_mod", ...]
   dep_pkgs: Map<String, Bool>
   dep_types: Map<String, String>
@@ -87,6 +89,7 @@ fn r3_empty_catalog() -> R3CrateCatalog
     type_home: Map::new(),
     fn_home: Map::new(),
     const_home: Map::new(),
+    trait_defaults: Map::new(),
     trait_info: Map::new(),
     trait_assoc_rets: Map::new(),
     type_default_exprs: Map::new(),
@@ -110,6 +113,7 @@ fn r3_empty_catalog() -> R3CrateCatalog
     ref_fn_params: Map::new(),
     mod_uses: Map::new(),
     reexports: Map::new(),
+    public_reexports: Map::new(),
     glob_reexports: Map::new(),
     dep_pkgs: Map::new(),
     dep_types: Map::new(),
@@ -243,14 +247,12 @@ fn r3_mkdir_p(dir_path: String) -> Result<Unit, String>
       let _ = fs::mkdir(cur, 493)
   Ok(())
 
-fn r3_scan_decl_counts(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
-  let base = r3_base_mod_path(r2_j_str(mod_json, "path"))
-  let items = r2_j_arr(mod_json, "items")
+fn r3_scan_mod_uses(base: String, use_items: List<Json>, cat: R3CrateCatalog) -> R3CrateCatalog
   var cur = cat
   var uses = match cur.mod_uses.get(base)
     Some(xs) => xs
     None => []
-  for u in r2_j_arr(mod_json, "uses")
+  for u in use_items
     let entries = r2_j_arr(u, "entries")
     if entries.len() > 0
       uses = uses + entries
@@ -285,14 +287,22 @@ fn r3_scan_decl_counts(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
               "__raw__::Json"
             else
               target_mod + "::" + target_sym
-            if vis == "pub" or not (cur.reexports.get(base + "::" + local_sym) != None)
-              cur = R3CrateCatalog { ..cur, reexports: cur.reexports.insert(base + "::" + local_sym, target_full) }
+            let local_path = base + "::" + local_sym
+            if vis == "pub" or cur.reexports.get(local_path) == None
+              cur = R3CrateCatalog { ..cur, reexports: cur.reexports.insert(local_path, target_full) }
+            if vis == "pub"
+              cur = R3CrateCatalog { ..cur, public_reexports: cur.public_reexports.insert(local_path, target_full) }
             // Also keep the raw segment path for top-level re-exports like `pub use sub::Item`.
             if is_rel and vis == "pub" and first != "serde_json"
               let raw_mod = if segs.len() == 1 { "crate" } else { text::join(list::take(segs, segs.len() - 1), "::") }
               if raw_mod != target_mod
                 cur = R3CrateCatalog { ..cur, reexports: cur.reexports.insert(base + "::" + local_sym + "#raw", raw_mod + "::" + target_sym) }
-  cur = R3CrateCatalog { ..cur, mod_uses: cur.mod_uses.insert(base, uses) }
+  R3CrateCatalog { ..cur, mod_uses: cur.mod_uses.insert(base, uses) }
+
+fn r3_scan_decl_counts(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
+  let base = r3_base_mod_path(r2_j_str(mod_json, "path"))
+  let items = r2_j_arr(mod_json, "items")
+  var cur = r3_scan_mod_uses(base, r2_j_arr(mod_json, "uses"), cat)
   for item in items
     if r2_j_bool(item, "cfg_test")
       continue
@@ -432,19 +442,19 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
   let prefix = base + "::"
   for k in map::keys(cat.type_home)
     if starts_with(k, prefix)
-      let raw = text::slice(k, prefix.len(), k.len() - prefix.len())
+      let raw = r2_slice_bytes(k, prefix.len(), k.len() - prefix.len())
       t_ren = match cat.type_home.get(k)
         Some(v) => t_ren.insert(raw, v)
         None => t_ren
   for k in map::keys(cat.fn_home)
     if starts_with(k, prefix)
-      let raw = text::slice(k, prefix.len(), k.len() - prefix.len())
+      let raw = r2_slice_bytes(k, prefix.len(), k.len() - prefix.len())
       f_ren = match cat.fn_home.get(k)
         Some(v) => f_ren.insert(raw, v)
         None => f_ren
   for k in map::keys(cat.const_home)
     if starts_with(k, prefix)
-      let raw = text::slice(k, prefix.len(), k.len() - prefix.len())
+      let raw = r2_slice_bytes(k, prefix.len(), k.len() - prefix.len())
       c_ren = match cat.const_home.get(k)
         Some(v) => c_ren.insert(raw, v)
         None => c_ren
@@ -575,14 +585,14 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
           let tp = tmod + "::"
           for k in map::keys(cat.type_home)
             if starts_with(k, tp)
-              let raw = text::slice(k, tp.len(), k.len() - tp.len())
+              let raw = r2_slice_bytes(k, tp.len(), k.len() - tp.len())
               if t_ren.get(raw) == None
                 t_ren = match cat.type_home.get(k)
                   Some(v) => t_ren.insert(raw, v)
                   None => t_ren
           for k in map::keys(cat.reexports)
             if starts_with(k, tp) and not k.contains("#")
-              let raw = text::slice(k, tp.len(), k.len() - tp.len())
+              let raw = r2_slice_bytes(k, tp.len(), k.len() - tp.len())
               if t_ren.get(raw) == None
                 let (rm, rs) = r3_follow_reexports(tmod, raw, cat.reexports, cat.glob_reexports, cat.type_home)
                 if rm == "__raw__"
@@ -598,7 +608,7 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
                   None => f_ren
           for k in map::keys(cat.fn_home)
             if starts_with(k, tp)
-              let raw = text::slice(k, tp.len(), k.len() - tp.len())
+              let raw = r2_slice_bytes(k, tp.len(), k.len() - tp.len())
               if f_ren.get(raw) == None
                 f_ren = match cat.fn_home.get(k)
                   Some(v) => f_ren.insert(raw, v)
@@ -758,6 +768,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
     dep_cx_param_kinds: cat.dep_cx_param_kinds,
     gpui_symbols: gpui_syms,
     needs_gpui_import: has_gpui,
+    trait_defaults: cat.trait_defaults,
     trait_info: cat.trait_info,
     trait_assoc_rets: cat.trait_assoc_rets,
     type_default_exprs: cat.type_default_exprs,
@@ -804,6 +815,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
         None => ()
   R3CrateCatalog {
     ..cat,
+    trait_defaults: st.trait_defaults,
     trait_info: st.trait_info,
     trait_assoc_rets: st.trait_assoc_rets,
     type_default_exprs: st.type_default_exprs,
@@ -1098,6 +1110,7 @@ fn rs2ins::lower_crate_dir_with_deps(ast_dir: String, out_dir: String, opts: Low
               dep_cx_param_kinds: cat.dep_cx_param_kinds,
               gpui_symbols: gpui_syms,
               needs_gpui_import: has_gpui,
+              trait_defaults: cat.trait_defaults,
               trait_info: cat.trait_info,
               trait_assoc_rets: cat.trait_assoc_rets,
               type_default_exprs: cat.type_default_exprs,

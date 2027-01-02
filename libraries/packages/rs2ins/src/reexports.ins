@@ -1,0 +1,58 @@
+import std::map
+import std::text
+
+fn r2_public_exports(pkg: String, home: Map<String, String>, public: Map<String, Bool>) -> Map<String, String>
+  var exports: Map<String, String> = Map::new()
+  for name in map::keys(public)
+    match home.get(name)
+      Some(target) =>
+        exports = exports.insert(name, pkg + "::" + target)
+      None => ()
+  exports
+
+fn r2_reexport_target(pkg: String, target: String, glob: Bool, deps: Map<String, Bool>) -> String
+  let parts = text::split(target, "::")
+  let first = text::replace(List::at(parts, 0), "-", "_")
+  if deps.get(first) == Some(true)
+    if (glob and parts.len() == 1) or (not glob and parts.len() == 2)
+      return first + "::crate" + r2_slice_bytes(target, List::at(parts, 0).len(), target.len() - List::at(parts, 0).len())
+    return first + r2_slice_bytes(target, List::at(parts, 0).len(), target.len() - List::at(parts, 0).len())
+  pkg + "::" + target
+
+fn r2_flatten_reexports(pkg: String, declarations: Map<String, String>, deps: Map<String, String>, cat: R3CrateCatalog) -> Map<String, String>
+  var exports = declarations
+  let prefix = pkg + "::"
+  let named = map::keys(cat.public_reexports)
+  let glob_modules = map::keys(cat.glob_reexports)
+  while true
+    let previous = exports
+    for name in named
+      if declarations.get(name) != None
+        continue
+      let path = cat.public_reexports.get(name).unwrap_or("")
+      let target = r2_reexport_target(pkg, path, false, cat.dep_pkgs)
+      let value = if starts_with(target, prefix) { previous.get(r64f_drop_prefix(target, prefix.len())) } else { deps.get(target) }
+      match value
+        Some(resolved) =>
+          exports = exports.insert(name, resolved)
+        None => ()
+    for mod_name in glob_modules
+      for glob in cat.glob_reexports.get(mod_name).unwrap_or([])
+        let target = r2_reexport_target(pkg, glob, true, cat.dep_pkgs)
+        let local = starts_with(target, prefix)
+        let symbols = if local { previous } else { deps }
+        let module_prefix = (if local { r64f_drop_prefix(target, prefix.len()) } else { target }) + "::"
+        for path in map::keys(symbols)
+          if not starts_with(path, module_prefix)
+            continue
+          let symbol = r64f_drop_prefix(path, module_prefix.len())
+          let name = mod_name + "::" + symbol
+          if not symbol.contains("::") and exports.get(name) == None and cat.public_reexports.get(name) == None
+            exports = exports.insert(name, symbols.get(path).unwrap_or(""))
+    if map::keys(exports).len() == map::keys(previous).len()
+      break
+  var aliases: Map<String, String> = Map::new()
+  for name in map::keys(exports)
+    if declarations.get(name) == None
+      aliases = aliases.insert(name, exports.get(name).unwrap_or(""))
+  aliases

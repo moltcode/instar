@@ -245,7 +245,7 @@ fn r64b_record_generic_alias(item: Json, cur: R2State) -> R2State
       let dt_raw = r2_j_str(dt, "raw")
       if dt_raw.contains("Future") and dt_raw.contains("Output =")
         let out_part = List::at(text::split(dt_raw, "Output ="), 1)
-        let clean_out = text::trim(text::slice(out_part, 0, out_part.len() - 1))
+        let clean_out = text::trim(r2_slice_bytes(out_part, 0, out_part.len() - 1))
         if clean_out == "Result < " + p_name + " , String >" or clean_out == "Result<" + p_name + ", String>"
           return R2State { ..cur, generic_type_aliases: cur.generic_type_aliases.insert(alias_name, "Task<Result<$0, String>>") }
         if clean_out == p_name
@@ -265,7 +265,7 @@ fn r64b_mark_all_struct_fields_mut(owner: String, items_opt: Option<List<Json>>,
   let pfx = base + "::"
   for fk in map::keys(st.field_kinds)
     if starts_with(fk, pfx)
-      let fname = text::slice(fk, pfx.len(), fk.len() - pfx.len())
+      let fname = r2_slice_bytes(fk, pfx.len(), fk.len() - pfx.len())
       cur = r3_record_mut_field(base, fname, cur)
   match items_opt
     Some(fields) =>
@@ -347,7 +347,7 @@ fn r64b_assign_target_code(l: Json, rhs_code: String, self_ty: String, st: R2Sta
     None => ()
   let lo = r2_lower_expr(l, self_ty, st, false)
   if ends_with(lo.code, ".get()")
-    let base = text::slice(lo.code, 0, lo.code.len() - 6)
+    let base = r2_slice_bytes(lo.code, 0, lo.code.len() - 6)
     return r2_expr_ok_pre(lo.state, base + ".set(" + rhs_code + ")", pre + lo.prelude)
   if r2_j_str(l, "kind") == "field"
     return r64b_lower_field_assign_fallback(l, rhs_code, self_ty, lo.state, pre + lo.prelude)
@@ -373,7 +373,7 @@ fn r64b_lower_field_assign_fallback(left: Json, rhs_code: String, self_ty: Strin
       return r2_expr_ok_pre(ro.state, ro.code + "." + fname + ".set(" + rhs_code + ")", pre + ro.prelude)
     let uty = if rty_res != "" { rty_res } else { rty }
     if ends_with(ro.code, ".get()")
-      let rbase = text::slice(ro.code, 0, ro.code.len() - 6)
+      let rbase = r2_slice_bytes(ro.code, 0, ro.code.len() - 6)
       return r2_expr_ok_pre(ro.state, rbase + ".set(" + uty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d)", pre + ro.prelude)
     if r2_j_str(recv, "kind") == "path" and r2_join_path(recv, "path").len() == 1 and ro.code != "self"
       return r2_expr_ok_pre(ro.state, ro.code + " = " + uty + " \u007b .." + ro.code + ", " + fname + ": " + rhs_code + " \u007d", pre + ro.prelude)
@@ -408,7 +408,7 @@ fn r64b_lower_compound_fallback(left: Json, bop: String, rhs_code: String, self_
   else
     rhs_code
   if ends_with(lo.code, ".get()")
-    let base = text::slice(lo.code, 0, lo.code.len() - 6)
+    let base = r2_slice_bytes(lo.code, 0, lo.code.len() - 6)
     return r2_expr_ok_pre(st_eff, base + ".set(" + lo.code + " " + eff_op + " (" + rhs_eff + "))", pre + lo.prelude)
   if r2_j_str(left, "kind") == "field"
     return r64b_lower_field_assign_fallback(left, lo.code + " " + eff_op + " (" + rhs_eff + ")", self_ty, st_eff, pre + lo.prelude)
@@ -501,17 +501,17 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
   if mname == "clear" and margs.len() == 0 and not r_code.contains(".")
     if r_eff_kind == "map"
       if ends_with(r_code, ".get()")
-        let base = text::slice(r_code, 0, r_code.len() - 6)
+        let base = r2_slice_bytes(r_code, 0, r_code.len() - 6)
         return Some(r2_expr_ok_pre(st, base + ".set(Map::new())", r_pre))
       return Some(r2_expr_ok_pre(st, r_code + " = Map::new()", r_pre))
     if r_eff_kind == "list"
       if ends_with(r_code, ".get()")
-        let base = text::slice(r_code, 0, r_code.len() - 6)
+        let base = r2_slice_bytes(r_code, 0, r_code.len() - 6)
         return Some(r2_expr_ok_pre(st, base + ".set([])", r_pre))
       return Some(r2_expr_ok_pre(st, r_code + " = []", r_pre))
     if r_eff_kind == "string"
       if ends_with(r_code, ".get()")
-        let base = text::slice(r_code, 0, r_code.len() - 6)
+        let base = r2_slice_bytes(r_code, 0, r_code.len() - 6)
         return Some(r2_expr_ok_pre(st, base + ".set(\"\")", r_pre))
       return Some(r2_expr_ok_pre(st, r_code + " = \"\"", r_pre))
   if mname == "push_back" and margs.len() == 1
@@ -520,7 +520,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
   if mname == "pop_front" and margs.len() == 0 and r_eff_kind != "lru"
     let (tmp, s1) = r2_fresh_temp(r2_add_import(st, "std::list"), "_pf")
     let upd = if ends_with(r_code, ".get()")
-      let base = text::slice(r_code, 0, r_code.len() - 6)
+      let base = r2_slice_bytes(r_code, 0, r_code.len() - 6)
       base + ".set(list::drop(" + r_code + ", 1))"
     else
       r_code + " = list::drop(" + r_code + ", 1)"
@@ -569,7 +569,23 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
   doc = json::put(doc, "type_home", json::from(cat.type_home))
   doc = json::put(doc, "fn_home", json::from(cat.fn_home))
   doc = json::put(doc, "const_home", json::from(cat.const_home))
-  doc = json::put(doc, "reexports", json::from(cat.reexports))
+  doc = json::put(doc, "reexports", json::from(cat.public_reexports))
+  let types = r2_public_exports(pkg_name, cat.type_home, cat.pub_types)
+  let functions = r2_public_exports(pkg_name, cat.fn_home, cat.pub_fns)
+  let constants = r2_public_exports(pkg_name, cat.const_home, cat.pub_consts)
+  var names: Map<String, String> = Map::new()
+  for key in map::keys(types)
+    let canonical = types.get(key).unwrap_or("")
+    names = names.insert(r2_last_seg(text::split(canonical, "::")), canonical)
+  var aliases: Map<String, String> = Map::new()
+  for key in map::keys(cat.export_type_aliases)
+    if cat.pub_types.get(key) == Some(true)
+      let raw = cat.export_type_aliases.get(key).unwrap_or("")
+      aliases = aliases.insert(key, r64g_qualify_dep_alias_types(raw, pkg_name, names))
+  doc = json::put(doc, "exported_types", json::from(r2_flatten_reexports(pkg_name, types, cat.dep_mod_types, cat)))
+  doc = json::put(doc, "exported_aliases", json::from(r2_flatten_reexports(pkg_name, aliases, cat.dep_type_aliases, cat)))
+  doc = json::put(doc, "exported_functions", json::from(r2_flatten_reexports(pkg_name, functions, cat.dep_mod_fns, cat)))
+  doc = json::put(doc, "exported_constants", json::from(r2_flatten_reexports(pkg_name, constants, cat.dep_consts, cat)))
   doc = json::put(doc, "glob_reexports", json::from(cat.glob_reexports))
   doc = json::put(doc, "type_aliases", json::from(cat.export_type_aliases))
   doc = json::put(doc, "generic_type_aliases", json::from(cat.generic_type_aliases))
@@ -784,6 +800,38 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     dc = dc.insert(pkg_key + "::" + val, q)
     if not mod_s.contains("::") and dc.get(pkg_key + "::" + r2_const_fn_name(sym)) == None
       dc = dc.insert(pkg_key + "::" + r2_const_fn_name(sym), q)
+  let exported_types = r64b_json_str_map(doc, "exported_types")
+  for k in map::keys(exported_types)
+    let target = exported_types.get(k).unwrap_or("")
+    dmt = dmt.insert(pkg_key + "::" + k, target)
+    if starts_with(k, "crate::")
+      dt = dt.insert(pkg_key + "::" + r64f_drop_prefix(k, 7), target)
+  let exported_functions = r64b_json_str_map(doc, "exported_functions")
+  for k in map::keys(exported_functions)
+    let target = exported_functions.get(k).unwrap_or("")
+    dmf = dmf.insert(pkg_key + "::" + k, target)
+    if starts_with(k, "crate::")
+      df = df.insert(pkg_key + "::" + r2_safe_fn_name(r64f_drop_prefix(k, 7)), target)
+  let exported_aliases = r64b_json_str_map(doc, "exported_aliases")
+  for k in map::keys(exported_aliases)
+    let target = exported_aliases.get(k).unwrap_or("")
+    dta = dta.insert(pkg_key + "::" + k, target)
+    if starts_with(k, "crate::")
+      dt = dt.insert(pkg_key + "::" + r64f_drop_prefix(k, 7), target)
+  let exported_constants = r64b_json_str_map(doc, "exported_constants")
+  for k in map::keys(exported_constants)
+    let target = exported_constants.get(k).unwrap_or("")
+    let access = pkg_key + "::" + k
+    dmf = dmf.insert(access, target)
+    dc = dc.insert(access, target)
+    if starts_with(k, "crate::")
+      dc = dc.insert(pkg_key + "::" + r2_const_fn_name(r64f_drop_prefix(k, 7)), target)
+  var dep_pkgs = cat.dep_pkgs.insert(pkg_key, true)
+  for target in map::values(exported_types) + map::values(exported_functions) + map::values(exported_constants)
+    match r64_extract_dep_from_code(target)
+      Some(owner) =>
+        dep_pkgs = dep_pkgs.insert(owner, true)
+      None => ()
   for k in map::keys(re)
     if k.contains("#")
       continue
@@ -825,7 +873,7 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
       None => dgta
   Some(R3CrateCatalog {
     ..cat,
-    dep_pkgs: cat.dep_pkgs.insert(pkg_key, true),
+    dep_pkgs: dep_pkgs,
     dep_types: dt,
     dep_mod_types: dmt,
     dep_fns: df,
@@ -853,6 +901,9 @@ fn r64b_follow_dep_reexport(pkg_key: String, mod_s: String, sym: String, cat: R3
   while hops < 6
     if cur_m == "__raw__"
       break
+    let key = pkg_key + "::" + cur_m + "::" + cur_s
+    if cat.dep_mod_types.get(key) != None or cat.dep_type_aliases.get(key) != None or cat.dep_mod_fns.get(key) != None or cat.dep_consts.get(key) != None
+      break
     match cat.dep_reexports.get(pkg_key + "::" + cur_m + "::" + cur_s)
       Some(target) =>
         let parts = text::split(target, "::")
@@ -876,6 +927,13 @@ fn r64b_follow_dep_reexport(pkg_key: String, mod_s: String, sym: String, cat: R3
     hops = hops + 1
   (cur_m, cur_s)
 
+fn r64b_note_type_imports(ty: String, st: R2State) -> R2State
+  var cur = st
+  for package in map::keys(st.dep_pkgs)
+    if ty.contains(package + "::")
+      cur = r2_add_import(cur, package)
+  cur
+
 fn r64b_resolve_dep_type_in_state(p0: String, mid_mod: String, sym: String, st: R2State) -> Option<(String, R2State)>
   var cur_m = mid_mod
   var cur_s = sym
@@ -884,10 +942,10 @@ fn r64b_resolve_dep_type_in_state(p0: String, mid_mod: String, sym: String, st: 
     if cur_m == "__raw__"
       return Some((cur_s, st))
     match st.dep_type_aliases.get(p0 + "::" + cur_m + "::" + cur_s)
-      Some(al) => return Some((al, r2_add_import(st, p0)))
+      Some(al) => return Some((al, r64b_note_type_imports(al, r2_add_import(st, p0))))
       None => ()
     match st.dep_mod_types.get(p0 + "::" + cur_m + "::" + cur_s)
-      Some(q) => return Some((q, r2_add_import(st, p0)))
+      Some(q) => return Some((q, r64_note_dep_import(q, st)))
       None => ()
     match st.dep_reexports.get(p0 + "::" + cur_m + "::" + cur_s)
       Some(target) =>
@@ -1118,7 +1176,7 @@ fn r64b_lower_ref_res_method(recv_code: String, self_ty: String, method: String,
       Some(t) => t
       None =>
         if starts_with(recv_code, "self.") and self_ty != ""
-          let f_nm = text::slice(recv_code, 5, recv_code.len() - 5)
+          let f_nm = r2_slice_bytes(recv_code, 5, recv_code.len() - 5)
           match st1.field_kinds.get(r3_base_type_name(self_ty) + "::" + f_nm)
             Some(ft) => ft
             None => ""

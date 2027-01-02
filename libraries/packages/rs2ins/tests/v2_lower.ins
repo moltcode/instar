@@ -226,3 +226,90 @@ test v2_wave15_contextual_callback_refs_and_future_outputs
   let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
   assert(lowered.source.contains("fn() -> Task<Result<Option<(Int, Bool)>, String>>"))
   check_v2_run(lowered.source + "\n\nfn main() -> Unit\n  assert(update() == 4)\n")
+
+test v2_wave15_fixed_array_values
+  let rust = "
+const BASE: usize = 2;
+pub fn fixed() -> [i64; BASE + 1] \u007b
+    std::array::from_fn(|index| index as i64 + 2)
+\u007d
+pub fn values() -> [i64; 3] \u007b
+    let defaulted: [i64; 3] = [Default::default(); 3];
+    let items: [i64; 3] = std::array::from_fn(|index| index as i64);
+    [defaulted[2], items[2], fixed()[2]]
+\u007d
+pub fn repeated(next_value: fn() -> i64) -> [i64; 3] \u007b
+    [next_value(); 3]
+\u007d
+pub fn repeat_const() -> [i64; 2] \u007b [const \u007b 9 \u007d; 2] \u007d
+"
+  let result = v2_lower_sample(rust, rs2ins::wave5_options())
+  let check = "test array_values\n  assert(fixed() == [2, 3, 4])\n  assert(values() == [0, 2, 4])\n  let calls = Ref::new(0)\n  assert(repeated(|| \u007b calls.update(|n| n + 1); calls.get() \u007d) == [1, 1, 1] and calls.get() == 1)\n  assert(repeat_const() == [9, 9])\n"
+  match w5_run_instar_test(result.source, check)
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(result.source + "\n" + reason)
+      assert(false)
+
+test v2_wave15_let_chain_else_values
+  let rust = "
+pub fn branch(value: Option<i64>, fallback: i64) -> i64 \u007b
+    if let Some(n) = value && n > 0 \u007b
+        let twice = n * 2;
+        twice + 1
+    \u007d else \u007b
+        assert!(fallback != 0);
+        fallback
+    \u007d
+\u007d
+pub fn guarded(value: Option<i64>) -> i64 \u007b
+    match value \u007b
+        Some(n) if Some(n).filter(|&v| v > 3).is_some() => n,
+        _ => 0,
+    \u007d
+\u007d
+"
+  let result = v2_lower_sample(rust, rs2ins::wave5_options())
+  let check = "test let_chain\n  assert(branch(Some(5), 0) == 11)\n  assert(branch(Some(0), 4) == 4)\n  assert(branch(None, 8) == 8)\n  assert(guarded(Some(5)) == 5 and guarded(Some(2)) == 0 and guarded(None) == 0)\n"
+  match w5_run_instar_test(result.source, check)
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(result.source + "\n" + reason)
+      assert(false)
+
+test v2_wave15_utf8_lowered_expression_slices
+  let rust = "pub fn label() -> String \u007b Ok::<String, std::sync::PoisonError<String>>(String::from(\"·⌘×\")).unwrap_or_else(|error| error.into_inner()) \u007d\n"
+  let result = v2_lower_sample(rust, rs2ins::wave5_options())
+  let check = "test utf8_label\n  assert(label() == \"·⌘×\")\n"
+  match w5_run_instar_test(result.source, check)
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(result.source + "\n" + reason)
+      assert(false)
+
+test v2_wave15_let_else_ignores_tuple_fields
+  let rust = "pub fn sum(pair: Option<(i64, i64, i64)>) -> i64 \u007b let Some((a, _, b)) = pair else \u007b return 0; \u007d; a + b \u007d\n"
+  let result = v2_lower_sample(rust, rs2ins::wave5_options())
+  let check = "test let_else_tuple\n  assert(sum(Some((2, 50, 3))) == 5 and sum(None) == 0)\n"
+  assert(w5_run_instar_test(result.source, check) == Ok(()))
+
+test v2_wave15_path_command_and_duration_methods
+  let rust = "
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+pub fn path_name(root: &Path) -> String \u007b root.join(\"log.txt\").display().to_string() \u007d
+pub fn passed() -> bool \u007b
+    let mut command = Command::new(\"/bin/sh\");
+    command.arg(\"-c\").arg(\"exit 0\");
+    match command.status() \u007b Ok(status) => status.success(), Err(_) => false \u007d
+\u007d
+pub fn milliseconds(n: u64) -> u128 \u007b Duration::from_millis(n + 1).as_millis() \u007d
+"
+  let result = v2_lower_sample(rust, rs2ins::wave5_options())
+  let check = "test system_operations\n  assert(path_name(\"/tmp\") == \"/tmp/log.txt\")\n  assert(passed() and milliseconds(41) == 42)\n"
+  match w5_run_instar_test(result.source, check)
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(result.source + "\n" + reason)
+      assert(false)

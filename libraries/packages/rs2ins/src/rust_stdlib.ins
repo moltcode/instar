@@ -53,6 +53,7 @@ fn r2_std_type(path: List<String>, st: R2State) -> Option<R2TypeOut>
     "std::fs::File" | "fs::File" => Some(R2TypeOut { code: "File", state: r2_add_import(st, "std::fs") })
     "std::fs::Metadata" | "fs::Metadata" => Some(R2TypeOut { code: "StatInfo", state: r2_add_import(st, "std::fs") })
     "std::fs::DirEntry" | "fs::DirEntry" => Some(R2TypeOut { code: "DirEntry", state: r2_add_import(st, "std::fs") })
+    "std::process::Command" | "process::Command" => Some(R2TypeOut { code: "process::CommandBuilder", state: r2_add_import(st, "std::process") })
     "std::path::Path" | "std::path::PathBuf" | "std::ffi::OsString" | "std::ffi::OsStr" => Some(R2TypeOut { code: "String", state: st })
     "base64::DecodeError" => Some(R2TypeOut { code: "String", state: st })
     "x25519_dalek::StaticSecret" | "x25519_dalek::PublicKey" => Some(R2TypeOut { code: "Bytes", state: st })
@@ -109,7 +110,7 @@ fn r2_std_call(path: List<String>, types: List<Json>, args: List<Json>, acodes: 
   None
 
 fn r2_std_system_call(qualified: String, args: List<String>, pre: List<String>, st: R2State) -> Option<R2ExprOut>
-  let name = if starts_with(qualified, "std::") { text::slice(qualified, 5, qualified.len() - 5) } else { qualified }
+  let name = if starts_with(qualified, "std::") { r2_slice_bytes(qualified, 5, qualified.len() - 5) } else { qualified }
   let (target, module, arity) = match name
     "fs::remove_file" => ("fs::remove_file", "std::fs", 1)
     "fs::create_dir_all" => ("fs::mkdir_all", "std::fs", 1)
@@ -143,11 +144,12 @@ fn r2_std_system_call(qualified: String, args: List<String>, pre: List<String>, 
 
 fn r2_std_path_method(method: String, receiver: String, args: List<Json>, self_ty: String, st: R2State, pre: List<String>) -> Option<R2ExprOut>
   let (target, module, arity) = match method
+    "join" => ("path::join", "std::path", 1)
     "parent" | "file_name" => ("path::" + method, "std::path", 0)
     "with_extension" | "with_file_name" => ("path::" + method, "std::path", 1)
     "is_file" | "is_dir" | "exists" | "try_exists" => ("fs::" + method, "std::fs", 0)
     "as_bytes" => ("bytes", "", 0)
-    "as_path" | "as_os_str" | "to_path_buf" | "into_os_string" | "to_string_lossy" => ("", "", 0)
+    "display" | "as_path" | "as_os_str" | "to_path_buf" | "into_os_string" | "to_string_lossy" => ("", "", 0)
     "to_str" => ("Some", "", 0)
     _ => return None
   if arity != args.len() { return None }
@@ -163,7 +165,7 @@ fn r2_base64_method(recv: Json, method: String, args: List<Json>, self_ty: Strin
   let prefix = "base64::engine::general_purpose::"
   if not starts_with(path, prefix)
     return None
-  let engine = text::slice(path, prefix.len(), path.len() - prefix.len())
+  let engine = r2_slice_bytes(path, prefix.len(), path.len() - prefix.len())
   if not ["STANDARD", "STANDARD_NO_PAD", "URL_SAFE", "URL_SAFE_NO_PAD"].contains(engine)
     return None
   let padded = not ends_with(engine, "_NO_PAD")
@@ -313,6 +315,12 @@ fn r2_coerce_byte_collection(expected: String, expr: Json, code: String, self_ty
     return ("bytes::to_list(" + code + ")", r2_add_import(st, "std::bytes"))
   (code, st)
 
+fn r2_coerce_rust_display(expr: Json, code: String, self_ty: String, st: R2State) -> String
+  let kind = r3_base_type_name(r3_infer_expr_kind(expr, self_ty, st))
+  if st.inherent_methods.get(kind + "::display_str") == Some(true)
+    return "(" + code + ").display_str()"
+  code
+
 fn r2_lower_value_with_conversion(expr: Json, expected: String, self_ty: String, st: R2State, stmt_pos: Bool) -> R2ExprOut
   if expected != "" and r2_j_str(expr, "kind") == "method_call" and r2_j_str(expr, "name") == "into" and r2_j_arr(expr, "args").len() == 0
     let receiver = r2_j_get(expr, "receiver").unwrap_or(Null)
@@ -321,4 +329,12 @@ fn r2_lower_value_with_conversion(expr: Json, expected: String, self_ty: String,
         let lowered = r2_lower_expr(receiver, self_ty, r64_note_dep_import(method, st), false)
         return r2_expr_ok_pre(lowered.state, method + "(" + lowered.code + ")", lowered.prelude)
       None => ()
-  r2_lower_expr(expr, self_ty, st, stmt_pos)
+  let value = r2_lower_expr(expr, self_ty, st, stmt_pos)
+  if expected == "gpui::Hsla" and starts_with(value.code, "gpui::Rgba {")
+    return R2ExprOut { ..value, code: "(" + value.code + ").to_hsla()" }
+  if expected == "String"
+    let code = r2_coerce_rust_display(expr, value.code, self_ty, value.state)
+    if r2_j_str(expr, "kind") == "method_call" and r2_j_str(expr, "name") == "collect" and code.contains(".map(") and not starts_with(code, "text::join(")
+      return r2_expr_ok_pre(r2_add_import(value.state, "std::text"), "text::join(" + code + ", \"\")", value.prelude)
+    return R2ExprOut { ..value, code: code }
+  value

@@ -403,7 +403,7 @@ fn r3b_extract_struct_pat_fields_mut(pat: Json, ev_var: String, self_ty: String,
   var out_lets: List<String> = []
   for l in lets
     if starts_with(l, "let ") and l.contains(" = ")
-      let rest = text::slice(l, 4, l.len() - 4)
+      let rest = r2_slice_bytes(l, 4, l.len() - 4)
       let lhs = List::at(text::split(rest, " = "), 0)
       out_lets = match mut_vars.get(lhs)
         Some(true) => out_lets + ["var " + rest]
@@ -734,14 +734,14 @@ fn r3b_resolve_mod_alias(seg0: String, st: R2State) -> Option<String>
     None => None
 
 fn r3b_is_vec_ref_var(code: String, st: R2State) -> Bool
-  let base = if ends_with(code, ".get()") { text::slice(code, 0, code.len() - 6) } else { code }
+  let base = if ends_with(code, ".get()") { r2_slice_bytes(code, 0, code.len() - 6) } else { code }
   st.ref_vec_vars.contains(base)
 
 fn r3b_assign_bytes_expr(r_code: String, rhs: String, st: R2State) -> String
   if r_code == "_"
     return if rhs == "None" or rhs == "[]" { "()" } else { "let _ = " + rhs }
   if ends_with(r_code, ".get()")
-    let base = text::slice(r_code, 0, r_code.len() - 6)
+    let base = r2_slice_bytes(r_code, 0, r_code.len() - 6)
     return base + ".set(" + rhs + ")"
   if r3b_is_vec_ref_var(r_code, st)
     return r_code + ".set(" + rhs + ")"

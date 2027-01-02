@@ -1,0 +1,77 @@
+import std::bytes
+import std::option
+import ui
+
+pub struct SvgDimensions
+  w: Float
+  h: Float
+
+pub fn SvgDimensions::width(self) -> Float
+  self.w
+
+pub fn SvgDimensions::height(self) -> Float
+  self.h
+
+pub struct SvgSource
+  data: Bytes
+  dimensions: SvgDimensions
+
+pub fn SvgSource::from_bytes(data: Bytes) -> Result<SvgSource, String>
+  match ui::svg_dimensions(data)
+    Some((w, h)) => Ok(SvgSource { data, dimensions: SvgDimensions { w, h } })
+    None => Err("invalid SVG dimensions")
+
+pub fn SvgSource::size(self) -> SvgDimensions
+  self.dimensions
+
+pub struct SvgTransform
+  sx: Float
+  sy: Float
+  tx: Float
+  ty: Float
+
+pub fn SvgTransform::from_scale(sx: Float, sy: Float) -> SvgTransform
+  SvgTransform { sx, sy, tx: 0.0, ty: 0.0 }
+
+pub fn SvgTransform::post_translate(self, x: Float, y: Float) -> SvgTransform
+  SvgTransform { ..self, tx: self.tx + x, ty: self.ty + y }
+
+pub struct SvgPixmap
+  width: Int
+  height: Int
+  pixels: Ref<Bytes>
+
+pub fn SvgPixmap::new(width: Int, height: Int) -> Option<SvgPixmap>
+  if width < 1 or height < 1 or width > 4096 or height > 4096
+    return None
+  Some(SvgPixmap { width, height, pixels: Ref::new(bytes::zeroes(width * height * 4)) })
+
+pub fn SvgPixmap::take(self) -> Bytes
+  self.pixels.get()
+
+pub fn render_svg(source: SvgSource, transform: SvgTransform, pixmap: SvgPixmap) -> Unit
+  match ui::svg_render_premultiplied(source.data, pixmap.width, pixmap.height, transform.sx, transform.sy, transform.tx, transform.ty)
+    Some(pixels) => pixmap.pixels.set(pixels)
+    None => ()
+
+pub struct RawImageFrame
+  width: Int
+  height: Int
+  pixels: Bytes
+
+pub fn RawImageFrame::from_bytes(width: Int, height: Int, pixels: Bytes) -> Option<RawImageFrame>
+  if width <= 0 or height <= 0 or width > 4096 or height > 4096 or pixels.len() != width * height * 4
+    return None
+  Some(RawImageFrame { width, height, pixels })
+
+pub fn RenderImage::from_bgra(frame: RawImageFrame) -> RenderImage
+  let data = frame.pixels
+  let rgba = bytes::builder()
+  for i in 0..(data.len() / 4)
+    let offset = i * 4
+    bytes::push_u8(rgba, data[offset + 2])
+    bytes::push_u8(rgba, data[offset + 1])
+    bytes::push_u8(rgba, data[offset])
+    bytes::push_u8(rgba, data[offset + 3])
+  let pixels = bytes::finish(rgba)
+  RenderImage { width: frame.width, height: frame.height, pixels, handle: gpui::native_image_handle(frame.width, frame.height, pixels) }

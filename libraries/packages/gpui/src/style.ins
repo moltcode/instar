@@ -171,6 +171,17 @@ fn cursor_code(cursor: CursorStyle) -> Int
     CursorResizeUpLeftDownRight => 7
     CursorResizeUpRightDownLeft => 8
 
+pub trait ColorValue
+  fn to_rgba_value(self) -> Rgba
+
+impl ColorValue for Rgba
+  fn to_rgba_value(self) -> Rgba
+    self
+
+impl ColorValue for Hsla
+  fn to_rgba_value(self) -> Rgba
+    self.to_rgba()
+
 pub trait BackgroundValue
   fn apply_background(self, style: Style) -> Style
 
@@ -217,8 +228,8 @@ pub trait Styled
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, round_full: true } })
   fn border_1(self) -> Self
     self.with_style(Style { ..self.get_style(), border_width: 1 })
-  fn border_color(self, color: Rgba) -> Self
-    self.with_style(Style { ..self.get_style(), border_color: color })
+  fn border_color<C: ColorValue>(self, color: C) -> Self
+    self.with_style(Style { ..self.get_style(), border_color: color.to_rgba_value() })
   fn w(self, pixels: Float) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, width_px: pixels, flow: ui::Flow { ..current.flow, width_fraction: None } })
@@ -390,6 +401,9 @@ pub trait Styled
   fn hover(self, color: Rgba) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, hover: Some(color.packed()) } })
+  fn hover_opacity(self, opacity: Float) -> Self
+    let current = self.get_style()
+    self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, hover_opacity: Some(math::clamp_f(opacity, 0.0, 1.0)) } })
   fn active(self, color: Rgba) -> Self
     let current = self.get_style()
     self.with_style(Style { ..current, decoration: ui::Decoration { ..current.decoration, active: Some(color.packed()) } })
@@ -520,6 +534,9 @@ pub fn Div::bottom(self, pixels: Float) -> Div
 pub fn Div::bottom_0(self) -> Div
   self.bottom(0.0)
 
+pub fn Div::inset(self, pixels: Pixels) -> Div
+  self.top(pixels).right(pixels).bottom(pixels.as_float()).left(pixels)
+
 pub fn Div::inset_0(self) -> Div
   self.top_0().bottom_0().left_0().right_0()
 
@@ -561,6 +578,10 @@ pub fn Div::border_l_1(self) -> Div
   let style = self.style
   self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, border_left: 1 } })
 
+pub fn Div::border_l_2(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, border_left: 2 } })
+
 pub fn Div::border_r_1(self) -> Div
   let style = self.style
   self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, border_right: 1 } })
@@ -579,6 +600,10 @@ pub fn Div::ml(self, pixels: Pixels) -> Div
   let style = self.style
   let margin = ui::Insets { ..style.flow.margin, left: pixel_int(pixels.f0) }
   self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, margin } })
+
+pub fn Div::mt_auto(self) -> Div
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, margin_top_auto: true } })
 
 pub fn Div::mb(self, pixels: Pixels) -> Div
   let style = self.style
@@ -664,6 +689,11 @@ pub fn Div::on_mouse_down(self, button: MouseButton, handler: fn(MouseDownEvent,
   let events = self.events
   let id = if events.id == "" { "$mouse:{gpui::next_id()}" } else { events.id }
   Div { ..self, events: Listeners { ..events, id, mouse_down: events.mouse_down + [(button, handler)] } }
+
+pub fn Div::on_mouse_up(self, button: MouseButton, handler: fn(MouseUpEvent, Window, Context) -> Unit) -> Div
+  let events = self.events
+  let id = if events.id == "" { "$mouse:{gpui::next_id()}" } else { events.id }
+  Div { ..self, events: Listeners { ..events, id, mouse_up: events.mouse_up + [(button, handler)] } }
 
 pub fn Div::on_click(self, action: String) -> Div
   Div { ..self, click_id: action }

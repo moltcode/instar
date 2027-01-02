@@ -419,6 +419,13 @@ fn r64k_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let i_c = List::at(ac, 0)
     let s_c = List::at(ac, 1)
     return Some(r64e_assign_recv_ast(recv, r_code, "rs_str_replace_range(" + r_code + ", " + i_c + ", " + i_c + ", " + s_c + ")", self_ty, s1, r_pre + ap))
+  if mname == "swap" and margs.len() == 2 and r_eff_kind == "list"
+    let (codes, pre, cur) = r2_lower_args(margs, self_ty, R2State { ..st, needs_list_set_helper: true })
+    let (first, s1) = r2_fresh_temp(cur, "_swap_index")
+    let (second, s2) = r2_fresh_temp(s1, "_swap_index")
+    let bindings = ["let " + first + " = " + List::at(codes, 0), "let " + second + " = " + List::at(codes, 1)]
+    let swapped = "rs_list_set(rs_list_set(" + r_code + ", " + first + ", " + r_code + "[" + second + "]), " + second + ", " + r_code + "[" + first + "])"
+    return Some(r64e_assign_recv_ast(recv, r_code, swapped, self_ty, s2, r_pre + pre + bindings))
   if mname == "swap" and margs.len() == 2
     let is_ref_get_sw = ends_with(r_code, ".get()")
     let a1_sw = List::at(margs, 1)

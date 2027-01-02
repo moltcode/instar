@@ -319,7 +319,7 @@ fn r3_base_type_name(ty_code: String) -> String
   if ty_code == "" or starts_with(ty_code, "fn(") or starts_with(ty_code, "dyn ") or starts_with(ty_code, "(")
     return ""
   let no_ref = if starts_with(ty_code, "Ref<") and ends_with(ty_code, ">")
-    text::slice(ty_code, 4, ty_code.len() - 5)
+    r2_slice_bytes(ty_code, 4, ty_code.len() - 5)
   else
     ty_code
   let head = List::at(text::split(no_ref, "<"), 0)
@@ -504,7 +504,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           match st.var_types.get(rvn)
             Some(vt) =>
               if starts_with(vt, "List<") and ends_with(vt, ">")
-                return r3_base_type_name(text::slice(vt, 5, vt.len() - 6))
+                return r3_base_type_name(r2_slice_bytes(vt, 5, vt.len() - 6))
             None => ()
         if r3_infer_expr_kind(rv, self_ty, st) == "string"
           return "string"
@@ -517,6 +517,8 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           let segs = r2_join_path(r, "path")
           let last = r2_last_seg(segs)
           if last == "from"
+            if segs.len() > 1 and ["f32", "f64"].contains(List::at(segs, segs.len() - 2))
+              return "float"
             match r2_std_path(segs, st)
               "x25519_dalek::StaticSecret::from" => return "x25519_secret"
               "x25519_dalek::PublicKey::from" => return "x25519_public"

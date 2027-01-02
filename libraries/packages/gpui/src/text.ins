@@ -27,6 +27,13 @@ impl TextValue for SharedString
   fn as_text(self) -> String
     self.value
 
+impl TextValue for Int
+  fn as_text(self) -> String
+    text(self)
+
+pub fn display_text<T: TextValue>(value: T) -> String
+  value.as_text()
+
 pub struct Font
   family: String
   weight: FontWeight

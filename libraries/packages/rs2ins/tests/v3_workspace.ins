@@ -171,3 +171,78 @@ test v3_wave15_gpui_colors_ids_and_mutating_paths
   assert(package != "")
   v3_wave15_run_package(package)
   let _ = fs::remove_all(root)
+
+test v3_wave15_transitive_public_reexports
+  let root = fs::temp_dir("rs2ins-reexports-").unwrap_or("")
+  assert(root != "")
+  let model_rs = "
+pub mod internal \u007b
+    pub struct Packet \u007b pub value: i64 \u007d
+    pub fn packet() -> Packet \u007b Packet \u007b value: 8 \u007d \u007d
+    pub const CAPACITY: i64 = 3;
+\u007d
+pub type Count = i64;
+pub use internal::\u007bPacket, packet, CAPACITY\u007d;
+"
+  let model = v3_wave15_lower_package(root, "model_base", "", model_rs, Map::new(), "").unwrap_or("")
+  assert(model != "")
+  let facade_rs = "
+pub use model_base::*;
+pub use model_base::internal::Packet as Aliased;
+pub mod nested \u007b
+    pub use model_base::\u007bPacket as Nested, packet as create\u007d;
+\u007d
+use model_base::Packet as Private;
+"
+  let model_dep = "model_base = \u007b path = \"../model_base\" \u007d\n"
+  let facade = v3_wave15_lower_package(root, "model_facade", model_dep, facade_rs, Map::new().insert("model_base", model), "").unwrap_or("")
+  assert(facade != "")
+  let exports = fs::read_file(facade + "/rs2ins_exports.json").unwrap_or("")
+  assert(exports.contains("crate::Aliased") and exports.contains("crate::Packet") and not exports.contains("crate::Private"))
+  let next_rs = "pub use model_facade::\u007bAliased as PublicPacket, packet\u007d;\npub use model_facade::nested::*;\npub use model_facade::Count;\n"
+  let facade_dep = "model_facade = \u007b path = \"../model_facade\" \u007d\n"
+  let next = v3_wave15_lower_package(root, "model_next", facade_dep, next_rs, Map::new().insert("model_facade", facade), "").unwrap_or("")
+  assert(next != "")
+  let use_rs = "
+use model_next::\u007bCount, Nested, PublicPacket, create\u007d;
+fn make() -> PublicPacket \u007b model_next::packet() \u007d
+fn main() \u007b
+    let n: Nested = create();
+    let count: Count = n.value;
+    assert!(count == 8);
+    assert!(make().value == 8);
+\u007d
+"
+  let next_dep = "model_next = \u007b path = \"../model_next\" \u007d\n"
+  let app = v3_wave15_lower_package(root, "model_app", next_dep, use_rs, Map::new().insert("model_next", next), "").unwrap_or("")
+  assert(app != "")
+  v3_wave15_run_package(app)
+  let _ = fs::remove_all(root)
+
+test v3_wave15_svg_pixmap_and_frame
+  let root = fs::temp_dir("rs2ins-svg-image-").unwrap_or("")
+  assert(root != "")
+  let rust = "
+use gpui::RenderImage;
+fn icon(svg: &[u8]) -> Option<RenderImage> \u007b
+    let opts = resvg::usvg::Options::default();
+    let tree = resvg::usvg::Tree::from_data(svg, &opts).ok()?;
+    let size = tree.size();
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(3, 2)?;
+    let transform = resvg::tiny_skia::Transform::from_scale(size.width(), size.height()).post_translate(1.0, 0.0);
+    resvg::render(&tree, transform, &mut pixmap.as_mut());
+    let mut pixels = pixmap.take();
+    for p in pixels.chunks_exact_mut(4) \u007b p.swap(0, 2); \u007d
+    let frame = image::RgbaImage::from_raw(3, 2, pixels)?;
+    Some(RenderImage::new(vec![image::Frame::new(frame)]))
+\u007d
+"
+  let gpui = v2_root() + "/libraries/packages/gpui"
+  let package = v3_wave15_lower_package(root, "svg_image_example", "gpui = \"0.1\"\n", rust, Map::new(), gpui).unwrap_or("")
+  assert(package != "")
+  let src = path::join(package, "src/lib.ins")
+  let generated = fs::read_file(src).unwrap_or("")
+  let runner = "\nfn main() -> Unit\n  let svg = bytes(\"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><path d='M0 0h1v1H0z' fill='#ff0000'/></svg>\")\n  match icon(svg)\n    Some(image) =>\n      let pixels = image.as_bytes()\n      assert(pixels.len() == 24 and pixels[3] == 0 and pixels[4] == 255 and pixels[5] == 0 and pixels[6] == 0 and pixels[7] == 255)\n    None => assert(false)\n"
+  assert(fs::write_file(src, generated + runner) == Ok(()))
+  v3_wave15_run_package(package)
+  let _ = fs::remove_all(root)

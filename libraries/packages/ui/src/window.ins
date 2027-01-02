@@ -338,3 +338,12 @@ pub fn run<S>(window: Window, initial: S, view: fn(S) -> Node, update: fn(S, Act
   ui::native_close()
   let _ = send(pid, Finish)
   result
+
+extern fn ui::native_svg_dimensions(data: Bytes) -> Option<(Float, Float)>
+extern fn ui::native_svg_render_premultiplied(data: Bytes, width: Int, height: Int, sx: Float, sy: Float, tx: Float, ty: Float) -> Option<Bytes>
+
+pub fn svg_dimensions(data: Bytes) -> Option<(Float, Float)>
+  ui::native_svg_dimensions(data)
+
+pub fn svg_render_premultiplied(data: Bytes, width: Int, height: Int, sx: Float, sy: Float, tx: Float, ty: Float) -> Option<Bytes>
+  ui::native_svg_render_premultiplied(data, width, height, sx, sy, tx, ty)

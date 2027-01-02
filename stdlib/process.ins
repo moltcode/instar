@@ -64,3 +64,53 @@ extern fn instar_process_id() -> Int
 
 fn process::id() -> Int
   instar_process_id()
+
+struct CommandBuilder
+  executable: String
+  arguments: Ref<List<String>>
+  directory: Ref<String>
+  environment: Ref<Map<String, String>>
+
+struct ExitStatus
+  exit_code: Int
+
+struct CommandOutput
+  stdout: Bytes
+  stderr: Bytes
+  status: ExitStatus
+
+fn process::command(executable: String) -> CommandBuilder
+  CommandBuilder { executable, arguments: Ref::new([]), directory: Ref::new(""), environment: Ref::new(Map::new()) }
+
+fn CommandBuilder::arg(self, argument: String) -> CommandBuilder
+  self.arguments.update(|arguments| arguments + [argument])
+  self
+
+fn CommandBuilder::args(self, arguments: List<String>) -> CommandBuilder
+  self.arguments.update(|current| current + arguments)
+  self
+
+fn CommandBuilder::current_dir(self, directory: String) -> CommandBuilder
+  self.directory.set(directory)
+  self
+
+fn CommandBuilder::env(self, name: String, value: String) -> CommandBuilder
+  self.environment.update(|environment| environment.insert(name, value))
+  self
+
+extern fn instar_sys_proc_status(executable: String, arguments: List<String>, directory: String, environment: Map<String, String>) -> Result<Int, String>
+
+fn CommandBuilder::status(self) -> Result<ExitStatus, String>
+  let exit_code = instar_sys_proc_status(self.executable, self.arguments.get(), self.directory.get(), self.environment.get())?
+  Ok(ExitStatus { exit_code })
+
+fn CommandBuilder::output(self) -> Result<CommandOutput, String>
+  match instar_sys_proc_run_bytes(self.executable, self.arguments.get(), self.directory.get(), self.environment.get(), bytes(""))
+    Ok(output) =>
+      let stdout: Bytes = output.stdout
+      let stderr = bytes(output.stderr)
+      Ok(CommandOutput { stdout, stderr, status: ExitStatus { exit_code: output.code } })
+    Err(reason) => Err(reason)
+
+fn ExitStatus::success(self) -> Bool
+  self.exit_code == 0

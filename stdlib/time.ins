@@ -5,6 +5,11 @@ extern fn instar_sys_time_epoch_ms() -> Int
 extern fn instar_sys_time_format_iso(epoch_ms: Int) -> String
 extern fn instar_sys_time_parse_iso(iso: String) -> Option<Int>
 
+extern fn instar_sys_duration_millis(value: Duration) -> Int
+
+fn time::duration_millis(value: Duration) -> Int
+  instar_sys_duration_millis(value)
+
 fn time::now_ms() -> Int
   time_now_ms()
 fn time::epoch_ms() -> Int

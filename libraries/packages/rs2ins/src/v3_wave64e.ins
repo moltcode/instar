@@ -97,7 +97,7 @@ fn r64e_lower_self_deref_any(l: Json, r: Json, self_ty: String, st: R2State) -> 
   let (sdtmp, s1) = r2_fresh_temp(ro.state, "_sd")
   for fk in map::keys(s1.field_kinds)
     if starts_with(fk, pfx)
-      let fname = text::slice(fk, pfx.len(), fk.len() - pfx.len())
+      let fname = r2_slice_bytes(fk, pfx.len(), fk.len() - pfx.len())
       if r3_is_mut_field(base, fname, s1)
         sets = sets + ["self." + fname + ".set(" + sdtmp + "." + fname + ".get())"]
   if sets.len() > 0
@@ -484,10 +484,14 @@ fn r64e_lookup_ancestor_use_sym(tmod: String, sym: String, cat: R3CrateCatalog) 
   (None, None, None)
 
 fn r64e_scan_inline_mod_items(sub_base: String, mname: String, sub_items: List<Json>, cat: R3CrateCatalog) -> R3CrateCatalog
-  var cur = cat
+  var cur = r3_scan_mod_uses(sub_base, sub_items.filter(|item| r2_j_str(item, "kind") == "use"), cat)
   for si in sub_items
     let sk = r2_j_str(si, "kind")
-    if sk == "const"
+    if (sk == "struct" or sk == "enum") and r2_j_str(si, "vis") == "pub"
+      let name = r2_j_str(si, "name")
+      let key = sub_base + "::" + name
+      cur = R3CrateCatalog { ..cur, type_home: cur.type_home.insert(key, r2_safe_type_name(name)), pub_types: cur.pub_types.insert(key, true) }
+    else if sk == "const"
       let cn = r2_j_str(si, "name")
       cur = R3CrateCatalog { ..cur, const_counts: r3_inc_count(cur.const_counts, cn) }
       let cfn = mname + "::" + r2_const_fn_name(cn)
@@ -500,6 +504,12 @@ fn r64e_scan_inline_mod_items(sub_base: String, mname: String, sub_items: List<J
           let fn_n = r2_j_str(sig, "name")
           let qfn = mname + "::" + r2_safe_fn_name(fn_n)
           cur = R3CrateCatalog { ..cur, fn_home: cur.fn_home.insert(sub_base + "::" + fn_n, qfn) }
+          match r2_j_get(sig, "ret")
+            Some(ret) =>
+              let kind = r64c_norm_ret_kind(ret, r2_new_state(rs2ins::wave5_options()))
+              if kind != ""
+                cur = R3CrateCatalog { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert(qfn, kind) }
+            None => ()
           if r2_j_str(si, "vis") == "pub"
             cur = R3CrateCatalog { ..cur, pub_fns: cur.pub_fns.insert(sub_base + "::" + fn_n, true) }
         None => ()

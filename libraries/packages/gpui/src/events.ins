@@ -142,10 +142,11 @@ pub struct Listeners
   tooltip: Option<fn(Window, App) -> AnyView>
   mouse_down: List<(MouseButton, fn(MouseDownEvent, Window, Context) -> Unit)>
   mouse_down_out: List<fn(MouseDownEvent, Window, App) -> Unit>
+  mouse_up: List<(MouseButton, fn(MouseUpEvent, Window, Context) -> Unit)>
   actions: Map<String, fn(Context) -> Unit>
 
 fn listeners(id: String) -> Listeners
-  Listeners { id, click: None, down: None, move: None, key: None, tooltip: None, mouse_down: [], mouse_down_out: [], actions: {} }
+  Listeners { id, click: None, down: None, move: None, key: None, tooltip: None, mouse_down: [], mouse_down_out: [], mouse_up: [], actions: {} }
 
 fn listener_handles_key(events: Listeners) -> Bool
   match events.key
@@ -324,6 +325,9 @@ pub fn Stateful<T>::on_mouse_down_out(self, handler: fn(MouseDownEvent, Window, 
 
 pub fn Stateful<T>::on_mouse_down_for(self, button: MouseButton, handler: fn(MouseDownEvent, Window, Context) -> Unit) -> Stateful<T>
   Stateful { value: self.value.on_mouse_down(button, handler) }
+
+pub fn Stateful<T>::on_mouse_up(self, button: MouseButton, handler: fn(MouseUpEvent, Window, Context) -> Unit) -> Stateful<T>
+  Stateful { value: self.value.on_mouse_up(button, handler) }
 
 pub fn Stateful<T>::on_click_window(self, handler: fn(ClickEvent, Window, App) -> Unit) -> Stateful<Div>
   self.on_click(|event, cx| {

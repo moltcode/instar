@@ -366,7 +366,7 @@ fn r64l_lower_slice_let_else(ep: Json, tmp: String, dtext: String, self_ty: Stri
         let kw = if r2_j_bool(se, "is_mut") { "var " } else { "let " }
         out = out + [kw + vn + " = List::at(" + stmp + ", " + text(i) + ")"]
     else if sk == "tuple_struct" or sk == "struct"
-      let (bvar, arm_pat, arm_val) = r2_pat_extract_let_else(se)
+      let (bvar, arm_pat, arm_val) = r2_pat_extract_let_else(se, self_ty, cur)
       if bvar != ""
         out = out + ["let " + bvar + " = match List::at(" + stmp + ", " + text(i) + ")\n  " + arm_pat + " => " + arm_val + "\n  _ =>\n" + r2_indent(dtext, 4)]
       else
@@ -631,7 +631,7 @@ fn r64l_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
       r2_j_str(a0_oc, "kind") == "closure" and r2_j_arr(a0_oc, "params").len() == 3
     if is_3arg_fn
       let (ac_oc, ap_oc, s_oc) = r2_lower_args(margs, self_ty, st)
-      return Some(r2_expr_ok_pre(s_oc, r_code + ".on_click_window(" + List::at(ac_oc, 0) + ")", r_pre + ap_oc))
+      return Some(r2_expr_ok_pre(s_oc, r_code + ".on_click_window(" + r64r_fix_app_cb_code(List::at(ac_oc, 0)) + ")", r_pre + ap_oc))
   None
 
 fn r64l_extract_list_elem_tag_for_enum(ft: Json, cur: R2State) -> String
@@ -807,7 +807,7 @@ fn r64l_lower_path_ui(fixed: List<String>, joined: String, st: R2State) -> Optio
       return Some(r2_expr_ok(r2_add_import(st, dep_pkg), dep_pkg + "::ControlSize::const_control_size_all()"))
     for dt_k in st.dep_types.keys()
       if ends_with(dt_k, "::ControlSize")
-        let dep_pkg = text::slice(dt_k, 0, dt_k.len() - 13)
+        let dep_pkg = r2_slice_bytes(dt_k, 0, dt_k.len() - 13)
         return Some(r2_expr_ok(r2_add_import(st, dep_pkg), dep_pkg + "::ControlSize::const_control_size_all()"))
   None
 

@@ -13,7 +13,7 @@ fn r64_item_vis(item: Json, st: R2State) -> String
   let v = r2_j_str(item, "vis")
   if v == "pub"
     return "pub "
-  if st.crate_mode and (v == "pub(crate)" or v == "pub(super)")
+  if v == "pub(crate)" or v == "pub(super)"
     return "pub "
   if st.crate_mode and v == ""
     let raw_n = r2_j_str(item, "name")
@@ -168,34 +168,34 @@ fn r64_scan_dep_exports(dep_name: String, dep_pkg_dir: String, cat: R3CrateCatal
         let mod_f_pfx = text::replace(mod_stem, "__", "_")
         for ln in text::lines(raw)
           if starts_with(ln, "pub struct ")
-            let nm = r64_strip_pub_name(text::slice(ln, 11, ln.len() - 11))
+            let nm = r64_strip_pub_name(r2_slice_bytes(ln, 11, ln.len() - 11))
             if nm != "" and not nm.contains("::")
               var dt = cur.dep_types.insert(pkg_key + "::" + nm, pkg_key + "::" + nm)
               var dmt = cur.dep_mod_types.insert(pkg_key + "::" + mod_stem + "::" + nm, pkg_key + "::" + nm)
               if mod_t_pfx != "" and starts_with(nm, mod_t_pfx + "_")
-                let orig = text::slice(nm, mod_t_pfx.len() + 1, nm.len() - mod_t_pfx.len() - 1)
+                let orig = r2_slice_bytes(nm, mod_t_pfx.len() + 1, nm.len() - mod_t_pfx.len() - 1)
                 dmt = dmt.insert(pkg_key + "::" + mod_stem + "::" + orig, pkg_key + "::" + nm)
               cur = R3CrateCatalog { ..cur, dep_types: dt, dep_mod_types: dmt }
           else if starts_with(ln, "pub type ")
-            let nm = r64_strip_pub_name(text::slice(ln, 9, ln.len() - 9))
+            let nm = r64_strip_pub_name(r2_slice_bytes(ln, 9, ln.len() - 9))
             if nm != "" and not nm.contains("::")
               var dt = cur.dep_types.insert(pkg_key + "::" + nm, pkg_key + "::" + nm)
               var dmt = cur.dep_mod_types.insert(pkg_key + "::" + mod_stem + "::" + nm, pkg_key + "::" + nm)
               if mod_t_pfx != "" and starts_with(nm, mod_t_pfx + "_")
-                let orig = text::slice(nm, mod_t_pfx.len() + 1, nm.len() - mod_t_pfx.len() - 1)
+                let orig = r2_slice_bytes(nm, mod_t_pfx.len() + 1, nm.len() - mod_t_pfx.len() - 1)
                 dmt = dmt.insert(pkg_key + "::" + mod_stem + "::" + orig, pkg_key + "::" + nm)
               cur = R3CrateCatalog { ..cur, dep_types: dt, dep_mod_types: dmt }
           else if starts_with(ln, "pub trait ")
-            let nm = r64_strip_pub_name(text::slice(ln, 10, ln.len() - 10))
+            let nm = r64_strip_pub_name(r2_slice_bytes(ln, 10, ln.len() - 10))
             if nm != "" and not nm.contains("::")
               var dt = cur.dep_types.insert(pkg_key + "::" + nm, pkg_key + "::" + nm)
               var dmt = cur.dep_mod_types.insert(pkg_key + "::" + mod_stem + "::" + nm, pkg_key + "::" + nm)
               if mod_t_pfx != "" and starts_with(nm, mod_t_pfx + "_")
-                let orig = text::slice(nm, mod_t_pfx.len() + 1, nm.len() - mod_t_pfx.len() - 1)
+                let orig = r2_slice_bytes(nm, mod_t_pfx.len() + 1, nm.len() - mod_t_pfx.len() - 1)
                 dmt = dmt.insert(pkg_key + "::" + mod_stem + "::" + orig, pkg_key + "::" + nm)
               cur = R3CrateCatalog { ..cur, dep_types: dt, dep_mod_types: dmt }
           else if starts_with(ln, "pub fn ")
-            let nm = r64_strip_pub_name(text::slice(ln, 7, ln.len() - 7))
+            let nm = r64_strip_pub_name(r2_slice_bytes(ln, 7, ln.len() - 7))
             if nm != "" and not nm.contains("::")
               if starts_with(nm, "const_")
                 cur = R3CrateCatalog {
@@ -206,7 +206,7 @@ fn r64_scan_dep_exports(dep_name: String, dep_pkg_dir: String, cat: R3CrateCatal
               else
                 var dmf = cur.dep_mod_fns.insert(pkg_key + "::" + mod_stem + "::" + nm, pkg_key + "::" + nm)
                 if mod_f_pfx != "" and starts_with(nm, mod_f_pfx + "_")
-                  let orig_f = text::slice(nm, mod_f_pfx.len() + 1, nm.len() - mod_f_pfx.len() - 1)
+                  let orig_f = r2_slice_bytes(nm, mod_f_pfx.len() + 1, nm.len() - mod_f_pfx.len() - 1)
                   dmf = dmf.insert(pkg_key + "::" + mod_stem + "::" + orig_f, pkg_key + "::" + nm)
                 cur = R3CrateCatalog {
                   ..cur,
@@ -247,18 +247,18 @@ fn r64_resolve_dep_type_segs(raw_segs: List<String>, st: R2State) -> Option<(Str
       None => ()
     let mid = text::join(list::take(list::drop(segs, 1), segs.len() - 2), "__")
     match st.dep_mod_types.get(p0 + "::" + mid + "::" + safe_last)
-      Some(q) => return Some((q, r2_add_import(st, p0)))
+      Some(q) => return Some((q, r64_note_dep_import(q, st)))
       None => ()
     let pref = r3_mod_pascal_prefix(mid_mod)
     match st.dep_types.get(p0 + "::" + pref + "_" + safe_last)
-      Some(q) => return Some((q, r2_add_import(st, p0)))
+      Some(q) => return Some((q, r64_note_dep_import(q, st)))
       None => ()
   match r64b_resolve_dep_type_in_state(p0, "crate", last, st)
     Some(res) => return Some(res)
     None => ()
   let direct = p0 + "::" + safe_last
   match st.dep_types.get(direct)
-    Some(q) => return Some((q, r2_add_import(st, p0)))
+    Some(q) => return Some((q, r64_note_dep_import(q, st)))
     None => ()
   None
 
@@ -277,32 +277,33 @@ fn r64_resolve_dep_fn_segs(raw_segs: List<String>, st: R2State) -> Option<(Strin
   let last = r2_last_seg(segs)
   let prev = List::at(segs, segs.len() - 2)
   let cfn = r2_const_fn_name(last)
-  let mod_last_k = p0 + "::" + prev + "::" + last
+  let module_path = if segs.len() == 2 { "crate" } else { text::join(list::take(list::drop(segs, 1), segs.len() - 2), "::") }
+  let mod_last_k = p0 + "::" + module_path + "::" + last
   match st.dep_mod_fns.get(mod_last_k)
     Some(q) =>
       let suf = if q.contains("::const_") or starts_with(q, "const_") or not r2_is_lower_start(last) { "()" } else { "" }
-      return Some((q + suf, r2_add_import(st, p0)))
+      return Some((q + suf, r64_note_dep_import(q, st)))
     None => ()
   match st.dep_mod_fns.get(p0 + "::" + prev + "::" + cfn)
-    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+    Some(q) => return Some((q + "()", r64_note_dep_import(q, st)))
     None => ()
   match st.dep_consts.get(p0 + "::" + prev + "::" + cfn)
-    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+    Some(q) => return Some((q + "()", r64_note_dep_import(q, st)))
     None => ()
   if not r2_is_lower_start(last)
     for dck in map::keys(st.dep_consts)
       if starts_with(dck, p0 + "::" + prev + "::") and ends_with(dck, "::" + cfn)
         match st.dep_consts.get(dck)
-          Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+          Some(q) => return Some((q + "()", r64_note_dep_import(q, st)))
           None => ()
     if segs.len() == 2
       match st.dep_consts.get(p0 + "::" + cfn)
-        Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+        Some(q) => return Some((q + "()", r64_note_dep_import(q, st)))
         None => ()
   if segs.len() == 2
     let sfn = r2_safe_fn_name(last)
     match st.dep_fns.get(p0 + "::" + sfn)
-      Some(q) => return Some((q, r2_add_import(st, p0)))
+      Some(q) => return Some((q, r64_note_dep_import(q, st)))
       None => ()
     return Some((p0 + "::" + sfn, r2_add_import(st, p0)))
   // Associated fn on dep type: dep_theme::Palette::new or dep_theme::grain::Style::NOISE
@@ -331,21 +332,21 @@ fn r64_resolve_dep_fn_segs(raw_segs: List<String>, st: R2State) -> Option<(Strin
   let mid = text::join(list::take(list::drop(segs, 1), segs.len() - 2), "__")
   let sfn = r2_safe_fn_name(last)
   match st.dep_mod_fns.get(p0 + "::" + mid + "::" + sfn)
-    Some(q) => return Some((q, r2_add_import(st, p0)))
+    Some(q) => return Some((q, r64_note_dep_import(q, st)))
     None => ()
   let mpref = text::join(list::take(list::drop(segs, 1), segs.len() - 2), "_")
   match st.dep_fns.get(p0 + "::" + mpref + "_" + sfn)
-    Some(q) => return Some((q, r2_add_import(st, p0)))
+    Some(q) => return Some((q, r64_note_dep_import(q, st)))
     None => ()
   match st.dep_fns.get(p0 + "::" + sfn)
-    Some(q) => return Some((q, r2_add_import(st, p0)))
+    Some(q) => return Some((q, r64_note_dep_import(q, st)))
     None => ()
   let cfn = r2_const_fn_name(last)
   match st.dep_mod_fns.get(p0 + "::" + mid + "::" + cfn)
-    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+    Some(q) => return Some((q + "()", r64_note_dep_import(q, st)))
     None => ()
   match st.dep_consts.get(p0 + "::" + cfn)
-    Some(q) => return Some((q + "()", r2_add_import(st, p0)))
+    Some(q) => return Some((q + "()", r64_note_dep_import(q, st)))
     None => ()
   Some((p0 + "::" + sfn, r2_add_import(st, p0)))
 
@@ -359,32 +360,32 @@ fn r64_apply_dep_use(e_segs: List<String>, is_glob: Bool, alias_opt: Option<Stri
     if e_segs.len() == 1
       for k in map::keys(cat.dep_types)
         if starts_with(k, pfx)
-          let sym = text::slice(k, pfx.len(), k.len() - pfx.len())
+          let sym = r2_slice_bytes(k, pfx.len(), k.len() - pfx.len())
           if tr.get(sym) == None and not sym.contains("::")
-            tr = tr.insert(sym, k)
+            tr = tr.insert(sym, cat.dep_types.get(k).unwrap_or(k))
       for k in map::keys(cat.dep_fns)
         if starts_with(k, pfx)
-          let sym = text::slice(k, pfx.len(), k.len() - pfx.len())
+          let sym = r2_slice_bytes(k, pfx.len(), k.len() - pfx.len())
           if fr.get(sym) == None and not sym.contains("::")
-            fr = fr.insert(sym, k)
+            fr = fr.insert(sym, cat.dep_fns.get(k).unwrap_or(k))
       for k in map::keys(cat.dep_consts)
         if starts_with(k, pfx)
-          let sym = text::slice(k, pfx.len(), k.len() - pfx.len())
+          let sym = r2_slice_bytes(k, pfx.len(), k.len() - pfx.len())
           if cr.get(sym) == None and not sym.contains("::")
-            cr = cr.insert(sym, k)
+            cr = cr.insert(sym, cat.dep_consts.get(k).unwrap_or(k))
     else
       let mid = text::join(list::drop(e_segs, 1), "__")
       let mpfx = p0 + "::" + mid + "::"
       for k in map::keys(cat.dep_mod_types)
         if starts_with(k, mpfx)
-          let sym = text::slice(k, mpfx.len(), k.len() - mpfx.len())
+          let sym = r2_slice_bytes(k, mpfx.len(), k.len() - mpfx.len())
           if tr.get(sym) == None
             tr = match cat.dep_mod_types.get(k)
               Some(q) => tr.insert(sym, q)
               None => tr
       for k in map::keys(cat.dep_mod_fns)
         if starts_with(k, mpfx)
-          let sym = text::slice(k, mpfx.len(), k.len() - mpfx.len())
+          let sym = r2_slice_bytes(k, mpfx.len(), k.len() - mpfx.len())
           if fr.get(sym) == None
             fr = match cat.dep_mod_fns.get(k)
               Some(q) => fr.insert(sym, q)
@@ -551,7 +552,7 @@ fn r64_lower_qualified_ctor(segs: List<String>, last: String, acodes: List<Strin
       if acodes.len() == 1
         let fc = List::at(acodes, 0)
         if starts_with(fc, "|| ")
-          return Some(r2_expr_ok_pre(st1, "Ref::new(Some(" + text::slice(fc, 3, fc.len() - 3) + "))", apre))
+          return Some(r2_expr_ok_pre(st1, "Ref::new(Some(" + r2_slice_bytes(fc, 3, fc.len() - 3) + "))", apre))
         return Some(r2_expr_ok_pre(st1, "Ref::new(Some((" + fc + ")()))", apre))
       return Some(r2_expr_ok_pre(st1, "Ref::new(None)", apre))
     if prev == "RefCell" or prev == "Cell" or prev == "Mutex" or prev == "RwLock"
@@ -602,8 +603,6 @@ fn r64_lower_qualified_ctor(segs: List<String>, last: String, acodes: List<Strin
     return Some(r2_expr_ok_pre(st1, List::at(acodes, 0), apre))
   if prev == "str" and last == "trim" and acodes.len() == 1
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::text"), "text::trim(" + List::at(acodes, 0) + ")", apre))
-  if prev == "array" and last == "from_fn" and acodes.len() == 1
-    return Some(r2_expr_ok_pre(st1, "List::build(0, " + List::at(acodes, 0) + ")", apre))
   if prev == "std" or prev == "core"
     return None
   None
@@ -646,7 +645,7 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
     return None
   let a0 = List::at(margs, 0)
   let recv_ret_k = if ends_with(recv_code, "()")
-    let fn_base = text::slice(recv_code, 0, recv_code.len() - 2)
+    let fn_base = r2_slice_bytes(recv_code, 0, recv_code.len() - 2)
     match st.fn_ret_kinds.get(fn_base)
       Some(rk) => rk
       None => ""
@@ -684,7 +683,7 @@ fn r64_lower_ref_with(recv_code: String, recv_pre: List<String>, mname: String, 
         else
           text::replace(text::replace(text::replace(text::replace(text::replace(bo.code, pname + ".get()", ref_tmp + ".get()"), pname + ".set(", ref_tmp + ".set("), "(" + pname + ".", "(" + ref_tmp + "."), " " + pname + ".", " " + ref_tmp + "."), "match " + pname, "match " + ref_tmp)
         let final_expr = if starts_with(final_expr0, ref_tmp + ".get() = ")
-          ref_tmp + ".set(" + text::slice(final_expr0, ref_tmp.len() + 9, final_expr0.len() - ref_tmp.len() - 9) + ")"
+          ref_tmp + ".set(" + r2_slice_bytes(final_expr0, ref_tmp.len() + 9, final_expr0.len() - ref_tmp.len() - 9) + ")"
         else
           final_expr0
         let lines = bind_pre + [final_expr]
@@ -904,7 +903,7 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
     let sb = R2State { ..io.state, needs_bytes_helper: true }
     let all_pre_b = pre + ro.prelude + io.prelude
     if ends_with(ro.code, ".get()")
-      let base_b = text::slice(ro.code, 0, ro.code.len() - 6)
+      let base_b = r2_slice_bytes(ro.code, 0, ro.code.len() - 6)
       return Some(r2_expr_ok_pre(sb, base_b + ".set(rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre_b))
     return Some(r2_expr_ok_pre(sb, ro.code + " = rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre_b))
   let is_json_idx = r64m_is_json_recv(recv, r3_infer_expr_kind(recv, self_ty, io.state), ro.code, self_ty, io.state)
@@ -912,20 +911,20 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
     let all_pre_j = pre + ro.prelude + io.prelude
     let sj = r2_add_import(io.state, "std::json")
     if ends_with(ro.code, ".get()")
-      let base_j = text::slice(ro.code, 0, ro.code.len() - 6)
+      let base_j = r2_slice_bytes(ro.code, 0, ro.code.len() - 6)
       return Some(r2_expr_ok_pre(sj, base_j + ".set(json::put(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre_j))
     return Some(r2_expr_ok_pre(sj, ro.code + " = json::put(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre_j))
   let is_map_idx = r3_infer_expr_kind(recv, self_ty, io.state) == "map" or (r2_j_str(idx_ex, "kind") == "lit" and r2_j_str(match r2_j_get(idx_ex, "lit") { Some(l) => l, None => idx_ex }, "kind") == "str")
   if is_map_idx
     let all_pre_m = pre + ro.prelude + io.prelude
     if ends_with(ro.code, ".get()")
-      let base_m = text::slice(ro.code, 0, ro.code.len() - 6)
+      let base_m = r2_slice_bytes(ro.code, 0, ro.code.len() - 6)
       return Some(r2_expr_ok_pre(io.state, base_m + ".set(" + ro.code + ".insert(" + io.code + ", " + rhs_code + "))", all_pre_m))
     return Some(r2_expr_ok_pre(io.state, ro.code + " = " + ro.code + ".insert(" + io.code + ", " + rhs_code + ")", all_pre_m))
   let s1 = R2State { ..io.state, needs_list_set_helper: true }
   let all_pre = pre + ro.prelude + io.prelude
   if ends_with(ro.code, ".get()")
-    let base = text::slice(ro.code, 0, ro.code.len() - 6)
+    let base = r2_slice_bytes(ro.code, 0, ro.code.len() - 6)
     return Some(r2_expr_ok_pre(s1, base + ".set(rs_list_set(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre))
   if ro.code.contains(".get().")
     let parts = text::split(ro.code, ".get().")
@@ -1372,7 +1371,7 @@ fn r64_unwrap_gpui_px_arg(mname: String, arg_code: String, st: R2State) -> Strin
   if not ["gap", "gap_x", "gap_y", "p", "rounded", "w", "h", "m", "px", "py", "size", "text_size"].contains(mname)
     return arg_code
   if starts_with(arg_code, "gpui::px(") and ends_with(arg_code, ")")
-    return text::slice(arg_code, 9, arg_code.len() - 10)
+    return r2_slice_bytes(arg_code, 9, arg_code.len() - 10)
   match st.var_types.get(arg_code)
     Some(vt) =>
       if vt == "gpui::Pixels" or vt == "Pixels"

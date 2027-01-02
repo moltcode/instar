@@ -620,6 +620,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
             if fname != ""
               match r2_j_get(f, "ty")
                 Some(ft) =>
+                  cur = r2_record_array_field(comp, fname, ft, cur)
                   let tn = r2_j_str(ft, "name")
                   let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "bool" { "bool" } else if tn == "String" or tn == "str" { "string" } else if r2_j_str(ft, "smart_ptr") == "vec" { "list" } else { r3_resolve_type_name(tn, cur) }
                   let elet = r64l_extract_list_elem_tag_for_enum(ft, cur)
@@ -644,6 +645,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
           None => "f" + text(idx)
         match r2_j_get(f, "ty")
           Some(raw_t) =>
+            cur = r2_record_array_field(safe_name, fname, raw_t, cur)
             let t = if r2_j_str(raw_t, "kind") == "ref"
               match r2_j_get(raw_t, "elem")
                 Some(inner) => inner
@@ -897,7 +899,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
             Some(t) =>
               let lt = r2_lower_type(t, "", cur)
               let inner_t = if starts_with(lt.code, "Ref<") and ends_with(lt.code, ">")
-                text::slice(lt.code, 4, lt.code.len() - 5)
+                r2_slice_bytes(lt.code, 4, lt.code.len() - 5)
               else
                 lt.code
               let tag = r3_type_kind_tag(inner_t)

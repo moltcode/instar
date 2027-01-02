@@ -91,6 +91,7 @@ pub type HeightLimit
 pub struct Flow
   padding: Insets
   margin: Insets
+  margin_top_auto: Bool
   min_height: Option<HeightLimit>
   max_height: Option<HeightLimit>
   max_width: Option<HeightLimit>
@@ -118,7 +119,7 @@ pub struct Flow
 
 pub fn flow() -> Flow
   let zero = insets(0, 0, 0, 0)
-  Flow { padding: zero, margin: zero, width_fraction: None, height_fraction: None,
+  Flow { padding: zero, margin: zero, margin_top_auto: false, width_fraction: None, height_fraction: None,
     min_height: None, max_height: None, max_width: None, min_width: None, wrap: false, scroll_y: false, scroll_x: false,
     absolute: false, top_offset: 0, top_set: false, left_offset: None, right_offset: None, bottom_offset: None,
     align: DefaultAlign, justify: JustifyStart, clip_children: true, occludes: false, flex_fixed: false, flex_zero: false,
@@ -131,6 +132,7 @@ pub type LineSpacing
 pub struct Decoration
   active: Option<Int>
   hover: Option<Int>
+  hover_opacity: Option<Float>
   cursor: Int
   role: String
   text_size: Option<Int>
@@ -156,7 +158,7 @@ pub struct Decoration
   retained_painter: Option<Bool>
 
 pub fn decoration() -> Decoration
-  Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,
+  Decoration { active: None, hover: None, hover_opacity: None, cursor: 0, role: "", text_size: None,
     text_color: None, font_weight: None, font_family: None, round_full: false, line_spacing: None,
     line_limit: None, opacity: 1.0, border_top: 0, border_bottom: 0, border_left: 0, border_right: 0, rounding_top: None, rounding_bottom: None,
     rounded_clip: false, ellipsis: false, text_wrap: false, text_nowrap: false, text_centered: false }

@@ -1,0 +1,41 @@
+import std::list
+import std::text
+
+fn r2_gpui_image_arg(expr: Json, expected: String) -> Option<Json>
+  if r2_j_str(expr, "kind") != "call"
+    return None
+  let callee = r2_j_get(expr, "receiver").unwrap_or(Null)
+  let path = text::join(r2_join_path(callee, "path"), "::")
+  let args = r2_j_arr(expr, "args")
+  if (path == expected or ends_with(path, "::" + expected)) and args.len() == 1
+    return Some(List::at(args, 0))
+  None
+
+fn r2_lower_gpui_image_call(path: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  if not st.needs_gpui_import
+    return None
+  let state = r2_add_import(st, "gpui")
+  if ["gpui::RenderImage::new", "RenderImage::new"].contains(path) and args.len() == 1
+    let frames = List::at(args, 0)
+    let elements = r2_j_arr(frames, "args")
+    if r2_j_str(frames, "macro_name") == "vec" and elements.len() == 1
+      match r2_gpui_image_arg(List::at(elements, 0), "Frame::new")
+        Some(frame) =>
+          let value = r2_lower_expr(frame, self_ty, state, false)
+          return Some(r2_expr_ok_pre(value.state, "gpui::RenderImage::from_bgra(" + value.code + ")", value.prelude))
+        None => ()
+  let (target, arity) = match path
+    "resvg::usvg::Options::default" => ("", 0)
+    "resvg::usvg::Tree::from_data" => ("gpui::SvgSource::from_bytes", 2)
+    "resvg::tiny_skia::Pixmap::new" => ("gpui::SvgPixmap::new", 2)
+    "resvg::tiny_skia::Transform::from_scale" => ("gpui::SvgTransform::from_scale", 2)
+    "resvg::render" => ("gpui::render_svg", 3)
+    "image::RgbaImage::from_raw" => ("gpui::RawImageFrame::from_bytes", 3)
+    _ => return None
+  if args.len() != arity
+    return None
+  if target == ""
+    return Some(r2_expr_ok(state, "()"))
+  let (codes, prelude, next) = r2_lower_args(args, self_ty, state)
+  let params = if arity == 2 and target == "gpui::SvgSource::from_bytes" { list::take(codes, 1) } else { codes }
+  Some(r2_expr_ok_pre(next, target + "(" + text::join(params, ", ") + ")", prelude))

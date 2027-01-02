@@ -1,0 +1,129 @@
+import std::json
+import std::list
+import std::text
+
+fn r2_array_length(ty: Json) -> Json
+  if r2_j_str(ty, "kind") == "array"
+    match r2_j_get(ty, "len_expr")
+      Some(length) => return length
+      None => ()
+    // Older extractor output records simple lengths as text.
+    let length = r2_j_str(ty, "len")
+    if text::parse_int(length) != None
+      return Object({"kind": Text("lit"), "lit": Object({"kind": Text("int"), "value": Text(length)})})
+    if length != ""
+      return Object({"kind": Text("path"), "path": Array(text::split(length, "::").map { Text(text::trim(it)) })})
+  Null
+
+fn r2_array_element_type(ty: String) -> String
+  if starts_with(ty, "List<") and ends_with(ty, ">")
+    return r2_slice_bytes(ty, 5, ty.len() - 6)
+  ""
+
+fn r2_lower_array_from_fn(callee: Json, callback: Json, self_ty: String, st: R2State) -> R2ExprOut
+  let const_args = r2_j_arr(callee, "const_args")
+  let length = if const_args.len() > 0 { List::at(const_args, 0) } else { st.expected_array_len }
+  if length == Null
+    let gap = r2_add_diag(st, "G_ARRAY_LENGTH", "gap", "from_fn", "fixed array length could not be inferred")
+    return r2_expr_ok(gap, "panic(\"unknown fixed array length\")")
+  let count = r2_lower_expr(length, self_ty, st, false)
+  let element = r2_array_element_type(st.expected_ret_ty)
+  let callback_type = if element == "" { "fn(Int) -> _" } else { "fn(Int) -> " + element }
+  let build = r2_lower_expr(callback, self_ty, R2State { ..count.state, expected_ret_ty: callback_type, expected_array_len: Null }, false)
+  let restored = R2State { ..build.state, expected_ret_ty: st.expected_ret_ty, expected_array_len: st.expected_array_len }
+  r2_expr_ok_pre(restored, "List::build(" + count.code + ", " + build.code + ")", count.prelude + build.prelude)
+
+fn r2_lower_array_repeat(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
+  let value = r2_j_get(ex, "expr").unwrap_or(Null)
+  let count = r2_j_get(ex, "right").unwrap_or(Null)
+  let elem_ty = r2_array_element_type(st.expected_ret_ty)
+  let element_scope = R2State { ..st, expected_ret_ty: elem_ty, expected_array_len: Null }
+  let item = r2_lower_expr(value, self_ty, element_scope, false)
+  let size = r2_lower_expr(count, self_ty, item.state, false)
+  let restored = R2State { ..size.state, expected_ret_ty: st.expected_ret_ty, expected_array_len: st.expected_array_len }
+  let byte_lit = r2_j_get(value, "lit").map_or(false, |lit| r2_j_str(lit, "suffix") == "u8")
+  let wants_bytes = st.expected_ret_ty == "Bytes" or (elem_ty == "" and byte_lit)
+  if wants_bytes and item.code == "0" and item.prelude.len() == 0
+    return r2_expr_ok_pre(r2_add_import(restored, "std::bytes"), "bytes::zeroes(" + size.code + ")", size.prelude)
+  let evaluate_per_slot = r2_j_bool(ex, "repeat_const")
+  let simple = item.prelude.len() == 0 and r2_j_str(value, "kind") == "lit"
+  let (binding, state) = r2_fresh_temp(restored, "_array_item")
+  let annotation = if elem_ty == "" { "" } else { ": " + elem_ty }
+  let (body, prelude) = if evaluate_per_slot
+    (text::join(item.prelude + [item.code], "\n"), size.prelude)
+  else if simple
+    (item.code, size.prelude)
+  else
+    (binding, item.prelude + ["let " + binding + annotation + " = " + item.code] + size.prelude)
+  let callback = if body.contains("\n") { "|_i| {\n" + r2_indent(body, 2) + "\n}" } else { "|_i| " + body }
+  let built = "List::build(" + size.code + ", " + callback + ")"
+  if wants_bytes
+    return r2_expr_ok_pre(r2_add_import(state, "std::bytes"), "bytes::from_list(" + built + ")", prelude)
+  r2_expr_ok_pre(state, built, prelude)
+
+
+fn r2_record_array_field(owner: String, name: String, ty: Json, st: R2State) -> R2State
+  if r2_j_str(ty, "kind") == "array"
+    let key = "__array_field__::" + owner + "::" + name
+    return R2State { ..st, field_kinds: st.field_kinds.insert(key, json::encode(ty)) }
+  st
+
+fn r2_lower_array_field(value: Json, owner: String, name: String, self_ty: String, st: R2State) -> R2ExprOut
+  let key = "__array_field__::" + owner + "::" + name
+  match st.field_kinds.get(key)
+    Some(encoded) =>
+      match json::decode(encoded)
+        Ok(raw) =>
+          let ty = r2_lower_type(raw, self_ty, st)
+          let scope = R2State { ..ty.state, expected_ret_ty: ty.code, expected_array_len: r2_array_length(raw) }
+          let item = r2_lower_expr(value, self_ty, scope, false)
+          return R2ExprOut { ..item, state: R2State { ..item.state, expected_ret_ty: st.expected_ret_ty, expected_array_len: st.expected_array_len } }
+        Err(_) => ()
+    None => ()
+  r2_lower_expr(value, self_ty, st, false)
+
+fn r2_lower_chunks_mut(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> Option<R2ExprOut>
+  let iter = r2_j_get(ex, "expr").unwrap_or(Null)
+  if r2_j_str(iter, "kind") != "method_call" or r2_j_str(iter, "name") != "chunks_exact_mut"
+    return None
+  let args = r2_j_arr(iter, "args")
+  let pat = r2_j_get(ex, "pat").unwrap_or(Null)
+  let source = r2_j_get(iter, "receiver").unwrap_or(Null)
+  let block = r2_j_get(ex, "block").unwrap_or(Null)
+  if args.len() != 1 or r2_j_str(pat, "kind") != "ident" or r2_j_str(source, "kind") != "path"
+    return None
+  let value = r2_lower_expr(source, self_ty, st, false)
+  let kind = r3_infer_expr_kind(source, self_ty, value.state)
+  let is_bytes = kind == "bytes" or kind == "Bytes" or value.state.var_types.get(value.code) == Some("Bytes")
+  let is_list = not is_bytes and (kind == "list" or starts_with(kind, "List<"))
+  if not is_list and not is_bytes
+    return None
+  let width_out = r2_lower_expr(List::at(args, 0), self_ty, value.state, false)
+  let width_state = r2_add_import(r2_add_import(width_out.state, "std::list"), "std::bytes")
+  let (width, s1) = r2_fresh_temp(width_state, "_chunk_width")
+  let (snapshot, s2) = r2_fresh_temp(s1, "_chunk_source")
+  let (offset, s3) = r2_fresh_temp(s2, "_chunk_offset")
+  let (target, s4) = r2_fresh_temp(s3, "_chunk_output")
+  let pat_name = r2_lower_pat(pat, self_ty, s4)
+  let scope = R2State { ..s4, var_types: s4.var_types.remove(pat_name), var_kinds: s4.var_kinds.insert(pat_name, "list") }
+  let (lines, lowered) = r2_lower_block_lines(block, self_ty, scope)
+  if lines.any(|line| text::lines(line).any(|part| ["break", "continue"].contains(text::trim(part))))
+    return None
+  let output = if is_list { "var " + target + " = []" } else { "let " + target + " = bytes::builder()" }
+  let chunk = if is_list
+    "list::take(list::drop(" + snapshot + ", " + offset + "), " + width + ")"
+  else
+    "bytes::to_list(" + snapshot + ".slice(" + offset + ", " + width + ").unwrap_or(bytes::empty()))"
+  let write = if is_list { target + " = " + target + " + " + pat_name } else { "bytes::push(" + target + ", bytes::from_list(" + pat_name + "))" }
+  let remainder = if is_list
+    target + " + list::drop(" + snapshot + ", " + offset + ")"
+  else
+    "bytes::concat(bytes::finish(" + target + "), " + snapshot + ".slice(" + offset + ", " + snapshot + ".len() - " + offset + ").unwrap_or(bytes::empty()))"
+  let start = value.prelude + width_out.prelude + ["let " + snapshot + " = " + value.code, "let " + width + " = " + width_out.code,
+    "assert(" + width + " > 0)", output, "var " + offset + " = 0"]
+  let loop_body = ["var " + pat_name + " = " + chunk] + lines + [write, offset + " = " + offset + " + " + width]
+  let loop_code = "while " + offset + " <= " + snapshot + ".len() - " + width + "\n" + r2_indent(text::join(loop_body, "\n"), 2)
+  let update = r64e_assign_recv_code(value.code, remainder)
+  let restored = R2State { ..lowered, var_types: st.var_types, var_kinds: st.var_kinds }
+  if stmt_pos { return Some(r2_expr_ok_pre(restored, update, start + [loop_code])) }
+  Some(r2_expr_ok_pre(restored, "()", start + [loop_code, update]))

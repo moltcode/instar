@@ -22,7 +22,7 @@ typedef struct UiX11Window {
     Window retired_window;
     Window owner;
     Window requested_owner;
-    Atom wm_delete, clipboard, targets, utf8, property, paste;
+    Atom wm_protocols, wm_delete, clipboard, targets, utf8, property, paste;
     XIM input_method;
     XIC input_context;
     bool held_keys[256];
@@ -242,6 +242,13 @@ static int wake_fd = -1;
 
 static XErrorHandler previous_x_error;
 
+static void mark_closed(UiX11Window *window) {
+    if (window->closed) return;
+    window->closed = true;
+    window->mapped = false;
+    ui_wake_frame();
+}
+
 static int window_x_error(Display *display, XErrorEvent *event) {
     if (event->resourceid != None &&
         (event->error_code == BadDrawable || event->error_code == BadWindow)) {
@@ -249,8 +256,7 @@ static int window_x_error(Display *display, XErrorEvent *event) {
             if (window->display == display &&
                 (window->window == event->resourceid || window->retired_window == event->resourceid)) {
                 // The server may destroy the drawable between pumping and painting.
-                window->closed = true;
-                window->mapped = false;
+                mark_closed(window);
                 window->retired_window = event->resourceid;
                 window->window = None;
                 return 0;
@@ -277,7 +283,7 @@ void ui_wait_frame(bool active, void (*yield_runtime)(void)) {
     struct pollfd input[65] = {{.fd = wake_fd, .events = POLLIN}};
     nfds_t count = 1;
     for (UiX11Window *w = windows; w && count < sizeof(input) / sizeof(input[0]); w = w->next) {
-        if (w->closed) continue;
+        if (w->closed) return;
         if (XEventsQueued(w->display, QueuedAlready)) return;
         input[count++] = (struct pollfd){.fd = ConnectionNumber(w->display), .events = POLLIN};
     }
@@ -317,6 +323,7 @@ bool ui_open(const char *title, int width, int height, UiEventTarget target, int
     shell.events = target;
     shell.width = width;
     shell.height = height;
+    shell.wm_protocols = XInternAtom(shell.display, "WM_PROTOCOLS", False);
     shell.wm_delete = XInternAtom(shell.display, "WM_DELETE_WINDOW", False);
     shell.clipboard = XInternAtom(shell.display, "CLIPBOARD", False);
     shell.targets = XInternAtom(shell.display, "TARGETS", False);
@@ -391,14 +398,16 @@ bool ui_pump(void) {
         if (XFilterEvent(&event, shell.window)) continue;
         switch (event.type) {
         case ClientMessage:
-            if ((Atom)event.xclient.data.l[0] == shell.wm_delete) shell.closed = true;
+            if (event.xclient.window == shell.window && event.xclient.message_type == shell.wm_protocols &&
+                event.xclient.format == 32 && (Atom)event.xclient.data.l[0] == shell.wm_delete) {
+                mark_closed(selected);
+            }
             break;
         case DestroyNotify:
             if (event.xdestroywindow.window == shell.window) {
                 shell.retired_window = shell.window;
                 shell.window = None;
-                shell.closed = true;
-                shell.mapped = false;
+                mark_closed(selected);
             }
             break;
         case MapNotify:

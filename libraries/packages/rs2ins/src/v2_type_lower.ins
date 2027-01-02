@@ -456,7 +456,7 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   let mapped = match resolved_opt
     Some(r) => r
     None => r3_resolve_type_name(name, st)
-  let st_dep = r64_note_dep_import(mapped, st)
+  let st_dep = r64b_note_type_imports(mapped, st)
   if args.len() > 0
     let (largs, st1) = r2_lower_type_list(args, self_ty, st_dep)
     return R2TypeOut { code: mapped + "<" + text::join(largs, ", ") + ">", state: st1 }

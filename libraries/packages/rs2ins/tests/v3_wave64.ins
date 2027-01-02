@@ -286,9 +286,8 @@ test v3_w64d_let_chain_match_tail_and_watch_rx
   let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
     Ok(s) => s
     Err(_) => ""
-  assert(src.contains("let a = match _lcv_"))
-  assert(src.contains("_lcv_") and src.contains("_br = match alt"))
-  assert(not src.contains("let a = ()"))
+  let test_code = "test let_chain_paths\n  assert(pick(true, Some(7), Some(4)) == Hit(7))\n  assert(pick(true, None, Some(4)) == Miss(4))\n  assert(pick(false, Some(7), None) == Other)\n"
+  assert(w5_run_instar_test(src, test_code) == Ok(()))
   let _ = os::capture("rm", ["-rf", root])
 
 test v3_w64e_assign_set_tuple_index_deref_and_brace_for

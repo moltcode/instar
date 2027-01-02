@@ -43,7 +43,7 @@ bool ui_select_window(int64_t id);
 void ui_activate(bool force);
 void ui_configure(bool resizable, int min_width, int min_height);
 bool ui_pump(void);
-#ifdef __APPLE__
+#if defined(__APPLE__) || defined(__linux__)
 void ui_wait_frame(bool active, void (*yield_runtime)(void));
 void ui_wake_frame(void);
 #endif

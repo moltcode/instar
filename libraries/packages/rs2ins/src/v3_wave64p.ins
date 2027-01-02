@@ -17,7 +17,7 @@ fn r64p_is_duration_literal(code: String) -> Bool
     return ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(d0)
   if rc.len() >= 2 and ends_with(rc, "s") and not ends_with(rc, "ms") and not ends_with(rc, "ns") and not ends_with(rc, "us")
     let d0 = text::slice(rc, 0, 1)
-    let rest = text::slice(rc, 0, rc.len() - 1)
+    let rest = r2_slice_bytes(rc, 0, rc.len() - 1)
     return ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(d0) and not rest.contains(".")
   false
 
@@ -29,18 +29,18 @@ fn r64p_is_duration_expr(recv_code: String, r_eff_kind: String, st: R2State) -> 
     return true
   if st.var_types.get(rc) == Some("Duration") or st.var_kinds.get(rc) == Some("Duration")
     return true
-  if rc.contains("from_millis(") or rc.contains("from_secs") or ends_with(rc, ".dur") or ends_with(rc, ".duration") or ends_with(rc, ".delay")
+  if starts_with(rc, "Duration::ms(") or rc.contains("from_millis(") or rc.contains("from_secs") or ends_with(rc, ".dur") or ends_with(rc, ".duration") or ends_with(rc, ".delay")
     return true
   false
 
 fn r64p_dur_lit_ms(code: String) -> String
   let rc = r64c_strip_parens(code)
   if rc.len() >= 3 and ends_with(rc, "ms")
-    let num = text::slice(rc, 0, rc.len() - 2)
+    let num = r2_slice_bytes(rc, 0, rc.len() - 2)
     if num.len() > 0 and ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(text::slice(num, 0, 1))
       return num
   if rc.len() >= 2 and ends_with(rc, "s") and not ends_with(rc, "ms") and not ends_with(rc, "ns") and not ends_with(rc, "us")
-    let num = text::slice(rc, 0, rc.len() - 1)
+    let num = r2_slice_bytes(rc, 0, rc.len() - 1)
     if num.len() > 0 and ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"].contains(text::slice(num, 0, 1)) and not num.contains(".")
       return "(" + num + " * 1000)"
   if rc.contains(" * 1ms)") and starts_with(rc, "(") and ends_with(rc, ")")
@@ -218,7 +218,7 @@ fn r64p_is_opt_ref_lock(recv_code: String, self_ty: String, st: R2State) -> Bool
   let rc = r64c_strip_parens(recv_code)
   if not starts_with(rc, "const_")
     return false
-  let fn_k = if ends_with(rc, "()") { text::slice(rc, 0, rc.len() - 2) } else { rc }
+  let fn_k = if ends_with(rc, "()") { r2_slice_bytes(rc, 0, rc.len() - 2) } else { rc }
   match st.fn_ret_kinds.get(fn_k)
     Some("option") => true
     _ => false

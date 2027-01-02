@@ -22,6 +22,11 @@ V instar_sys_time_mono_ns(int n, V *args) {
     return vi((int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec);
 }
 
+V instar_sys_duration_millis(int n, V *args) {
+    (void)n;
+    return vi(args[0].i);
+}
+
 static bool split_utc(int64_t ms, struct tm *g, int *fraction) {
     time_t sec = (time_t)(ms / 1000);
     int rem_ms = (int)(ms % 1000);

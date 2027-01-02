@@ -14,7 +14,7 @@ import std::text
 fn r64o_strip_ty_generics(ty: String) -> String
   var cur = text::trim(ty)
   if starts_with(cur, "Ref<") and ends_with(cur, ">")
-    cur = text::trim(text::slice(cur, 4, cur.len() - 5))
+    cur = text::trim(r2_slice_bytes(cur, 4, cur.len() - 5))
   let head = List::at(text::split(cur, "<"), 0)
   if head.contains("(") or head.contains(" ")
     return ""
@@ -122,13 +122,13 @@ fn r2_expr_str_simple(ex: Json) -> String
   ""
 
 fn r64o_is_partial_cmp_some_code(code: String) -> Bool
-  let c = if ends_with(code, ")?") { text::slice(code, 0, code.len() - 1) } else { code }
+  let c = if ends_with(code, ")?") { r2_slice_bytes(code, 0, code.len() - 1) } else { code }
   starts_with(c, "Some(if (") and (ends_with(c, " else \u007b 0 \u007d))") or ends_with(c, " else \u007b 0 \u007d)"))
 
 fn r64o_strip_some_wrap(code: String) -> String
-  let c = if ends_with(code, ")?") { text::slice(code, 0, code.len() - 1) } else { code }
+  let c = if ends_with(code, ")?") { r2_slice_bytes(code, 0, code.len() - 1) } else { code }
   if starts_with(c, "Some(") and ends_with(c, ")")
-    return text::slice(c, 5, c.len() - 6)
+    return r2_slice_bytes(c, 5, c.len() - 6)
   c
 
 fn r64o_px_expr_to_gpui(arg_ex: Json, ac: String, self_ty: String, st: R2State) -> String
@@ -192,7 +192,7 @@ fn r64o_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     let (ac_dl, ap_dl, s_dl) = r2_lower_args(margs, self_ty, st)
     let a_dl = r64c_strip_parens(List::at(ac_dl, 0))
     if starts_with(a_dl, "gpui::relative(") and ends_with(a_dl, ")")
-      let inner_dl = text::slice(a_dl, 15, a_dl.len() - 16)
+      let inner_dl = r2_slice_bytes(a_dl, 15, a_dl.len() - 16)
       return Some(r2_expr_ok_pre(s_dl, r_code + "." + mname + "(" + inner_dl + ")", r_pre + ap_dl))
   // Duration::to_float() including literal `0ms` / `120ms` and `from_millis(...)`.
   if mname == "to_float" and margs.len() == 0

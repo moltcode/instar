@@ -28,6 +28,9 @@ impl Styled for CanvasElement
 pub fn CanvasElement::size(self, width: Pixels, height: Pixels) -> CanvasElement
   self.w(width.f0).h(height.f0)
 
+pub fn CanvasElement::square(self, side: Pixels) -> CanvasElement
+  self.size(side, side)
+
 impl Element for CanvasElement
   fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
     ()
@@ -146,8 +149,27 @@ pub fn AssetElement::path<S: TextValue>(self, path: S) -> AssetElement
 pub fn AssetElement::svg_markup<S: TextValue>(self, markup: S) -> AssetElement
   AssetElement { ..self, kind: 3, source: markup.as_text(), image: None, resolved_svg: None }
 
+pub fn AssetElement::absolute(self) -> AssetElement
+  let style = self.style
+  self.with_style(Style { ..style, flow: ui::Flow { ..style.flow, absolute: true, relative_position: false } })
+
+pub fn AssetElement::opacity(self, factor: Float) -> AssetElement
+  let style = self.style
+  self.with_style(Style { ..style, decoration: ui::Decoration { ..style.decoration, opacity: math::clamp_f(factor, 0.0, 1.0) } })
+
+pub fn AssetElement::inset_0(self) -> AssetElement
+  let style = self.style
+  let flow = ui::Flow { ..style.flow, left_offset: Some(0), right_offset: Some(0), top_offset: 0, top_set: true, bottom_offset: Some(0) }
+  self.with_style(Style { ..style, flow })
+
 pub fn AssetElement::size(self, width: Pixels, height: Pixels) -> AssetElement
   self.w(width.f0).h(height.f0)
+
+pub fn AssetElement::into_any_element(self) -> AnyElement
+  any_element(self)
+
+pub fn AssetElement::square(self, side: Pixels) -> AssetElement
+  self.size(side, side)
 
 pub fn AssetElement::with_animation(self, id: ElementId, anim: Animation,
     step: fn(AssetElement, Float) -> AssetElement) -> AssetElement

@@ -457,6 +457,8 @@ pub struct TypeAst {
     pub ret: Option<Box<TypeAst>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub len: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub len_expr: Option<Box<ExprAst>>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub is_mut: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -559,6 +561,10 @@ pub struct ExprAst {
     pub is_move: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub inclusive: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeat_const: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub const_args: Vec<ExprAst>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receiver: Option<Box<ExprAst>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

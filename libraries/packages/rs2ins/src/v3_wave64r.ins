@@ -209,7 +209,7 @@ fn r64r_lower_unwrap_or_else_diverge(recv_code: String, a0: Json, apre: List<Str
 fn r64r_unwrap_ref_ty(ik: String) -> String
   var cur = text::trim(ik)
   while starts_with(cur, "Ref<") and ends_with(cur, ">")
-    cur = text::slice(cur, 4, cur.len() - 5)
+    cur = r2_slice_bytes(cur, 4, cur.len() - 5)
   cur
 
 fn r64r_is_tuple_str_int_expr(arg_ex: Json, ac: String, self_ty: String, st: R2State) -> Bool
@@ -352,9 +352,9 @@ fn r64r_infer_call_ret_list_elem(init_ex: Json, self_ty: String, st: R2State) ->
           None => ()
       let rk = r3_infer_expr_kind(cur, self_ty, st)
       if starts_with(rk, "Ref<List<") and ends_with(rk, ">>")
-        return text::slice(rk, 9, rk.len() - 11)
+        return r2_slice_bytes(rk, 9, rk.len() - 11)
       if starts_with(rk, "List<") and ends_with(rk, ">")
-        return text::slice(rk, 5, rk.len() - 6)
+        return r2_slice_bytes(rk, 5, rk.len() - 6)
     None => ()
   ""
 
@@ -451,7 +451,7 @@ fn r64r_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
             Some(et) => et
             None => ""
         else if starts_with(r_eff_kind, "List<") and ends_with(r_eff_kind, ">")
-          text::slice(r_eff_kind, 5, r_eff_kind.len() - 6)
+          r2_slice_bytes(r_eff_kind, 5, r_eff_kind.len() - 6)
         else
           ""
         let s_in_r = if elem_r != "" and p0n != "" and p0n != "_" and not p0n.contains("(")
@@ -508,7 +508,7 @@ fn r64r_coerce_local_fn_cx_call(fn_name: String, args: List<Json>, acodes: List<
   let ft = match st.var_types.get(fn_name) { Some(t) => t, None => "" }
   if not starts_with(ft, "fn(") or not ft.contains(") -> ")
     return acodes
-  let pstr = List::at(text::split(text::slice(ft, 3, ft.len() - 3), ") -> "), 0)
+  let pstr = List::at(text::split(r2_slice_bytes(ft, 3, ft.len() - 3), ") -> "), 0)
   let pts = text::split(pstr, ", ")
   if pts.len() != acodes.len()
     return acodes
@@ -545,10 +545,11 @@ fn r64r_fix_app_cb_code(code: String) -> String
     return code
   let parts = text::split(code, "| ")
   let head = List::at(parts, 0)
-  let pns = text::split(text::slice(head, 1, head.len() - 1), ", ")
+  let pns = text::split(r2_slice_bytes(head, 1, head.len() - 1), ", ")
   if pns.len() == 0
     return code
-  let last_pn = text::trim(List::at(pns, pns.len() - 1))
+  let last_param = List::at(pns, pns.len() - 1)
+  let last_pn = text::trim(List::at(text::split(last_param, ":"), 0))
   if last_pn == "" or last_pn == "_" or last_pn.contains("(")
     return code
   let tail = text::join(list::drop(parts, 1), "| ")

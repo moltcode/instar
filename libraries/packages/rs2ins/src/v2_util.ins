@@ -3,6 +3,10 @@
 import std::json
 import std::text
 
+// Compiler offsets derived from String.len() are UTF-8 byte offsets.
+fn r2_slice_bytes(value: String, start: Int, count: Int) -> String
+  text::slice_utf8(value, start, start + count).unwrap_or("")
+
 fn r2_j_get(v: Json, key: String) -> Option<Json>
   json::get(v, key)
 

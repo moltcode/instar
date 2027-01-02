@@ -106,7 +106,9 @@ fn r64j_is_pixels_code_ext(c: String) -> Bool
 
 fn r64j_is_pixels_math_call(recv: Json, r_code: String, margs: List<Json>, acodes: List<String>, self_ty: String, st: R2State) -> Bool
   let rk = r3_infer_expr_kind(recv, self_ty, st)
-  if rk == "int" or rk == "Int" or rk == "float" or rk == "Float"
+  let clean = r64c_strip_parens(r_code)
+  if rk == "int" or rk == "Int" or rk == "float" or rk == "Float" or
+      (clean.contains(".to_float()") and not starts_with(clean, "gpui::px("))
     return false
   if r64g_is_pixels_expr(recv, r_code, self_ty, st) or r64j_is_pixels_code_ext(r_code)
     return true

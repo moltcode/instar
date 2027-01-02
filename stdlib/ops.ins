@@ -2,3 +2,25 @@ pub type Bound<T>
   Included(T)
   Excluded(T)
   Unbounded
+
+pub trait EmptyCollection
+  fn empty_value(self) -> Self
+
+impl<K, V> EmptyCollection for Map<K, V>
+  fn empty_value(self) -> Map<K, V>
+    Map::new()
+
+impl<T> EmptyCollection for List<T>
+  fn empty_value(self) -> List<T>
+    []
+
+impl EmptyCollection for String
+  fn empty_value(self) -> String
+    ""
+
+impl EmptyCollection for Bytes
+  fn empty_value(self) -> Bytes
+    bytes("")
+
+pub fn ops::empty_like<T: EmptyCollection>(collection: T) -> T
+  collection.empty_value()

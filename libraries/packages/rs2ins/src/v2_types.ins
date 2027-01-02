@@ -78,6 +78,7 @@ struct R2State
   known_enum_variants: Map<String, String>
   enum_named_companions: Map<String, String>
   type_aliases: Map<String, String>
+  trait_defaults: Map<String, List<Json>>
   trait_info: Map<String, String>
   trait_assoc_rets: Map<String, String>
   type_default_exprs: Map<String, String>
@@ -112,6 +113,7 @@ struct R2State
   enum_self_var: String
   gpui_symbols: Map<String, Bool>
   expected_ret_ty: String
+  expected_array_len: Json
   loop_result: String
   cur_fn_name: String
   current_mut_self: Bool
@@ -220,6 +222,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     known_enum_variants: Map::new(),
     enum_named_companions: Map::new(),
     type_aliases: Map::new(),
+    trait_defaults: Map::new(),
     trait_info: Map::new(),
     trait_assoc_rets: Map::new(),
     type_default_exprs: Map::new(),
@@ -254,6 +257,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     enum_self_var: "",
     gpui_symbols: Map::new(),
     expected_ret_ty: "",
+    expected_array_len: Null,
     loop_result: "",
     cur_fn_name: "",
     current_mut_self: false,

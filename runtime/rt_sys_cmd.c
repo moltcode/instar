@@ -29,6 +29,7 @@ typedef struct SyncCmdJob {
     size_t err_len;
     int exit_code;
     int sys_err;
+    bool inherit_stdio;
 } SyncCmdJob;
 
 // The worker alone reaps the child. Keep its PID reserved until cancellation
@@ -120,30 +121,34 @@ static void sync_cmd_worker(void *ud) {
         pthread_mutex_unlock(&s->wake_mu);
         if (cancelled) return;
     }
-    int in_p[2] = {-1, -1}, out_p[2], err_p[2];
-    if (j->in_len > 0 && pipe(in_p) != 0) { j->sys_err = errno; return; }
-    if (pipe(out_p) != 0) { j->sys_err = errno; if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); } return; }
-    if (pipe(err_p) != 0) { j->sys_err = errno; if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); } close(out_p[0]); close(out_p[1]); return; }
+    int in_p[2] = {-1, -1}, out_p[2] = {-1, -1}, err_p[2] = {-1, -1};
+    if (!j->inherit_stdio) {
+        if (j->in_len > 0 && pipe(in_p) != 0) { j->sys_err = errno; return; }
+        if (pipe(out_p) != 0) { j->sys_err = errno; if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); } return; }
+        if (pipe(err_p) != 0) { j->sys_err = errno; if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); } close(out_p[0]); close(out_p[1]); return; }
+    }
 
     pid_t pid = fork();
     if (pid < 0) {
         j->sys_err = errno;
         if (in_p[0] >= 0) { close(in_p[0]); close(in_p[1]); }
-        close(out_p[0]); close(out_p[1]);
-        close(err_p[0]); close(err_p[1]);
+        if (out_p[0] >= 0) { close(out_p[0]); close(out_p[1]); }
+        if (err_p[0] >= 0) { close(err_p[0]); close(err_p[1]); }
         return;
     }
     if (pid == 0) {
         (void)setpgid(0, 0);
         if (j->cwd && j->cwd[0] && chdir(j->cwd) != 0) _exit(126);
-        if (in_p[0] >= 0) {
-            dup2(in_p[0], STDIN_FILENO);
-        } else {
-            int devnull = open("/dev/null", O_RDONLY);
-            if (devnull >= 0) dup2(devnull, STDIN_FILENO);
+        if (!j->inherit_stdio) {
+            if (in_p[0] >= 0) {
+                dup2(in_p[0], STDIN_FILENO);
+            } else {
+                int devnull = open("/dev/null", O_RDONLY);
+                if (devnull >= 0) dup2(devnull, STDIN_FILENO);
+            }
+            dup2(out_p[1], STDOUT_FILENO);
+            dup2(err_p[1], STDERR_FILENO);
         }
-        dup2(out_p[1], STDOUT_FILENO);
-        dup2(err_p[1], STDERR_FILENO);
         int maxfd = (int)sysconf(_SC_OPEN_MAX);
         if (maxfd < 0 || maxfd > 4096) maxfd = 1024;
         for (int fd = 3; fd < maxfd; fd++) close(fd);
@@ -156,8 +161,8 @@ static void sync_cmd_worker(void *ud) {
     // Establish the group from both sides of fork before publishing the PID.
     (void)setpgid(pid, pid);
     if (in_p[0] >= 0) close(in_p[0]);
-    close(out_p[1]);
-    close(err_p[1]);
+    if (out_p[1] >= 0) close(out_p[1]);
+    if (err_p[1] >= 0) close(err_p[1]);
     if (s) {
         pthread_mutex_lock(&s->wake_mu);
         bool cancelled = j->child < 0;
@@ -165,7 +170,7 @@ static void sync_cmd_worker(void *ud) {
         if (cancelled) sync_cmd_cancel(j);
         pthread_mutex_unlock(&s->wake_mu);
     }
-    sync_cmd_io_pipes(j, in_p[1], out_p[0], err_p[0]);
+    if (!j->inherit_stdio) sync_cmd_io_pipes(j, in_p[1], out_p[0], err_p[0]);
     if (s) {
         siginfo_t info;
         while (waitid(P_PID, (id_t)pid, &info, WEXITED | WNOWAIT) < 0 && errno == EINTR) {}
@@ -254,4 +259,24 @@ V instar_sys_proc_run_bytes(int n, V *args) {
     vals[2] = rt_text(j->err_buf ? j->err_buf : "", j->err_len);
     rt_release();
     return lm_return(&fr, rt_ok(record("CmdBytesOut", 3, keys, vals, VUNIT)));
+}
+
+
+V instar_sys_proc_status(int n, V *args) {
+    if (n < 4) return rt_err(vs("invalid arguments"));
+    if (!sys_proc_args_clean(args[0], args[1], args[2], args[3])) return rt_err(vs(RT_ERR_NUL));
+    SyncCmdJob *j = calloc(1, sizeof(*j));
+    if (!j) return rt_err(vs("out of memory"));
+    j->sched = rt_sched;
+    j->argv = sys_build_argv(args[0], args[1], NULL);
+    j->envp = size(args[3]) > 0 ? sys_build_envp(args[3]) : NULL;
+    j->cwd = strdup(str(args[2]));
+    j->inherit_stdio = true;
+    bool ok = rt_dirty_submit_cancellable(sync_cmd_worker, sync_cmd_cancel, sync_cmd_cleanup, j);
+    int error = ok ? j->sys_err : 0;
+    int code = ok ? j->exit_code : 0;
+    rt_release();
+    if (!ok) return rt_err(vs("dirty pool overloaded"));
+    if (error) return rt_err(vs(strerror(error)));
+    return rt_ok(vi(code));
 }

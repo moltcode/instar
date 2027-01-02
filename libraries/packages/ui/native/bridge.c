@@ -455,6 +455,38 @@ typedef struct ImageIdentity {
     uint8_t pixels[];
 } ImageIdentity;
 
+static V svg_some(V value) {
+    LmFrame frame = {lm_top, &value, 1};
+    lm_top = &frame;
+    V result = instar_ffi_some(value);
+    lm_top = frame.prev;
+    return result;
+}
+
+V ui_native_svg_dimensions(int argc, V *args) {
+    if (argc != 1) return instar_ffi_none();
+    size_t length;
+    const uint8_t *markup = instar_ffi_as_bytes(args[0], &length);
+    double width, height;
+    if (!ui_svg_dimensions(markup, length, &width, &height)) return instar_ffi_none();
+    V dimensions[] = {instar_ffi_float(width), instar_ffi_float(height)};
+    return svg_some(lm_tuple(2, dimensions));
+}
+
+V ui_native_svg_render_premultiplied(int argc, V *args) {
+    if (argc != 7) return instar_ffi_none();
+    size_t length;
+    const uint8_t *markup = instar_ffi_as_bytes(args[0], &length);
+    int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
+    uint8_t *rgba = ui_svg_render_premultiplied(markup, length, width, height,
+        instar_ffi_as_float(args[3]), instar_ffi_as_float(args[4]),
+        instar_ffi_as_float(args[5]), instar_ffi_as_float(args[6]));
+    if (!rgba) return instar_ffi_none();
+    V data = instar_ffi_bytes(rgba, (size_t)width * (size_t)height * 4);
+    free(rgba);
+    return svg_some(data);
+}
+
 V ui_native_rasterize_svg(int argc, V *args) {
     if (argc != 3) return instar_ffi_none();
     size_t length;
@@ -465,11 +497,7 @@ V ui_native_rasterize_svg(int argc, V *args) {
 
     V bytes = instar_ffi_bytes(rgba, (size_t)width * (size_t)height * 4);
     free(rgba);
-    LmFrame frame = {lm_top, &bytes, 1};
-    lm_top = &frame;
-    V result = instar_ffi_some(bytes);
-    lm_top = frame.prev;
-    return result;
+    return svg_some(bytes);
 }
 
 V ui_native_image_handle(int argc, V *args) {

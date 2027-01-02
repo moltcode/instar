@@ -543,7 +543,8 @@ fn r64g_is_str_map_recv(recv: Json, recv_code: String, self_ty: String, st: R2St
 
 fn r64g_is_pixels_expr(ex: Json, code: String, self_ty: String, st: R2State) -> Bool
   let k = r2_j_str(ex, "kind")
-  if ends_with(code, ".as_float()")
+  let inf = r3_infer_expr_kind(ex, self_ty, st)
+  if inf == "float" or inf == "Float" or ends_with(code, ".as_float()") or ends_with(code, ".to_float()")
     return false
   if r64c_is_pixels_code(code) or ends_with(code, ".origin.y") or ends_with(code, ".origin.x") or ends_with(code, ".size.width") or ends_with(code, ".size.height") or code.contains(").sub(") or code.contains(").add(") or ends_with(code, ".left()") or ends_with(code, ".right()") or ends_with(code, ".top()") or ends_with(code, ".bottom()") or (st.needs_gpui_import and (ends_with(code, ".offset_point().x") or ends_with(code, ".offset_point().y") or code == "off.x" or code == "off.y" or code == "last.y" or code == "a.y" or code == "a.x" or code == "lh"))
     return true
@@ -558,7 +559,6 @@ fn r64g_is_pixels_expr(ex: Json, code: String, self_ty: String, st: R2State) -> 
   if st.needs_gpui_import and (code == "size.width" or code == "size.height" or code == "line.width" or ends_with(code, ".size.width") or ends_with(code, ".size.height") or code == "top" or code == "bottom" or code == "left" or code == "right")
     if ["size.width", "size.height", "line.width"].contains(code) or st.var_types.get(code) == Some("gpui::Pixels") or st.var_types.get(code) == Some("Pixels") or r3_infer_expr_kind(ex, self_ty, st) == "gpui::Pixels"
       return true
-  let inf = r3_infer_expr_kind(ex, self_ty, st)
   if inf == "gpui::Pixels" or inf == "Pixels"
     return true
   if k == "field"

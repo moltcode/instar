@@ -20,6 +20,9 @@ typedef struct {
 } SvgBackend;
 
 extern const SvgBackend ui_svg_backend;
+bool ui_svg_dimensions(const uint8_t *markup, size_t length, double *width, double *height);
+uint8_t *ui_svg_render_premultiplied(const uint8_t *markup, size_t length, int64_t width, int64_t height,
+                                    double sx, double sy, double tx, double ty);
 uint8_t *ui_svg_rgba(const uint8_t *markup, size_t markup_length, int64_t width, int64_t height);
 
 typedef struct SvgImage SvgImage;

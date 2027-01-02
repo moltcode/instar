@@ -481,6 +481,11 @@ fn r3_build_mod_renames(base: String, cat: R3CrateCatalog) -> (Map<String, Strin
       t_ren = tr2
       f_ren = fr2
       c_ren = cr2
+      if segs.len() == 1
+        match r2_j_opt_str(u, "alias")
+          Some(alias) if alias != "_" =>
+            mod_aliases = mod_aliases.insert(alias, List::at(segs, 0))
+          _ => ()
       if not r2_j_bool(u, "is_glob") and segs.len() >= 2
         let dsym = r2_last_seg(segs)
         let dloc = match r2_j_opt_str(u, "alias")

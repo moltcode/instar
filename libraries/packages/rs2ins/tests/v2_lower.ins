@@ -529,3 +529,84 @@ fn main() \u007b
 \u007d
 "
   check_v2_run(v2_lower_sample(rust, rs2ins::wave5_options()).source)
+
+test v2_rust_mutable_method_arguments_and_array_patterns
+  let rust = "
+struct Pair \u007b left: i64, right: i64 \u007d
+impl Pair \u007b
+    fn append(&self, out: &mut Vec<i64>) \u007b out.push(self.left); \u007d
+    fn both(&self, out: &mut Vec<i64>) \u007b self.append(out); out.push(self.right); \u007d
+    fn as_i64(&self) -> Option<i64> \u007b Some(self.left + self.right) \u007d
+\u007d
+fn run(pair: Pair) -> i64 \u007b
+    let mut total = 0i64;
+    for Pair \u007b left, right \u007d in vec![Pair \u007b left: 1, right: 2 \u007d] \u007b total += left + right; \u007d
+    let [a, b] = [2i64, 3];
+    let mut out: Vec<i64> = vec![];
+    pair.both(&mut out);
+    total + a + b + out[0] + out[1] + pair.as_i64().unwrap_or(0)
+\u007d
+fn score(value: Option<(Option<Pair>, i64)>) -> i64 \u007b
+    let Some((Some(Pair \u007b left, right \u007d), bonus)) = value else \u007b return 0; \u007d;
+    left + right + bonus
+\u007d
+fn main() \u007b
+    assert!(run(Pair \u007b left: 5, right: 7 \u007d) == 32);
+    assert!(score(Some((None, 4))) == 0);
+    assert!(score(Some((Some(Pair \u007b left: 5, right: 7 \u007d), 4))) == 16);
+\u007d
+"
+  check_v2_run(v2_lower_sample(rust, rs2ins::wave5_options()).source)
+
+test v2_rust_byte_views_and_udp_destinations
+  let rust = "
+use std::io;
+use std::net::UdpSocket;
+use std::os::unix::fs::MetadataExt;
+fn stat_check(meta: std::fs::Metadata) -> bool \u007b
+    let kind: std::fs::FileType = meta.file_type();
+    kind.is_file() && meta.uid() == 42 && meta.mode() > 0
+\u007d
+fn as_array(data: &[u8]) -> [u8; 2] \u007b data.try_into().unwrap_or([0, 0]) \u007d
+fn bytes_check(raw: Vec<u8>) -> bool \u007b
+    let fixed: [u8; 2] = as_array(raw.as_slice());
+    let (head, tail) = raw.as_slice().split_at(1);
+    let mut sum = 0i64;
+    for (index, value) in raw.as_slice().iter().enumerate() \u007b sum += index as i64 + *value as i64; \u007d
+    let (first, _) = raw.as_slice().split_first().unwrap();
+    fixed.as_slice() == raw.as_slice() && head == &[3u8] && tail == &[5u8] && *first == 3 && sum == 9
+\u007d
+fn udp_check() -> io::Result<usize> \u007b
+    let tx = UdpSocket::bind((\"127.0.0.1\", 0))?;
+    let rx = UdpSocket::bind((\"127.0.0.1\", 0))?;
+    let port = rx.local_addr()?.port();
+    let clone = tx.try_clone()?;
+    drop(tx);
+    clone.send_to(&[9u8, 7], (\"127.0.0.1\", port))?;
+    let mut buffer: [u8; 4] = [0; 4];
+    let (count, _) = rx.recv_from(&mut buffer)?;
+    assert!(buffer[0] == 9 && buffer[1] == 7 && buffer[2] == 0);
+    let endpoint = format!(\"127.0.0.1:\u007b\u007d\", port);
+    assert!(clone.send_to(&[4u8], endpoint)? == 1);
+    let _ = rx.recv_from(&mut buffer)?;
+    assert!(buffer[0] == 4 && buffer[1] == 7);
+    drop(clone);
+    drop(rx);
+    Ok(count)
+\u007d
+fn main() \u007b
+    assert!(bytes_check(vec![3u8, 5]));
+    let label = \"a\";
+    let unicode = \"é\";
+    assert!(label.is_ascii() && !unicode.is_ascii());
+    let path: &std::path::Path = std::path::Path::new(\"some/file\");
+    assert!(path.as_os_str().to_os_string() == \"some/file\");
+    match udp_check() \u007b
+        Ok(2) => (),
+        _ => panic!(\"unexpected UDP result\"),
+    \u007d
+\u007d
+"
+  let emitted = v2_lower_sample(rust, rs2ins::wave5_options()).source
+  let sample = "StatInfo \u007b kind: \"file\", mode: 420, size: 8, nlink: 1, uid: 42, gid: 1, ino: 9, dev: 1, atime_ns: 0, mtime_ns: 0, ctime_ns: 0 \u007d"
+  check_v2_run(emitted + "\n  assert(stat_check(" + sample + "))\n")

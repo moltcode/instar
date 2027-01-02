@@ -861,3 +861,21 @@ test unix_stream_connect_preserves_os_error_kind
       let _ = fs::close(file)
       assert(false)
   assert(fs::remove_all(path) == Ok(()))
+
+test unix_stream_clone_shares_options_and_keeps_its_peer_open
+  let (left, right) = match UnixStream::pair() { Ok(pair) => pair, Err(e) => panic(e.display_str()) }
+  let copy = match left.try_clone() { Ok(stream) => stream, Err(e) => panic(e.display_str()) }
+  assert(left.set_nonblocking(true) == Ok(()))
+  match copy.read_bytes(1)
+    Err(error) => assert(error.kind() == IoWouldBlock)
+    Ok(_) => assert(false)
+  assert(left.close() == Ok(()))
+  assert(copy.write_all(bytes("a")) == Ok(()))
+  assert(right.read_bytes(1) == Ok(bytes("a")))
+  assert(copy.shutdown(SocketWrite) == Ok(()))
+  assert(right.read_bytes(1) == Ok(bytes("")))
+  assert(copy.close() == Ok(()))
+  assert(right.close() == Ok(()))
+  match left.try_clone()
+    Err(error) => assert(error.raw_os_error() != None)
+    Ok(_) => assert(false)

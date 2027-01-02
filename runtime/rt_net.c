@@ -23,6 +23,12 @@ static uint64_t g_net_generation;
 static int g_net_stop_pipe[2] = {-1, -1};
 static bool g_net_stopping;
 
+// Duplicated descriptors keep one set of logical blocking and timeout options.
+struct RtSharedSocketOptions {
+    unsigned slots;
+    RtSocketOptions options;
+};
+
 RtNetSlot *net_slot_at_locked(uint16_t index) {
     RtNetSlot *page = g_net_pages[index / NET_PAGE_SIZE];
     return page ? &page[index % NET_PAGE_SIZE] : NULL;
@@ -59,6 +65,8 @@ static void reclaim_locked(RtNetSlot *s) {
         s->fd = -1;
         free(s->rbuf);
         if (s->free_transport) s->free_transport(s->transport);
+        if (s->socket_shared && --s->socket_shared->slots == 0) free(s->socket_shared);
+        s->socket_shared = NULL;
     }
     if (s->http_children) return; // Keep the listener identity until its children close.
 
@@ -70,7 +78,8 @@ static void reclaim_locked(RtNetSlot *s) {
 static void close_slot_locked(RtNetSlot *s) {
     s->closing = true;
     rt_netpoll_close_locked(s);
-    if (!s->is_listener) (void)shutdown(s->fd, SHUT_RDWR);
+    // Closing one duplicated descriptor must leave the other descriptors live.
+    if (!s->is_listener && !s->socket_shared) (void)shutdown(s->fd, SHUT_RDWR);
     RtNetSlot *parent = s->http_parent;
     if (parent) {
         if (s->http_prev) s->http_prev->http_next = s->http_next;
@@ -246,6 +255,73 @@ V net_give_handle(int64_t handle) {
     V res = rt_ok(vi(handle));
     rt_keep();
     return res;
+}
+
+V instar_socket_try_clone(int n, V *args) {
+    (void)n;
+    RtNetSlot *source = net_acquire(args[0].i);
+    if (!source) return rt_err(vi(EBADF));
+
+    int fd = fcntl(source->fd, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) {
+        int error = errno;
+        net_release(source);
+        return rt_err(vi(error));
+    }
+    char message[128];
+    int64_t handle = net_alloc_slot(fd, false, false, 0, message, sizeof(message));
+    if (handle < 0) {
+        close(fd);
+        net_release(source);
+        return rt_err(vi(ENFILE));
+    }
+
+    int error = 0;
+    pthread_mutex_lock(&rt_net_mu);
+    RtNetSlot *copy = lookup_locked(handle);
+    if (source->closing || !copy) {
+        error = EBADF;
+    } else {
+        if (!source->socket_shared) {
+            source->socket_shared = malloc(sizeof(*source->socket_shared));
+            if (source->socket_shared)
+                *source->socket_shared = (RtSharedSocketOptions){1, source->socket_options};
+        }
+        if (source->socket_shared) {
+            copy->socket_shared = source->socket_shared;
+            copy->socket_shared->slots++;
+        } else {
+            error = ENOMEM;
+        }
+    }
+    // A failed clone never shuts down the original open file description.
+    if (error && copy) {
+        copy->closing = true;
+        reclaim_locked(copy);
+    }
+    pthread_mutex_unlock(&rt_net_mu);
+    net_release(source);
+    return error ? rt_err(vi(error)) : net_give_handle(handle);
+}
+
+static RtSocketOptions *socket_options_locked(RtNetSlot *s) {
+    return s->socket_shared ? &s->socket_shared->options : &s->socket_options;
+}
+
+RtSocketOptions net_socket_options(RtNetSlot *s) {
+    pthread_mutex_lock(&rt_net_mu);
+    RtSocketOptions options = *socket_options_locked(s);
+    pthread_mutex_unlock(&rt_net_mu);
+    return options;
+}
+
+void net_set_socket_option(RtNetSlot *s, int option, int64_t value) {
+    pthread_mutex_lock(&rt_net_mu);
+    RtSocketOptions *options = socket_options_locked(s);
+    if (option == 0) options->nonblocking = value != 0;
+    else if (option == 1) options->read_ms = value;
+    else options->write_ms = value;
+    pthread_mutex_unlock(&rt_net_mu);
 }
 
 int net_wake_pipe(int fds[2]) {

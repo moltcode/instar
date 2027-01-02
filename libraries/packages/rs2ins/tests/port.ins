@@ -1,4 +1,5 @@
 import std::fs
+import std::process
 
 fn rs_test_root() -> String match env::get("INSTAR_HOME")
   Some(root) => root
@@ -26,7 +27,11 @@ fn rs_test_native(source: String, expected: String) -> Unit
     Err(reason) => panic(reason)
   let path = dir + "/ported.ins"
   let output = match fs::write_file(path, source)
-    Ok(_) => os::capture(rs_test_root() + "/instar", ["run", path])
+    Ok(_) =>
+      match process::run(rs_test_root() + "/instar", ["run", path], dir)
+        Ok(run) if run.code == 0 => Ok(run.stdout)
+        Ok(run) => Err(run.stderr)
+        Err(reason) => Err(reason)
     Err(reason) => Err(reason)
   assert(fs::remove_all(dir) == Ok(()))
   if output != Ok(expected)

@@ -209,6 +209,17 @@ fn r2_pat_extract_let_else(pat: Json, self_ty: String, st: R2State) -> (String, 
   let value = if names.len() == 1 { List::at(names, 0) } else { "(" + text::join(names, ", ") + ")" }
   (value, pattern, value)
 
+// Instar's let accepts names and tuple bindings, so use a match to check
+// a richer Rust pattern before bringing its bindings into the outer scope.
+fn r2_bind_checked_pattern(pat: Json, value: String, fallback: String, self_ty: String, st: R2State) -> (String, R2State)
+  let (pattern, guards, bindings, scope) = r2_matches_pattern(pat, self_ty, st)
+  let names = r64c_collect_pat_idents(pat)
+  let result = if names.len() == 0 { "()" } else if names.len() == 1 { List::at(names, 0) } else { "(" + text::join(names, ", ") + ")" }
+  let target = if names.len() == 0 { "_" } else { result }
+  let guard = if guards.len() == 0 { "" } else { " if " + text::join(guards, " and ") }
+  let success = text::join(bindings + [result], "\n")
+  ("let " + target + " = match " + value + "\n  " + pattern + guard + " =>\n" + r2_indent(success, 4) + "\n  _ =>\n" + r2_indent(fallback, 4), scope)
+
 fn r2_infer_branch_kind(expr: Json, self_ty: String, st: R2State) -> String
   let kind = r2_j_str(expr, "kind")
   if kind == "lit"

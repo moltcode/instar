@@ -103,6 +103,7 @@ extern fn instar_unix_stream_pair() -> Result<(Int, Int), Int>
 extern fn instar_udp_bind(host: String, port: Int) -> Result<Int, Int>
 extern fn instar_socket_local_addr(handle: Int) -> Result<(String, Int), Int>
 extern fn instar_socket_config(handle: Int, option_id: Int, value: Int) -> Result<Unit, Int>
+extern fn instar_socket_try_clone(handle: Int) -> Result<Int, Int>
 extern fn instar_socket_shutdown(handle: Int, mode: Int) -> Result<Unit, Int>
 extern fn instar_socket_read(handle: Int, count: Int) -> Result<Bytes, Int>
 extern fn instar_socket_recv_from(handle: Int, count: Int) -> Result<((String, Int), Bytes), Int>
@@ -147,6 +148,10 @@ fn UnixStream::shutdown(self, how: SocketShutdown) -> Result<Unit, IoError>
     SocketWrite => 1
     SocketBoth => 2
   io::os_result(instar_socket_shutdown(self.handle, mode))
+
+fn UnixStream::try_clone(self) -> Result<UnixStream, IoError>
+  let handle = io::os_result(instar_socket_try_clone(self.handle))?
+  Ok(UnixStream { handle: handle })
 
 fn UnixStream::close(self) -> Result<Unit, String>
   instar_net_close(self.handle)
@@ -196,6 +201,14 @@ fn UdpSocket::recv_bytes(self, count: Int) -> Result<(Bytes, SocketAddress), IoE
 fn UdpSocket::send_to(self, data: Bytes, address: SocketAddress) -> Result<Int, IoError>
   io::os_result(instar_socket_write(self.handle, data, true, address.host, address.port))
 
+fn UdpSocket::send_to_pair(self, data: Bytes, address: (String, Int)) -> Result<Int, IoError>
+  let (host, port) = address
+  self.send_to(data, SocketAddress::new(host, port))
+
+fn UdpSocket::send_to_endpoint(self, data: Bytes, endpoint: String) -> Result<Int, IoError>
+  let address = SocketAddress::parse(endpoint)?
+  self.send_to(data, address)
+
 fn UdpSocket::set_nonblocking(self, enabled: Bool) -> Result<Unit, IoError>
   io::os_result(instar_socket_config(self.handle, 0, if enabled { 1 } else { 0 }))
 
@@ -204,6 +217,10 @@ fn UdpSocket::set_read_timeout(self, timeout: Option<Duration>) -> Result<Unit, 
 
 fn UdpSocket::set_write_timeout(self, timeout: Option<Duration>) -> Result<Unit, IoError>
   net::socket_timeout(self.handle, 2, timeout)
+
+fn UdpSocket::try_clone(self) -> Result<UdpSocket, IoError>
+  let handle = io::os_result(instar_socket_try_clone(self.handle))?
+  Ok(UdpSocket { handle: handle })
 
 fn UdpSocket::close(self) -> Result<Unit, String>
   instar_net_close(self.handle)

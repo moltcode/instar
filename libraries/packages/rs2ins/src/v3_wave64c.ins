@@ -655,7 +655,7 @@ fn r64c_collect_pat_idents(p: Json) -> List<String>
           let name = r2_safe_ident(r2_j_str(field, "name"))
           if name != "" and name != "_" { out = out + [name] }
     return out
-  if pk == "tuple" or pk == "tuple_struct"
+  if pk == "tuple" or pk == "tuple_struct" or pk == "slice"
     var out: List<String> = []
     for e in r2_j_arr(p, "elems")
       out = out + r64c_collect_pat_idents(e)

@@ -1,5 +1,10 @@
 fn text::trim(s: String) -> String
   trim_space(s)
+fn text::is_ascii(s: String) -> Bool
+  for byte in bytes(s)
+    if byte > 127 { return false }
+  true
+
 fn text::lower_ascii(s: String) -> String
   ascii_lower(s)
 fn text::split(s: String, sep: String) -> List<String>

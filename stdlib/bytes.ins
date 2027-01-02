@@ -150,3 +150,13 @@ fn bytes::from_le_bytes(data: Bytes, width: Int, signed: Bool) -> Int
 
 fn bytes::from_be_bytes(data: Bytes, width: Int, signed: Bool) -> Int
   bytes::decode_integer(data, width, signed, false)
+
+fn bytes::split_first(data: Bytes) -> Option<(Int, Bytes)>
+  match (data.get(0), bytes::drop(data, 1))
+    (Some(first), Some(rest)) => Some((first, rest))
+    _ => None
+
+fn bytes::split_at(data: Bytes, index: Int) -> (Bytes, Bytes)
+  match (bytes::take(data, index), bytes::drop(data, index))
+    (Some(left), Some(right)) => (left, right)
+    _ => panic("byte index out of range")

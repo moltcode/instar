@@ -656,19 +656,24 @@ fn r3b_ref_callee(callee: Json, self_ty: String, st: R2State) -> String
 // nested call is discovered before the containing local is lowered.
 fn r3b_scan_ref_arg_expr(ex: Json, self_ty: String, st: R2State, out: Map<String, String>) -> Map<String, String>
   var cur = out
-  if r2_j_str(ex, "kind") == "call"
-    let callee = r2_j_get(ex, "receiver").unwrap_or(Null)
-    if r2_j_str(callee, "kind") == "path"
-      let name = r3b_ref_callee(callee, self_ty, st)
-      var index = 0
-      for argument in r2_j_arr(ex, "args")
-        if r2_j_str(argument, "kind") == "ref" and r2_j_bool(argument, "is_mut")
-          if let Some(kind) = st.ref_fn_params.get(name + "::" + text(index))
-            let inner = r2_j_get(argument, "expr").unwrap_or(Null)
-            let segments = r2_join_path(inner, "path")
-            if r2_j_str(inner, "kind") == "path" and segments.len() == 1
-              cur = cur.insert(r2_safe_ident(List::at(segments, 0)), kind)
-        index = index + 1
+  let expression_kind = r2_j_str(ex, "kind")
+  if expression_kind == "call" or expression_kind == "method_call"
+    let receiver = r2_j_get(ex, "receiver").unwrap_or(Null)
+    let name = if expression_kind == "method_call"
+      r2_method_key(r3_infer_expr_kind(receiver, self_ty, st), r2_j_str(ex, "name"))
+    else if r2_j_str(receiver, "kind") == "path"
+      r3b_ref_callee(receiver, self_ty, st)
+    else
+      ""
+    var index = 0
+    for argument in r2_j_arr(ex, "args")
+      if r2_j_str(argument, "kind") == "ref" and r2_j_bool(argument, "is_mut")
+        if let Some(kind) = st.ref_fn_params.get(name + "::" + text(index))
+          let inner = r2_j_get(argument, "expr").unwrap_or(Null)
+          let segments = r2_join_path(inner, "path")
+          if r2_j_str(inner, "kind") == "path" and segments.len() == 1
+            cur = cur.insert(r2_safe_ident(List::at(segments, 0)), kind)
+      index = index + 1
   match ex
     Object(fields) =>
       for field in map::values(fields)
@@ -684,6 +689,7 @@ fn r2_record_call_param_types(sig: Json, owner: String, st: R2State) -> R2State
   let name = if owner == "" { r3_resolve_fn_name(raw_name, st) } else { owner + "::" + r2_safe_member_name(raw_name) }
   let (bounds, scope) = r64d_apply_callable_bounds(sig, owner, st)
   var fields = st.field_kinds
+  var references = st.ref_fn_params
   var index = 0
   for param in r2_j_arr(sig, "params")
     if r2_j_str(param, "kind") == "self" { continue }
@@ -691,14 +697,17 @@ fn r2_record_call_param_types(sig: Json, owner: String, st: R2State) -> R2State
       Some(ty) =>
         let kind = r2_j_str(ty, "kind")
         let raw = r2_j_str(ty, "name")
-        if ["impl_trait", "dyn_trait", "slice", "array", "fn_ptr", "ref"].contains(kind) or ["Bytes", "BytesMut", "Vec"].contains(raw) or bounds.contains(raw)
+        let borrowed_vec = r3b_mut_vec_kind(ty)
+        if borrowed_vec != ""
+          references = references.insert(name + "::" + text(index), borrowed_vec)
+        else if ["impl_trait", "dyn_trait", "slice", "array", "fn_ptr", "ref"].contains(kind) or ["Bytes", "BytesMut", "Vec"].contains(raw) or bounds.contains(raw)
           let lowered = r2_lower_type(ty, owner, scope)
           let borrowed_mutably = kind == "ref" and r2_j_bool(ty, "is_mut")
           if starts_with(lowered.code, "fn(") or starts_with(lowered.code, "Task<") or (not borrowed_mutably and ["Bytes", "List<Int>"].contains(lowered.code))
             fields = fields.insert("__call_param__::" + name + "::" + text(index), lowered.code)
       None => ()
     index = index + 1
-  R2State { ..st, field_kinds: fields }
+  R2State { ..st, field_kinds: fields, ref_fn_params: references }
 
 fn r3b_lower_ref_call_args(callee: Json, args: List<Json>, self_ty: String, st: R2State) -> (List<String>, List<String>, R2State)
   let name = r3b_ref_callee(callee, self_ty, st)
@@ -716,9 +725,12 @@ fn r2_call_param_type(name: String, index: Int, st: R2State) -> String
     return st.dep_field_kinds.get(dep + "::__call_param__::" + member + "::" + text(index)).unwrap_or("")
   ""
 
-fn r2_has_byte_param(name: String, count: Int, st: R2State) -> Bool
+fn r2_method_key(kind: String, method: String) -> String
+  r3_base_type_name(kind) + "::" + r2_safe_member_name(method)
+
+fn r2_has_adapted_param(name: String, count: Int, st: R2State) -> Bool
   for index in 0..count
-    if ["Bytes", "List<Int>"].contains(r2_call_param_type(name, index, st))
+    if st.ref_fn_params.contains(name + "::" + text(index)) or ["Bytes", "List<Int>"].contains(r2_call_param_type(name, index, st))
       return true
   false
 

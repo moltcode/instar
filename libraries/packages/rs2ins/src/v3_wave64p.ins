@@ -408,10 +408,11 @@ fn r64p_record_fn_opt_ret(raw_rt: Json, key: String, cur: R2State) -> R2State
   let rt0 = r64b_unwrap_ref_elem(raw_rt)
   let args = r2_j_arr(rt0, "args")
   if r2_j_str(rt0, "smart_ptr") == "result" and args.len() == 2
-    let raw = List::at(args, 1)
-    let error = r2_lower_type(raw, "", cur).code
-    if error != "" and error != "Json"
-      return R2State { ..cur, map_val_types: cur.map_val_types.insert("__fn_result_err__::" + key, error) }
+    let owner = if key.contains("::") { List::at(text::split(key, "::"), 0) } else { "" }
+    let ok = r2_lower_type(List::at(args, 0), owner, cur).code
+    let error = r2_lower_type(List::at(args, 1), owner, cur).code
+    let kinds = cur.map_val_types.insert("__fn_result_ok__::" + key, ok).insert("__fn_result_err__::" + key, error)
+    return R2State { ..cur, map_val_types: kinds }
   if r2_j_str(rt0, "smart_ptr") == "option" and r2_j_arr(rt0, "args").len() == 1
     let oa0 = r64b_unwrap_ref_elem(List::at(r2_j_arr(rt0, "args"), 0))
     let otn = r2_j_str(oa0, "name")

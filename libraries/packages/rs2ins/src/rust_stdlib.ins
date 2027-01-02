@@ -71,7 +71,7 @@ fn r2_std_type(path: List<String>, st: R2State) -> Option<R2TypeOut>
     "std::cmp::Ordering" | "core::cmp::Ordering" | "std::sync::atomic::Ordering" => Some(R2TypeOut { code: "Int", state: st })
     "std::time::SystemTimeError" => Some(R2TypeOut { code: "String", state: st })
     "std::fs::File" | "fs::File" => Some(R2TypeOut { code: "File", state: r2_add_import(st, "std::fs") })
-    "std::fs::Metadata" | "fs::Metadata" => Some(R2TypeOut { code: "StatInfo", state: r2_add_import(st, "std::fs") })
+    "std::fs::Metadata" | "fs::Metadata" | "std::fs::FileType" | "fs::FileType" => Some(R2TypeOut { code: "StatInfo", state: r2_add_import(st, "std::fs") })
     "std::fs::DirEntry" | "fs::DirEntry" => Some(R2TypeOut { code: "DirEntry", state: r2_add_import(st, "std::fs") })
     "std::process::Command" | "process::Command" => Some(R2TypeOut { code: "CommandBuilder", state: r2_add_import(st, "std::process") })
     "std::io::ErrorKind" => Some(R2TypeOut { code: "ErrorKind", state: r2_add_import(st, "std::io") })
@@ -140,7 +140,19 @@ fn r2_std_result_kind(ex: Json, st: R2State) -> String
     "std::os::unix::net::UnixStream::pair" | "tokio::net::UnixStream::pair" => "(UnixStream, UnixStream)"
     _ => ""
 
-fn r2_std_io_bind_tuple(pat: Option<Json>, expr: Json, st: R2State) -> R2State
+fn r2_std_method_result_kind(expr: Json, self_ty: String, st: R2State) -> String
+  if r2_j_str(expr, "kind") != "method_call" { return "" }
+  let method = r2_j_str(expr, "name")
+  if not ["try_clone", "local_addr", "recv_from", "split_first"].contains(method) { return "" }
+  let receiver = r2_j_get(expr, "receiver").unwrap_or(Null)
+  let owner = r3_base_type_name(r3_infer_expr_kind(receiver, self_ty, st))
+  if method == "try_clone" and ["UnixStream", "UdpSocket"].contains(owner) { return owner }
+  if method == "local_addr" and owner == "UdpSocket" { return "SocketAddress" }
+  if method == "recv_from" and owner == "UdpSocket" { return "(Int, SocketAddress)" }
+  if method == "split_first" and ["bytes", "Bytes"].contains(owner) { return "(Int, Bytes)" }
+  ""
+
+fn r2_std_bind_tuple(pat: Option<Json>, expr: Json, self_ty: String, st: R2State) -> R2State
   let kind = r2_j_str(expr, "kind")
   let result = if kind == "try"
     r2_j_get(expr, "expr").unwrap_or(Null)
@@ -148,7 +160,17 @@ fn r2_std_io_bind_tuple(pat: Option<Json>, expr: Json, st: R2State) -> R2State
     r2_j_get(expr, "receiver").unwrap_or(Null)
   else
     Null
-  let tuple_type = r2_std_result_kind(result, st)
+  let constructor = r2_std_result_kind(result, st)
+  let tuple_type = if constructor != ""
+    constructor
+  else if result != Null
+    let method_result = r2_std_method_result_kind(result, self_ty, st)
+    if method_result != "" { method_result } else { r2_rust_result_item(result, "__fn_result_ok__::", self_ty, st) }
+  else if kind == "method_call" and r2_j_str(expr, "name") == "split_at"
+    let receiver = r2_j_get(expr, "receiver").unwrap_or(Null)
+    if ["bytes", "Bytes"].contains(r3_infer_expr_kind(receiver, self_ty, st)) { "(Bytes, Bytes)" } else { "" }
+  else
+    ""
   if not starts_with(tuple_type, "(") { return st }
   r64l_bind_tuple_pat_from_ty(pat.unwrap_or(Null), tuple_type, st)
 
@@ -180,8 +202,16 @@ fn r2_std_io_method(receiver: R2ExprOut, kind: String, method: String, args: Lis
     let code = List::at(codes, 0)
     let (data, scope) = r2_std_byte_arg(arg, code, self_ty, cur)
     let name = if method == "write" { "write_bytes" } else { method }
-    let rest = if codes.len() == 2 { ", " + List::at(codes, 1) } else { "" }
-    return Some(r2_expr_ok_pre(scope, target + "." + name + "(" + data + rest + ")", receiver.prelude + pre))
+    let prefix = receiver.prelude + pre
+    if method == "send_to" and codes.len() == 2
+      let address = List::at(codes, 1)
+      let address_arg = List::at(args, 1)
+      let address_kind = r3_infer_expr_kind(address_arg, self_ty, scope)
+      if r2_j_str(address_arg, "kind") == "tuple" and r2_j_arr(address_arg, "args").len() == 2
+        return Some(r2_expr_ok_pre(scope, target + ".send_to_pair(" + data + ", " + address + ")", prefix))
+      let destination = if ["string", "String"].contains(address_kind) or starts_with(address, "\"") { "send_to_endpoint" } else { "send_to" }
+      return Some(r2_expr_ok_pre(scope, target + "." + destination + "(" + data + ", " + address + ")", prefix))
+    return Some(r2_expr_ok_pre(scope, target + "." + name + "(" + data + ")", prefix))
   if ["read", "recv_from"].contains(method) and codes.len() == 1
     let raw = List::at(args, 0)
     let arg = if r2_j_str(raw, "kind") == "ref" { r2_j_get(raw, "expr").unwrap_or(raw) } else { raw }
@@ -201,8 +231,30 @@ fn r2_std_io_method(receiver: R2ExprOut, kind: String, method: String, args: Lis
     let success = text::join(write.prelude + [write.code, "Ok(" + payload + ")"], "\n")
     let match_code = "let " + temp + " = match " + target + "." + name + "(" + buffer_name + ".len())\n  Ok(" + pattern + ") =>\n" + r2_indent(success, 4) + "\n  Err(_error) => Err(_error)"
     return Some(r2_expr_ok_pre(write.state, temp, receiver.prelude + pre + ["let " + buffer_name + " = " + old, match_code]))
-  if ["position", "into_inner", "get_ref", "local_addr", "set_position", "seek", "set_nonblocking", "set_read_timeout", "set_write_timeout", "shutdown"].contains(method)
+  if ["position", "into_inner", "get_ref", "local_addr", "set_position", "seek", "set_nonblocking", "set_read_timeout", "set_write_timeout", "shutdown", "try_clone"].contains(method)
     return Some(r2_expr_ok_pre(cur, target + "." + method + "(" + text::join(codes, ", ") + ")", receiver.prelude + pre))
+  None
+
+fn r2_lower_collection_view(receiver: Json, out: R2ExprOut, kind: String, method: String, args: List<Json>, self_ty: String) -> Option<R2ExprOut>
+  let scope = out.state
+  let code = out.code
+  if args.len() == 0 and starts_with(kind, "Ref<List<") and not ends_with(code, ".get()")
+    if method == "len" or method == "is_empty"
+      return Some(r2_expr_ok_pre(scope, code + ".get()." + method + "()", out.prelude))
+    if method == "as_slice"
+      return Some(r2_expr_ok_pre(scope, code + ".get()", out.prelude))
+  let byte_value = r64l_is_bytes_arg(receiver, code, self_ty, scope)
+  if method == "as_slice" and args.len() == 0 and (byte_value or kind == "list" or starts_with(kind, "List<"))
+    return Some(out)
+  if not byte_value { return None }
+  if method == "enumerate" and args.len() == 0
+    let imports = r2_add_import(r2_add_import(scope, "std::bytes"), "std::list")
+    return Some(r2_expr_ok_pre(imports, "list::indexed(bytes::to_list(" + code + "))", out.prelude))
+  if method == "split_first" and args.len() == 0
+    return Some(r2_expr_ok_pre(r2_add_import(scope, "std::bytes"), "bytes::split_first(" + code + ")", out.prelude))
+  if method == "split_at" and args.len() == 1
+    let offset = r2_lower_expr(List::at(args, 0), self_ty, scope, false)
+    return Some(r2_expr_ok_pre(r2_add_import(offset.state, "std::bytes"), "bytes::split_at(" + code + ", " + offset.code + ")", out.prelude + offset.prelude))
   None
 
 fn r2_std_byte_arg(arg: Json, code: String, self_ty: String, st: R2State) -> (String, R2State)
@@ -320,7 +372,8 @@ fn r2_std_path_method(method: String, receiver: String, args: List<Json>, self_t
     "with_extension" | "with_file_name" => ("path::" + method, "std::path", 1)
     "is_file" | "is_dir" | "exists" | "try_exists" => ("fs::" + method, "std::fs", 0)
     "as_bytes" => ("bytes", "", 0)
-    "display" | "as_path" | "as_os_str" | "to_path_buf" | "into_os_string" | "to_string_lossy" => ("", "", 0)
+    "is_ascii" => ("text::is_ascii", "std::text", 0)
+    "display" | "as_path" | "as_os_str" | "to_path_buf" | "to_os_string" | "into_os_string" | "to_string_lossy" => ("", "", 0)
     "to_str" => ("Some", "", 0)
     _ => return None
   if arity != args.len() { return None }
@@ -588,20 +641,27 @@ fn r2_find_typed_conversion(owner: String, from: String, st: R2State) -> Option<
   None
 
 fn r2_rust_result_error(expr: Json, self_ty: String, st: R2State) -> String
+  r2_rust_result_item(expr, "__fn_result_err__::", self_ty, st)
+
+fn r2_rust_result_item(expr: Json, metadata: String, self_ty: String, st: R2State) -> String
   let kind = r2_j_str(expr, "kind")
   if kind == "paren" or kind == "await"
-    return r2_rust_result_error(r2_j_get(expr, "expr").unwrap_or(Null), self_ty, st)
+    return r2_rust_result_item(r2_j_get(expr, "expr").unwrap_or(Null), metadata, self_ty, st)
+  let want_error = metadata == "__fn_result_err__::"
   let recv = r2_j_get(expr, "receiver").unwrap_or(Null)
   if kind == "method_call"
     let owner = r3_base_type_name(r3_infer_expr_kind(recv, self_ty, st))
     let method = r2_safe_member_name(r2_j_str(expr, "name"))
-    return r64e_lookup_map_val("__fn_result_err__::" + owner + "::" + method, st).unwrap_or("")
+    if want_error and ["UdpSocket", "UnixStream", "Cursor"].contains(owner) and ["try_clone", "local_addr", "send_to", "recv_from", "read", "write", "write_all", "seek", "set_nonblocking", "set_read_timeout", "set_write_timeout", "shutdown"].contains(method)
+      return "IoError"
+    return r64e_lookup_map_val(metadata + owner + "::" + method, st).unwrap_or("")
   if kind == "call" and r2_j_str(recv, "kind") == "path"
-    if r2_std_result_kind(expr, st) != "" { return "IoError" }
-    if ["std::fs::File::open", "fs::File::open", "std::fs::read", "fs::read", "std::fs::read_to_string", "fs::read_to_string"].contains(r2_std_path(r2_join_path(recv, "path"), st))
+    let constructor = r2_std_result_kind(expr, st)
+    if constructor != "" { return if want_error { "IoError" } else { constructor } }
+    if want_error and ["std::fs::File::open", "fs::File::open", "std::fs::read", "fs::read", "std::fs::read_to_string", "fs::read_to_string"].contains(r2_std_path(r2_join_path(recv, "path"), st))
       return "IoError"
     let fn_name = r3b_ref_callee(recv, self_ty, st)
-    return r64e_lookup_map_val("__fn_result_err__::" + fn_name, st).unwrap_or("")
+    return r64e_lookup_map_val(metadata + fn_name, st).unwrap_or("")
   ""
 
 fn r2_rust_try_conversion(inner: Json, lowered: R2ExprOut, self_ty: String) -> Option<R2ExprOut>
@@ -632,6 +692,18 @@ fn r2_coerce_byte_collection(expected: String, expr: Json, code: String, self_ty
   if expected == "List<Int>" and is_bytes
     return ("bytes::to_list(" + code + ")", r2_add_import(st, "std::bytes"))
   (code, st)
+
+fn r2_coerce_byte_comparison(op: String, left: Json, right: Json, lcode: String, rcode: String, self_ty: String, st: R2State) -> (String, String, R2State)
+  if not ["==", "!=", "<", "<=", ">", ">="].contains(op) { return (lcode, rcode, st) }
+  let lbytes = r64l_is_bytes_arg(left, lcode, self_ty, st)
+  let rbytes = r64l_is_bytes_arg(right, rcode, self_ty, st)
+  if lbytes and not rbytes
+    let (data, scope) = r2_coerce_byte_collection("Bytes", right, rcode, self_ty, st)
+    return (lcode, data, scope)
+  if rbytes and not lbytes
+    let (data, scope) = r2_coerce_byte_collection("Bytes", left, lcode, self_ty, st)
+    return (data, rcode, scope)
+  (lcode, rcode, st)
 
 fn r2_byte_constructor_arg(name: String, expected: String) -> String
   let option = name == "Some" and starts_with(expected, "Option<")
@@ -668,4 +740,6 @@ fn r2_lower_value_with_conversion(expr: Json, expected: String, self_ty: String,
     if r2_j_str(expr, "kind") == "method_call" and r2_j_str(expr, "name") == "collect" and code.contains(".map(") and not starts_with(code, "text::join(")
       return r2_expr_ok_pre(r2_add_import(value.state, "std::text"), "text::join(" + code + ", \"\")", value.prelude)
     return R2ExprOut { ..value, code: code }
-  value
+  if value.code.contains("\n") { return value }
+  let (code, scope) = r2_coerce_byte_collection(expected, expr, value.code, self_ty, value.state)
+  R2ExprOut { ..value, code: code, state: scope }

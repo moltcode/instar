@@ -70,10 +70,13 @@ test v3_multifile_crate_graph_and_collision_prefixing
       assert(rep.modules_written >= 3)
       assert(rep.gpui_bound)
       let _ = os::capture(v2_root() + "/instar", ["pkg", "sync", out_dir])
-      match os::capture(v2_root() + "/instar", ["check", out_dir])
-        Ok(_) => ()
-        Err(msg) =>
-          eprint("CHECK FAIL: " + msg)
+      match process::run(v2_root() + "/instar", ["check", out_dir], out_dir)
+        Ok(check) if check.code == 0 => ()
+        Ok(check) =>
+          eprint(check.stderr)
+          assert(false)
+        Err(error) =>
+          eprint(error)
           assert(false)
     Err(_) => assert(false)
   let _ = fs::remove_all(root)

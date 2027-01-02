@@ -163,9 +163,7 @@ V instar_socket_config(int n, V *args) {
     (void)n;
     RtNetSlot *slot = net_acquire(args[0].i);
     if (!slot) return rt_err(vi(EBADF));
-    if (args[1].i == 0) slot->socket_nonblocking = args[2].i != 0;
-    else if (args[1].i == 1) slot->socket_read_ms = args[2].i;
-    else slot->socket_write_ms = args[2].i;
+    net_set_socket_option(slot, (int)args[1].i, args[2].i);
     net_release(slot);
     return rt_ok(VUNIT);
 }
@@ -229,8 +227,9 @@ static ssize_t socket_io_attempt(SocketIO *io, RtNetDirection direction, size_t 
 
 static void socket_io_run(SocketIO *io, RtNetDirection direction, size_t length, bool datagram) {
     RtNetSlot *slot = io->op.slot;
-    bool nonblocking = slot->socket_nonblocking;
-    int64_t timeout = direction == RT_NET_READ ? slot->socket_read_ms : slot->socket_write_ms;
+    RtSocketOptions options = net_socket_options(slot);
+    bool nonblocking = options.nonblocking;
+    int64_t timeout = direction == RT_NET_READ ? options.read_ms : options.write_ms;
     int64_t deadline = net_make_deadline(nonblocking ? 0 : timeout > 0 ? timeout : -1);
     int ready = rt_netpoll_lock(&io->op, direction, deadline);
     while (ready > 0) {

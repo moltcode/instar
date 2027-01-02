@@ -10,6 +10,14 @@
 typedef enum { RT_NET_READ_OPEN, RT_NET_READ_CLOSED, RT_NET_READ_FAILED, RT_NET_READ_HTTP_BODY } RtNetReadState;
 #define RT_NET_ERR_READ_FAILED "an earlier message on this connection was invalid or cut off"
 
+typedef struct {
+    bool nonblocking;
+    int64_t read_ms;
+    int64_t write_ms;
+} RtSocketOptions;
+
+typedef struct RtSharedSocketOptions RtSharedSocketOptions;
+
 struct RtNetSlot {
     bool in_use;
     _Atomic bool closing;
@@ -20,9 +28,8 @@ struct RtNetSlot {
     int fd;
     uint16_t local_port;
     uint16_t index;
-    _Atomic bool socket_nonblocking;
-    _Atomic int64_t socket_read_ms;
-    _Atomic int64_t socket_write_ms;
+    RtSocketOptions socket_options;
+    RtSharedSocketOptions *socket_shared;
     uint32_t next_free;
     uint64_t poll_cookie;
     unsigned poll_mask;
@@ -59,6 +66,8 @@ bool net_claim_handle(int64_t handle);
 V net_give_handle(int64_t handle);     // Ok(handle). The socket closes if that doesn't fit.
 RtNetSlot *net_acquire(int64_t handle);
 void net_release(RtNetSlot *s);
+RtSocketOptions net_socket_options(RtNetSlot *s);
+void net_set_socket_option(RtNetSlot *s, int option, int64_t value);
 bool net_http_attach(int64_t listener, int64_t client);
 void net_http_stop(int64_t listener);
 bool net_http_pending(int64_t listener, bool abort_clients);

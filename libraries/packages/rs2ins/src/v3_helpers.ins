@@ -566,9 +566,19 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     return ""
   if k == "method_call"
     let m = r2_j_str(ex, "name")
+    if m == "file_type"
+      let receiver = r2_j_get(ex, "receiver").unwrap_or(Null)
+      if r3_infer_expr_kind(receiver, self_ty, st) == "StatInfo" { return "StatInfo" }
+    if r2_std_method_result_kind(ex, self_ty, st) != ""
+      return if m == "split_first" { "option" } else { "result" }
     if ["unwrap", "expect"].contains(m)
-      let inner = r2_std_result_kind(r2_j_get(ex, "receiver").unwrap_or(Null), st)
+      let receiver = r2_j_get(ex, "receiver").unwrap_or(Null)
+      let inner = r2_std_result_kind(receiver, st)
       if inner != "" { return inner }
+      let method_inner = r2_std_method_result_kind(receiver, self_ty, st)
+      if method_inner != "" { return method_inner }
+      let result_item = r2_rust_result_item(receiver, "__fn_result_ok__::", self_ty, st)
+      if result_item != "" { return r3_type_kind_tag(result_item) }
     if ["elapsed", "duration_since", "saturating_duration_since"].contains(m)
       let clock = r2_clock_kind(r2_j_get(ex, "receiver").unwrap_or(Null), st)
       if clock == "SystemTime" { return "result" }
@@ -596,7 +606,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
                   None => ()
             return r3_infer_expr_kind(rv, self_ty, st)
           None => ()
-    if ["clone", "as_ref", "as_mut", "copied", "cloned", "to_owned", "to_vec", "keep"].contains(m)
+    if ["clone", "as_ref", "as_mut", "as_slice", "copied", "cloned", "to_owned", "to_vec", "keep"].contains(m)
       match r2_j_get(ex, "receiver")
         Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
         None => ()
@@ -774,10 +784,14 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
         None => ()
     return ""
   if k == "try"
-    let inner_kind = r2_std_result_kind(r2_j_get(ex, "expr").unwrap_or(Null), st)
-    if inner_kind != "" { return inner_kind }
     match r2_j_get(ex, "expr")
       Some(inner) =>
+        let constructor = r2_std_result_kind(inner, st)
+        if constructor != "" { return constructor }
+        let method_result = r2_std_method_result_kind(inner, self_ty, st)
+        if method_result != "" { return method_result }
+        let result_item = r2_rust_result_item(inner, "__fn_result_ok__::", self_ty, st)
+        if result_item != "" { return r3_type_kind_tag(result_item) }
         let ik = r3_infer_expr_kind(inner, self_ty, st)
         if ik == "bytes" { return "bytes" }
         if ik == "option" or ik == "result"

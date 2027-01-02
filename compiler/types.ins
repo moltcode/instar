@@ -89,6 +89,7 @@ fn fit(s: Buffer, want: String, got: String) -> Unit {
   let a=split(inner(x));
   let b=split(inner(y));
   if outer(x)!=outer(y) || len(a)!=len(b) {
+    diagnostic_details(plain(x),plain(y),"");
     problem(s,pos(s)-1,"L100","expected "+x+", found "+y);
   };
   var i=0;
@@ -208,6 +209,11 @@ fn read_type(s: Buffer) -> String {
     push(a,read_type(s));
     while eat(s,",") && !has("> >> >=",peek(s)) {push(a,read_type(s));};
     if !close_angle(s){bad(s,"expected '>'");};
+  };
+  if lookup(s,"semantic")!="" && type_exists(s,n) {
+    var context=lookup(s,"query_context");
+    if context=="" {context=lookup(s,"fn");};
+    semantic_at(s,"ref",n,context,combine(n,join(a,",")),at);
   };
   if lookup(s,"alias_at:"+n)!="" && !named(vars,n) {
     if len(a)>0 {bad(s,"type alias "+n+" takes no type arguments");};
@@ -350,6 +356,7 @@ fn named_fields(s: Buffer, n: String, end: String) -> Unit {
   let types=buffer();
   let receiver=lookup(s,"member:"+n);
   while !eat(s,end) {
+    let at=pos(s);
     let label=read_name(s,false,end=="}");
     if lookup(names,label)!="" {bad(s,"duplicate field "+label);};
     put(names,label,"yes");
@@ -365,6 +372,9 @@ fn named_fields(s: Buffer, n: String, end: String) -> Unit {
     } else {
       need(s,":");
       t=read_type(s);
+    };
+    if end=="}" && lookup(s,"semantic")!="" {
+      semantic_at(s,"field",n+"."+label,n,t,at);
     };
     push(names,label);push(types,t);
     put(s,"field:"+n+"."+label,t);
@@ -472,7 +482,12 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
     let name=struct_name(s,nominal_name(s),at);
     put(s,"module_of:"+name,home);
     put(s,"decl:"+name,text(pos(s)-1));
+    if lookup(s,"semantic")!="" {
+      put(s,"query_decl:"+name,text(pos(s)-1));
+      put(s,"query_context",name);
+    };
     trait_declaration(s,ds,name);
+    put(s,"query_context","");
     push(ds,name);
     return ();
   };
@@ -492,6 +507,10 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
     };
     put(s,"module_of:"+n,home);
     put(s,"decl:"+n,text(pos(s)-1));
+    if lookup(s,"semantic")!="" {
+      put(s,"query_decl:"+n,text(pos(s)-1));
+      put(s,"query_context",n);
+    };
     let own_vars=inner(lookup(s,"member:"+n));
     var method_vars="";
     put(s,"generics",own_vars);
@@ -539,6 +558,7 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
         };
       };
     };
+    put(s,"query_context","");
     push(ds,n);
   };
 }

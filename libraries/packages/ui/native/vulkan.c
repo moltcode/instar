@@ -987,7 +987,6 @@ static bool upload_asset(UiVulkan *vk, Frame *frame, Asset *asset, cairo_surface
             out[1] = (uint8_t)(argb >> 8);
             out[2] = (uint8_t)argb;
             out[3] = opaque ? 255 : (uint8_t)(argb >> 24);
-            ui_linearize_pixel(out);
         }
     }
     return true;
@@ -1006,7 +1005,7 @@ static cairo_surface_t *scale_asset(cairo_surface_t *source, VkExtent2D size) {
 }
 
 static bool asset_image(UiVulkan *vk, Image *image, VkExtent2D *size) {
-    while (create_image(vk, image, *size, VK_FORMAT_R8G8B8A8_SRGB,
+    while (create_image(vk, image, *size, VK_FORMAT_R8G8B8A8_UNORM,
                         VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)) {
         if (image->requirements.size <= ASSET_BYTES) return true;
         destroy_image(vk, image);
@@ -1018,7 +1017,7 @@ static bool asset_image(UiVulkan *vk, Image *image, VkExtent2D *size) {
 }
 
 static bool store_asset(UiVulkan *vk, Frame *frame, Asset **slot, Asset *asset, cairo_surface_t *surface) {
-    const VkFormat format = VK_FORMAT_R8G8B8A8_SRGB;
+    const VkFormat format = VK_FORMAT_R8G8B8A8_UNORM;
     VkExtent2D size = {(uint32_t)asset->width, (uint32_t)asset->height};
     uint32_t max = vk->properties.limits.maxImageDimension2D;
     while (size.width > max || size.height > max) {

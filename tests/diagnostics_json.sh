@@ -95,7 +95,12 @@ fn main()
     source.write_bytes(fixed)
     for flags in ((), ("--json",)):
         result = run("check", *flags, root)
-        assert result.returncode == 0 and not result.stderr, result
+        assert result.returncode == 0, result
+        if flags:
+            warning, = map(json.loads, result.stderr.splitlines())
+            assert warning["severity"] == "warning" and warning["message"] == "unused binding c"
+        else:
+            assert not result.stderr, result
 
     poisoned = root / "poisoned.ins"
     poisoned.write_text(

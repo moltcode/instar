@@ -171,6 +171,23 @@ V B_error_fix(V code, V text, V line, V col, V start, V end, V hint,
               str(replacement), str(description), resume.i);
     return VUNIT;
 }
+extern bool lm_diagnostic_features(void);
+extern void lm_diagnostic_details(const char *, const char *, const char *);
+extern void lm_unused(const char *, int, int, int, int);
+extern void lm_semantic(const char *, const char *, const char *, const char *, int, int, int, int);
+V B_diagnostic_features(void) { return vb(lm_diagnostic_features()); }
+V B_diagnostic_details(V expected, V found, V candidates) {
+    lm_diagnostic_details(str(expected), str(found), str(candidates));
+    return VUNIT;
+}
+V B_unused(V name, V line, V col, V start, V end) {
+    lm_unused(str(name), line.i, col.i, start.i, end.i);
+    return VUNIT;
+}
+V B_semantic(V kind, V name, V owner, V type, V line, V col, V start, V end) {
+    lm_semantic(str(kind), str(name), str(owner), str(type), line.i, col.i, start.i, end.i);
+    return VUNIT;
+}
 V B_found(V kind, V text, V line, V col) {
     lm_found(str(kind), str(text), line.i, col.i);
     return VUNIT;

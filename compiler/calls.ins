@@ -354,6 +354,9 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   };
   if receiver!="" && has("call reply self monitor trap_exit",n) {bad(s,"use "+n+" as a function");};
   if spawning!="" && lookup(s,"kind:"+n)!="actor" {bad(s,"spawn requires an actor");};
+  if lookup(s,"semantic")!="" && has("call reply",n) {
+    semantic_at(s,"effect",n,lookup(s,"fn"),"",at);
+  };
   if n=="call" {return request(s,o);};
   if n=="reply" {return answer(s,o);};
   let a=buffer();
@@ -397,6 +400,15 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
     fit(s,lookup(vars,"T"),combine("Map",hole(s)+","+hole(s)));
   };
   parse_args(s,o,ps,a,vars);
+  if lookup(s,"semantic")!="" {
+    let caller=lookup(s,"fn");
+    semantic_at(s,"call",key,caller,plain(subst(s,ret,vars)),at);
+    var effect="";
+    if spawning!="" {effect=spawning;};
+    if k=="extern" {effect="native call";};
+    if has("kill link unlink monitor trap_exit exit send",n) {effect=n;};
+    if effect!="" {semantic_at(s,"effect",effect,caller,"",at);};
+  };
   if n=="len" {
     let v=item(a,0);
     let data=outer(ty(s,v));
@@ -577,6 +589,7 @@ fn record_expr(s: Buffer, o: Buffer, name: String, want: String, statement: Bool
     };
     put(names,k,text(len(a)));push(names,k);
     let wanted=subst(s,field,vars);
+    if lookup(s,"semantic")!="" {semantic_at(s,"ref",n+"."+k,lookup(s,"fn"),plain(wanted),pos(s)-1);};
     var member="";
     if eat(s,":") {
       member=expression(s,o,wanted,false);

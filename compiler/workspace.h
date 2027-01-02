@@ -507,7 +507,7 @@ static void discover(const char *input) {
         path(tests, input, "tests");
         collect(src);
         if (!file_count) collect(input);
-        if (!strcmp(lm_mode, "test") || !strcmp(lm_mode, "check")) collect(tests);
+        if (!strcmp(lm_mode, "test") || !strcmp(lm_mode, "check") || !strcmp(lm_mode, "query")) collect(tests);
     } else {
         add_file(input);
         parent(dir);
@@ -521,7 +521,7 @@ static void discover(const char *input) {
     add_module(name);
     if (strcmp(lm_mode, "tool") && strcmp(lm_mode, "api"))
         visit_modules();
-    if (collect_native() || !strcmp(lm_mode, "check") || !strcmp(lm_mode, "emit"))
+    if (collect_native() || !strcmp(lm_mode, "check") || !strcmp(lm_mode, "emit") || !strcmp(lm_mode, "query"))
         add_prelude_modules();
     if (collect_native()) {
         instar_native_add(&native_packages, shared_manifest);

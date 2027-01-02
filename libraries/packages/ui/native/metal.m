@@ -412,7 +412,8 @@ static NSImage *raw_image(UiDraw draw) {
     NSData *data = [NSData dataWithBytesNoCopy:pixels length:(size_t)w * h * 4 freeWhenDone:YES];
     CGDataProviderRef provider = CGDataProviderCreateWithCFData((CFDataRef)data);
     if (!provider) return nil;
-    CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!color) { CGDataProviderRelease(provider); return nil; }
     CGImageRef bitmap = CGImageCreate(w, h, 8, 32, w * 4, color, (CGBitmapInfo)kCGImageAlphaPremultipliedLast,
                                       provider, NULL, true, kCGRenderingIntentDefault);
     CGColorSpaceRelease(color);
@@ -515,7 +516,7 @@ static void paint_asset_image(CGContextRef ctx, UiDraw d, float scale, size_t wi
     [NSGraphicsContext saveGraphicsState];
     [NSGraphicsContext setCurrentContext:graphics];
     [image drawInRect:NSMakeRect(fit.x, fit.y, fit.w, fit.h)
-             fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:ui_asset_opacity(d)];
+             fromRect:NSZeroRect operation:NSCompositingOperationSourceOver fraction:1];
     [NSGraphicsContext restoreGraphicsState];
 }
 
@@ -524,15 +525,8 @@ static id<MTLTexture> upload_texture(id<MTLDevice> device, MTLPixelFormat format
     MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
                                                                                   width:w height:h mipmapped:NO];
     id<MTLTexture> texture = [[device newTextureWithDescriptor:desc] autorelease];
-    uint8_t *linear = malloc(w * h * 4);
-    if (!texture || !linear) {
-        free(linear);
-        return nil;
-    }
-    memcpy(linear, pixels, w * h * 4);
-    for (size_t i = 0; i < w * h; i++) ui_linearize_pixel(linear + 4 * i);
-    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:linear bytesPerRow:w * 4];
-    free(linear);
+    if (!texture) return nil;
+    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:pixels bytesPerRow:w * 4];
     return texture;
 }
 
@@ -540,7 +534,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
     if (d.kind == UI_SVG || d.kind == UI_SVG_PATH) {
         SvgImage *svg = ui_svg_image(d, scale, &ui_svg_backend);
         if (!svg) return nil;
-        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatBGRA8Unorm_sRGB, ui_svg_width(svg),
+        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatBGRA8Unorm, ui_svg_width(svg),
                                                 ui_svg_height(svg), ui_svg_pixels(svg));
         ui_svg_release(svg);
         return texture;
@@ -549,7 +543,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
         int w, h;
         uint8_t *pixels = ui_decode_rgba(d, &w, &h);
         if (!pixels) return nil;
-        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm_sRGB, w, h, pixels);
+        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm, w, h, pixels);
         free(pixels);
         return texture;
     }
@@ -558,7 +552,8 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
     size_t w = (size_t)fmin(4096, ceil(d.box.w * scale));
     size_t h = (size_t)fmin(4096, ceil(d.box.h * scale));
     if (!w || !h) return nil;
-    CGColorSpaceRef color = CGColorSpaceCreateDeviceRGB();
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!color) return nil;
     CGContextRef ctx = CGBitmapContextCreate(NULL, w, h, 8, w * 4, color, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
     CGColorSpaceRelease(color);
     if (!ctx) return nil;
@@ -568,7 +563,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
         CGContextRelease(ctx);
         return nil;
     }
-    id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm_sRGB, w, h, CGBitmapContextGetData(ctx));
+    id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm, w, h, CGBitmapContextGetData(ctx));
     CGContextRelease(ctx);
     return texture;
 }
@@ -691,7 +686,7 @@ static bool collect_instances(Renderer *r, float scale, const UiDraw *draws, siz
                 item.uv = (simd_float4){0, 0, 1, 1};
                 bool repeat = d.kind == UI_RGBA_IMAGE && d.size == UI_IMAGE_REPEAT;
                 item.flags.y = d.kind == UI_PATH ? 0 : d.blur;
-                item.flags.z = repeat || d.image_handle || d.kind <= UI_SVG_PATH ? ui_asset_opacity(d) : 1;
+                item.flags.z = ui_asset_opacity(d);
                 item.flags.w = repeat ? 1 : 0;
                 if (repeat) {
                     item.uv = (simd_float4){0, 0, d.box.w / texture.width, d.box.h / texture.height};

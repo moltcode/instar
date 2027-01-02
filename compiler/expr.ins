@@ -123,6 +123,9 @@ fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) ->
   return out;
 }
 fn require_preemptible(s: Buffer, operation: String) -> Unit {
+  if lookup(s,"semantic")!="" {
+    semantic_at(s,"effect",operation,lookup(s,"fn"),"",pos(s)-1);
+  };
   if lookup(s,"nonpreemptive")!="" {bad(s,operation+" are not allowed in a nonpreemptive block");};
 }
 fn nonpreemptive_expr(s: Buffer, o: Buffer, want: String, statement: Bool) -> String {
@@ -303,7 +306,10 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   if eat(s,"if") {return if_expr(s,o,want,tail,statement);};
   if t=="nonpreemptive" && item(s,pos(s)+1)=="{" {take(s);return nonpreemptive_expr(s,o,want,statement);};
   if eat(s,"with") {return with_expr(s,o,want,tail,statement);};
-  if eat(s,"match") || eat(s,"receive") {return cases(s,o,want,tail,t=="receive",statement);};
+  if eat(s,"match") || eat(s,"receive") {
+    if t=="receive" && lookup(s,"semantic")!="" {semantic_at(s,"effect","receive",lookup(s,"fn"),"",pos(s)-1);};
+    return cases(s,o,want,tail,t=="receive",statement);
+  };
   if t=="|" || t=="||" {return closure_expr(s,o,want,"",false);};
   if eat(s,"[") {
     require_preemptible(s,"list literals");
@@ -372,7 +378,11 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   if upper(bare(name)) {
     if peek(s)=="{" && record_constructor(s,name,want) {
       let r=struct_name(s,name,at);
-      if lookup(s,"kind:"+r)=="struct" {take(s);return record_expr(s,o,r,want,statement);};
+      if lookup(s,"kind:"+r)=="struct" {
+        if lookup(s,"semantic")!="" {semantic_at(s,"ref",r,lookup(s,"fn"),r,pos(s)-1);};
+        take(s);
+        return record_expr(s,o,r,want,statement);
+      };
     };
     return variant_expr(s,o,name,want,"",at,statement);
   };
@@ -397,6 +407,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     let vars=instantiate(s,lookup(s,"vars:"+n));
     generic_use(s,n,vars);
     let t=subst(s,combine("fn",join(params,",")),vars);
+    if lookup(s,"semantic")!="" {semantic_at(s,"ref",n,lookup(s,"fn"),plain(t),spelling);};
     return temp(s,o,t,"closure("+function_value(s,n,arity)+",0,NULL,"+text(arity)+")");
   };
   let home=library_home(n);
@@ -666,6 +677,9 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
       if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,lookup(s,"overflow:"+x));};
     };
     bind_local(s,n,v,declaration);
+    if lookup(s,"unused_report")!="" && char_at(n,0)!="_" && index_of(n,"instar__")!=0 {
+      put(s,"unused:"+lookup(s,"scope")+":"+n,text(binding_at+1));
+    };
   } else {restore_slots(s,mark);};
   end_statement(s);
 }

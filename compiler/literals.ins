@@ -128,6 +128,7 @@ fn field_value(s: Buffer, o: Buffer, v: String, n: String) -> String {
     missing_name(s,pos(s)-1,"unknown field "+n+" on "+t,"",closest(n,split(lookup(s,"names:"+owner))));
   };
   let typ=field_type(s,t,field);
+  if lookup(s,"semantic")!="" {semantic_at(s,"ref",owner+"."+n,lookup(s,"fn"),plain(typ),pos(s)-1);};
   if js_target() {return load(s,o,typ,v+"["+quote(n)+"]");};
   let layout=record_layout(s,lookup(s,"c_function"),owner);
   return load(s,o,typ,"lm_record_field("+v+",&"+layout+","+lookup(s,"offset:"+owner+"."+n)+")");

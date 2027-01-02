@@ -152,6 +152,10 @@ fn expand_service(s: Buffer, public: Bool) -> Unit {
     pend=pos(s);
   };
   let args=lookup(state,"signature:");
+  if lookup(s,"semantic")!="" {
+    let home=module_at(s,at);
+    semantic_at(s,"service",exported_name(home,n),home,combine("service",args),at);
+  };
   let transition=n+"("+join(state,",")+")";
   let protocol=capitalized(n)+"Msg";
   let actions=buffer();

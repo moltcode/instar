@@ -65,6 +65,7 @@ static void add_link_input(const char *file) {
 static unsigned long diagnostic_count, max_errors = 32;
 bool lm_collect_diagnostics;
 static jmp_buf input_abort;
+static bool fix_collect, check_cli;
 
 static void compile_input(void) {
     if (!lm_collect_diagnostics) {
@@ -154,23 +155,42 @@ const char *lm_library_home(const char *name) {
     path(dir, root, "stdlib");
     DIR *in = opendir(dir);
     if (!in) return "";
-    bool found = false;
+    char found[NAME_CAP] = "";
     struct dirent *e;
-    while (!found && (e = readdir(in))) {
+    while ((e = readdir(in))) {
         if (!ends(e->d_name, ".ins") || !strcmp(e->d_name, "prelude.ins")) continue;
         snprintf(module, sizeof module, "%.*s", (int)strlen(e->d_name) - 4, e->d_name);
-        found = declares(module, name);
+        if (!declares(module, name)) continue;
+        if (*found) { closedir(in); return ""; }
+        strcpy(found, module);
     }
     closedir(in);
-    return found ? module : "";
+    strcpy(module, found);
+    return module;
 }
 
 static void check_one(const char *target, FILE *out) {
     discover(target);
-    if (package_mode) program(target);
+    if (package_mode && !lm_json && !fix_collect && !fix_overlay) program(target);
     else translate(target, snapshot(target, NULL), out);
     cleanup();
 }
+static void check_inputs(int argc, char **argv) {
+    FILE *out = fopen("/dev/null", "w");
+    if (!out) ioerr("/dev/null");
+    for (int i = 0; i < (argc ? argc : 1); i++) {
+        const char *input = argc ? argv[i] : ".";
+        int n = workspace_targets(input, false);
+        if (!n) check_one(input, out);
+        for (int k = 0; k < n; k++) check_one(targets[k], out);
+        free_targets(n);
+    }
+    fclose(out);
+}
+
+#include "driver_apply.inc"
+#include "driver_query.inc"
+
 // Workers isolate compiler errors and allocator cleanup from the LSP session.
 void instar_lsp_worker(enum LspJob job, const char *file, const char *query) {
     char target[PATH_MAX], dir[PATH_MAX], base[PATH_MAX];
@@ -266,7 +286,8 @@ static void usage(void) {
     puts("instar fmt [--check | -w | --write] [--stdin | FILE|DIRECTORY...]\n"
          "instar lsp\n"
          "instar pkg sync [DIRECTORY]\n"
-         "instar check [--json] [--max-errors N] [INPUT...]\n"
+         "instar check [--json] [--fix [--dry-run]] [--max-errors N] [INPUT...]\n"
+         "instar query <outline|defs|refs|callers|callees|types|effects|impact> [SYMBOL] [--input INPUT] [--json]\n"
          "instar index [TARGET] [--json]\n"
          "instar map [TARGET] [--json] [--symbol NAME]\n"
          "instar search [QUERY] [TARGET] [--kind K] [--callers NAME] [--imports PKG] [--limit N] [--json]\n"
@@ -299,9 +320,10 @@ int main(int argc, char **argv) {
     bool idx_cmd = !strcmp(lm_mode, "index");
     bool map_cmd = !strcmp(lm_mode, "map");
     bool search_cmd = !strcmp(lm_mode, "search");
+    bool query_cmd = !strcmp(lm_mode, "query");
     bool ui_cmd = !strcmp(lm_mode, "ui");
     if (!lsp && !api && !deps && !emit && !check && !find && !test && !build &&
-        !idx_cmd && !map_cmd && !search_cmd && !ui_cmd && strcmp(lm_mode, "run"))
+        !query_cmd && !idx_cmd && !map_cmd && !search_cmd && !ui_cmd && strcmp(lm_mode, "run"))
         die("unknown command");
     if (!realpath(argv[0], executable))
         ioerr(argv[0]);
@@ -324,13 +346,18 @@ int main(int argc, char **argv) {
     if (search_cmd) return instar_driver_search(root, argc - 2, argv + 2);
     if (ui_cmd) return instar_driver_ui(root, executable, argc - 2, argv + 2);
     atexit(cleanup);
+    if (query_cmd) return driver_query(argc - 2, argv + 2);
     if (lsp) {
         if (argc != 2) die("usage: instar lsp");
         return instar_driver_lsp();
     }
+    bool fix_requested = false, dry_run = false;
     if (check || build) {
         int next = 2;
         for (int arg = 2; arg < argc; arg++) {
+            if (check && !strcmp(argv[arg], "--fix")) {fix_requested = true; continue;}
+            if (check && !strcmp(argv[arg], "--dry-run")) {dry_run = true; continue;}
+            if (check && !strcmp(argv[arg], "--json")) {lm_json = 1; continue;}
             if (strcmp(argv[arg], "--max-errors")) {
                 argv[next++] = argv[arg];
                 continue;
@@ -346,6 +373,7 @@ int main(int argc, char **argv) {
         argc = next;
         argv[argc] = NULL;
     }
+    if (dry_run && !fix_requested) die("--dry-run requires --fix");
     int i = 2;
     while (i < argc) {
         if (!strcmp(argv[i], "--json")) {
@@ -398,18 +426,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (check) {
+        check_cli = true;
         lm_collect_diagnostics = lm_collect_diagnostics || lm_json;
-        FILE *out = fopen("/dev/null", "w");
-        if (!out)
-            ioerr("/dev/null");
-        do {
-            const char *input = i < argc ? argv[i++] : ".";
-            int n = workspace_targets(input, false);
-            if (!n) check_one(input, out);
-            for (int k = 0; k < n; k++) check_one(targets[k], out);
-            free_targets(n);
-        } while (i < argc);
-        fclose(out);
+        if (fix_requested) return fix_inputs(argc - i, argv + i, dry_run);
+        check_inputs(argc - i, argv + i);
+        finish_warnings();
         return diagnostic_count != 0;
     }
     const char *file = NULL;

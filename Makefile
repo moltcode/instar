@@ -28,7 +28,7 @@ bin/seed.c: bin/seed bin/compiler.ins
 	bin/seed bin/compiler.ins > $@
 bin/tool.o: value.c value.h utf8.h $(VALUE_INCLUDES) | bin
 	$(TOOL) $(CFLAGS) -c value.c -o $@
-bin/driver.o: compiler/driver.c compiler/driver_fmt.h compiler/diagnostic.h compiler/driver_internal.h compiler/driver_source.inc compiler/driver_program.inc compiler/driver_js.inc compiler/workspace.h compiler/driver_pkg.h compiler/driver_lsp.h compiler/driver_map.h value.h Makefile | bin
+bin/driver.o: compiler/driver.c compiler/driver_fmt.h compiler/diagnostic.h compiler/driver_internal.h compiler/driver_source.inc compiler/driver_fix.inc compiler/driver_apply.inc compiler/driver_query.inc compiler/driver_program.inc compiler/driver_js.inc compiler/workspace.h compiler/driver_pkg.h compiler/driver_lsp.h compiler/driver_map.h value.h Makefile | bin
 	$(TOOL) $(CFLAGS) -c $< -o $@
 bin/driver_map.o: compiler/driver_map.c compiler/driver_map.h compiler/driver_internal.h compiler/diagnostic.h Makefile | bin
 	$(TOOL) $(CFLAGS) -c $< -o $@
@@ -58,6 +58,7 @@ value.o: value.c value.h utf8.h runtime/rt.h $(VALUE_INCLUDES)
 test: all selfhost $(BENCH_RUNNER)
 	sh tests/fmt.sh
 	sh tests/diagnostics_json.sh
+	sh tests/semantic_cli.sh
 	sh tests/lsp.sh
 	sh tests/manifest.sh
 	sh tests/js_target.sh

@@ -433,6 +433,10 @@ V B_query(void);
 V B_emit(V text);
 V B_source_module(V line);
 V B_source_position(V line, V col, V start, V end);
+V B_diagnostic_features(void);
+V B_diagnostic_details(V expected, V found, V candidates);
+V B_unused(V name, V line, V col, V start, V end);
+V B_semantic(V kind, V name, V owner, V type, V line, V col, V start, V end);
 V B_error_at(V code, V text, V line, V col, V start, V end);
 V B_error_fix(V code, V text, V line, V col, V start, V end, V hint,
               V from, V to, V replacement, V description, V resume);

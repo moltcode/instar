@@ -112,6 +112,10 @@ fn prelude(s: Buffer) -> Unit {
   api(s,"emit","","String","Unit");
   api(s,"source_module","","Int","String");
   api(s,"source_position","","Int,Int,Int,Int","Unit");
+  api(s,"diagnostic_features","","","Bool");
+  api(s,"diagnostic_details","","String,String,String","Unit");
+  api(s,"unused","","String,Int,Int,Int,Int","Unit");
+  api(s,"semantic","","String,String,String,String,Int,Int,Int,Int","Unit");
   api(s,"error_at","","String,String,Int,Int,Int,Int","Unit");
   api(s,"error_fix","","String,String,Int,Int,Int,Int,String,Int,Int,String,String,Bool","Unit");
   api(s,"recover","","Buffer,Buffer,String,String,Bool","String");

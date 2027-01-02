@@ -18,6 +18,21 @@ fn byte_offset(s: Buffer, at: Int) -> Int {
   if off<0 {return 0-1-off;};
   return off;
 }
+fn semantic_at(s: Buffer, kind: String, name: String, owner: String, typ: String, at: Int) -> Unit {
+  let start=token_at(s,at,2);
+  if start>=0 {
+    semantic(kind,name,owner,typ,token_at(s,at,0),token_at(s,at,1),start,start+len(item(s,at)));
+  };
+}
+fn report_unused(s: Buffer, key: String, name: String) -> Unit {
+  let mark=lookup(s,"unused:"+key);
+  if mark!="" {
+    let at=num(mark);
+    let start=byte_offset(s,at);
+    unused(name,token_at(s,at,0),token_at(s,at,1),start,start+len(name));
+    put(s,"unused:"+key,"");
+  };
+}
 fn problem(s: Buffer, at: Int, code: String, msg: String) -> Unit {
   let off=byte_offset(s,at);
   error_at(code,plain(msg),token_at(s,at,0),token_at(s,at,1),off,off+len(item(s,at)));
@@ -28,6 +43,7 @@ fn fix_problem(s: Buffer, at: Int, code: String, msg: String, hint: String, from
 }
 fn missing_name(s: Buffer, at: Int, msg: String, home: String, suggestion: String) -> Unit {
   if home!="" {
+    diagnostic_details("","","std::"+home);
     let add="Add import std::"+home;
     fix_problem(s,at,"L003",msg+", add import std::"+home,add,0-1,0-1,"import std::"+home+"\n",add,false);
     return ();
@@ -45,16 +61,26 @@ fn closest(name: String, candidates: Buffer) -> String {
   var best="";
   var closest_name="";
   var distance=3;
+  let ranked=diagnostic_features();
+  let first=buffer();
+  let second=buffer();
   var i=0;
   while i<len(candidates) {
     let candidate=item(candidates,i);
     let score=edit_distance(name,candidate);
+    if ranked && score==1 && lookup(first,candidate)=="" {put(first,candidate,"yes");push(first,candidate);};
+    if ranked && score==2 && lookup(second,candidate)=="" {put(second,candidate,"yes");push(second,candidate);};
     if score>0 {
       if score<distance {best=candidate;closest_name=candidate;distance=score;} else {
         if score==distance && candidate!=closest_name {best="";};
       };
     };
     i=i+1;
+  };
+  if ranked {
+    var candidates_text=join(first,"\n");
+    if len(first)>0 && len(second)>0 {candidates_text=candidates_text+"\n";};
+    diagnostic_details("","",candidates_text+join(second,"\n"));
   };
   return best;
 }

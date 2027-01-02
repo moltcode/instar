@@ -309,6 +309,35 @@ imports, and publishes checker diagnostics and quick fixes. Formatting
 uses `instar fmt`. Go to definition and hover use the compiler’s lexical
 symbol search, including qualified declarations in imported modules.
 
+### Repair and query a package
+
+`instar check --json` writes one JSON object per diagnostic to stderr. Each
+object has a severity, a 1-based byte-column span, and a zero-based half-open
+byte range. Type mismatches include `expected_type` and `found_type`. Unknown
+names include candidates ranked by edit distance when available. Each
+`fix_its` entry gives a file, byte range, replacement, title, and safety flag.
+A clean JSON check may also report unused bindings as warnings.
+
+```sh
+./instar check --fix --dry-run --json service
+./instar check --fix --json service
+./instar query outline --input service --json
+./instar query callers service::answer --input service --json
+```
+
+The fixer type-checks all proposed edits together before writing any file.
+Dry runs report the verified edits on stdout. Applying a batch stages
+each file and uses atomic per-file replacement with rollback on write failure.
+
+`query` supports `outline`, `defs`, `refs`, `callers`, `callees`, `types`,
+`effects`, and `impact`. It defaults to the current package and accepts
+either a short or qualified symbol. JSON results are an array of source
+locations with resolved names, types, and enclosing declarations where
+available. `effects` follows resolved calls to collect compiler-observed
+operations, including actor transitions and native calls. `impact`
+walks reverse references and calls transitively. The cached graph is
+refreshed when the compiler or any source in the resolved package changes.
+
 ### Split a service across files
 
 Pass a directory to `check`, `emit`, `build`, `run` or `test`. Instar looks for `src/*.ins` and falls back to top-level `*.ins` files if it finds none. Both `check` and `test` include `tests/*.ins`. Use `check service/src` to check only the service code. Files in a module share one scope and can reference declarations in any order. Standard library imports are explicit, and an error names the one that a call or a type lacks. Diagnostics point to the original file. A single file argument still compiles just that file.

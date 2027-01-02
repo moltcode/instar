@@ -472,11 +472,8 @@ static void asset(Surface s, UiDraw d) {
                 const uint32_t *row = (const uint32_t *)(pixels + (y - y0) * stride);
                 for (int x = x0; x < x1; x++) {
                     uint32_t p = row[x - x0];
-                    unsigned alpha = p >> 24;
-                    if (alpha) {
-                        UiColor c = {ui_srgb_decode((float)((p >> 16) & 255) / alpha),
-                                     ui_srgb_decode((float)((p >> 8) & 255) / alpha),
-                                     ui_srgb_decode((float)(p & 255) / alpha), alpha / 255.f * opacity};
+                    if (p >> 24) {
+                        UiColor c = ui_asset_color(p, opacity);
                         over(s.rgba + ((size_t)y * s.width + x) * 4, c, pixel_area(s, d, bounds, x, y));
                     }
                 }

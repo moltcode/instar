@@ -218,6 +218,10 @@ _, image = capture("image", 80, 40)
 assert image(4, 4) == (0, 0, 0, 255)
 assert image(24, 4) == (255, 0, 0, 255)
 assert image(55, 4) == (0, 255, 0, 255)
+# The antialiased boundary filters the encoded image samples before they
+# enter the linear-light compositor. The old linear sampler made it too bright.
+r, g, b, a = image(39, 4)
+assert 131 <= r <= 137 and 118 <= g <= 124 and b == 0 and a == 255, image(39, 4)
 assert image(24, 35) == (0, 0, 188, 255)
 assert image(55, 35) == (255, 255, 255, 255)
 for theme, ink, tile in [

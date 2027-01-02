@@ -55,7 +55,12 @@ void main() {
     }
     if (kind >= 3 && kind <= 7) {
         if (flags.w == 2 && (any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1))))) discard;
-        pixel = texture(asset, uv) * (flags.z * outer);
+        vec4 image = texture(asset, uv);
+        if (image.a <= 0) discard;
+        vec3 encoded = clamp(image.rgb / image.a, 0, 1);
+        vec3 linear = mix(encoded / 12.92, pow((encoded + 0.055) / 1.055, vec3(2.4)),
+                          greaterThan(encoded, vec3(0.04045)));
+        pixel = vec4(linear * image.a, image.a) * (flags.z * outer);
         return;
     }
     if (kind == 1) {

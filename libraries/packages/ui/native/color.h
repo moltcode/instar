@@ -21,14 +21,17 @@ static inline uint8_t ui_srgb_byte(float linear) {
     return (uint8_t)lroundf(255.f * ui_srgb_encode(fminf(1.f, fmaxf(0.f, linear))));
 }
 
-// Convert encoded premultiplication (Cairo/CoreGraphics) to sRGB-encoded
-// linear premultiplication, so GPU texture filtering and blending stay linear.
-static inline void ui_linearize_pixel(uint8_t *pixel) {
-    unsigned alpha = pixel[3];
-    if (alpha && alpha < 255) {
-        for (int c = 0; c < 3; c++)
-            pixel[c] = ui_srgb_byte(ui_srgb_decode(fminf(1.f, (float)pixel[c] / alpha)) * (alpha / 255.f));
-    }
+// Cairo and Core Graphics supply encoded, premultiplied asset pixels. Filter
+// those pixels first, then decode the straight color for linear source-over.
+static inline UiColor ui_asset_color(uint32_t argb, float opacity) {
+    unsigned alpha = argb >> 24;
+    if (!alpha) return (UiColor){0};
+    return (UiColor){
+        ui_srgb_decode(fminf(1.f, (float)((argb >> 16) & 255) / alpha)),
+        ui_srgb_decode(fminf(1.f, (float)((argb >> 8) & 255) / alpha)),
+        ui_srgb_decode(fminf(1.f, (float)(argb & 255) / alpha)),
+        alpha / 255.f * opacity
+    };
 }
 
 static inline void ui_straight_pixel(uint8_t *pixel) {

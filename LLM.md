@@ -9,12 +9,14 @@ Needs Make, C11, pthreads, SQLite, libsodium, OpenSSL, zlib, and ICU (for Postgr
 | Command | Effect |
 |---|---|
 | `./instar fmt [-w \| --check \| --stdin] [INPUT...]` | Format `.ins` sources in canonical 2-space style. |
-| `./instar check app.ins` | Type-check. `--json` emits up to 32 NDJSON diagnostics with optional `hint` and `fix` byte edits. |
+| `./instar check app.ins` | Type-check. `--json` emits NDJSON diagnostics with severity, spans, type details, ranked candidates and `fix_its`. |
 | `./instar run app.ins -- arg1 arg2` | Build and run `main`; `args()` reads argv (`args()[0]` is executable). |
 | `./instar test app.ins --filter name` | Run matching `test name` blocks in fresh runtimes (all if omitted). |
 | `./instar build app.ins -o app --release` | Build native executable (`--target js -o app.mjs` emits standalone ES2022 JS). |
 | `./instar lsp`, `./instar pkg sync` | Run JSON-RPC stdio LSP server, or sync optional `instar.toml` into `instar.lock`. |
 | `./instar api [PACKAGE \| std::MODULE]` | List standard modules or print public signatures. |
+| `./instar check --fix [--dry-run] --json INPUT` | Verify a batch of safe source edits. The JSON summary is on stdout. |
+| `./instar query KIND [SYMBOL] [--input INPUT] --json` | Query compiler-resolved definitions, references, calls, types, effects, and transitive impact. |
 | `./instar index [TARGET] [--json]` | Build or incrementally refresh the mtime/size-cached symbol/import/route/call index under `bin/`. |
 | `./instar map [TARGET] [--json] [--symbol NAME]` | 1-screen package/import/route/symbol map (`<60` lines), file outline, or `--symbol` `file:line` source zoom. |
 | `./instar search [QUERY] [TARGET] [--kind K] [--callers NAME] [--imports PKG] [--limit N] [--json]` | Ranked search over the cached index (exact > prefix > substr > sig > doc > route), callers, and importers. |

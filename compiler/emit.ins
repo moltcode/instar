@@ -202,6 +202,7 @@ fn close_scope(s: Buffer) -> Unit {
   var i=0;
   while i<len(names) {
     let binding=id+":"+item(names,i);
+    if lookup(s,"unused_report")!="" {report_unused(s,binding,item(names,i));};
     put(s,binding,"");
     put(s,"let:"+binding,"");
     i=i+1;
@@ -222,6 +223,7 @@ fn bind_local(s: Buffer, n: String, v: String, declaration: String) -> Unit {
     let names="bindings:"+scope;
     put(s,names,join_names(lookup(s,names),n));
   };
+  if lookup(s,"unused_report")!="" {report_unused(s,key,n);};
   put(s,key,v);
   put(s,"let:"+key,declaration);
 }
@@ -231,6 +233,7 @@ fn find_binding(s: Buffer, n: String, want_scope: Bool) -> String {
     let v=lookup(s,id+":"+n);
     if v!="" {
       if want_scope {return id;};
+      if lookup(s,"unused_report")!="" {put(s,"unused:"+id+":"+n,"");};
       return v;
     };
     id=visible_parent(s,id);
@@ -652,9 +655,26 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     emit_body(s,body+"return "+leave(result)+end+"\n");
   };
 }
+fn semantic_definitions(s: Buffer, ds: Buffer) -> Unit {
+  var i=0;
+  while i<len(ds) {
+    let n=item(ds,i);
+    let decl=lookup(s,"query_decl:"+n);
+    if decl!="" {
+      let kind=lookup(s,"kind:"+n);
+      let result=lookup(s,"ret:"+n);
+      var typ=combine(n,lookup(s,"vars:"+n));
+      if result!="" {typ=combine("fn",join_names(lookup(s,"params:"+n),result));};
+      semantic_at(s,kind,n,lookup(s,"module_of:"+n),typ,num(decl));
+    };
+    i=i+1;
+  };
+}
 fn compile() -> Unit {
   let s=buffer();
   let ds=subbuffer(s,"declarations");
+  if mode()=="check" && diagnostic_features() {put(s,"unused_report","yes");};
+  if mode()=="query" {put(s,"semantic","yes");};
   scan(s);
   layout(s);
   if mode()=="find" {search(s);return ();};
@@ -670,6 +690,7 @@ fn compile() -> Unit {
   define_type(s,"Tuple","","primitive");
   declarations(s,ds);
   load_implementations(s,ds);
+  if lookup(s,"semantic")!="" {semantic_definitions(s,ds);};
   if mode()=="tool" {emit("#include \"entry.h\"\n");};
   let scratch=buffer();
   var i=0;
@@ -708,7 +729,7 @@ fn compile() -> Unit {
   };
   verify_vtables(s);
   settle(s);
-  if mode()=="tool" || mode()=="check" {return ();};
+  if mode()=="tool" || mode()=="check" || mode()=="query" {return ();};
   // The last declaration can be in an imported module. Anchor project
   // diagnostics at the start of the input, independent of scanner position.
   if mode()=="test" {

@@ -323,6 +323,7 @@ A clean JSON check may also report unused bindings as warnings.
 ./instar check --fix --json service
 ./instar query outline --input service --json
 ./instar query callers service::answer --input service --json
+./instar query context service --symbol service::answer --dense
 ```
 
 The fixer type-checks all proposed edits together before writing any file.
@@ -337,6 +338,14 @@ available. `effects` follows resolved calls to collect compiler-observed
 operations, including actor transitions and native calls. `impact`
 walks reverse references and calls transitively. The cached graph is
 refreshed when the compiler or any source in the resolved package changes.
+
+The dense context query prints the selected function's source and one
+compact signature per directly referenced function and named type. For
+example, a record appears with its field types and a union with its
+variants. A `!` suffix lists compiler-observed effects reachable from a
+callee. A `!` line after the selected function lists its reachable effects.
+Pass a source file or package directory for `INPUT`. Short function names
+must resolve uniquely in that input.
 
 ### Split a service across files
 

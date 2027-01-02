@@ -8,7 +8,7 @@ fn lambda_literal(s: Buffer, start: Int, end: Int) -> Int {
     first=first+1;
     last=last-1;
   };
-  if !has("| ||",item(s,first)) {return -1;};
+  if !has("| || _",item(s,first)) {return -1;};
   if item(s,end)==")" && argument_end_at(s,first)!=last {return -1;};
   return first;
 }
@@ -16,13 +16,14 @@ fn inferred_lambda_type(s: Buffer, start: Int) -> String {
   let back=pos(s);
   seek(s,start);
   let params=buffer();
+  if peek(s)=="_" {push(params,hole(s));};
   if eat(s,"|") {
     while !eat(s,"|") {
       if !eat(s,"_") {ident(s,false);};
       push(params,hole(s));
       if peek(s)!="|" {need(s,",");};
     };
-  } else {need(s,"||");};
+  } else {if peek(s)!="_" {need(s,"||");};};
   push(params,hole(s));
   seek(s,back);
   return combine("fn",join(params,","));

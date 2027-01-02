@@ -311,7 +311,7 @@ fn variant_owner(s: Buffer, n: String) -> String {
   if local!="" {return local;};
   return lookup(s,"owner:"+n);
 }
-fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
+fn resolve_constructor(s: Buffer, n: String, want: String, at: Int) -> String {
   if index_of(n,"::")>=0 {
     let key=value_name(s,n,at);
     if lookup(s,"ret:"+key)=="" {bad(s,"unknown constructor "+n);};
@@ -332,6 +332,14 @@ fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
   };
   if lookup(s,"broken:"+owner)!="" {poison();};
   return owner+"::"+n;
+}
+fn constructor(s: Buffer, n: String, want: String, at: Int) -> String {
+  let key=resolve_constructor(s,n,want,at);
+  if lookup(s,"semantic")!="" {
+    let typ=lookup(s,"ret:"+key);
+    semantic_at(s,"ctx-use",outer(typ),lookup(s,"fn"),typ,at);
+  };
+  return key;
 }
 // The collector looks for heap values in linked frames. A function links one if it has heap values
 // that a poll could look for, or allocator scopes to end.
@@ -414,6 +422,22 @@ fn capture_owner(s: Buffer) -> String {
   if owner!="" {return owner;};
   return lookup(s,"c_function");
 }
+fn closure_parameters(s: Buffer, o: Buffer, params: Buffer, arity: Int) -> Int {
+  var i=0;
+  if eat(s,"|") {
+    while !eat(s,"|") {
+      if i>=arity {bad(s,"expected "+text(arity)+" closure parameters");};
+      if !eat(s,"_") {
+        let label=ident(s,false);
+        let v=load(s,o,item(params,i),"a["+text(i)+"]");
+        bind(s,label,v);
+      };
+      i=i+1;
+      if peek(s)!="|" {need(s,",");};
+    };
+  } else {need(s,"||");};
+  return i;
+}
 fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, statement: Bool) -> String {
   require_preemptible(s,"closures");
   let t=resolve(s,want);
@@ -442,18 +466,13 @@ fn closure_expr(s: Buffer, o: Buffer, want: String, destination: String, stateme
   put(s,"enclosing:"+id,saved);
   open_scope(s);
   var i=0;
-  if eat(s,"|") {
-    while !eat(s,"|") {
-      if i>=arity {bad(s,"expected "+text(arity)+" closure parameters");};
-      if !eat(s,"_") {
-        let label=ident(s,false);
-        let v=load(s,code,item(params,i),"a["+text(i)+"]");
-        bind(s,label,v);
-      };
-      i=i+1;
-      if peek(s)!="|" {need(s,",");};
-    };
-  } else {need(s,"||");};
+  if peek(s)=="_" {
+    if arity!=1 {bad(s,"placeholder closure requires one parameter");};
+    bind(s,"_",load(s,code,item(params,0),"a[0]"));
+    i=1;
+  } else {
+    i=closure_parameters(s,code,params,arity);
+  };
   if i!=arity {bad(s,"expected "+text(arity)+" closure parameters");};
   let saved_ret=lookup(s,"result");
   put(s,"result",item(params,arity));
@@ -559,7 +578,7 @@ fn compile_body(s: Buffer, n: String) -> Unit {
   put(s,"c_function",id);
   put(s,"generics",vars);
   put(s,"self_type",lookup(s,"self_type:"+n));
-  validate(s,ret,vars);
+  if char_at(ret,0)!="?" {validate(s,ret,vars);};
   let empty=buffer();
   restore_slots(s,empty);
   set_frame_peaks(s,empty,"0","0");
@@ -606,9 +625,18 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     if eat(s,"match") {
       result=cases(s,o,lookup(s,"result"),true,false,false);
     } else {
-      result=block(s,o,lookup(s,"result"),true);
+      if eat(s,"=") {
+        result=expression(s,o,ret,true);
+        need(s,";");
+        if char_at(ret,0)=="?" {
+          var inferred=resolve(s,ret);
+          if char_at(inferred,0)=="?" && ty(s,result)=="Never" {inferred="Never";};
+          put(s,"ret:"+n,known(s,inferred));
+        };
+      } else {result=block(s,o,lookup(s,"result"),true);};
     };
   };
+  if k=="fn" && lookup(s,"query_start:"+n)!="" {semantic_body(s,n,pos(s));};
   close_scope(s);
   if !is_actor && lookup(s,"missing_result:"+n)=="" {fit(s,ret,ty(s,result));};
   close_types(s);
@@ -655,17 +683,105 @@ fn compile_body(s: Buffer, n: String) -> Unit {
     emit_body(s,body+"return "+leave(result)+end+"\n");
   };
 }
+fn semantic_body(s: Buffer, n: String, end: Int) -> Unit {
+  let first=num(lookup(s,"query_start:"+n));
+  let start=token_at(s,first,2);
+  var last=end-1;
+  while last>first && token_at(s,last,2)<0 {last=last-1;};
+  if start>=0 && last>first {
+    let finish=token_at(s,last,2)+len(item(s,last));
+    semantic("ctx-body",n,lookup(s,"query_label:"+n),"",token_at(s,first,0),token_at(s,first,1),start,finish);
+  };
+}
+fn context_fields(s: Buffer, n: String) -> String {
+  let names=split(lookup(s,"names:"+n));
+  let types=split(lookup(s,"params:"+n));
+  let fields=buffer();
+  var i=0;
+  while i<len(types) {
+    var name=item(names,i);
+    if name!="" {name=name+":";};
+    push(fields,name+item(types,i));
+    i=i+1;
+  };
+  return join(fields,",");
+}
+fn context_generics(s: Buffer, n: String) -> String {
+  let names=split(lookup(s,"vars:"+n));
+  let bounds=subbuffer(s,"bounds:"+n);
+  if len(bounds)==0 {return join(names,",");};
+  let fields=buffer();
+  var i=0;
+  while i<len(names) {
+    let name=item(names,i);
+    let traits=buffer();
+    var j=0;
+    while j<len(bounds) {
+      if item(bounds,j)==name {push(traits,item(bounds,j+1));};
+      j=j+2;
+    };
+    var field=name;
+    if len(traits)>0 {field=field+":"+join(traits,"+");};
+    push(fields,field);
+    i=i+1;
+  };
+  return join(fields,",");
+}
+fn context_signature(s: Buffer, n: String, k: String) -> String {
+  var name=lookup(s,"query_label:"+n);
+  if name=="" {name=n;};
+  var label=combine(name,context_generics(s,n));
+  if char_at(n,0)=="@" {label=part(n,1,index_of(n,":"));};
+  if k=="struct" {return k+" "+label+"{"+context_fields(s,n)+"}";};
+  if k=="alias" {return "type "+label+"="+lookup(s,"alias_target:"+n);};
+  if k=="type" {
+    let variants=split(lookup(s,"variants:"+n));
+    let tags=buffer();
+    var i=0;
+    while i<len(variants) {
+      var variant=item(variants,i);
+      let args=lookup(s,"params:"+n+"::"+variant);
+      if args!="" {variant=variant+"("+args+")";};
+      push(tags,variant);
+      i=i+1;
+    };
+    return k+" "+label+"{"+join(tags,",")+"}";
+  };
+  if k=="trait" {
+    let methods=subbuffer(s,"trait_methods:"+n);
+    let signatures=buffer();
+    var i=0;
+    while i<len(methods) {
+      let method=item(methods,i);
+      let key="0::trait::"+n+"::"+method;
+      let sig=combine(method,context_generics(s,key))+"("+context_fields(s,key)+")->"+lookup(s,"ret:"+key);
+      push(signatures,sig);
+      i=i+1;
+    };
+    return k+" "+label+"{"+join(signatures,";")+"}";
+  };
+  let args="("+context_fields(s,n)+")";
+  let ret=lookup(s,"ret:"+n);
+  if k=="actor" {return k+" "+label+args+" receives "+ret;};
+  var prefix="fn ";
+  if k=="extern" {prefix="extern fn ";};
+  return prefix+label+args+"->"+ret;
+}
 fn semantic_definitions(s: Buffer, ds: Buffer) -> Unit {
   var i=0;
   while i<len(ds) {
     let n=item(ds,i);
     let decl=lookup(s,"query_decl:"+n);
+    let kind=lookup(s,"kind:"+n);
     if decl!="" {
-      let kind=lookup(s,"kind:"+n);
       let result=lookup(s,"ret:"+n);
       var typ=combine(n,lookup(s,"vars:"+n));
       if result!="" {typ=combine("fn",join_names(lookup(s,"params:"+n),result));};
       semantic_at(s,kind,n,lookup(s,"module_of:"+n),typ,num(decl));
+    };
+    let signature=lookup(s,"decl:"+n);
+    if kind!="test" && (decl!="" || lookup(s,"query_start:"+n)!="") {
+      semantic_at(s,"ctx-signature",n,kind,context_signature(s,n,kind),num(signature));
     };
     i=i+1;
   };
@@ -690,7 +806,6 @@ fn compile() -> Unit {
   define_type(s,"Tuple","","primitive");
   declarations(s,ds);
   load_implementations(s,ds);
-  if lookup(s,"semantic")!="" {semantic_definitions(s,ds);};
   if mode()=="tool" {emit("#include \"entry.h\"\n");};
   let scratch=buffer();
   var i=0;
@@ -727,6 +842,7 @@ fn compile() -> Unit {
     };
     i=i+1;
   };
+  if lookup(s,"semantic")!="" {semantic_definitions(s,ds);};
   verify_vtables(s);
   settle(s);
   if mode()=="tool" || mode()=="check" || mode()=="query" {return ();};

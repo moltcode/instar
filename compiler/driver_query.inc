@@ -121,7 +121,7 @@ static int semantic_order(const void *a, const void *b) {
     return order;
 }
 
-enum QueryKind { Q_OUTLINE, Q_DEFS, Q_REFS, Q_CALLERS, Q_CALLEES, Q_TYPES, Q_EFFECTS, Q_IMPACT };
+enum QueryKind { Q_OUTLINE, Q_DEFS, Q_REFS, Q_CALLERS, Q_CALLEES, Q_TYPES, Q_EFFECTS, Q_IMPACT, Q_CONTEXT };
 static bool semantic_use(const struct SemanticRow *row) {
     return !strcmp(row->kind, "call") || !strcmp(row->kind, "ref");
 }
@@ -185,6 +185,7 @@ static void semantic_walk(struct SemanticRow *rows, int count, enum QueryKind ki
 }
 
 static bool show_semantic(const struct SemanticRow *row, enum QueryKind kind, const char *target) {
+    if (!strncmp(row->kind, "ctx-", 4)) return false;
     bool effect = !strcmp(row->kind, "effect"), call = !strcmp(row->kind, "call");
     bool use = semantic_use(row);
     bool symbol = matches_symbol(row->name, target);
@@ -199,6 +200,7 @@ static bool show_semantic(const struct SemanticRow *row, enum QueryKind kind, co
     case Q_TYPES: return *row->type && !effect && !use && symbol;
     case Q_EFFECTS: return row->selected && effect;
     case Q_IMPACT: return row->selected && use;
+    case Q_CONTEXT: return false;
     }
     return false;
 }
@@ -220,25 +222,241 @@ static void print_semantic(const struct SemanticRow *row) {
     putchar('}');
 }
 
+struct ContextIndex {
+    struct SemanticEdge *edges;
+    struct SemanticRow **signatures;
+    const char **effects;
+    int *pending;
+    int edge_count, signature_count;
+};
+
+static int by_signature(const void *a, const void *b) {
+    const struct SemanticRow *x = *(struct SemanticRow *const *)a, *y = *(struct SemanticRow *const *)b;
+    int order = strcmp(x->name, y->name);
+    return order ? order : semantic_order(x, y);
+}
+
+static struct ContextIndex context_index(struct SemanticRow *rows, int count) {
+    struct ContextIndex index = {
+        .edges = calloc((size_t)count, sizeof *index.edges),
+        .signatures = calloc((size_t)count, sizeof *index.signatures),
+        .effects = calloc((size_t)count, sizeof *index.effects),
+        .pending = calloc((size_t)count, sizeof *index.pending),
+    };
+    if (!index.edges || !index.signatures || !index.effects || !index.pending) ioerr("query context");
+    for (int i = 0; i < count; i++) {
+        struct SemanticRow *row = &rows[i];
+        if (!strcmp(row->kind, "ctx-signature")) {
+            index.signatures[index.signature_count++] = row;
+        } else if (semantic_use(row) || !strcmp(row->kind, "effect") || !strcmp(row->kind, "ctx-use")) {
+            index.edges[index.edge_count++] = (struct SemanticEdge){
+                .row = row, .from = row->owner, .to = semantic_use(row) ? row->name : "",
+            };
+        }
+    }
+    qsort(index.signatures, index.signature_count, sizeof *index.signatures, by_signature);
+    qsort(index.edges, index.edge_count, sizeof *index.edges, by_edge_origin);
+    return index;
+}
+
+static struct SemanticRow *context_find(const struct ContextIndex *index, const char *name, size_t length) {
+    int lo = 0, hi = index->signature_count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (strncmp(index->signatures[mid]->name, name, length) < 0) lo = mid + 1;
+        else hi = mid;
+    }
+    if (lo == index->signature_count) return NULL;
+    struct SemanticRow *row = index->signatures[lo];
+    return strlen(row->name) == length && !strncmp(row->name, name, length) ? row : NULL;
+}
+
+static void context_select(const struct ContextIndex *index, const char *name, size_t length) {
+    struct SemanticRow *row = context_find(index, name, length);
+    if (row) row->selected = true;
+}
+
+static bool context_is_callable(const struct SemanticRow *row) {
+    return !strcmp(row->owner, "fn") || !strcmp(row->owner, "extern") || !strcmp(row->owner, "actor");
+}
+
+// Type identifiers are part of compiler-resolved signatures. A single colon
+// separates names and types, while :: belongs to the qualified identifier.
+static void context_types(const struct ContextIndex *index, const char *text) {
+    static const char ident[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789'";
+    while (*text) {
+        size_t length = strspn(text, ident);
+        if (!length) { text++; continue; }
+        while (!strncmp(text + length, "::", 2) && strspn(text + length + 2, ident))
+            length += 2 + strspn(text + length + 2, ident);
+        struct SemanticRow *row = context_find(index, text, length);
+        if (row && !context_is_callable(row)) row->selected = true;
+        text += length;
+    }
+}
+
+static int context_name_order(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+static bool context_effects(struct ContextIndex *index, const char *symbol, bool native, const char *prefix) {
+    int effects = 0, count = 0;
+    if (native) index->effects[effects++] = "native call";
+    int first = first_edge(index->edges, index->edge_count, symbol);
+    if (first < index->edge_count && !strcmp(index->edges[first].from, symbol)) {
+        index->edges[first].expanded = true;
+        index->pending[count++] = first;
+    }
+    for (int i = 0; i < count; i++) {
+        int at = index->pending[i];
+        const char *name = index->edges[at].from;
+        for (int j = at; j < index->edge_count && !strcmp(index->edges[j].from, name); j++) {
+            const struct SemanticEdge *edge = &index->edges[j];
+            if (!strcmp(edge->row->kind, "effect")) index->effects[effects++] = edge->row->name;
+            if (!*edge->to) continue;
+            int next = first_edge(index->edges, index->edge_count, edge->to);
+            if (next == index->edge_count || strcmp(index->edges[next].from, edge->to) ||
+                index->edges[next].expanded) continue;
+            index->edges[next].expanded = true;
+            index->pending[count++] = next;
+        }
+    }
+    for (int i = 0; i < count; i++) index->edges[index->pending[i]].expanded = false;
+    qsort(index->effects, effects, sizeof *index->effects, context_name_order);
+    bool printed = false;
+    for (int i = 0; i < effects; i++) {
+        if (i && !strcmp(index->effects[i - 1], index->effects[i])) continue;
+        printf("%s%s", printed ? "," : prefix, index->effects[i]);
+        printed = true;
+    }
+    return printed;
+}
+
+static const struct SemanticRow *context_target(const struct SemanticRow *rows, int count,
+                                                const char *target, const char *input) {
+    struct stat st;
+    if (stat(input, &st)) ioerr(input);
+    bool exact = false, ambiguous = false;
+    const struct SemanticRow *body = NULL;
+    for (int i = 0; i < count; i++) {
+        const struct SemanticRow *row = &rows[i];
+        const struct Origin *origin = &files[row->file];
+        if (S_ISREG(st.st_mode) && (origin->device != st.st_dev || origin->inode != st.st_ino)) continue;
+        const char *name = *row->owner ? row->owner : row->name;
+        if (strcmp(row->kind, "ctx-body") || !matches_symbol(name, target)) continue;
+        bool precise = !strcmp(semantic_display(name), target);
+        if (exact && !precise) continue;
+        if (!body || (precise && !exact)) {
+            body = row;
+            exact = precise;
+            ambiguous = false;
+        } else if (semantic_order(body, row)) {
+            ambiguous = true;
+        }
+    }
+    if (ambiguous) die("ambiguous context function, use a qualified --symbol");
+    if (!body) die("context function not found");
+    return body;
+}
+
+static void print_context_signature(const char *signature) {
+    for (const char *p = signature; *p; p++) {
+        if (!strncmp(p, "0::", 3)) p += 2;
+        else putchar(*p);
+    }
+}
+
+static void print_context(struct SemanticRow *rows, int count, const char *target, const char *input,
+                          const char *before, size_t before_length) {
+    const struct SemanticRow *body = context_target(rows, count, target, input);
+    const char *path = files[body->file].file;
+    if (body->start < 0 || body->end <= body->start || body->end > MAX_SOURCE_BYTES)
+        die("invalid context source span");
+    FILE *in = source_input(path);
+    if (!in || fseek(in, body->start, SEEK_SET)) ioerr(path);
+    size_t length = (size_t)(body->end - body->start);
+    char *source = malloc(length);
+    if (!source) ioerr("query context");
+    if (fread(source, 1, length, in) != length || fclose(in)) ioerr(path);
+    size_t after_length;
+    char *after = semantic_key(&after_length);
+    if (after_length != before_length || memcmp(before, after, after_length))
+        die("source changed during query");
+    free(after);
+
+    struct ContextIndex index = context_index(rows, count);
+    struct SemanticRow *signature = context_find(&index, body->name, strlen(body->name));
+    if (signature) context_types(&index, signature->type);
+    for (int i = first_edge(index.edges, index.edge_count, body->name);
+         i < index.edge_count && !strcmp(index.edges[i].from, body->name); i++) {
+        const struct SemanticRow *row = index.edges[i].row;
+        if (!strcmp(row->kind, "effect")) continue;
+        context_select(&index, row->name, strcspn(row->name, "."));
+        context_types(&index, row->type);
+    }
+    for (int i = 0; i < index.signature_count; i++)
+        if (index.signatures[i]->selected && context_is_callable(index.signatures[i]))
+            context_types(&index, index.signatures[i]->type);
+
+    if (fwrite(source, 1, length, stdout) != length) ioerr("query context");
+    free(source);
+    putchar('\n');
+    if (context_effects(&index, body->name, false, "! ")) putchar('\n');
+    for (int i = 0; i < index.signature_count; i++) {
+        const struct SemanticRow *row = index.signatures[i];
+        if (!row->selected || !strcmp(row->name, body->name)) continue;
+        print_context_signature(row->type);
+        if (context_is_callable(row)) context_effects(&index, row->name, !strcmp(row->owner, "extern"), " ! ");
+        putchar('\n');
+    }
+    free(index.edges);
+    free(index.signatures);
+    free(index.effects);
+    free(index.pending);
+}
+
+static const char *context_scope(const char *input, char *scope) {
+    if (directory(input)) return input;
+    if (!realpath(input, scope)) ioerr(input);
+    parent(scope);
+    if (!strcmp(leaf(scope), "src")) return scope;
+    if (!strcmp(leaf(scope), "tests")) {
+        parent(scope);
+        char source[PATH_MAX];
+        path(source, scope, "src");
+        if (directory(source)) return scope;
+    }
+    return input;
+}
+
 static int driver_query(int argc, char **argv) {
-    static const char *const kinds[] = {"outline", "defs", "refs", "callers", "callees", "types", "effects", "impact"};
+    static const char *const kinds[] = {"outline", "defs", "refs", "callers", "callees", "types", "effects", "impact", "context"};
     if (!argc) die("query requires a kind");
     int kind = 0;
     while (kind < (int)(sizeof kinds / sizeof *kinds) && strcmp(kinds[kind], argv[0])) kind++;
     if (kind == (int)(sizeof kinds / sizeof *kinds)) die("unknown query kind");
     const char *input = NULL, *target = NULL;
+    bool dense = false;
     for (int i = 1; i < argc; i++) {
         const char *arg = argv[i];
         if (!strcmp(arg, "--json")) lm_json = 1;
+        else if (kind == Q_CONTEXT && !strcmp(arg, "--dense")) dense = true;
+        else if (kind == Q_CONTEXT && !strcmp(arg, "--symbol") && i + 1 < argc && !target) target = argv[++i];
         else if (!strcmp(arg, "--input") && i + 1 < argc && !input) input = argv[++i];
         else if (arg[0] != '-' && !input && !access(arg, F_OK)) input = arg;
-        else if (arg[0] != '-' && !target) target = arg;
+        else if (kind != Q_CONTEXT && arg[0] != '-' && !target) target = arg;
         else die("invalid query option");
     }
     if (!input) input = ".";
     if (!target) target = "";
-    discover(input);
-    FILE *graph = semantic_graph(input);
+    if (kind == Q_CONTEXT && (!dense || !*target || *target == '-' || lm_json))
+        die("use query context INPUT --symbol FUNCTION --dense");
+    char scope[PATH_MAX];
+    const char *graph_input = kind == Q_CONTEXT ? context_scope(input, scope) : input;
+    discover(graph_input);
+    size_t before_length = 0;
+    char *before = kind == Q_CONTEXT ? semantic_key(&before_length) : NULL;
+    FILE *graph = semantic_graph(graph_input);
     struct SemanticRow *rows = NULL;
     int count = 0, capacity = 0;
     for (;;) {
@@ -252,17 +470,22 @@ static int driver_query(int argc, char **argv) {
     }
     if (ferror(graph) || fclose(graph)) ioerr("query cache");
     if (count) qsort(rows, count, sizeof *rows, semantic_order);
-    if (kind == Q_EFFECTS || kind == Q_IMPACT) semantic_walk(rows, count, kind, target);
-    if (lm_json) putchar('[');
-    bool first = true;
-    for (int i = 0; i < count; i++) {
-        if (i && !semantic_order(&rows[i - 1], &rows[i])) continue;
-        if (!show_semantic(&rows[i], kind, target)) continue;
-        if (!first && lm_json) putchar(',');
-        print_semantic(&rows[i]);
-        first = false;
+    if (kind == Q_CONTEXT) {
+        print_context(rows, count, target, input, before, before_length);
+    } else {
+        if (kind == Q_EFFECTS || kind == Q_IMPACT) semantic_walk(rows, count, kind, target);
+        if (lm_json) putchar('[');
+        bool first = true;
+        for (int i = 0; i < count; i++) {
+            if (i && !semantic_order(&rows[i - 1], &rows[i])) continue;
+            if (!show_semantic(&rows[i], kind, target)) continue;
+            if (!first && lm_json) putchar(',');
+            print_semantic(&rows[i]);
+            first = false;
+        }
+        if (lm_json) puts("]");
     }
-    if (lm_json) puts("]");
+    free(before);
     for (int i = 0; i < count; i++) free(rows[i].record);
     free(rows);
     return 0;

@@ -16,6 +16,10 @@ for name in layout braced; do
     ./instar fmt --stdin --check < "$expected"
     ./instar check "$input" "$tmp/$name.ins"
 done
+./instar fmt tests/dense_syntax.ins > "$tmp/dense_syntax.ins"
+./instar fmt --check "$tmp/dense_syntax.ins"
+./instar test "$tmp/dense_syntax.ins"
+
 # Keep observable values, including whitespace inside multiline strings.
 ./instar run "$fixtures/layout.ins" > "$tmp/original.out"
 ./instar run "$tmp/layout.ins" > "$tmp/formatted.out"

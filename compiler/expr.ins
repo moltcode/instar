@@ -1,16 +1,17 @@
 fn precedence(t: String) -> Int {
-  if t=="||" || t=="or" {return 1;};
-  if t=="&&" || t=="and" {return 2;};
-  if t=="==" || t=="!=" {return 3;};
-  if has("< <= > >=",t) {return 4;};
-  if t=="|>" {return 5;};
-  if t=="|" {return 6;};
-  if t=="^" {return 7;};
-  if t=="&" {return 8;};
-  if t=="<<" || t==">>" {return 9;};
-  if t=="+" || t=="-" {return 10;};
-  if has("* / %",t) {return 11;};
-  if t=="**" {return 12;};
+  if t=="??" {return 1;};
+  if t=="||" || t=="or" {return 2;};
+  if t=="&&" || t=="and" {return 3;};
+  if t=="==" || t=="!=" {return 4;};
+  if has("< <= > >=",t) {return 5;};
+  if t=="|>" {return 6;};
+  if t=="|" {return 7;};
+  if t=="^" {return 8;};
+  if t=="&" {return 9;};
+  if t=="<<" || t==">>" {return 10;};
+  if t=="+" || t=="-" {return 11;};
+  if has("* / %",t) {return 12;};
+  if t=="**" {return 13;};
   return 0;
 }
 fn plain_number(t: String) -> String {
@@ -68,7 +69,9 @@ fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> S
     };
   };
   let live=lookup(s,"live");
-  let a=block(s,yes,context,tail);
+  let compact=eat(s,":");
+  var a="";
+  if compact {a=inline_branch(s,yes,context,tail,statement);} else {a=block(s,yes,context,tail);};
   let x=ty(s,a);
   if x!="Never" {line(yes,store_result(s,out,a));};
   if patterned {close_scope(s);};
@@ -77,7 +80,11 @@ fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> S
   put(s,"live",live);
   var b="VUNIT";
   if eat(s,"else"){
-    if eat(s,"if") {b=if_expr(s,no,context,tail,statement);} else {b=block(s,no,context,tail);};
+    if compact {b=inline_branch(s,no,context,tail,statement);} else {
+      if eat(s,"if") {b=if_expr(s,no,context,tail,statement);} else {b=block(s,no,context,tail);};
+    };
+  } else {
+    if compact {bad(s,"inline if requires else");};
   };
   let y=ty(s,b);
   fit(s,x,y);
@@ -91,6 +98,15 @@ fn if_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> S
   put(s,out,typ);
   line(o,"if("+condition+"){"+join(yes,"")+"}else{"+join(no,"")+"}");
   return out;
+}
+fn inline_branch(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
+  if eat(s,"return") {
+    let value=statement_value(s,o,lookup(s,"result"));
+    line(o,return_code(s,value));
+    return slot(s,"Never");
+  };
+  let value=parse_expr(s,o,1,want,tail,statement);
+  return box_trait(s,o,resolve(s,want),value);
 }
 fn with_expr(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> String {
   require_preemptible(s,"allocator scopes");
@@ -254,12 +270,12 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     let v=parse_expr(s,o,1,context,tail,false);need(s,")");return v;
   };
   if eat(s,"!") || eat(s,"not") {
-    let x=parse_expr(s,o,13,"Bool",false,statement);
+    let x=parse_expr(s,o,14,"Bool",false,statement);
     fit(s,"Bool",ty(s,x));
     return scalar_temp(s,o,"Bool","!"+scalar_expr(s,x,"Bool"));
   };
   if eat(s,"~") {
-    let x=parse_expr(s,o,13,"Int",false,statement);
+    let x=parse_expr(s,o,14,"Int",false,statement);
     fit(s,"Int",ty(s,x));
     if lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
     return scalar_op(s,o,"~",x,"VUNIT");
@@ -271,7 +287,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
       return scalar_temp(s,o,"Int","INT64_MIN");
     };
     let literal=digit(peek(s));
-    let x=parse_expr(s,o,13,"",false,statement);
+    let x=parse_expr(s,o,14,"",false,statement);
     if !has("Int Float",ty(s,x)){bad(s,"expected number");};
     // Negating the smallest Int panics, and a receive guard must not.
     if ty(s,x)=="Int" && !literal && lookup(s,"guard")!="" {bad(s,"arithmetic in guard");};
@@ -295,12 +311,12 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
   };
   if item(s,pos(s)-1)=="=>" && (eat(s,"break") || eat(s,"continue")) {return loop_jump(s,o,t);};
   if t=="{" {
-    if item(s,pos(s)+1)==".." {take(s);return record_expr(s,o,"",want,statement);};
+    if item(s,pos(s)+1)==".." {take(s);return record_expr(s,o,"",want,statement,"");};
     // A block that does nothing has no methods and equals only (), so {}.len() and {} == seen are about a map.
     let empty=item(s,pos(s)+1)=="}";
     let next=item(s,pos(s)+2);
     let compared=has("== !=",next) && !(item(s,pos(s)+3)=="(" && item(s,pos(s)+4)==")");
-    if map_ahead(s) || empty && (outer(resolve(s,want))=="Map" || next=="." || compared) {return map_expr(s,o);};
+    if map_ahead(s) || empty && (outer(resolve(s,want))=="Map" || next=="." || compared) {return map_expr(s,o,delimited_context(s,want,statement,pos(s)+1));};
     return block_value(s,o,delimited_context(s,want,statement,pos(s)+1),tail);
   };
   if eat(s,"if") {return if_expr(s,o,want,tail,statement);};
@@ -315,7 +331,9 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     require_preemptible(s,"list literals");
     let a=buffer();
     var elem=hole(s);
+    let context=delimited_context(s,want,statement,pos(s));
     if outer(want)=="List" && outer(arg(want,0))=="dyn" {elem=arg(want,0);};
+    if outer(context)=="List" {elem=arg(context,0);};
     while !eat(s,"]") {
       push(a,expression(s,o,elem,false));
       if peek(s)!="]" {need(s,",");};
@@ -364,6 +382,12 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     } else {line(o,"rt_stop();");};
     return slot(s,"Never");
   };
+  if t=="_" {
+    let v=local(s,t);
+    if v=="" {bad(s,"placeholder requires a unary callback type");};
+    take(s);
+    return read_local(s,o,v);
+  };
   if !identifier(t) {bad(s,"expected expression, found "+shown(s,pos(s)));};
   let at=pos(s);
   let name=path(s);
@@ -381,7 +405,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
       if lookup(s,"kind:"+r)=="struct" {
         if lookup(s,"semantic")!="" {semantic_at(s,"ref",r,lookup(s,"fn"),r,pos(s)-1);};
         take(s);
-        return record_expr(s,o,r,want,statement);
+        return record_expr(s,o,r,want,statement,"");
       };
     };
     return variant_expr(s,o,name,want,"",at,statement);
@@ -403,7 +427,7 @@ fn atom(s: Buffer, o: Buffer, want: String, tail: Bool, statement: Bool) -> Stri
     if lookup(s,"bounded:"+n)!="" {bad(s,"call a bounded function directly or wrap it in a closure");};
     let params=split(lookup(s,"params:"+n));
     let arity=len(params);
-    push(params,lookup(s,"ret:"+n));
+    push(params,resolved_return(s,n));
     let vars=instantiate(s,lookup(s,"vars:"+n));
     generic_use(s,n,vars);
     let t=subst(s,combine("fn",join(params,",")),vars);
@@ -430,30 +454,45 @@ fn record_constructor(s: Buffer, name: String, want: String) -> Bool {
   if outer(resolve(s,want))==record {return true;};
   return has("} ,",second) && lookup(s,"field:"+record+"."+first)!="";
 }
+// Adjacent ?? with no right operand is two postfix propagation operators.
+fn coalesce_ahead(s: Buffer) -> Bool {
+  let i=pos(s);
+  let prev=item(s,i-1);
+  let next=item(s,i+1);
+  if next=="" || has("else and or as let var return while for break continue",next) {return false;};
+  let separated=token_at(s,i,2)>token_at(s,i-1,2)+len(prev);
+  if !separated && line_break(s,i+1) {return false;};
+  if !has("( [ -",next) {return identifier(next) || digit(next) || string_token(next) || has("! ~ {",next);};
+  return separated && !line_break(s,i+1) && token_at(s,i+1,2)>token_at(s,i,2)+2;
+}
+fn propagate(s: Buffer, o: Buffer, x: String) -> String {
+  let t=ty(s,x);
+  if lookup(s,"guard")!="" {bad(s,"? is not a guard");};
+  var ret=resolve(s,lookup(s,"result"));
+  if char_at(ret,0)=="?" && has("Option Result",outer(t)) {
+    var params=hole(s);
+    if outer(t)=="Result" {params=params+","+arg(t,1);};
+    fit(s,ret,combine(outer(t),params));
+    ret=resolve(s,ret);
+  };
+  if outer(ret)!=outer(t) || !has("Option Result",outer(t)) {
+    bad(s,"? requires a matching Option or Result function");
+  };
+  if outer(t)=="Result" {
+    fit(s,arg(ret,1),arg(t,1));
+    line(o,"if(is_tag("+x+",\"Err\"))"+return_code(s,x));
+  } else {
+    line(o,"if(is_tag("+x+",\"None\"))"+return_code(s,x));
+  };
+  return load(s,o,arg(t,0),"lm_part("+x+",0)");
+}
 fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> String {
   let t=ty(s,x);
   if eat(s,"[") {return index_expr(s,o,x);};
-  if eat(s,"?") {
-    if lookup(s,"guard")!="" {bad(s,"? is not a guard");};
-    var ret=resolve(s,lookup(s,"result"));
-    if char_at(ret,0)=="?" && has("Option Result",outer(t)) {
-      var params=hole(s);
-      if outer(t)=="Result" {params=params+","+arg(t,1);};
-      fit(s,ret,combine(outer(t),params));
-      ret=resolve(s,ret);
-    };
-    if outer(ret)!=outer(t) || !has("Option Result",outer(t)) {
-      bad(s,"? requires a matching Option or Result function");
-    };
-    if outer(t)=="Result" {
-      fit(s,arg(ret,1),arg(t,1));
-      line(o,"if(is_tag("+x+",\"Err\"))"+return_code(s,x));
-    } else {
-      line(o,"if(is_tag("+x+",\"None\"))"+return_code(s,x));
-    };
-    return load(s,o,arg(t,0),"lm_part("+x+",0)");
-  };
+  if eat(s,"?") {return propagate(s,o,x);};
+  if eat(s,"??") {return propagate(s,o,propagate(s,o,x));};
   if eat(s,".") {
+    if eat(s,"{") {return record_expr(s,o,"",want,statement,x);};
     if digit(peek(s)) {
       let fields=tuple_fields(s,t);
       let index=take(s);
@@ -468,6 +507,9 @@ fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> St
       if field!="" && !has_method(s,n,t,at) {
         if outer(field_type(s,t,field))=="fn" {return indirect_call(s,o,field_value(s,o,x,n),want,statement);};
       };
+      if field=="" && item(s,pos(s)+1)=="_" && verb_receiver(s,x,n) && !has_method(s,n,t,at) {
+        return verb_expr(s,o,x,n,true);
+      };
       take(s);
       return call_expr(s,o,n,x,"",false,at,want,statement);
     };
@@ -478,7 +520,7 @@ fn postfix(s: Buffer, o: Buffer, x: String, want: String, statement: Bool) -> St
       if lookup(s,"own_vars:"+key)!="" {inferred=num(lookup(s,"own_vars:"+key));};
       return typed_call(s,o,key,x,false,inferred,at,want,statement);
     };
-    if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n);};
+    if (peek(s)=="{" || peek(s)=="|") && verb_receiver(s,x,n) {return verb_expr(s,o,x,n,false);};
     return field_value(s,o,x,n);
   };
   return indirect_call(s,o,x,want,statement);
@@ -512,10 +554,32 @@ fn context_before(s: Buffer, want: String, statement: Bool, i: Int) -> String {
   if precedence(next)>0 || has(". ? ( [ as",next) {return "";};
   return want;
 }
+fn coalesce_expr(s: Buffer, o: Buffer, x: String, statement: Bool) -> String {
+  if lookup(s,"guard")!="" {bad(s,"?? is not a guard");};
+  let t=ty(s,x);
+  if !has("Option Result",outer(t)) {bad(s,"?? requires Option or Result");};
+  let typ=arg(t,0);
+  let out=slot(s,typ);
+  let mark=slot_mark(s);
+  var failure="None";
+  if outer(t)=="Result" {failure="Err";};
+  line(o,"if(is_tag("+x+","+quote(failure)+")){");
+  let live=lookup(s,"live");
+  let y=parse_expr(s,o,1,typ,false,statement);
+  fit(s,typ,ty(s,y));
+  if lookup(s,"live")!=live {problem(s,pos(s)-1,"L102","reply cannot be conditional on fallback evaluation");};
+  if ty(s,y)!="Never" {line(o,store_result(s,out,y));};
+  restore_slots(s,mark);
+  line(o,"}else{"+assign(s,out,part_code(x,0))+"}");
+  return out;
+}
 fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statement: Bool) -> String {
+  if peek(s)=="_" && outer(resolve(s,want))=="fn" && local(s,"_")=="" {
+    return closure_expr(s,o,want,"",statement);
+  };
   var x=atom(s,o,want,tail,statement);
   if x=="__error" {poison();};
-  while joins_expression(s,statement) && (has(". ? ( [",peek(s)) || peek(s)=="as" && item(s,pos(s)+1)=="dyn") {
+  while joins_expression(s,statement) && (has(". ? ( [",peek(s)) || peek(s)=="??" && !coalesce_ahead(s) || peek(s)=="as" && item(s,pos(s)+1)=="dyn") {
     if eat(s,"as") {
       let trait=read_type(s);
       validate(s,trait,lookup(s,"generics"));
@@ -525,32 +589,36 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statemen
   var compared=false;
   while precedence(peek(s))>=min && joins_expression(s,statement) {
     let p=precedence(peek(s));
-    if p>=3 && p<=4 && compared {bad(s,"use and between comparisons");};
+    if p>=4 && p<=5 && compared {bad(s,"use and between comparisons");};
     let op=take(s);
+    if op=="??" {
+      x=coalesce_expr(s,o,x,statement);
+    };
     if op=="|>" {
       if lookup(s,"guard")!="" {bad(s,"pipe in guard");};
       x=pipe_expr(s,o,x,want,tail,statement);
-    } else {
+    };
+    if op!="??" && op!="|>" {
       let left=ty(s,x);
       let live=lookup(s,"live");
-      if p<=2 {
+      if p<=3 {
         fit(s,"Bool",left);
         x=load(s,o,"Bool",x);
         let condition=scalar_expr(s,x,"Bool");
-        if p==1 {line(o,"if(!"+condition+"){");} else {line(o,"if("+condition+"){");};
+        if p==2 {line(o,"if(!"+condition+"){");} else {line(o,"if("+condition+"){");};
       };
       var right=p+1;
       if op=="**" {right=p;};
       let y=parse_expr(s,o,right,left,false,statement);
       fit(s,left,ty(s,y));
-      if p<=2 {
+      if p<=3 {
         if lookup(s,"live")!=live {problem(s,pos(s)-1,"L102","reply cannot be conditional on short circuit evaluation");};
         line(o,assign(s,x,y)+"}");
       } else {
         var typ=resolve(s,left);
-        if p<=4 {
+        if p<=5 {
           compared=true;
-          if p==4 {
+          if p==5 {
             if !has("Int Float Duration String Bytes Bool",typ) && outer(typ)!="Tuple" {bad(s,"cannot order "+typ);};
             comparable(s,typ,"order",buffer());
           } else {comparable(s,typ,"eq",buffer());};
@@ -574,7 +642,7 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statemen
             if outer(operand)=="List" {code=x+".concat("+y+")";};
           };
           if is_rest(s,x) || is_rest(s,y) {code=rest_compare(s,op,x,y);};
-          if p==3 && lookup(s,"guard")=="" {
+          if p==4 && lookup(s,"guard")=="" {
             code="vb(lm_same("+x+","+y+"))";
             if op=="!=" {code="vb(!lm_same("+x+","+y+"))";};
           };
@@ -838,7 +906,7 @@ fn verb_receiver(s: Buffer, x: String, n: String) -> Bool {
 }
 // The block compiles inline into one native loop, so it allocates no closure, and
 // return and ? inside it leave the enclosing function like any other block.
-fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
+fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String, compact: Bool) -> String {
   if lookup(s,"guard")!="" {bad(s,n+" blocks are not allowed in a receive guard");};
   let np=lookup(s,"nonpreemptive")!="";
   if np && has("map keep find sort",n) {require_preemptible(s,n+" blocks");};
@@ -878,9 +946,14 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   let mark=slot_mark(s);
   open_scope(s);
   var name="it";
-  if eat(s,"|") {name=ident(s,false);need(s,"|");need(s,"{");} else {
-    need(s,"{");
-    if eat(s,"|") {name=ident(s,false);need(s,"|");};
+  if compact {
+    need(s,"(");
+    name="_";
+  } else {
+    if eat(s,"|") {name=ident(s,false);need(s,"|");need(s,"{");} else {
+      need(s,"{");
+      if eat(s,"|") {name=ident(s,false);need(s,"|");};
+    };
   };
   var item=index;
   if !counted {item=load(s,code,elem,"lm_list_at("+xs+","+ri+")");};
@@ -889,7 +962,11 @@ fn verb_expr(s: Buffer, o: Buffer, xs: String, n: String) -> String {
   if has("keep find any all count",n) {want="Bool";};
   if n=="sum" {want="Int";};
   if has("map sort",n) {want=u;};
-  let body=block_rest(s,code,want,false);
+  var body="";
+  if compact {
+    body=expression(s,code,want,false);
+    need(s,")");
+  } else {body=block_rest(s,code,want,false);};
   close_scope(s);
   let bt=ty(s,body);
   if want!="" && bt!="Never" {fit(s,want,bt);};

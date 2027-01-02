@@ -509,6 +509,7 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
     put(s,"decl:"+n,text(pos(s)-1));
     if lookup(s,"semantic")!="" {
       put(s,"query_decl:"+n,text(pos(s)-1));
+      put(s,"query_start:"+n,text(at));
       put(s,"query_context",n);
     };
     let own_vars=inner(lookup(s,"member:"+n));
@@ -535,9 +536,15 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
         if k=="test" {put(s,"ret:"+n,"Unit");} else {
           need(s,"(");named_fields(s,n,")");
           if k=="fn" && !eat(s,"->") {
-            missing_result(s,n);
-            put(s,"missing_result:"+n,"yes");
-            put(s,"ret:"+n,"Unit");
+            if peek(s)=="=" {
+              var inferred=hole(s);
+              if n=="main" {inferred="Unit";};
+              put(s,"ret:"+n,inferred);
+            } else {
+              missing_result(s,n);
+              put(s,"missing_result:"+n,"yes");
+              put(s,"ret:"+n,"Unit");
+            };
           } else {
             if k=="actor" {need(s,"receives");};
             if k=="extern" {need_result(s,n);};
@@ -548,10 +555,15 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
           need(s,";");
         } else {
           put(s,"body:"+n,text(pos(s)));
-          if eat(s,"with") || k=="fn" && eat(s,"match") {
-            while peek(s)!="" && peek(s)!="{" {take(s);};
+          if k=="fn" && eat(s,"=") {
+            seek(s,expression_body_end(s));
+            need(s,";");
+          } else {
+            if eat(s,"with") || k=="fn" && eat(s,"match") {
+              while peek(s)!="" && peek(s)!="{" {take(s);};
+            };
+            skip_block(s);
           };
-          skip_block(s);
           if k=="fn" {
             if vars=="" {put(s,"last:"+n,text(pos(s)));} else {put(s,"end:"+n,text(pos(s)));};
           };
@@ -561,6 +573,14 @@ fn declaration(s: Buffer, ds: Buffer) -> Unit {
     put(s,"query_context","");
     push(ds,n);
   };
+}
+// Layout terminates an expression body with a semicolon.
+fn expression_body_end(s: Buffer) -> Int {
+  var i=pos(s);
+  while item(s,i)!="" && item(s,i)!=";" {
+    if has("( [ {",item(s,i)) {i=after_delimiter(s,i+1);} else {i=i+1;};
+  };
+  return i;
 }
 fn next_declaration(s: Buffer, start: Int) -> Int {
   var depth=0;

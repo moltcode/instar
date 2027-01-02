@@ -253,7 +253,7 @@ fn token_end(s: Buffer, line: String, start: Int, prev: String) -> Int {
     };
     return i;
   };
-  if has("=> -> == != >= <= && || :: .. |> << >> **",c+char_at(line,i)) {return i+1;};
+  if has("=> -> == != >= <= && || :: .. |> << >> ** ??",c+char_at(line,i)) {return i+1;};
   if index_of("(){}[].,:;?+-*/%|&^~!<>=",c)<0 { bad(s,"invalid character"); };
   return i;
 }
@@ -541,6 +541,7 @@ fn layout(s: Buffer) -> Unit {
   let seps=buffer();
   var depth=0;
   var head=0;
+  var expression_body=false;
   var i=0;
   while i<=n {
     var t="";
@@ -559,7 +560,7 @@ fn layout(s: Buffer) -> Unit {
         let kind=declaration_kind(s,head);
         let lambda_body=kind=="fn" && has("| ||",t) && !continues(prev,"");
         let alias_target=kind=="type" && prev=="=";
-        if !alias_target && (lambda_body || !continues(prev,t)) {
+        if !alias_target && !(expression_body && prev=="=") && (lambda_body || !continues(prev,t)) {
           layout_mark(s,toks,"{",i-1);
           push(indents,text(col));
           push(seps,block_separator(s,head,i));
@@ -567,6 +568,11 @@ fn layout(s: Buffer) -> Unit {
         };
       } else {
         var last=prev;
+        if expression_body && last!=";" {
+          layout_mark(s,toks,";",i-1);
+          last=";";
+        };
+        expression_body=false;
         var sep=";";
         if len(seps)>0 {sep=item(seps,len(seps)-1);} else {
           let first=declaration_kind(s,head);
@@ -590,6 +596,10 @@ fn layout(s: Buffer) -> Unit {
       };
     };
     if i<n {
+      if depth==0 && len(indents)==0 && t=="=" && declaration_kind(s,head)=="fn" {
+        expression_body=true;
+      };
+      if depth==0 && t==";" {expression_body=false;};
       if has("( [ {",t) {depth=depth+1;};
       if has(") ] }",t) {depth=depth-1;};
       mark_token(toks,token_at(s,i,0),col,token_at(s,i,2));
@@ -632,8 +642,8 @@ fn layout_mark(s: Buffer, toks: Buffer, t: String, prior: Int) -> Unit {
 // an operator or an open bracket. A line ending in > closes a type, as in
 // -> Result<T, E>, so it can open a body.
 fn continues(prev: String, next: String) -> Bool {
-  if has("( [ { , . .. + - * ** / % & ^ << ~ == != < <= >= && || |> and or not :: -> :",prev) {return true;};
-  return has(". .. :: |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>",next);
+  if has("( [ { , . .. + - * ** / % & ^ << ~ == != < <= >= && || |> ?? and or not :: -> :",prev) {return true;};
+  return has(". .. :: |> ?? + * ** / % & | ^ << >> == != < <= > >= && || and or =>",next);
 }
 // Rules, fields and variants are separated by commas, statements by semicolons
 // and service methods by nothing.

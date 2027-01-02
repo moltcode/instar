@@ -72,7 +72,7 @@ static bool pair(const char *p) {
     case '>': return p[1] == '=' || p[1] == '>';
     case '<': return p[1] == '=' || p[1] == '<';
     case '|': return p[1] == '>' || p[1] == '|';
-    case '&': case ':': case '.': case '*': case '/': return p[1] == p[0];
+    case '?': case '&': case ':': case '.': case '*': case '/': return p[1] == p[0];
     default: return false;
     }
 }
@@ -283,7 +283,7 @@ static bool starts_operand(const struct Token *prev) {
            prev->style == BAR_EMPTY || prev->style == ANGLE_ASSIGN ||
            (prev->style == NORMAL &&
             one_of(prev, "return if else while in match after with not and or ( [ { , ; : = => .. "
-                         "+ - * / % ** & | ^ << >> < <= > >= == != && ||"));
+                         "+ - * / % ** & | ^ << >> < <= > >= == != && || ?? |>"));
 }
 
 static bool ends_operand(const struct Token *tok) {
@@ -333,8 +333,8 @@ static bool closes(const struct Token *tok) { return one_of(tok, ") ] }"); }
 // Keep these two sets in step with continues() in scan.ins. The compiler
 // uses the raw tokens here, even when an angle or bar has a different role.
 static bool continues(const struct Token *prev, const struct Token *next) {
-    return one_of(prev, "( [ { , . .. + - * ** / % & ^ << ~ == != < <= >= && || |> and or not :: -> :") ||
-           one_of(next, ". .. :: |> + * ** / % & | ^ << >> == != < <= > >= && || and or =>");
+    return one_of(prev, "( [ { , . .. + - * ** / % & ^ << ~ == != < <= >= && || |> ?? and or not :: -> :") ||
+           one_of(next, ". .. :: |> ?? + * ** / % & | ^ << >> == != < <= > >= && || and or =>");
 }
 
 static void indent_tokens(struct Token *tokens, size_t count) {
@@ -363,7 +363,7 @@ static void indent_tokens(struct Token *tokens, size_t count) {
             size_t top = depth ? layout[depth - 1] : 0;
             struct Token *kind = is(head, "pub") ? next_code(head) : head;
             bool lambda_body = is(kind, "fn") && one_of(t, "| ||") && !continues(prev, tokens);
-            bool alias_target = is(kind, "type") && is(prev, "=");
+            bool alias_target = one_of(kind, "type fn") && is(prev, "=");
             bool continuation = prev->len && t->column > top &&
                                 (alias_target || (!lambda_body && continues(prev, t)));
             t->layout_start = !continuation;
@@ -408,6 +408,14 @@ static bool space_between(const struct Token *left, const struct Token *right) {
         right->style == ANGLE_CLOSE || right->style == ANGLE_ASSIGN || right->style == BAR_CLOSE ||
         right->style == RANGE || right->style == INDEX)
         return false;
+    if (is(right, "??")) {
+        // Preserve postfix propagation before a call, index, or subtraction.
+        const struct Token *next = right + 1;
+        while (next->kind == COMMENT) next++;
+        if (left->text + left->len == right->text ||
+            (one_of(next, "( [ -") && right->text + right->len == next->text))
+            return false;
+    }
     if (is(right, "}") && is(left, "{")) return false;
     if (one_of(left, "( [ . ::") || left->style == PREFIX || left->style == RANGE ||
         left->style == ANGLE_OPEN || left->style == BAR_OPEN)

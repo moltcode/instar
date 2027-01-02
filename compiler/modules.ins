@@ -306,13 +306,20 @@ fn signatures(s: Buffer) -> Unit {
       while !done {
         let t=peek(s);
         if t=="" {bad(s,"incomplete declaration");};
-        if !data && (t=="with" || t=="match") {
+        if !data && t=="=" && depth==0 {
+          take(s);
+          seek(s,expression_body_end(s));
+          need(s,";");
+          done=true;
+        };
+        if !done && !data && (t=="with" || t=="match") {
           while peek(s)!="" && peek(s)!="{" {take(s);};
           skip_block(s);
           done=true;
         } else {
-          if !data && t=="{" {skip_block(s);done=true;} else {
-            if t==";" && depth==0 {take(s);done=true;} else {
+          if !done && !data && t=="{" {skip_block(s);done=true;} else {
+            if !done && t==";" && depth==0 {take(s);done=true;};
+            if !done {
               let prev=item(s,pos(s)-1);
               if t=="(" && has(": -> , receives",prev) || !has("( ) , . : :: < > >> }",t) && !has("( . :: <",prev) {
                 push(a," ");

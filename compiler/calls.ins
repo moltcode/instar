@@ -35,7 +35,7 @@ fn parse_args(s: Buffer, o: Buffer, ps: Buffer, a: Buffer, vars: Buffer) -> Unit
 fn callback_ahead(s: Buffer) -> Bool {
   var i=pos(s);
   while item(s,i)=="(" {i=i+1;};
-  return has("| ||",item(s,i));
+  return has("| ||",item(s,i)) || item(s,i)=="_" && local(s,"_")=="";
 }
 fn local_callback_ahead(s: Buffer) -> Bool {
   var i=pos(s);
@@ -320,8 +320,13 @@ fn unknown_call(s: Buffer, n: String, receiver: String, at: Int) -> Unit {
   };
   missing_name(s,at,msg,home,suggestion);
 }
+fn resolved_return(s: Buffer, n: String) -> String {
+  let ret=lookup(s,"ret:"+n);
+  if char_at(ret,0)=="?" {bad(s,"add an explicit return type to "+bare(n));};
+  return ret;
+}
 fn call_expr(s: Buffer, o: Buffer, n: String, receiver: String, spawning: String, tail: Bool, at: Int, want: String, statement: Bool) -> String {
-  return invoke_call(s,o,n,receiver,spawning,tail,"",at,want,statement);
+  return invoke_call(s,o,n,receiver,spawning,tail,"",at,want,statement,false);
 }
 fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inferred: Int, at: Int, want: String, statement: Bool) -> String {
   let ts=buffer();
@@ -337,11 +342,11 @@ fn typed_call(s: Buffer, o: Buffer, n: String, receiver: String, tail: Bool, inf
   if len(ts)==0 || inferred+len(ts)!=len(split(lookup(s,"vars:"+n))) {
     bad(s,"wrong number of type arguments for "+n);
   };
-  return invoke_call(s,o,n,receiver,"",tail,join(ts,","),at,want,statement);
+  return invoke_call(s,o,n,receiver,"",tail,join(ts,","),at,want,statement,false);
 }
-fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String, at: Int, want: String, statement: Bool) -> String {
+fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: String, tail: Bool, types: String, at: Int, want: String, statement: Bool, bare_pipe: Bool) -> String {
   var key=name;
-  if receiver!="" && index_of(name,"::")<0 {key=method(s,name,ty(s,receiver),at);};
+  if receiver!="" && index_of(name,"::")<0 && !bare_pipe {key=method(s,name,ty(s,receiver),at);};
   if lookup(s,"broken:"+key)!="" {poison();};
   var n=name;
   if lookup(s,"receiver:"+key)!="" {n=key;};
@@ -357,6 +362,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if lookup(s,"semantic")!="" && has("call reply",n) {
     semantic_at(s,"effect",n,lookup(s,"fn"),"",at);
   };
+  if bare_pipe && has("call reply self monitor trap_exit",n) {bad(s,"expected a callable pipe target");};
   if n=="call" {return request(s,o);};
   if n=="reply" {return answer(s,o);};
   let a=buffer();
@@ -373,7 +379,8 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
     key=method(s,n,ty(s,x),pos(s)-1);
     push(a,x);
   };
-  let ret=lookup(s,"ret:"+key);
+  if bare_pipe && n=="len" {key=method(s,n,ty(s,receiver),at);};
+  let ret=resolved_return(s,key);
   if ret=="" {
     var on="";
     if receiver!="" {on=resolve(s,ty(s,receiver));};
@@ -392,17 +399,29 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if receiver!="" {fit(s,subst(s,item(ps,0),vars),ty(s,receiver));};
   if want!="" && k!="actor" && lookup(s,"vars:"+key)!="" {
     let result=resolve(s,subst(s,ret,vars));
-    if index_of(result,"?")>=0 {infer_context(s,delimited_context(s,want,statement,pos(s)),result);};
+    var context="";
+    if bare_pipe {context=context_before(s,want,statement,pos(s));} else {
+      context=delimited_context(s,want,statement,pos(s));
+    };
+    if index_of(result,"?")>=0 {infer_context(s,context,result);};
   };
   // An empty brace initializer for an untyped Ref stands for an empty map.
   // A concrete argument type still distinguishes a map from a Unit block.
   if key=="Ref::new" && char_at(resolve(s,lookup(vars,"T")),0)=="?" && empty_ref_map(s) {
     fit(s,lookup(vars,"T"),combine("Map",hole(s)+","+hole(s)));
   };
-  parse_args(s,o,ps,a,vars);
+  if bare_pipe {
+    if len(ps)!=1 {bad(s,"bare pipe target must accept one argument");};
+  } else {parse_args(s,o,ps,a,vars);};
   if lookup(s,"semantic")!="" {
     let caller=lookup(s,"fn");
     semantic_at(s,"call",key,caller,plain(subst(s,ret,vars)),at);
+    var trait=lookup(s,"dispatch_trait:"+key);
+    if trait=="" {trait=lookup(s,"impl_trait:"+lookup(s,"method_impl:"+key));};
+    if trait!="" {semantic_at(s,"ctx-use",outer(trait),caller,trait,at);};
+    if k=="" || k=="trait_call" || k=="fn" && lookup(s,"query_start:"+key)=="" {
+      semantic_at(s,"ctx-signature",key,"fn",context_signature(s,key,k),at);
+    };
     var effect="";
     if spawning!="" {effect=spawning;};
     if k=="extern" {effect="native call";};
@@ -553,16 +572,22 @@ fn variant_expr(s: Buffer, o: Buffer, n: String, want: String, piped: String, at
   if t=="Overflow" {put(s,"overflow:"+output,bare(n));};
   return output;
 }
-fn record_expr(s: Buffer, o: Buffer, name: String, want: String, statement: Bool) -> String {
+fn record_expr(s: Buffer, o: Buffer, name: String, want: String, statement: Bool, receiver: String) -> String {
   require_preemptible(s,"record constructors");
   var n=name;
+  if receiver!="" {n=outer(ty(s,receiver));};
   var vars=instantiate(s,lookup(s,"vars:"+n));
   var t=subst(s,combine(n,lookup(s,"vars:"+n)),vars);
   if want!="" && index_of(t,"?")>=0 {infer_context(s,delimited_context(s,want,statement,pos(s)),t);};
   let names=buffer();
   let a=buffer();
   var base="VUNIT";
-  if eat(s,"..") {
+  if receiver!="" {
+    if lookup(s,"kind:"+n)!="struct" {bad(s,"record update needs a struct");};
+    fit(s,t,ty(s,receiver));
+    base=receiver;
+  };
+  if receiver=="" && eat(s,"..") {
     base=expression(s,o,t,false);
     if n=="" {
       n=outer(ty(s,base));

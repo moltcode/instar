@@ -74,6 +74,7 @@ fn trait_declaration(s: Buffer, ds: Buffer, name: String) -> Unit {
   need(s,"{");
   let methods=subbuffer(s,"trait_methods:"+name);
   while !eat(s,"}") {
+    let start=pos(s);
     need(s,"fn");
     let method_name=ident(s,false);
     let key="0::trait::"+name+"::"+method_name;
@@ -88,7 +89,7 @@ fn trait_declaration(s: Buffer, ds: Buffer, name: String) -> Unit {
       let body=text(pos(s));
       put(s,"body:"+key,body);
       skip_block(s);
-      check_trait_default(s,ds,name,vars,key,body,text(pos(s)));
+      check_trait_default(s,ds,name,vars,key,body,text(pos(s)),start);
       eat(s,";");
     } else {
       // Layout separates the signatures by line. Braced signatures use ';'.
@@ -101,8 +102,9 @@ fn trait_declaration(s: Buffer, ds: Buffer, name: String) -> Unit {
 }
 
 // Check the default against the contract even if the program has no impl.
-fn check_trait_default(s: Buffer, ds: Buffer, trait: String, vars: String, spec: String, body: String, end: String) -> Unit {
+fn check_trait_default(s: Buffer, ds: Buffer, trait: String, vars: String, spec: String, body: String, end: String, start: Int) -> Unit {
   let key="0::default::"+trait+"::"+bare(spec);
+  context_method(s,key,trait+"::"+bare(spec),start);
   let self_type="Self";
   put(s,"decl:"+key,lookup(s,"decl:"+spec));
   put(s,"module_of:"+key,lookup(s,"module_of:"+spec));
@@ -178,6 +180,13 @@ fn trait_function_body(s: Buffer, ds: Buffer, key: String, body: String, end: St
   push(ds,key);
 }
 
+fn context_method(s: Buffer, key: String, name: String, start: Int) -> Unit {
+  if lookup(s,"semantic")!="" {
+    put(s,"query_start:"+key,text(start));
+    put(s,"query_label:"+key,name);
+  };
+}
+
 fn inherent_implementation(s: Buffer, ds: Buffer, receiver: String, vars: String) -> Unit {
   let owner=outer(receiver);
   if !has("struct type",lookup(s,"kind:"+owner)) {bad(s,"inherent impl requires a struct or union");};
@@ -192,10 +201,12 @@ fn inherent_implementation(s: Buffer, ds: Buffer, receiver: String, vars: String
   let id="0::inherent::"+fresh(s);
   need(s,"{");
   while !eat(s,"}") {
+    let start=pos(s);
     let public=eat(s,"pub");
     need(s,"fn");
     let name=ident(s,false);
     let key=id+"::"+name;
+    context_method(s,key,receiver+"::"+name,start);
     let candidates=subbuffer(s,"inherent_methods:"+owner+":"+name);
     i=0;
     while i<len(candidates) {
@@ -326,6 +337,7 @@ fn trait_compare_method(s: Buffer, key: String, spec: String, subs: Buffer) -> U
 fn trait_default(s: Buffer, ds: Buffer, key: String, spec: String, trait: String, receiver: String, vars: String) -> Unit {
   let body=lookup(s,"body:"+spec);
   if body=="" {bad(s,"missing trait method "+bare(key));};
+  if lookup(s,"semantic")!="" {put(s,"query_label:"+key,outer(trait)+"::"+receiver+"::"+bare(spec));};
   let subs=trait_subs(s,trait,receiver);
   let mvars=trait_default_parameters(s,key,spec,trait,vars,subs);
   put(s,"default_method:"+key,"yes");
@@ -389,9 +401,11 @@ fn implementation(s: Buffer, ds: Buffer, at: Int) -> Unit {
   let prefix="0::trait::"+outer(trait)+"::";
   need(s,"{");
   while !eat(s,"}") {
+    let start=pos(s);
     need(s,"fn");
     let name=ident(s,false);
     let key=id+"::"+name;
+    context_method(s,key,outer(trait)+"::"+receiver+"::"+name,start);
     let spec=prefix+name;
     if lookup(s,"ret:"+key)!="" {bad(s,"duplicate implementation method "+name);};
     if lookup(s,"ret:"+spec)=="" {bad(s,name+" is not a method of "+trait);};
@@ -446,6 +460,7 @@ fn trait_dispatch_key(s: Buffer, trait: String, receiver: String, name: String) 
     copy_method_bounds(s,spec,key,vars);
     put(s,"kind:"+key,"trait_call");
     put(s,"dispatch_trait:"+key,trait);
+    if lookup(s,"semantic")!="" {put(s,"query_label:"+key,trait+"::"+name);};
     put(s,"dispatch_index:"+key,lookup(s,"trait_index:"+spec));
   };
   return key;

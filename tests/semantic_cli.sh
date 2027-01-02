@@ -97,8 +97,45 @@ with tempfile.TemporaryDirectory() as temporary:
     assert {row["owner"] for row in query("impact", "tick")} == {"Counter::get", "read", "entry"}
     assert any(row["name"] == "native call" for row in query("effects", "entry"))
     assert query("outline") == query("outline")
+
+    args = ("query", "context", first, "--symbol", "entry", "--dense")
+    dense = run(*args).stdout.decode()
+    assert dense.splitlines() == [
+        "fn entry(c: Counter) -> Int { read(c) }",
+        "! native call",
+        "struct Counter{count:Int}",
+        "fn read(c:Counter)->Int ! native call",
+    ], dense
+    assert run(*args).stdout.decode() == dense
+    run("query", "context", first, "--symbol", "missing", "--dense", status=2)
+
+    second.write_text('import std::text\n// UTF-8 before span: é\n'
+                      'fn trim_name(value: String) -> String\n'
+                      '  text::trim(value)\n'
+                      'fn spare() -> Int { 0 }\n')
+    dense = run("query", "context", second, "--symbol", "trim_name", "--dense").stdout.decode()
+    assert dense.startswith("fn trim_name(value: String) -> String\n  text::trim(value)\n"), dense
+    assert "fn text::trim(" in dense and "spare" not in dense, dense
+
     first.write_text(first.read_text().replace("fn entry", "fn start"))
     assert query("defs", "entry") == [] and query("defs", "start")
+    run(*args, status=2)
+
+    source = root / "package" / "src"
+    source.mkdir(parents=True)
+    main = source / "main.ins"
+    main.write_text("fn answer() = twice(21)\n")
+    (source / "helpers.ins").write_text("fn twice(n: Int) = n * 2\n")
+    dense = run("query", "context", main, "--symbol", "answer", "--dense").stdout.decode()
+    assert dense.splitlines() == ["fn answer() = twice(21)", "fn twice(n:Int)->Int"], dense
+
+    main.write_text("struct Point { x: Int }\n"
+                    "impl Point { pub fn value(self) -> Int { self.x } }\n"
+                    "fn read(point: Point) = point.value()\n")
+    dense = run("query", "context", main, "--symbol", "read", "--dense").stdout.decode()
+    assert "fn Point::value(self:Point)->Int" in dense, dense
+    dense = run("query", "context", main, "--symbol", "Point::value", "--dense").stdout.decode()
+    assert dense.splitlines() == ["pub fn value(self) -> Int { self.x }", "struct Point{x:Int}"], dense
 
 print("PASS structured diagnostics, verified batch fixes and compiler semantic queries")
 PY

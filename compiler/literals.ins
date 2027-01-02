@@ -10,24 +10,46 @@ fn pipe_expr(s: Buffer, o: Buffer, v: String, want: String, tail: Bool, statemen
   if upper(bare(name)) {
     x=variant_expr(s,o,name,"",v,at,statement);
   } else {
-    let n=value_name(s,name,at);
-    if has("json::parse json::into",n) && eat(s,"<") {
-      x=decode_as(s,o,n,v);
-    } else {
-      if peek(s)=="<" {x=typed_call(s,o,n,v,tail,0,spelling,want,statement);} else {
-        need(s,"(");
-        x=call_expr(s,o,n,v,"",tail,spelling,want,statement);
+    let local_target=local(s,name);
+    if local_target!="" && peek(s)!="(" && !(peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(") {
+      if lookup(s,"pending_lambda:"+local_target)!="" {
+        settle_local_closure(s,local_target,combine("fn",ty(s,v)+","+hole(s)));
       };
+      let f=read_local(s,o,local_target);
+      let typ=ty(s,f);
+      let params=split(inner(typ));
+      if outer(typ)!="fn" || len(params)!=2 {bad(s,"bare pipe target must accept one argument");};
+      fit(s,item(params,0),ty(s,v));
+      let args=buffer();
+      push(args,v);
+      x=invoke_closure(s,o,f,item(params,1),args);
+    } else {
+      x=pipe_call(s,o,name,v,tail,spelling,want,statement);
     };
   };
-  while has(". ? (",peek(s)) && joins_expression(s,statement) {x=postfix(s,o,x,want,statement);};
+  while (has(". ? ( [",peek(s)) || peek(s)=="??" && !coalesce_ahead(s)) && joins_expression(s,statement) {
+    x=postfix(s,o,x,want,statement);
+  };
   return x;
 }
-fn map_expr(s: Buffer, o: Buffer) -> String {
+fn pipe_call(s: Buffer, o: Buffer, name: String, v: String, tail: Bool, spelling: Int, want: String, statement: Bool) -> String {
+  let n=value_name(s,name,spelling);
+  if has("json::parse json::into",n) && eat(s,"<") {return decode_as(s,o,n,v);};
+  if peek(s)=="<" && item(s,after_angles(s,pos(s)))=="(" {
+    return typed_call(s,o,n,v,tail,0,spelling,want,statement);
+  };
+  if eat(s,"(") {return call_expr(s,o,n,v,"",tail,spelling,want,statement);};
+  return invoke_call(s,o,n,v,"",tail,"",spelling,want,statement,true);
+}
+fn map_expr(s: Buffer, o: Buffer, want: String) -> String {
   require_preemptible(s,"map literals");
   need(s,"{");
-  let key=hole(s);
-  let val=hole(s);
+  var key=hole(s);
+  var val=hole(s);
+  if outer(want)=="Map" {
+    key=arg(want,0);
+    val=arg(want,1);
+  };
   let typ="Map<"+key+","+val+">";
   let v=temp(s,o,typ,"B_Map_new()");
   while !eat(s,"}") {

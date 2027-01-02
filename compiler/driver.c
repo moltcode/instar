@@ -288,6 +288,7 @@ static void usage(void) {
          "instar pkg sync [DIRECTORY]\n"
          "instar check [--json] [--fix [--dry-run]] [--max-errors N] [INPUT...]\n"
          "instar query <outline|defs|refs|callers|callees|types|effects|impact> [SYMBOL] [--input INPUT] [--json]\n"
+         "instar query context INPUT --symbol FUNCTION --dense\n"
          "instar index [TARGET] [--json]\n"
          "instar map [TARGET] [--json] [--symbol NAME]\n"
          "instar search [QUERY] [TARGET] [--kind K] [--callers NAME] [--imports PKG] [--limit N] [--json]\n"

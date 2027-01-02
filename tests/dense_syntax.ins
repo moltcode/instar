@@ -1,0 +1,45 @@
+import std::list
+
+struct Row<T>
+  id: Int
+  value: T
+
+fn choose(on: Bool, x: Int, y: Int) = if on: x else y
+fn entry(x: Int) = x |> plus_one |> plus_one
+fn plus_one(x: Int) = x + 1
+fn identity<T>(x: T) = x
+fn pluck(row: Row<String>) = row.id
+fn updated(row: Row<String>, value: String) = row.{id: row.id + 1, value}
+fn unwrap_nested(x: Option<Option<Int>>) -> Option<Int> = Some(x??)
+fn empty() -> List<List<Int>> =
+  [[]]
+fn empty_map() -> Map<String, List<Int>> = {"empty": []}
+fn do_return(x: Int) -> Int = if x > 0: return x else -x
+
+test dense_syntax
+  assert(choose(false, 10, 20) == 20)
+  assert(choose(true, 10, 20) == 10)
+  assert(do_return(-7) == 7)
+  assert(do_return(7) == 7)
+  assert(entry(3) == 5)
+  assert(3 |> identity < 4)
+  assert([-1, 0, 2, 3].keep(_ > 0) == [2, 3])
+  let bump = _ * 2
+  assert(3 |> bump == 6)
+  let rows = [Row { id: 4, value: "old" }]
+  assert(rows.map(_.id) == [4])
+  assert(list::map(rows, _.id) == [4])
+  let select = _.id
+  assert(list::map(rows, select) == [4])
+  let row = updated(rows[0], "new")
+  assert(row.id == 5 and row.value == "new")
+  assert(rows[0].value == "old" and pluck(rows[0]) == 4)
+  assert((Some(7) ?? panic("evaluated fallback")) == 7)
+  assert((None ?? Some(8) ?? panic("evaluated fallback")) == 8)
+  assert((Err("missing") ?? 9) == 9)
+  assert((Some(false) ?? true or true) == false)
+  assert((None ?? -1) == -1)
+  assert(unwrap_nested(Some(Some(3))) == Some(3))
+  assert(unwrap_nested(Some(None)) == None)
+  assert(empty().len() == 1)
+  assert((empty_map()["empty"] ?? [1]).len() == 0)

@@ -57,6 +57,7 @@ value.o: value.c value.h utf8.h runtime/rt.h $(VALUE_INCLUDES)
 	$(BUILD) $(CFLAGS) -c $< -o $@
 test: all selfhost $(BENCH_RUNNER)
 	sh tests/fmt.sh
+	./instar test tests/dense_syntax.ins
 	sh tests/diagnostics_json.sh
 	sh tests/semantic_cli.sh
 	sh tests/lsp.sh

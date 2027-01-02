@@ -879,3 +879,17 @@ test unix_stream_clone_shares_options_and_keeps_its_peer_open
   match left.try_clone()
     Err(error) => assert(error.raw_os_error() != None)
     Ok(_) => assert(false)
+
+test closure_local_assignment
+  let compute: fn(Int) -> Int = |input| {
+    var value = input
+    if input > 0 { value = value + 2 }
+    let nested: fn(Int) -> Int = |delta| {
+      var result = value
+      result = result + delta
+      result
+    }
+    nested(3)
+  }
+  assert(compute(4) == 9)
+  assert(compute(0) == 3)

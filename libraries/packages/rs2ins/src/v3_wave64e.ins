@@ -98,7 +98,7 @@ fn r64e_lower_self_deref_any(l: Json, r: Json, self_ty: String, st: R2State) -> 
   for fk in map::keys(s1.field_kinds)
     if starts_with(fk, pfx)
       let fname = r2_slice_bytes(fk, pfx.len(), fk.len() - pfx.len())
-      if r3_is_mut_field(base, fname, s1)
+      if not fname.contains("::") and r3_is_mut_field(base, fname, s1)
         sets = sets + ["self." + fname + ".set(" + sdtmp + "." + fname + ".get())"]
   if sets.len() > 0
     return Some(r2_expr_ok_pre(s1, text::join(sets, "\n"), ro.prelude + ["let " + sdtmp + " = " + ro.code]))
@@ -763,8 +763,14 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
     Some(out) => return Some(out)
     None => ()
   if mname == "partition_point" and margs.len() == 1
-    let (ac_pp, ap_pp, s_pp) = r2_lower_args(margs, self_ty, r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text"))
-    return Some(r2_expr_ok_pre(s_pp, "rs_partition_point(" + r_code + ", " + List::at(ac_pp, 0) + ")", r_pre + ap_pp))
+    let scope = r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list")
+    let byte_input = r64l_is_bytes_arg(recv, r_code, self_ty, st)
+    let element = if byte_input { "int" } else { r64e_infer_iter_elem_kind(recv, r_code, self_ty, st) }
+    let signature = if element == "" { "" } else { "fn(" + r64g_kind_to_instar_ty(element, st) + ") -> Bool" }
+    let pred = r2_lower_expr(List::at(margs, 0), self_ty, R2State { ..scope, expected_ret_ty: signature }, false)
+    let next = R2State { ..pred.state, expected_ret_ty: st.expected_ret_ty }
+    let (data, imports) = if byte_input { ("bytes::to_list(" + r_code + ")", r2_add_import(next, "std::bytes")) } else { (r_code, next) }
+    return Some(r2_expr_ok_pre(imports, "rs_partition_point(" + data + ", " + pred.code + ")", r_pre + pred.prelude))
   if mname == "char_indices" and margs.len() == 0
     let s_ci = r2_add_import(r2_add_import(R2State { ..st, needs_position_helper: true }, "std::list"), "std::text")
     return Some(r2_expr_ok_pre(s_ci, "rs_char_indices(" + r_code + ")", r_pre))

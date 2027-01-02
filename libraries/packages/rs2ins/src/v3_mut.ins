@@ -620,9 +620,9 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
             if fname != ""
               match r2_j_get(f, "ty")
                 Some(ft) =>
-                  cur = r2_record_array_field(comp, fname, ft, cur)
+                  cur = r2_record_storage_field(comp, fname, ft, cur)
                   let tn = r2_j_str(ft, "name")
-                  let ftag = if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "bool" { "bool" } else if tn == "String" or tn == "str" { "string" } else if r2_j_str(ft, "smart_ptr") == "vec" { "list" } else { r3_resolve_type_name(tn, cur) }
+                  let ftag = if r2_is_byte_elem(r2_j_get(ft, "elem").unwrap_or(Null)) and ["slice", "array"].contains(r2_j_str(ft, "kind")) { "bytes" } else if r3_is_int_ty_name(tn) { "int" } else if tn == "f32" or tn == "f64" { "float" } else if tn == "bool" { "bool" } else if tn == "String" or tn == "str" { "string" } else if r2_j_str(ft, "smart_ptr") == "vec" { "list" } else { r3_resolve_type_name(tn, cur) }
                   let elet = r64l_extract_list_elem_tag_for_enum(ft, cur)
                   if elet != ""
                     cur = R2State { ..cur, list_elem_types: cur.list_elem_types.insert(comp + "::" + fname, elet) }
@@ -645,7 +645,7 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
           None => "f" + text(idx)
         match r2_j_get(f, "ty")
           Some(raw_t) =>
-            cur = r2_record_array_field(safe_name, fname, raw_t, cur)
+            cur = r2_record_storage_field(safe_name, fname, raw_t, cur)
             let t = if r2_j_str(raw_t, "kind") == "ref"
               match r2_j_get(raw_t, "elem")
                 Some(inner) => inner
@@ -659,6 +659,8 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                 if vt_raw != ""
                   cur = R2State { ..cur, map_val_types: cur.map_val_types.insert(safe_name + "::" + fname, r3_resolve_type_name(vt_raw, cur)) }
               "lru"
+            else if ["slice", "array"].contains(r2_j_str(t, "kind")) and r2_is_byte_elem(r2_j_get(t, "elem").unwrap_or(Null))
+              "bytes"
             else if r2_j_str(t, "kind") == "slice"
               match r2_j_get(t, "elem")
                 Some(se) => if r2_is_byte_elem(se) { "bytes" } else { "list" }

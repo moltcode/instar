@@ -848,13 +848,14 @@ fn r2_lower_call_path(callee: Json, args: List<Json>, self_ty: String, st: R2Sta
     R2State { ..st, expected_array_len: Object({"kind": Text("lit"), "lit": Object({"kind": Text("int"), "value": Text(text(width))})}) }
   else
     st
+  if segs.len() == 1 and args.len() == 1
+    let ty = r2_constructor_arg_type(joined, st.expected_ret_ty)
+    if ty != ""
+      let payload = r2_lower_value_with_conversion(List::at(args, 0), ty, self_ty, st, false)
+      let (code, scope) = r64p_wrap_ret_elem_id(joined + "(" + payload.code + ")", st.expected_ret_ty, payload.state)
+      return r2_expr_ok_pre(scope, code, payload.prelude)
   let (acodes, apre, args_state) = r3b_lower_ref_call_args(callee, args, self_ty, arg_scope)
   let st1 = R2State { ..args_state, expected_array_len: st.expected_array_len }
-  if segs.len() == 1 and args.len() == 1
-    let ty = r2_byte_constructor_arg(joined, st.expected_ret_ty)
-    if ty != ""
-      let (payload, cur) = r2_coerce_byte_collection(ty, List::at(args, 0), List::at(acodes, 0), self_ty, st1)
-      return r2_expr_ok_pre(cur, joined + "(" + payload + ")", apre)
   match r2_std_call(segs, r2_j_arr(callee, "turbofish"), args, acodes, apre, self_ty, st1)
     Some(out) => return out
     None => ()
@@ -1581,6 +1582,8 @@ fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2Ex
                 None => ()
             None => ()
           let recv_kind_f = r3_infer_expr_kind(recv, self_ty, r.state)
+          if r64e_lookup_field_kind(recv_kind_f, "__rust_deref", r.state) == Some("deref") and r64e_lookup_field_kind(recv_kind_f, mapped, r.state) == None
+            return r2_expr_ok_pre(r.state, r.code + ".deref()." + mapped, r.prelude)
           if recv_kind_f != "" and r3_is_mut_field(recv_kind_f, mapped, r.state)
             return r2_expr_ok_pre(r.state, r.code + "." + mapped + ".get()", r.prelude)
           // Unwrap `.read().<mut_field>` when the field is known mutable on TextInput/Editor/state structs.
@@ -1607,8 +1610,9 @@ fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2Ex
                 None => r2_expr_ok(lo.state, r.code + ".len()")
               let rkind_i = r3_infer_expr_kind(recv, self_ty, hi.state)
               let all_pre = r.prelude + lo.prelude + hi.prelude
-              if rkind_i == "bytes" or r.code == "rs_bytes"
-                return r2_expr_ok_pre(r2_add_import(R2State { ..hi.state, needs_bytes_helper: true }, "std::option"), "rs_bytes_slice(" + r.code + ", " + lo.code + ", " + hi.code + ").unwrap_or(bytes::empty())", all_pre)
+              if r64l_is_bytes_arg(recv, r.code, self_ty, hi.state)
+                let end = if r2_j_bool(idx, "inclusive") { "(" + hi.code + " + 1)" } else { hi.code }
+                return r2_expr_ok_pre(r2_add_import(R2State { ..hi.state, needs_bytes_helper: true }, "std::option"), "rs_bytes_slice(" + r.code + ", " + lo.code + ", " + end + ").unwrap_or(bytes::empty())", all_pre)
               if r64c_unwrap_range_or_list_slice(recv, r.code, rkind_i, self_ty, hi.state) or r64n_is_list_slice_expr(recv, r.code, rkind_i, self_ty, hi.state)
                 return r2_expr_ok_pre(r2_add_import(hi.state, "std::list"), "list::take(list::drop(" + r.code + ", " + lo.code + "), " + hi.code + " - " + lo.code + ")", all_pre)
               let scope = r2_add_import(r2_add_import(hi.state, "std::text"), "std::option")
@@ -1628,7 +1632,13 @@ fn r2_lower_expr(ex: Json, self_ty: String, st: R2State, stmt_pos: Bool) -> R2Ex
     return r2_expr_ok(st, "()")
   if kind == "ref" or kind == "deref"
     match r2_j_get(ex, "expr")
-      Some(inner) => return r2_lower_expr(inner, self_ty, st, stmt_pos)
+      Some(inner) =>
+        let value = r2_lower_expr(inner, self_ty, st, stmt_pos)
+        if kind == "deref"
+          let owner = r3_infer_expr_kind(inner, self_ty, value.state)
+          if r64e_lookup_field_kind(owner, "__rust_deref", value.state) == Some("deref")
+            return r2_expr_ok_pre(value.state, value.code + ".deref()", value.prelude)
+        return value
       None => return r2_expr_ok(st, "()")
   if kind == "try"
     match r2_j_get(ex, "expr")
@@ -1817,6 +1827,8 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
               match r2_map_binding_assignment(l, "", ro0.code, ro0.state, ro0.prelude)
                 Some(out) => return out
                 None => ()
+              if st.enum_self_var != "" and r64b_is_self_deref(l)
+                return r2_expr_ok_pre(ro0.state, st.enum_self_var + " = " + ro0.code, ro0.prelude)
               match r64e_lower_self_deref_any(l, r, self_ty, st)
                 Some(res) => return res
                 None => ()
@@ -1921,6 +1933,17 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
         match r2_lower_collection_view(recv, r, r_eff_kind, mname, margs, self_ty)
           Some(out) => return out
           None => ()
+        if mname == "zip" and margs.len() == 1 and (r64l_is_bytes_arg(recv, r.code, self_ty, r.state) or ["bytes", "Bytes"].contains(r3_infer_expr_kind(List::at(margs, 0), self_ty, r.state)))
+          let arg = List::at(margs, 0)
+          let right = r2_lower_expr(arg, self_ty, r.state, false)
+          let scope = r2_add_import(right.state, "std::list")
+          let (left_data, next) = r2_coerce_byte_collection("List<Int>", recv, r.code, self_ty, scope)
+          let (right_data, imports) = r2_coerce_byte_collection("List<Int>", arg, right.code, self_ty, next)
+          return r2_expr_ok_pre(imports, "list::zip(" + left_data + ", " + right_data + ")", r.prelude + right.prelude)
+        if mname == "unwrap_or" and margs.len() == 1 and starts_with(r.code, "bytes::fixed(")
+          let fallback = r2_lower_value_with_conversion(List::at(margs, 0), "Bytes", self_ty, R2State { ..r.state, expected_ret_ty: "Bytes" }, false)
+          let next = R2State { ..fallback.state, expected_ret_ty: st.expected_ret_ty }
+          return r2_expr_ok_pre(r2_add_import(next, "std::result"), r.code + ".unwrap_or(" + fallback.code + ")", r.prelude + fallback.prelude)
         if mname == "try_into" and margs.len() == 0
           match r2_lower_try_into_bytes(ex, recv, r, self_ty)
             Some(converted) => return converted
@@ -1995,6 +2018,9 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
         match r2_clock_method(recv, r.code, r.prelude, mname, margs, self_ty, r.state)
           Some(out) => return out
           None => ()
+        if ["ops::Bound", "std::ops::Bound", "core::ops::Bound"].contains(receiver_owner) and mname == "map" and margs.len() == 1
+          let (values, pre, next) = r2_lower_args(margs, self_ty, r2_add_import(r.state, "std::ops"))
+          return r2_expr_ok_pre(next, "ops::map_bound(" + r.code + ", " + List::at(values, 0) + ")", r.prelude + pre)
         if r_eff_kind == "result" and mname == "map_or" and margs.len() == 2
           let (codes, pre, scope) = r2_lower_args(margs, self_ty, r.state)
           let fallback = List::at(codes, 0)
@@ -2003,6 +2029,8 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
         if margs.len() == 0 and (receiver_owner == "WatchReceiver" or receiver_owner == "WatchSender")
           if mname == "borrow" or mname == "borrow_and_update" or (mname == "clone" and receiver_owner == "WatchReceiver")
             return r2_expr_ok_pre(r.state, r.code + "." + mname + "()", r.prelude)
+        if mname == "clear" and margs.len() == 0 and starts_with(r_eff_kind, "Ref<List<") and not ends_with(r.code, ".get()")
+          return r2_expr_ok_pre(r.state, r.code + ".set([])", r.prelude)
         if mname == "clear" and margs.len() == 0 and ends_with(r.code, ".get()") and r.state.inherent_methods.get(receiver_owner + "::clear") == None
           let lhs = r64f_drop_suffix(r.code, 6)
           return r2_expr_ok_pre(r2_add_import(r.state, "std::ops"), lhs + ".set(ops::empty_like(" + r.code + "))", r.prelude)
@@ -2145,13 +2173,8 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
           m
         return r2_expr_ok_pre(eff_m_out.state, eff_m_out.code, r.prelude + eff_m_out.prelude)
       None => return r2_expr_ok(st, "()")
-  if kind == "tuple"
-    let (codes, pre, st1) = r2_lower_args(r2_j_arr(ex, "args"), self_ty, st)
-    if codes.len() == 0 { return r2_expr_ok_pre(st1, "()", pre) }
-    return r2_expr_ok_pre(st1, "(" + text::join(codes, ", ") + ")", pre)
-  if kind == "array"
-    let (codes, pre, st1) = r2_lower_args(r2_j_arr(ex, "args"), self_ty, st)
-    return r2_expr_ok_pre(st1, "[" + text::join(codes, ", ") + "]", pre)
+  if kind == "tuple" or kind == "array"
+    return r2_lower_sequence_literal(ex, st.expected_ret_ty, self_ty, st)
   if kind == "repeat"
     return r2_lower_array_repeat(ex, self_ty, st)
   if kind == "range"
@@ -2267,7 +2290,7 @@ fn r2_lower_expr_ops(ex: Json, kind: String, self_ty: String, st: R2State, stmt_
     let head = if pnames.len() == 0 { "|| " } else { "|" + text::join(pnames, ", ") + "| " }
     match r2_j_get(ex, "expr")
       Some(body) =>
-        let bo = r2_lower_expr(body, self_ty, cst, false)
+        let bo = r2_lower_value_with_conversion(body, cst.expected_ret_ty, self_ty, cst, false)
         let s_restored = R2State { ..bo.state, var_types: saved_cvt, var_kinds: saved_cvk, closure_mut_vars: saved_cm, expected_ret_ty: st.expected_ret_ty, expected_array_len: st.expected_array_len, loop_result: st.loop_result }
         let lines = cpre + bo.prelude + [bo.code]
         let lines_fixed = r64i_fix_mut_closure_params(pnames, lines, r2_j_str(body, "kind") == "assign")
@@ -2509,8 +2532,13 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
             cur = r3_bind_pat_kinds(p, cur)
             for pid_cm in r64c_collect_pat_idents(p)
               cur = R2State { ..cur, closure_mut_vars: cur.closure_mut_vars.remove(pid_cm) }
-            if r2_j_str(p, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(p, "path")) == "Err" and r2_j_arr(p, "elems").len() == 1 and r2_j_str(List::at(r2_j_arr(p, "elems"), 0), "kind") == "ident" and ends_with(cur.expected_ret_ty, ", String>")
-              cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(r2_safe_ident(r2_j_str(List::at(r2_j_arr(p, "elems"), 0), "name")), "string") }
+            let wrapper = r2_last_seg(r2_join_path(p, "path"))
+            let payload = r2_j_arr(p, "elems")
+            if r2_j_str(p, "kind") == "tuple_struct" and ["Ok", "Err"].contains(wrapper) and payload.len() == 1
+              let key = if wrapper == "Err" { "__fn_result_err__::" } else { "__fn_result_ok__::" }
+              let data_type = r2_rust_result_item(target, key, self_ty, cur)
+              if data_type != ""
+                cur = r64l_bind_value_pat_from_ty(List::at(payload, 0), data_type, cur)
             if tkind != "" and tkind != "option" and tkind != "result"
               let pelems = r2_j_arr(p, "elems")
               if r2_j_str(p, "kind") == "tuple_struct" and r2_last_seg(r2_join_path(p, "path")) == "Some" and pelems.len() == 1
@@ -2800,6 +2828,7 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
               else
                 let t = (io.code, io.prelude, fp, eb, ik, s_i)
                 t
+            let item_pattern = r64l_unwrap_pat_ref(pat)
             let (binding, field_lets, scope) = if r2_j_str(pat, "kind") == "struct"
               let (item, next) = r2_fresh_temp(s0, "_item")
               let (bindings, _, fields) = r3b_extract_struct_pat_fields(pat, item, self_ty, next)
@@ -2809,6 +2838,10 @@ fn r2_lower_expr_ctrl(ex: Json, kind: String, self_ty: String, st: R2State, stmt
                 if let Some(kind) = r64e_lookup_field_kind(owner, fields.get(field).unwrap_or(""), next)
                   body_scope = R2State { ..body_scope, var_kinds: body_scope.var_kinds.insert(field, kind) }
               (item, bindings, body_scope)
+            else if r2_j_str(item_pattern, "kind") == "slice"
+              let (item, next) = r2_fresh_temp(s0, "_item")
+              let (bind, scope) = r2_bind_checked_pattern(item_pattern, item, "panic(\"array pattern length mismatch\")", self_ty, next)
+              (item, [bind], scope)
             else
               (for_pat, [], s0)
             let (blines, s1) = match r2_j_get(ex, "block")
@@ -2971,7 +3004,7 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
           let saved_ret = cur.expected_ret_ty
           let saved_array_len = cur.expected_array_len
           let array_len = r2_array_length(r2_j_get(stmt, "ty").unwrap_or(Null))
-          let contextual_type = if ty_ann != "" and (array_len != Null or ["closure", "async", "repeat"].contains(r2_j_str(init_ex, "kind")))
+          let contextual_type = if ty_ann != "" and ["closure", "async", "repeat"].contains(r2_j_str(init_ex, "kind"))
             r64f_drop_prefix(ty_ann, 2)
           else
             saved_ret
@@ -3066,7 +3099,9 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
             cur = R2State { ..cur, var_types: cur.var_types.insert(pcode, "Int"), var_kinds: cur.var_kinds.insert(pcode, "int") }
           else if not r2_j_is_some(stmt, "ty") and (r64c_is_float_literal_or_expr(io.code, cur) or (starts_with(io.code, "_if_") and io.prelude.any { r64c_has_float_digit_dot(it) } and not io.prelude.any { it.contains("\"") }))
             cur = R2State { ..cur, var_types: cur.var_types.insert(pcode, "Float"), var_kinds: cur.var_kinds.insert(pcode, "float") }
-          if ikind != "" and not r2_j_is_some(stmt, "ty") and cur.var_types.get(pcode) != Some("Json")
+          if ty_ann == "" and r64f_is_ident(pcode) and r64l_is_bytes_arg(init_ex, io.code, self_ty, cur)
+            cur = R2State { ..cur, var_types: cur.var_types.insert(pcode, "Bytes"), var_kinds: cur.var_kinds.insert(pcode, "bytes") }
+          else if ikind != "" and not r2_j_is_some(stmt, "ty") and cur.var_types.get(pcode) != Some("Json")
             cur = R2State { ..cur, var_kinds: cur.var_kinds.insert(pcode, ikind) }
           if r2_j_str(init_ex, "kind") == "method_call" and r2_j_str(init_ex, "name") == "values" and r2_j_arr(init_ex, "args").len() == 0
             match r2_j_get(init_ex, "receiver")
@@ -3198,10 +3233,10 @@ fn r2_lower_block_lines(blk: Json, self_ty: String, st: R2State) -> (List<String
               let tup_mut_opt = r64e_lower_mut_tuple_any(pat_opt, init_ex, io.code, self_ty, cur)
               if handled_rm
                 ()
-              else if r2_j_str(pat_opt.unwrap_or(Null), "kind") == "slice"
+              else if ["slice", "path", "tuple_struct"].contains(r2_j_str(pat_opt.unwrap_or(Null), "kind"))
                 let pattern = pat_opt.unwrap_or(Null)
-                let (data, next) = r2_coerce_byte_collection("List<Int>", init_ex, io.code, self_ty, cur)
-                let (bind, scope) = r2_bind_checked_pattern(pattern, data, "panic(\"array pattern length mismatch\")", self_ty, next)
+                let (data, next) = if r2_j_str(pattern, "kind") == "slice" { r2_coerce_byte_collection("List<Int>", init_ex, io.code, self_ty, cur) } else { (io.code, cur) }
+                let (bind, scope) = r2_bind_checked_pattern(pattern, data, "panic(\"destructuring pattern mismatch\")", self_ty, next)
                 cur = scope
                 lines = lines + [bind]
               else if is_struct_pat

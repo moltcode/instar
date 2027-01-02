@@ -133,6 +133,12 @@ fn r64l_type_json_to_str(t: Json, cur: R2State) -> String
       return res
   ""
 
+fn r64l_bind_value_pat_from_ty(pat: Json, ty: String, st: R2State) -> R2State
+  if r2_j_str(pat, "kind") == "tuple" { return r64l_bind_tuple_pat_from_ty(pat, ty, st) }
+  let name = r64c_pat_ident_name(pat)
+  if name == "" or name == "_" or not r64j_is_concrete_ty(ty) { return st }
+  R2State { ..st, var_types: st.var_types.insert(name, ty), var_kinds: st.var_kinds.insert(name, r3_type_kind_tag(ty)) }
+
 fn r64l_bind_tuple_pat_from_ty(pat: Json, ety: String, st: R2State) -> R2State
   if r2_j_str(pat, "kind") != "tuple"
     return st
@@ -288,9 +294,13 @@ fn r64l_wrap_bytes_fn_args(fn_name: String, args: List<Json>, acodes: List<Strin
 
 fn r64l_is_bytes_arg(arg_ex: Json, ac: String, self_ty: String, st: R2State) -> Bool
   let rc = r64c_strip_parens(ac)
-  if starts_with(rc, "bytes::to_list(") or starts_with(rc, "rs_bytes_to_list(")
+  if ends_with(rc, ".len()")
     return false
-  if ["bytes(", "bytes::empty(", "bytes::from_list(", "bytes::concat(", "bytes::copy_slice(", "bytes::join(", "bytes::zeroes(", "bytes::finish(", "bytes::to_le_bytes(", "bytes::to_be_bytes(", "bytes::u32_be(", "bytes::u64_be(", "rs_bytes_from_list("].any(|prefix| starts_with(rc, prefix))
+  if starts_with(rc, "[") or starts_with(rc, "List::build(") or starts_with(rc, "bytes::to_list(") or starts_with(rc, "rs_bytes_to_list(")
+    return false
+  if ends_with(rc, ")") and ["bytes(", "bytes::resize(", "bytes::set(", "bytes::empty(", "bytes::from_list(", "bytes::concat(", "bytes::copy_slice(", "bytes::join(", "bytes::zeroes(", "bytes::finish(", "bytes::to_le_bytes(", "bytes::to_be_bytes(", "bytes::u32_be(", "bytes::u64_be(", "rs_bytes_from_list("].any(|prefix| starts_with(rc, prefix))
+    return true
+  if (starts_with(rc, "rs_bytes_slice(") and ends_with(rc, ".unwrap_or(bytes::empty())")) or (starts_with(rc, "bytes::fixed(") and rc.contains(").unwrap_or("))
     return true
   if st.var_types.get(rc) == Some("Bytes") or st.var_kinds.get(rc) == Some("bytes")
     return true

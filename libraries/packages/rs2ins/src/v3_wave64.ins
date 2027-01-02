@@ -898,14 +898,10 @@ fn r64_lower_index_assign(left: Json, rhs_code: String, self_ty: String, st: R2S
     None => return None
   let ro = r2_lower_expr(recv, self_ty, st, false)
   let io = r2_lower_expr(idx_ex, self_ty, ro.state, false)
-  let is_bytes_idx = r3_infer_expr_kind(recv, self_ty, io.state) == "bytes" or starts_with(ro.code, "bytes::zeroes(") or ro.code == "rs_bytes"
-  if is_bytes_idx
-    let sb = R2State { ..io.state, needs_bytes_helper: true }
-    let all_pre_b = pre + ro.prelude + io.prelude
-    if ends_with(ro.code, ".get()")
-      let base_b = r2_slice_bytes(ro.code, 0, ro.code.len() - 6)
-      return Some(r2_expr_ok_pre(sb, base_b + ".set(rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + "))", all_pre_b))
-    return Some(r2_expr_ok_pre(sb, ro.code + " = rs_bytes_set(" + ro.code + ", " + io.code + ", " + rhs_code + ")", all_pre_b))
+  if r64l_is_bytes_arg(recv, ro.code, self_ty, io.state)
+    let scope = r2_add_import(io.state, "std::bytes")
+    let replacement = "bytes::set(" + ro.code + ", " + io.code + ", " + rhs_code + ")"
+    return Some(r64e_assign_recv_ast(recv, ro.code, replacement, self_ty, scope, pre + ro.prelude + io.prelude))
   let is_json_idx = r64m_is_json_recv(recv, r3_infer_expr_kind(recv, self_ty, io.state), ro.code, self_ty, io.state)
   if is_json_idx
     let all_pre_j = pre + ro.prelude + io.prelude

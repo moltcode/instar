@@ -282,7 +282,7 @@ test v2_wave15_callable_bounds_lower_nested_types
   let rust = "pub struct Scope<'a> \u007b pub label: &'a str \u007d\npub type Callback = for<'a> fn(&Scope<'a>, Option<(i64, u8)>) -> Result<bool, String>;\npub fn use_callback<F>(mut cb: F, scope: Scope<'_>) -> Result<bool, String>\nwhere F: for<'a> FnMut((Scope<'a>, bool), Option<(i64, u8)>) -> Result<bool, String>\n\u007b\n    cb((scope, true), Some((41, 2)))\n\u007d\npub fn inline<F: FnOnce(Option<(i64, bool)>) -> Result<std::sync::Arc<[u8; 2]>, String>>(cb: F) -> Result<std::sync::Arc<[u8; 2]>, String> \u007b\n    cb(None)\n\u007d\n"
   let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
   assert(lowered.source.contains("fn((Scope, Bool), Option<(Int, Int)>) -> Result<Bool, String>"))
-  assert(lowered.source.contains("fn(Option<(Int, Bool)>) -> Result<List<Int>, String>"))
+  assert(lowered.source.contains("fn(Option<(Int, Bool)>) -> Result<Bytes, String>"))
   assert(not lowered.source.contains("'a") and not lowered.source.contains("'_"))
   match v2_check_instar(lowered.source)
     Ok(_) => ()
@@ -520,7 +520,8 @@ test v2_enum_field_pattern_checks_the_inner_variant
 enum Kind \u007b First, Second \u007d
 enum Record \u007b Item \u007b kind: Kind, value: i64 \u007d, Missing \u007d
 fn first(record: Record) -> i64 \u007b
-    if let Record::Item \u007b kind: Kind::First, value \u007d = record \u007b value \u007d else \u007b 0 \u007d
+    use Kind::First;
+    if let Record::Item \u007b kind: First, value \u007d = record \u007b value \u007d else \u007b 0 \u007d
 \u007d
 fn main() \u007b
     assert!(first(Record::Item \u007b kind: Kind::First, value: 7 \u007d) == 7);

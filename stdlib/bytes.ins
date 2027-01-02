@@ -113,6 +113,20 @@ fn bytes::from_list(items: List<Int>) -> Bytes
 fn bytes::to_list(data: Bytes) -> List<Int>
   List::build(data.len(), |i| data[i])
 
+fn bytes::fixed(data: Bytes, count: Int) -> Result<Bytes, String>
+  if data.len() == count { Ok(data) } else { Err("byte array length mismatch") }
+
+fn bytes::set(data: Bytes, index: Int, value: Int) -> Bytes
+  bytes::copy_slice(data, index, index + 1, bytes::from_list([value]))
+
+fn bytes::resize(data: Bytes, count: Int, value: Int) -> Bytes
+  if count < 0 { panic("negative byte length") }
+  if count > data.len()
+    let extra = count - data.len()
+    return bytes::concat(data, if value == 0 { bytes::zeroes(extra) } else { bytes::from_list(List::build(extra, |_i| value)) })
+  if count == data.len() { return data }
+  data.slice(0, count).unwrap_or(bytes::empty())
+
 fn bytes::fixed_list(data: Bytes, count: Int) -> Result<List<Int>, String>
   if data.len() == count { Ok(bytes::to_list(data)) } else { Err("byte array length mismatch") }
 

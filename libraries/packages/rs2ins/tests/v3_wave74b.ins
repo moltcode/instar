@@ -62,7 +62,7 @@ test v3_wave74b_x25519_key_conversion
   let source = "use x25519_dalek::\u007bStaticSecret as Secret, PublicKey\u007d; pub fn make_secret(raw: [u8; 32]) -> Secret \u007b Secret::from(raw) \u007d pub fn derive_public(secret: &Secret) -> PublicKey \u007b PublicKey::from(secret) \u007d pub fn read_public(raw: [u8; 32]) -> PublicKey \u007b PublicKey::from(raw) \u007d pub fn raw_public(key: &PublicKey) -> &[u8; 32] \u007b key.as_bytes() \u007d"
   let lowered = v2_lower_sample(source, rs2ins::wave5_options())
   assert(lowered.source.contains("import std::crypto"))
-  let tail = "test run_key_conversion\n  let raw = List::build(32, |_i| 7)\n  let secret = make_secret(raw)\n  let key = derive_public(secret)\n  assert(crypto::x25519_public(secret) == Ok(key))\n  assert(raw_public(read_public(raw)) == raw)\n"
+  let tail = "test run_key_conversion\n  let raw = bytes::from_list(List::build(32, |_i| 7))\n  let secret = make_secret(raw)\n  let key = derive_public(secret)\n  assert(crypto::x25519_public(secret) == Ok(key))\n  assert(raw_public(read_public(raw)) == raw)\n"
   match w5_run_instar_test(lowered.source, tail)
     Ok(_) => ()
     Err(reason) =>

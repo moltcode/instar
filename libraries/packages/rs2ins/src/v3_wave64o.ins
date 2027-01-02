@@ -89,12 +89,15 @@ fn r64o_is_val_mut_self_fn(sig: Json, blk: Json) -> Bool
 fn r64o_maybe_unwrap_ref_match(target: Json, to_code: String, self_ty: String, st: R2State) -> String
   if to_code == "" or ends_with(to_code, ".get()") or to_code.contains("\n")
     return to_code
-  let t = if r2_j_str(target, "kind") == "ref" or r2_j_str(target, "kind") == "paren"
+  let t = if ["ref", "deref", "paren"].contains(r2_j_str(target, "kind"))
     match r2_j_get(target, "expr")
       Some(in_) => in_
       None => target
   else
     target
+  let ty = st.var_types.get(r64c_strip_parens(to_code)).unwrap_or("")
+  if r2_j_str(t, "kind") == "path" and starts_with(ty, "Ref<Option<")
+    return to_code + ".get()"
   if r2_j_str(t, "kind") != "field"
     return to_code
   let fname = r2_safe_field(r2_j_str(t, "name"))

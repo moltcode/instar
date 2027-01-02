@@ -54,3 +54,8 @@ fn list::indexed<T>(xs: List<T>) -> List<list::Indexed<T>>
 extern fn instar_list_flatten<T>(xs: List<List<T>>) -> List<T>
 fn list::flatten<T>(xs: List<List<T>>) -> List<T>
   instar_list_flatten(xs)
+
+fn list::resize<T>(items: List<T>, count: Int, value: T) -> List<T>
+  if count < 0 { panic("negative list length") }
+  if count <= items.len() { return list::take(items, count) }
+  items + List::build(count - items.len(), |_i| value)

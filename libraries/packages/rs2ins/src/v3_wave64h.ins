@@ -196,10 +196,12 @@ fn r64h_lower_option_take(r_eff_kind: String, r_code: String, r_pre: List<String
     return None
   if r_eff_kind == "bytes" or r_eff_kind == "Reader" or r_eff_kind == "list"
     return None
-  if ends_with(r_code, ".get()")
-    let base = r64f_drop_suffix(r_code, 6)
+  let ref_value = starts_with(r_eff_kind, "Ref<Option<") and not ends_with(r_code, ".get()")
+  let value = if ref_value { r_code + ".get()" } else { r_code }
+  if ends_with(value, ".get()") or (r_eff_kind == "option" and r64f_is_ident(value))
     let (tk, s1) = r2_fresh_temp(st, "_tk")
-    return Some(r2_expr_ok_pre(s1, tk, r_pre + ["let " + tk + " = " + r_code, "let _ = " + base + ".set(None)"]))
+    let reset = r64e_assign_recv_code(value, "None")
+    return Some(r2_expr_ok_pre(s1, tk, r_pre + ["let " + tk + " = " + value, reset]))
   None
 
 fn r64h_map_scroll_strategy(segs: List<String>) -> Option<String>

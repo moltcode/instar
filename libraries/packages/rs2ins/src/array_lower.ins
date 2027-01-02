@@ -16,9 +16,33 @@ fn r2_array_length(ty: Json) -> Json
   Null
 
 fn r2_array_element_type(ty: String) -> String
+  if ty == "Bytes" { return "Int" }
   if starts_with(ty, "List<") and ends_with(ty, ">")
     return r2_slice_bytes(ty, 5, ty.len() - 6)
   ""
+
+fn r2_lower_sequence_literal(expr: Json, expected: String, self_ty: String, st: R2State) -> R2ExprOut
+  let items = r2_j_arr(expr, "args")
+  let tuple = r2_j_str(expr, "kind") == "tuple"
+  let types = if tuple { r64l_extract_tuple_elem_types(expected) } else { [] }
+  let elem = r2_array_element_type(expected)
+  var codes: List<String> = []
+  var prelude: List<String> = []
+  var scope = st
+  var index = 0
+  for item in items
+    let ty = if not tuple { elem } else if types.len() == items.len() { text::trim(List::at(types, index)) } else { "" }
+    let value = r2_lower_value_with_conversion(item, ty, self_ty, scope, false)
+    codes = codes + [value.code]
+    prelude = prelude + value.prelude
+    scope = value.state
+    index = index + 1
+  let parts = text::join(codes, ", ")
+  if tuple { return r2_expr_ok_pre(scope, "(" + parts + ")", prelude) }
+  let data = "[" + parts + "]"
+  if expected == "Bytes" or (elem == "" and items.any(|item| r2_rust_int_kind(item, st) == "u8"))
+    return r2_expr_ok_pre(r2_add_import(scope, "std::bytes"), "bytes::from_list(" + data + ")", prelude)
+  r2_expr_ok_pre(scope, data, prelude)
 
 fn r2_lower_array_from_fn(callee: Json, callback: Json, self_ty: String, st: R2State) -> R2ExprOut
   let const_args = r2_j_arr(callee, "const_args")
@@ -31,7 +55,10 @@ fn r2_lower_array_from_fn(callee: Json, callback: Json, self_ty: String, st: R2S
   let callback_type = if element == "" { "fn(Int) -> _" } else { "fn(Int) -> " + element }
   let build = r2_lower_expr(callback, self_ty, R2State { ..count.state, expected_ret_ty: callback_type, expected_array_len: Null }, false)
   let restored = R2State { ..build.state, expected_ret_ty: st.expected_ret_ty, expected_array_len: st.expected_array_len }
-  r2_expr_ok_pre(restored, "List::build(" + count.code + ", " + build.code + ")", count.prelude + build.prelude)
+  let items = "List::build(" + count.code + ", " + build.code + ")"
+  if st.expected_ret_ty == "Bytes"
+    return r2_expr_ok_pre(r2_add_import(restored, "std::bytes"), "bytes::from_list(" + items + ")", count.prelude + build.prelude)
+  r2_expr_ok_pre(restored, items, count.prelude + build.prelude)
 
 fn r2_lower_array_repeat(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
   let value = r2_j_get(ex, "expr").unwrap_or(Null)
@@ -62,10 +89,13 @@ fn r2_lower_array_repeat(ex: Json, self_ty: String, st: R2State) -> R2ExprOut
   r2_expr_ok_pre(state, built, prelude)
 
 
-fn r2_record_array_field(owner: String, name: String, ty: Json, st: R2State) -> R2State
+fn r2_record_storage_field(owner: String, name: String, ty: Json, st: R2State) -> R2State
   if r2_j_str(ty, "kind") == "array"
     let key = "__array_field__::" + owner + "::" + name
     return R2State { ..st, field_kinds: st.field_kinds.insert(key, json::encode(ty)) }
+  let scalar = r2_j_str(ty, "name")
+  if r3_is_int_ty_name(scalar)
+    return R2State { ..st, field_kinds: st.field_kinds.insert(owner + "::__rust_int__" + name, scalar) }
   st
 
 fn r2_lower_array_field(value: Json, owner: String, name: String, self_ty: String, st: R2State) -> R2ExprOut

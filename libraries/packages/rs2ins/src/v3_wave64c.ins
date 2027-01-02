@@ -25,9 +25,8 @@ fn r64c_norm_ret_kind(rt: Json, cur: R2State) -> String
   let rsmart = r2_j_str(eff, "smart_ptr")
   if rsmart == "option" or rsmart == "result" or rsmart == "map"
     return rsmart
-  if r2_j_str(eff, "kind") == "slice"
+  if ["slice", "array"].contains(r2_j_str(eff, "kind"))
     return if r2_is_byte_elem(r2_j_get(eff, "elem").unwrap_or(Null)) { "bytes" } else { "list" }
-  if r2_j_str(eff, "kind") == "array" { return "list" }
   if rsmart == "vec"
     let va = r2_j_arr(eff, "args")
     if va.len() == 1 and r2_is_byte_elem(List::at(va, 0))

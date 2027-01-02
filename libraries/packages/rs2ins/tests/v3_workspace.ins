@@ -184,7 +184,9 @@ test v3_display_conversion_uses_dependency_metadata
   let root = fs::temp_dir("rs2ins-dep-display-").unwrap_or("")
   assert(root != "")
   let definitions = "
+#[derive(Debug)]
 pub struct Problem \u007b\u007d
+impl std::error::Error for Problem \u007b\u007d
 pub enum Value \u007b Null, Bool(bool) \u007d
 impl std::fmt::Display for Problem \u007b
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result \u007b
@@ -197,12 +199,16 @@ impl std::fmt::Display for Problem \u007b
   let rust = "
 use display_base::\u007bProblem, Value\u007d;
 use serde_json::Value as Document;
-fn message(issue: Problem) -> String \u007b issue.to_string() \u007d
+fn erase(issue: &dyn std::error::Error) -> String \u007b issue.to_string() \u007d
+fn failed() -> Result<i64, Problem> \u007b Err(Problem \u007b\u007d) \u007d
+fn message() -> String \u007b
+    match failed() \u007b Ok(_) => String::new(), Err(issue) => erase(&issue) \u007d
+\u007d
 fn custom(value: Value) -> bool \u007b
     match value \u007b Value::Bool(found) => found, Value::Null => false \u007d
 \u007d
 fn main() \u007b
-    assert!(message(Problem \u007b\u007d) == \"finished\");
+    assert!(message() == \"finished\");
     assert!(custom(Value::Bool(true)));
     assert!(!custom(Value::Null));
     assert!(Document::Bool(true).as_bool() == Some(true));
@@ -300,5 +306,104 @@ fn icon(svg: &[u8]) -> Option<RenderImage> \u007b
   let generated = fs::read_file(src).unwrap_or("")
   let runner = "\nfn main() -> Unit\n  let svg = bytes(\"<svg xmlns='http://www.w3.org/2000/svg' width='1' height='1'><path d='M0 0h1v1H0z' fill='#ff0000'/></svg>\")\n  match icon(svg)\n    Some(image) =>\n      let pixels = image.as_bytes()\n      assert(pixels.len() == 24 and pixels[3] == 0 and pixels[4] == 255 and pixels[5] == 0 and pixels[6] == 0 and pixels[7] == 255)\n    None => assert(false)\n"
   assert(fs::write_file(src, generated + runner) == Ok(()))
+  v3_wave15_run_package(package)
+  let _ = fs::remove_all(root)
+
+test v3_byte_array_vector_and_slice_share_representation
+  let root = fs::temp_dir("rs2ins-byte-views-").unwrap_or("")
+  assert(root != "")
+  let rust = "
+fn first(input: &[u8]) -> u8 \u007b input[0] \u007d
+fn overwrite(output: &mut [u8], input: &[u8]) \u007b
+    output[0] = 9;
+    output[1..3].copy_from_slice(input);
+\u007d
+fn array() -> [u8; 3] \u007b [1, 2, 3] \u007d
+struct Header \u007b value: u16 \u007d
+fn encode(header: Header) -> [u8; 2] \u007b header.value.to_le_bytes() \u007d
+fn insertion_point(records: &[[u8; 3]], compare: &[u8]) -> usize \u007b
+    records.partition_point(|record| record.as_slice() < compare)
+\u007d
+fn checked(input: &[u8]) -> Option<[u8; 3]> \u007b
+    let a: [u8; 3] = input.try_into().ok()?;
+    Some(a)
+\u007d
+fn samples() -> Option<([u8; 3], Vec<u8>)> \u007b
+    let mut a = array();
+    overwrite(&mut a, &[7, 8]);
+    let mut b: Vec<u8> = a.as_slice().to_vec();
+    b.resize(5, 6);
+    Some((a, b))
+\u007d
+fn main() \u007b
+    let (a, b) = samples().unwrap();
+    assert!(first(&a) == 9 && a[2] == 8);
+    assert!(b[1] == 7 && b[4] == 6);
+    assert!(checked(&a).is_some());
+    assert!(checked(&[1, 2]).is_none());
+    assert!(a.iter().zip(b.iter()).all(|(left, right)| left == right));
+    let mut saved = Some(42);
+    assert!(saved.take() == Some(42));
+    assert!(saved.is_none());
+    assert!(encode(Header \u007b value: 258 \u007d) == [2, 1]);
+    let records: [[u8; 3]; 2] = [[1, 2, 3], [4, 5, 6]];
+    assert!(insertion_point(&records, &[2, 3, 4]) == 1);
+    let mut list: Vec<i64> = vec![1];
+    list.resize(3, 2);
+    assert!(list[2] == 2);
+\u007d
+"
+  let package = v3_wave15_lower_package(root, "byte_views", "", rust, Map::new(), "").unwrap_or("")
+  assert(package != "")
+  v3_wave15_run_package(package)
+  let _ = fs::remove_all(root)
+
+test v3_standard_bound_map_and_checked_destructuring
+  let root = fs::temp_dir("rs2ins-checked-patterns-").unwrap_or("")
+  assert(root != "")
+  let rust = "
+use std::ops::Bound;
+enum Pair \u007b Value(i64, i64) \u007d
+fn read(pair: Pair) -> i64 \u007b
+    let Pair::Value(a, b) = pair;
+    a + b
+\u007d
+fn sum(pairs: &[[i64; 2]]) -> i64 \u007b
+    let mut total = 0;
+    for [a, b] in pairs \u007b total += a + b; \u007d
+    total
+\u007d
+fn map(bound: Bound<i64>) -> Bound<i64> \u007b bound.map(|n| n + 1) \u007d
+fn main() \u007b
+    assert!(read(Pair::Value(2, 3)) == 5);
+    assert!(sum(&[[1, 2], [3, 4]]) == 10);
+    assert!(matches!(map(Bound::Included(4)), Bound::Included(5)));
+    assert!(matches!(map(Bound::Excluded(4)), Bound::Excluded(5)));
+    assert!(matches!(map(Bound::Unbounded), Bound::Unbounded));
+\u007d
+"
+  let package = v3_wave15_lower_package(root, "checked_patterns", "", rust, Map::new(), "").unwrap_or("")
+  assert(package != "")
+  v3_wave15_run_package(package)
+  let _ = fs::remove_all(root)
+
+test v3_deref_uses_the_declared_wrapper_target
+  let root = fs::temp_dir("rs2ins-deref-field-").unwrap_or("")
+  assert(root != "")
+  let rust = "
+use std::ops::Deref;
+struct State \u007b value: i64 \u007d
+struct Guard<T> \u007b marker: i64, state: T \u007d
+impl<T> Deref for Guard<T> \u007b
+    type Target = T;
+    fn deref(&self) -> &T \u007b &self.state \u007d
+\u007d
+fn get(guard: Guard<State>) -> i64 \u007b guard.value + guard.marker + (*guard).value \u007d
+fn main() \u007b
+    assert!(get(Guard \u007b marker: 2, state: State \u007b value: 5 \u007d \u007d) == 12);
+\u007d
+"
+  let package = v3_wave15_lower_package(root, "deref_field", "", rust, Map::new(), "").unwrap_or("")
+  assert(package != "")
   v3_wave15_run_package(package)
   let _ = fs::remove_all(root)

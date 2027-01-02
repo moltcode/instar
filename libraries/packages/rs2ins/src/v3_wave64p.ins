@@ -416,7 +416,9 @@ fn r64p_record_fn_opt_ret(raw_rt: Json, key: String, cur: R2State) -> R2State
   if r2_j_str(rt0, "smart_ptr") == "option" and r2_j_arr(rt0, "args").len() == 1
     let oa0 = r64b_unwrap_ref_elem(List::at(r2_j_arr(rt0, "args"), 0))
     let otn = r2_j_str(oa0, "name")
-    let otag = if r3_is_int_ty_name(otn) { "int" } else if otn == "f32" or otn == "f64" { "float" } else if otn == "bool" { "bool" } else if ["String", "str", "PathBuf", "Path"].contains(otn) { "string" } else if otn != "" { r3_resolve_type_name(otn, cur) } else { "" }
+    let otag = if r2_j_str(oa0, "kind") == "tuple"
+      r2_lower_type(oa0, "", cur).code
+    else if r3_is_int_ty_name(otn) { "int" } else if otn == "f32" or otn == "f64" { "float" } else if otn == "bool" { "bool" } else if ["String", "str", "PathBuf", "Path"].contains(otn) { "string" } else if otn != "" { r3_resolve_type_name(otn, cur) } else { "" }
     if otag != ""
       return R2State { ..cur, map_val_types: cur.map_val_types.insert("__fn_opt_ret__::" + key, otag) }
   cur

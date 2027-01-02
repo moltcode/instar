@@ -108,17 +108,11 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
           return R2TypeOut { code: "String", state: st }
         return r2_lower_type(inner, self_ty, st)
       None => return R2TypeOut { code: "Unit", state: st }
-  if kind == "slice"
+  if kind == "slice" or kind == "array"
     match r2_j_get(ty, "elem")
       Some(inner) =>
         if r2_is_byte_elem(inner)
           return R2TypeOut { code: "Bytes", state: st }
-        let res = r2_lower_type(inner, self_ty, st)
-        return R2TypeOut { code: "List<" + res.code + ">", state: res.state }
-      None => return R2TypeOut { code: "List<Json>", state: st }
-  if kind == "array"
-    match r2_j_get(ty, "elem")
-      Some(inner) =>
         let res = r2_lower_type(inner, self_ty, st)
         return R2TypeOut { code: "List<" + res.code + ">", state: res.state }
       None => return R2TypeOut { code: "List<Json>", state: st }

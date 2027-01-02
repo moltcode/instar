@@ -660,6 +660,7 @@ fn binding(s: Buffer, o: Buffer, mutable: Bool) -> Unit {
   if n!="_" {
     let v=load(s,o,typ,x);
     var declaration="";
+    put(s,"local_owner:"+v,lookup(s,"lambda"));
     if mutable {put(s,"var:"+v,"yes");} else {
       declaration=text(binding_at);
       if typ=="Overflow" || typ=="SpawnOpts" {put(s,"overflow:"+v,lookup(s,"overflow:"+x));};
@@ -694,7 +695,7 @@ fn block_value(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
 fn assignment_error(s: Buffer, at: Int, name: String) -> Unit {
   let msg="assignment requires a local var";
   let binding=lookup(s,"let:"+find_binding(s,name,true)+":"+name);
-  if binding!="" && lookup(s,"lambda")=="" {
+  if binding!="" && lookup(s,"local_owner:"+local(s,name))==lookup(s,"lambda") {
     let token=num(binding);
     let off=token_at(s,token,2);
     if off>=0 && item(s,token)=="let" {
@@ -740,7 +741,7 @@ fn statement(s: Buffer, o: Buffer, want: String, tail: Bool) -> String {
     let name=take(s);
     let v=local(s,name);
     if v=="__error" {poison();};
-    if lookup(s,"var:"+v)=="" || lookup(s,"lambda")!="" {assignment_error(s,at,name);};
+    if lookup(s,"var:"+v)=="" || lookup(s,"local_owner:"+v)!=lookup(s,"lambda") {assignment_error(s,at,name);};
     need(s,"=");
     let mark=slot_mark(s);
     let x=statement_value(s,o,ty(s,v));

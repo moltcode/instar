@@ -165,13 +165,14 @@ fn r2_std_bind_tuple(pat: Option<Json>, expr: Json, self_ty: String, st: R2State
     constructor
   else if result != Null
     let method_result = r2_std_method_result_kind(result, self_ty, st)
-    if method_result != "" { method_result } else { r2_rust_result_item(result, "__fn_result_ok__::", self_ty, st) }
+    let result_item = if method_result != "" { method_result } else { r2_rust_result_item(result, "__fn_result_ok__::", self_ty, st) }
+    if result_item != "" { result_item } else { r3_infer_opt_inner_kind(result, self_ty, st.var_kinds, st) }
   else if kind == "method_call" and r2_j_str(expr, "name") == "split_at"
     let receiver = r2_j_get(expr, "receiver").unwrap_or(Null)
     if ["bytes", "Bytes"].contains(r3_infer_expr_kind(receiver, self_ty, st)) { "(Bytes, Bytes)" } else { "" }
   else
     ""
-  if not starts_with(tuple_type, "(") { return st }
+  if not starts_with(tuple_type, "(") and not starts_with(tuple_type, "Tuple<") { return st }
   r64l_bind_tuple_pat_from_ty(pat.unwrap_or(Null), tuple_type, st)
 
 fn r2_std_io_method(receiver: R2ExprOut, kind: String, method: String, args: List<Json>, self_ty: String) -> Option<R2ExprOut>
@@ -238,14 +239,20 @@ fn r2_std_io_method(receiver: R2ExprOut, kind: String, method: String, args: Lis
 fn r2_lower_collection_view(receiver: Json, out: R2ExprOut, kind: String, method: String, args: List<Json>, self_ty: String) -> Option<R2ExprOut>
   let scope = out.state
   let code = out.code
-  if args.len() == 0 and starts_with(kind, "Ref<List<") and not ends_with(code, ".get()")
+  let ref_collection = starts_with(kind, "Ref<List<") or kind == "Ref<Bytes>"
+  if args.len() == 0 and ref_collection and not ends_with(code, ".get()")
     if method == "len" or method == "is_empty"
       return Some(r2_expr_ok_pre(scope, code + ".get()." + method + "()", out.prelude))
     if method == "as_slice"
       return Some(r2_expr_ok_pre(scope, code + ".get()", out.prelude))
   let byte_value = r64l_is_bytes_arg(receiver, code, self_ty, scope)
-  if method == "as_slice" and args.len() == 0 and (byte_value or kind == "list" or starts_with(kind, "List<"))
+  if method == "as_slice" and args.len() == 0 and (byte_value or ["bytes", "Bytes", "list"].contains(kind) or starts_with(kind, "List<"))
     return Some(out)
+  if method == "resize" and args.len() == 2 and (byte_value or kind == "list" or starts_with(kind, "List<"))
+    let (values, pre, next) = r2_lower_args(args, self_ty, scope)
+    let module = if byte_value { "bytes" } else { "list" }
+    let replacement = module + "::resize(" + code + ", " + text::join(values, ", ") + ")"
+    return Some(r64e_assign_recv_ast(receiver, code, replacement, self_ty, r2_add_import(next, "std::" + module), out.prelude + pre))
   if not byte_value { return None }
   if method == "enumerate" and args.len() == 0
     let imports = r2_add_import(r2_add_import(scope, "std::bytes"), "std::list")
@@ -261,9 +268,7 @@ fn r2_std_byte_arg(arg: Json, code: String, self_ty: String, st: R2State) -> (St
   let kind = r3_infer_expr_kind(arg, self_ty, st)
   if kind == "string" or kind == "String"
     return ("bytes(" + code + ")", st)
-  if kind == "list" and not starts_with(code, "rs_bytes_from_list(") and not starts_with(code, "bytes::")
-    return ("rs_bytes_from_list(" + code + ")", R2State { ..st, needs_bytes_helper: true })
-  (code, st)
+  r2_coerce_byte_collection("Bytes", arg, code, self_ty, st)
 
 fn r2_std_call(path: List<String>, types: List<Json>, args: List<Json>, acodes: List<String>, pre: List<String>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   let name = r2_std_path(path, st)
@@ -484,11 +489,10 @@ fn r2_lower_try_into_bytes(ex: Json, recv: Json, out: R2ExprOut, self_ty: String
     r2_array_length(explicit)
   else
     Null
-  if length == Null { return None }
-  if not r64l_is_bytes_arg(recv, out.code, self_ty, st) and not (starts_with(out.code, "rs_bytes_slice(") and ends_with(out.code, ".unwrap_or(bytes::empty())"))
-    return None
-  let count = r2_lower_expr(length, self_ty, r2_add_import(st, "std::bytes"), false)
-  Some(r2_expr_ok_pre(count.state, "bytes::fixed_list(" + out.code + ", " + count.code + ")", out.prelude + count.prelude))
+  if length == Null or (explicit == Null and st.expected_ret_ty != "Bytes" and not r64l_is_bytes_arg(recv, out.code, self_ty, st)) { return None }
+  let (data, scope) = r2_coerce_byte_collection("Bytes", recv, out.code, self_ty, st)
+  let count = r2_lower_expr(length, self_ty, r2_add_import(scope, "std::bytes"), false)
+  Some(r2_expr_ok_pre(count.state, "bytes::fixed(" + data + ", " + count.code + ")", out.prelude + count.prelude))
 
 fn r2_rust_int_kind(ex: Json, st: R2State) -> String
   let kind = r2_j_str(ex, "kind")
@@ -526,13 +530,18 @@ fn r2_std_integer_method(recv: Json, recv_code: String, pre: List<String>, name:
   let encode = ["to_le_bytes", "to_be_bytes"].contains(name) and args.len() == 0
   let wrapping = (["wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_shl", "wrapping_shr"].contains(name) and args.len() == 1) or (name == "wrapping_neg" and args.len() == 0)
   if not encode and not wrapping { return None }
-  let rust_ty = r2_rust_int_kind(recv, st)
+  let rust_ty = if r2_j_str(recv, "kind") == "field"
+    let owner = r3_infer_expr_kind(r2_j_get(recv, "receiver").unwrap_or(Null), self_ty, st)
+    let name = r2_safe_field(r2_j_str(recv, "name"))
+    r64e_lookup_field_kind(owner, "__rust_int__" + name, st).unwrap_or("")
+  else
+    r2_rust_int_kind(recv, st)
   let width = r2_rust_int_bytes(rust_ty)
   let recv_kind = r3_infer_expr_kind(recv, self_ty, st)
-  if width == 0 and recv_kind != "" and recv_kind != "int" { return None }
+  if width == 0 and (encode or not ["", "int", "Int"].contains(recv_kind)) { return None }
   let byte_count = if width == 0 { 8 } else { width }
   if encode
-    let code = "bytes::to_list(bytes::" + name + "(" + recv_code + ", " + text(byte_count) + "))"
+    let code = "bytes::" + name + "(" + recv_code + ", " + text(byte_count) + ")"
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), code, pre))
   let (codes, arg_pre, cur) = r2_lower_args(args, self_ty, st)
   let rhs = if codes.len() == 0 { "" } else { ", " + List::at(codes, 0) }
@@ -654,7 +663,11 @@ fn r2_rust_result_item(expr: Json, metadata: String, self_ty: String, st: R2Stat
     let method = r2_safe_member_name(r2_j_str(expr, "name"))
     if want_error and ["UdpSocket", "UnixStream", "Cursor"].contains(owner) and ["try_clone", "local_addr", "send_to", "recv_from", "read", "write", "write_all", "seek", "set_nonblocking", "set_read_timeout", "set_write_timeout", "shutdown"].contains(method)
       return "IoError"
-    return r64e_lookup_map_val(metadata + owner + "::" + method, st).unwrap_or("")
+    let declared = r64e_lookup_map_val(metadata + owner + "::" + method, st).unwrap_or("")
+    if declared != "" { return declared }
+    if ["as_ref", "as_mut", "cloned", "copied"].contains(method) or (want_error and ["map", "and_then"].contains(method)) or (not want_error and method == "map_err")
+      return r2_rust_result_item(recv, metadata, self_ty, st)
+    return ""
   if kind == "call" and r2_j_str(recv, "kind") == "path"
     let constructor = r2_std_result_kind(expr, st)
     if constructor != "" { return if want_error { "IoError" } else { constructor } }
@@ -705,7 +718,7 @@ fn r2_coerce_byte_comparison(op: String, left: Json, right: Json, lcode: String,
     return (data, rcode, scope)
   (lcode, rcode, st)
 
-fn r2_byte_constructor_arg(name: String, expected: String) -> String
+fn r2_constructor_arg_type(name: String, expected: String) -> String
   let option = name == "Some" and starts_with(expected, "Option<")
   let result = ["Ok", "Err"].contains(name) and starts_with(expected, "Result<")
   if not (option or result) or not ends_with(expected, ">") { return "" }
@@ -713,7 +726,7 @@ fn r2_byte_constructor_arg(name: String, expected: String) -> String
   let index = if name == "Err" { 1 } else { 0 }
   if args.len() <= index { return "" }
   let ty = text::trim(List::at(args, index))
-  if ["Bytes", "List<Int>"].contains(ty) { ty } else { "" }
+  ty
 
 fn r2_coerce_rust_display(expr: Json, code: String, self_ty: String, st: R2State) -> String
   let kind = r3_base_type_name(r3_infer_expr_kind(expr, self_ty, st))
@@ -732,7 +745,13 @@ fn r2_lower_value_with_conversion(expr: Json, expected: String, self_ty: String,
         let lowered = r2_lower_expr(receiver, self_ty, r64_note_dep_import(method, st), false)
         return r2_expr_ok_pre(lowered.state, method + "(" + lowered.code + ")", lowered.prelude)
       None => ()
-  let value = r2_lower_expr(expr, self_ty, st, stmt_pos)
+  let kind = r2_j_str(expr, "kind")
+  let scoped = if expected != "" and kind == "repeat" { R2State { ..st, expected_ret_ty: expected } } else { st }
+  let lowered = if kind == "array" or kind == "tuple"
+    r2_lower_sequence_literal(expr, expected, self_ty, st)
+  else
+    r2_lower_expr(expr, self_ty, scoped, stmt_pos)
+  let value = R2ExprOut { ..lowered, state: R2State { ..lowered.state, expected_ret_ty: st.expected_ret_ty } }
   if expected == "gpui::Hsla" and starts_with(value.code, "gpui::Rgba {")
     return R2ExprOut { ..value, code: "(" + value.code + ").to_hsla()" }
   if expected == "String"

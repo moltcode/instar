@@ -410,8 +410,12 @@ fn r3b_extract_struct_pat_fields(pat: Json, ev_var: String, self_ty: String, st:
       Some(fp) =>
         let pk = r2_j_str(fp, "kind")
         if pk == "ident" and not r2_j_is_some(fp, "subpat")
-          let bname = r2_safe_ident(r2_j_str(fp, "name"))
-          if bname != "_"
+          let raw = r2_j_str(fp, "name")
+          let bname = r2_safe_ident(raw)
+          let variant = st.known_enum_variants.get(raw)
+          if r2_is_upper_start(raw) and variant != None and not r2_j_bool(fp, "is_mut")
+            conds = conds + ["(match " + fexpr + " \u007b " + variant.unwrap_or(raw) + " => true, _ => false \u007d)"]
+          else if bname != "_"
             lets = lets + ["let " + bname + " = " + fexpr]
             field_map = field_map.insert(bname, fname)
         else if pk == "lit"
@@ -621,6 +625,8 @@ fn r3b_mut_vec_kind(ty: Json) -> String
   if r2_j_str(ty, "kind") != "ref" or not r2_j_bool(ty, "is_mut")
     return ""
   let inner = r2_j_get(ty, "elem").unwrap_or(Null)
+  if ["array", "slice"].contains(r2_j_str(inner, "kind")) and r2_is_byte_elem(r2_j_get(inner, "elem").unwrap_or(Null))
+    return "bytes"
   if r2_j_str(inner, "smart_ptr") != "vec" { return "" }
   let args = r2_j_arr(inner, "args")
   if args.len() == 1 and r2_is_byte_elem(args[0]) { "bytes" } else { "list" }
@@ -700,10 +706,10 @@ fn r2_record_call_param_types(sig: Json, owner: String, st: R2State) -> R2State
         let borrowed_vec = r3b_mut_vec_kind(ty)
         if borrowed_vec != ""
           references = references.insert(name + "::" + text(index), borrowed_vec)
-        else if ["impl_trait", "dyn_trait", "slice", "array", "fn_ptr", "ref"].contains(kind) or ["Bytes", "BytesMut", "Vec"].contains(raw) or bounds.contains(raw)
+        else if ["impl_trait", "dyn_trait", "slice", "array", "fn_ptr", "ref"].contains(kind) or ["Bytes", "BytesMut", "Vec", "Box", "String", "str"].contains(raw) or bounds.contains(raw)
           let lowered = r2_lower_type(ty, owner, scope)
           let borrowed_mutably = kind == "ref" and r2_j_bool(ty, "is_mut")
-          if starts_with(lowered.code, "fn(") or starts_with(lowered.code, "Task<") or (not borrowed_mutably and ["Bytes", "List<Int>"].contains(lowered.code))
+          if starts_with(lowered.code, "fn(") or starts_with(lowered.code, "Task<") or (not borrowed_mutably and ["Bytes", "List<Int>", "String"].contains(lowered.code))
             fields = fields.insert("__call_param__::" + name + "::" + text(index), lowered.code)
       None => ()
     index = index + 1
@@ -730,7 +736,7 @@ fn r2_method_key(kind: String, method: String) -> String
 
 fn r2_has_adapted_param(name: String, count: Int, st: R2State) -> Bool
   for index in 0..count
-    if st.ref_fn_params.contains(name + "::" + text(index)) or ["Bytes", "List<Int>"].contains(r2_call_param_type(name, index, st))
+    if st.ref_fn_params.contains(name + "::" + text(index)) or ["Bytes", "List<Int>", "String"].contains(r2_call_param_type(name, index, st))
       return true
   false
 
@@ -744,8 +750,9 @@ fn r2_lower_typed_call_args(name: String, args: List<Json>, self_ty: String, st:
     let expected = r2_call_param_type(name, index, cur)
     let kind = r2_j_str(arg, "kind")
     let scoped_ret = if expected != "" and (kind == "closure" or kind == "async") { expected } else { cur.expected_ret_ty }
-    let lowered = r2_lower_expr(arg, self_ty, R2State { ..cur, expected_ret_ty: scoped_ret }, false)
-    let (code, adapted) = r2_coerce_byte_collection(expected, arg, lowered.code, self_ty, lowered.state)
+    let lowered = r2_lower_value_with_conversion(arg, expected, self_ty, R2State { ..cur, expected_ret_ty: scoped_ret }, false)
+    let code = lowered.code
+    let adapted = lowered.state
     let pass_ref = st.ref_fn_params.contains(key)
     let value = if pass_ref and ends_with(code, ".get()") { r64f_drop_suffix(code, 6) } else { code }
     codes = codes + [value]

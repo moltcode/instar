@@ -108,6 +108,10 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
       match r2_j_get(item, "self_ty")
         Some(st_j) =>
           let o = r3_resolve_type_name(r2_j_str(st_j, "name"), cur)
+          let trait_path = r2_j_get(item, "trait_path").unwrap_or(Null)
+          let deref = r2_j_str(trait_path, "name") == "Deref" and cur.trait_info.get("Deref") == None
+          if deref and cur.opts.target_wave >= 5
+            cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(o + "::__rust_deref", "deref") }
           for ii in r2_j_arr(item, "items")
             if r2_j_str(ii, "kind") == "const"
               let cn = r2_j_str(ii, "name")
@@ -777,7 +781,7 @@ fn r2_lower_const(item: Json, st: R2State) -> (List<String>, R2State)
   let array_len = r2_array_length(r2_j_get(item, "ty").unwrap_or(Null))
   var cur = R2State { ..ty_out.state, expected_ret_ty: ty_out.code, expected_array_len: array_len }
   let val_out = match r2_j_get(item, "value")
-    Some(v) => r2_lower_expr(v, "", cur, false)
+    Some(v) => r2_lower_value_with_conversion(v, ty_out.code, "", cur, false)
     None => r2_expr_ok(cur, "()")
   cur = R2State { ..val_out.state, expected_ret_ty: st.expected_ret_ty, expected_array_len: st.expected_array_len }
   let body = text::join(val_out.prelude + [val_out.code], "\n")

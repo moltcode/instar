@@ -398,7 +398,11 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
   let k = r2_j_str(ex, "kind")
   if k == "ref" or k == "deref" or k == "paren"
     match r2_j_get(ex, "expr")
-      Some(inner) => return r3_infer_expr_kind(inner, self_ty, st)
+      Some(inner) =>
+        let kind = r3_infer_expr_kind(inner, self_ty, st)
+        if k == "deref" and r64e_lookup_field_kind(kind, "__rust_deref", st) == Some("deref")
+          return r64f_lookup_fn_ret_kind(r3_base_type_name(kind), "deref", st).unwrap_or("")
+        return kind
       None => return ""
   if k == "macro"
     let mn = r2_j_str(ex, "macro_name")
@@ -456,8 +460,9 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           return vt
         None => ()
       let declaration = st.consts.get(raw_v).unwrap_or(st.const_renames.get(raw_v).unwrap_or(""))
-      if declaration != "" and st.fn_ret_kinds.get(declaration) == Some("Duration")
-        return "Duration"
+      let kind = st.fn_ret_kinds.get(declaration).unwrap_or("")
+      if ["bytes", "Duration"].contains(kind)
+        return kind
     return ""
   if k == "field"
     match r3_expr_is_self_field(ex)
@@ -610,7 +615,9 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       match r2_j_get(ex, "receiver")
         Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
         None => ()
-    if ["as_list", "to_le_bytes", "to_be_bytes"].contains(m)
+    if ["to_le_bytes", "to_be_bytes"].contains(m)
+      return "bytes"
+    if m == "as_list"
       return "list"
     if m == "as_map"
       return "map"
@@ -691,6 +698,8 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
             return "bytes"
           if rvk == "list"
             return "list"
+          if rvk == "option" or starts_with(rvk, "Ref<Option<")
+            return "option"
         None => ()
       return "list"
     if m == "rev"

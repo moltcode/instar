@@ -174,8 +174,11 @@ fn r64b_extract_elem_tag(t: Json, cur: R2State) -> String
     return "set"
   if smart == "map" or ["HashMap", "BTreeMap", "FxHashMap", "AHashMap", "IndexMap"].contains(tn)
     return "map"
+  if ["slice", "array"].contains(r2_j_str(t, "kind")) and r2_is_byte_elem(r2_j_get(t, "elem").unwrap_or(Null))
+    return "bytes"
   if smart == "vec"
-    return "list"
+    let args = r2_j_arr(t, "args")
+    return if args.len() == 1 and r2_is_byte_elem(List::at(args, 0)) { "bytes" } else { "list" }
   if smart == "option"
     return "option"
   if r3_is_int_ty_name(tn) { return "int" }

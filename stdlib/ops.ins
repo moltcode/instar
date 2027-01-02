@@ -24,3 +24,9 @@ impl EmptyCollection for Bytes
 
 pub fn ops::empty_like<T: EmptyCollection>(collection: T) -> T
   collection.empty_value()
+
+pub fn ops::map_bound<T, U>(bound: Bound<T>, apply: fn(T) -> U) -> Bound<U>
+  match bound
+    Included(value) => Included(apply(value))
+    Excluded(value) => Excluded(apply(value))
+    Unbounded => Unbounded

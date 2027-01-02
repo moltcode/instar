@@ -273,6 +273,24 @@ fn r64d_wrap_pixels_args(fn_key: String, acodes: List<String>, st: R2State) -> (
     i = i + 1
   (out, cur)
 
+fn r64d_apply_callable_bounds(ast: Json, self_ty: String, st: R2State) -> (List<String>, R2State)
+  let bounds = match r2_j_get(ast, "generics")
+    Some(g) => r2_j_arr(g, "callable_bounds")
+    None => []
+  var cur = st
+  var names: List<String> = []
+  // Futures are substituted first so a callable can return the lowered Task.
+  for kind in ["future", "fn_ptr"]
+    for bound in bounds
+      match r2_j_get(bound, "ty")
+        Some(ty) if r2_j_str(ty, "kind") == kind =>
+          let name = r2_j_str(bound, "name")
+          let lowered = r2_lower_type(ty, self_ty, cur)
+          cur = R2State { ..lowered.state, type_aliases: lowered.state.type_aliases.insert("__callable__::" + name, lowered.code) }
+          names = names + [r2_safe_type_name(name)]
+        _ => ()
+  (names, cur)
+
 fn r64d_clean_where_type(raw_s: String, fut_params: Map<String, String>) -> String
   var s = text::trim(raw_s)
   while starts_with(s, "&") or starts_with(s, "mut ")

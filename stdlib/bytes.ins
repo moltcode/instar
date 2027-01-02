@@ -96,3 +96,47 @@ fn bytes::builder_len(b: BytesBuilder) -> Int
 
 fn bytes::finish(b: BytesBuilder) -> Bytes
   instar_bytes_builder_finish(b.buf)
+
+fn bytes::from_list(items: List<Int>) -> Bytes
+  let builder = bytes::builder()
+  for item in items
+    bytes::push_u8(builder, item & 255)
+  bytes::finish(builder)
+
+fn bytes::to_list(data: Bytes) -> List<Int>
+  List::build(data.len(), |i| data[i])
+
+fn bytes::encode_integer(value: Int, width: Int, little_endian: Bool) -> Bytes
+  if width < 1 or width > 8 { panic("invalid integer byte width") }
+  let builder = bytes::builder()
+  var i = 0
+  while i < width
+    let offset = if little_endian { i } else { width - 1 - i }
+    bytes::push_u8(builder, (value >> (offset * 8)) & 255)
+    i = i + 1
+  bytes::finish(builder)
+
+fn bytes::decode_integer(data: Bytes, width: Int, signed: Bool, little_endian: Bool) -> Int
+  if width < 1 or width > 8 or data.len() != width { panic("invalid integer byte width") }
+  var value = 0
+  var i = 0
+  while i < width
+    let offset = if little_endian { width - 1 - i } else { i }
+    value = (value << 8) | data[offset]
+    i = i + 1
+  if signed and width < 8
+    let shift = 64 - width * 8
+    return (value << shift) >> shift
+  value
+
+fn bytes::to_le_bytes(value: Int, width: Int) -> Bytes
+  bytes::encode_integer(value, width, true)
+
+fn bytes::to_be_bytes(value: Int, width: Int) -> Bytes
+  bytes::encode_integer(value, width, false)
+
+fn bytes::from_le_bytes(data: Bytes, width: Int, signed: Bool) -> Int
+  bytes::decode_integer(data, width, signed, true)
+
+fn bytes::from_be_bytes(data: Bytes, width: Int, signed: Bool) -> Int
+  bytes::decode_integer(data, width, signed, false)

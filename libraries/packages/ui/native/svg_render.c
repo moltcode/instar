@@ -1043,6 +1043,39 @@ SvgImage *ui_svg_image(UiDraw draw, float scale, const SvgBackend *backend) {
     return image;
 }
 
+static uint8_t straight_channel(unsigned channel, unsigned alpha) {
+    if (!alpha) return 0;
+    unsigned value = (channel * 255 + alpha / 2) / alpha;
+    return value < 255 ? (uint8_t)value : 255;
+}
+
+uint8_t *ui_svg_rgba(const uint8_t *markup, size_t markup_length, int64_t width, int64_t height) {
+    if (width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE ||
+        width * height > MAX_PIXELS || !markup || !markup_length || markup_length > MAX_SVG_BYTES)
+        return NULL;
+
+    UiDraw draw = {.kind = UI_SVG, .label = (const char *)markup, .length = markup_length};
+    SvgImage *image = cached_svg(draw, (int)width, (int)height, &ui_svg_backend);
+    if (!image) return NULL;
+    size_t count = (size_t)width * (size_t)height;
+    uint8_t *rgba = malloc(count * 4);
+    if (!rgba) {
+        ui_svg_release(image);
+        return NULL;
+    }
+    for (size_t i = 0; i < count; i++) {
+        uint32_t pixel = image->pixels[i];
+        unsigned alpha = pixel >> 24;
+        rgba[4 * i] = straight_channel((pixel >> 16) & 255, alpha);
+        rgba[4 * i + 1] = straight_channel((pixel >> 8) & 255, alpha);
+        rgba[4 * i + 2] = straight_channel(pixel & 255, alpha);
+        rgba[4 * i + 3] = (uint8_t)alpha;
+    }
+    ui_svg_release(image);
+
+    return rgba;
+}
+
 uint32_t *ui_svg_pixels(SvgImage *image) { return image->pixels; }
 int ui_svg_width(const SvgImage *image) { return image->width; }
 int ui_svg_height(const SvgImage *image) { return image->height; }

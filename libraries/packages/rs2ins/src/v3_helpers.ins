@@ -168,7 +168,7 @@ fn r3_gpui_type_list() -> List<String>
     "BackgroundExecutor", "ForegroundExecutor", "Action",
     "Anchored", "Deferred", "Anchor", "ScrollStrategy",
     "UniformListScrollHandle", "UniformList", "AsyncApp",
-    "AsyncWindowContext", "GlobalKey", "PaintQuad", "PathBuilder",
+    "AsyncWindowContext", "GlobalKey", "PaintQuad", "PathBuilder", "LinearGradient", "LinearColorStop",
     "AssetSource", "SharedUri", "TextStyle", "HighlightStyle",
     "TextHighlight", "AnyWindowHandle", "WindowHandle", "WindowId", "EntityId",
     "Task", "Hitbox", "HitboxBehavior", "Transformation", "TextSystem", "ListOffset", "ClipboardString",
@@ -521,6 +521,10 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
               "x25519_dalek::StaticSecret::from" => return "x25519_secret"
               "x25519_dalek::PublicKey::from" => return "x25519_public"
               _ => ()
+            let args = r2_j_arr(ex, "args")
+            if segs.len() >= 2 and args.len() == 1
+              let owner = r2_resolve_call_owner(list::take(segs, segs.len() - 1), self_ty, st)
+              if r2_find_conversion(owner, List::at(args, 0), self_ty, st) != None { return owner }
           if last == "Some" { return "option" }
           if last == "Ok" or last == "Err" { return "result" }
           if last == "px" or last == "rems" { return "gpui::Pixels" }
@@ -528,6 +532,11 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
           if last == "rgb" or last == "rgba"
             return if st.expected_ret_ty == "gpui::Hsla" or st.expected_ret_ty == "Hsla" { "gpui::Hsla" } else { "gpui::Rgba" }
           if last == "element_id" { return "gpui::ElementId" }
+          if last == "linear_gradient" and (List::at(segs, 0) == "gpui" or r3_has_gpui_sym(last, st))
+            return "gpui::LinearGradient"
+          if segs.len() >= 2 and List::at(segs, segs.len() - 2) == "PathBuilder" and (last == "fill" or last == "stroke")
+            if List::at(segs, 0) == "gpui" or r3_has_gpui_sym("PathBuilder", st)
+              return "gpui::PathBuilder"
           if (segs.len() >= 2 and List::at(segs, segs.len() - 2) == "SharedString") or last == "lower_ascii" or last == "trim" or last == "upper" or last == "to_string"
             return "string"
           if last == "new" or last == "with_capacity"
@@ -572,7 +581,7 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
       match r2_j_get(ex, "receiver")
         Some(rv) => return r3_infer_expr_kind(rv, self_ty, st)
         None => ()
-    if m == "as_list"
+    if ["as_list", "to_le_bytes", "to_be_bytes"].contains(m)
       return "list"
     if m == "as_map"
       return "map"

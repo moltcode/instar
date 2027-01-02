@@ -365,7 +365,7 @@ static void svg_end(void *canvas) {
     cairo_destroy(ctx);
 }
 
-static const SvgBackend svg_backend = {svg_begin, svg_draw, svg_end};
+const SvgBackend ui_svg_backend = {svg_begin, svg_draw, svg_end};
 
 static cairo_user_data_key_t svg_image_key;
 
@@ -385,7 +385,7 @@ cairo_surface_t *ui_cairo_asset(UiDraw d, int scale) {
         free(path);
         return image;
     }
-    SvgImage *svg = ui_svg_image(d, scale, &svg_backend);
+    SvgImage *svg = ui_svg_image(d, scale, &ui_svg_backend);
     if (!svg) return NULL;
     int w = ui_svg_width(svg), h = ui_svg_height(svg);
     cairo_surface_t *image = cairo_image_surface_create_for_data((unsigned char *)ui_svg_pixels(svg),

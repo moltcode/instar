@@ -141,6 +141,11 @@ pub fn text_width(value: String, size: Int) -> Int
 pub fn frame(root: Node, width: Int, height: Int, input: Interaction) -> Frame
   layout_with_font(root, width, height, input, ui::native_text_width)
 
+extern fn ui::native_rasterize_svg(data: Bytes, width: Int, height: Int) -> Option<Bytes>
+
+pub fn rasterize_svg(data: Bytes, width: Int, height: Int) -> Option<Bytes>
+  ui::native_rasterize_svg(data, width, height)
+
 extern fn ui::native_add_font(data: Bytes) -> Bool
 
 pub fn add_font(data: Bytes) -> Bool

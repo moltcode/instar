@@ -509,7 +509,32 @@ impl Converter {
             .as_ref()
             .map(|wc| wc.predicates.iter().map(|p| compact_tokens(p, 160)).collect())
             .unwrap_or_default();
-        GenericsAst { params, where_preds }
+        let mut callable_bounds = Vec::new();
+        for param in g.type_params() {
+            if let Some(ty) = self.convert_callable_bound(&param.bounds) {
+                callable_bounds.push(CallableBoundAst { name: param.ident.to_string(), ty });
+            }
+        }
+        if let Some(clause) = &g.where_clause {
+            for predicate in &clause.predicates {
+                let syn::WherePredicate::Type(predicate) = predicate else {
+                    continue;
+                };
+                let Type::Path(path) = &predicate.bounded_ty else {
+                    continue;
+                };
+                if path.qself.is_some() {
+                    continue;
+                }
+                let Some(name) = path.path.get_ident() else {
+                    continue;
+                };
+                if let Some(ty) = self.convert_callable_bound(&predicate.bounds) {
+                    callable_bounds.push(CallableBoundAst { name: name.to_string(), ty });
+                }
+            }
+        }
+        GenericsAst { params, where_preds, callable_bounds }
     }
 
     fn convert_sig(&mut self, sig: &syn::Signature) -> FnSigAst {
@@ -706,6 +731,9 @@ impl Converter {
             },
             Type::ImplTrait(it) => {
                 self.markers.has_traits = true;
+                if let Some(ty) = self.convert_future_bound(&it.bounds) {
+                    return ty;
+                }
                 let (elems, ret) = self.extract_fn_trait_sig(&it.bounds);
                 let args = if elems.is_empty() && ret.is_none() {
                     self.extract_first_trait_args(&it.bounds)
@@ -725,6 +753,9 @@ impl Converter {
             Type::TraitObject(to) => {
                 self.markers.has_traits = true;
                 self.markers.has_dyn_trait = true;
+                if let Some(ty) = self.convert_future_bound(&to.bounds) {
+                    return ty;
+                }
                 let (elems, ret) = self.extract_fn_trait_sig(&to.bounds);
                 let args = if elems.is_empty() && ret.is_none() {
                     self.extract_first_trait_args(&to.bounds)
@@ -1312,6 +1343,44 @@ impl Converter {
             }
         }
         Vec::new()
+    }
+
+    fn convert_future_bound(
+        &mut self,
+        bounds: &Punctuated<TypeParamBound, Token![+]>,
+    ) -> Option<TypeAst> {
+        for bound in bounds {
+            let TypeParamBound::Trait(bound) = bound else { continue };
+            let Some(segment) = bound.path.segments.last() else { continue };
+            if segment.ident != "Future" {
+                continue;
+            }
+            if let PathArguments::AngleBracketed(args) = &segment.arguments {
+                for arg in &args.args {
+                    if let GenericArgument::AssocType(assoc) = arg {
+                        if assoc.ident == "Output" {
+                            return Some(TypeAst {
+                                kind: "future".to_string(),
+                                elem: Some(Box::new(self.convert_type(&assoc.ty))),
+                                ..Default::default()
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    fn convert_callable_bound(
+        &mut self,
+        bounds: &Punctuated<TypeParamBound, Token![+]>,
+    ) -> Option<TypeAst> {
+        let (elems, ret) = self.extract_fn_trait_sig(bounds);
+        if ret.is_some() {
+            return Some(TypeAst { kind: "fn_ptr".to_string(), elems, ret, ..Default::default() });
+        }
+        self.convert_future_bound(bounds)
     }
 
     fn extract_fn_trait_sig(

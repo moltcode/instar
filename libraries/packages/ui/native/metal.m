@@ -492,7 +492,7 @@ static void svg_end(void *canvas) {
     CGContextRelease(canvas);
 }
 
-static const SvgBackend svg_backend = {svg_begin, svg_draw, svg_end};
+const SvgBackend ui_svg_backend = {svg_begin, svg_draw, svg_end};
 
 static bool paint_path(CGContextRef ctx, UiDraw draw, size_t width, size_t height) {
     CGContextTranslateCTM(ctx, 0, height);
@@ -533,7 +533,7 @@ static id<MTLTexture> upload_texture(id<MTLDevice> device, MTLPixelFormat format
 
 static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale) {
     if (d.kind == UI_SVG || d.kind == UI_SVG_PATH) {
-        SvgImage *svg = ui_svg_image(d, scale, &svg_backend);
+        SvgImage *svg = ui_svg_image(d, scale, &ui_svg_backend);
         if (!svg) return nil;
         id<MTLTexture> texture = upload_texture(device, MTLPixelFormatBGRA8Unorm, ui_svg_width(svg),
                                                 ui_svg_height(svg), ui_svg_pixels(svg));

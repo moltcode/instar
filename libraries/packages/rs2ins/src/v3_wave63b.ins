@@ -7,13 +7,10 @@ fn r3b_bytes_helper_source() -> String
   let lines = [
     "// Byte-slice and Result-map helpers emitted by rs2ins v3 (opt-in).",
     "fn rs_bytes_from_list(xs: List<Int>) -> Bytes",
-    "  let b = bytes::builder()",
-    "  for x in xs",
-    "    bytes::push_u8(b, x & 255)",
-    "  bytes::finish(b)",
+    "  bytes::from_list(xs)",
     "",
     "fn rs_bytes_to_list(data: Bytes) -> List<Int>",
-    "  List::build(data.len(), |i| data[i])",
+    "  bytes::to_list(data)",
     "",
     "fn rs_bytes_rev(data: Bytes) -> Bytes",
     "  let n = data.len()",
@@ -279,6 +276,9 @@ fn r3b_struct_pat_enum_key(pat: Json, self_ty: String, st: R2State) -> Option<(S
   if r2_j_str(pat, "kind") != "struct"
     return None
   let segs = r2_join_path(pat, "path").map { if it == "Self" and self_ty != "" { r3_base_type_name(self_ty) } else { it } }
+  match r2_dep_named_variant(segs, st)
+    Some((variant, payload)) => return Some((variant, payload))
+    None => ()
   let tag = r2_last_seg(segs)
   let owner = if segs.len() >= 2
     r3_resolve_type_name(List::at(segs, segs.len() - 2), st)
@@ -689,20 +689,44 @@ fn r3b_scan_ref_arg_expr(ex: Json, self_ty: String, st: R2State, out: Map<String
     _ => ()
   cur
 
-fn r3b_lower_ref_call_args(callee: Json, args: List<Json>, self_ty: String, st: R2State) -> (List<String>, List<String>, R2State)
-  let (codes, prelude, lowered) = r2_lower_args(args, self_ty, st)
-  if st.ref_fn_params.len() == 0 or not codes.any { ends_with(it, ".get()") } { return (codes, prelude, lowered) }
-  let name = r3b_ref_callee(callee, self_ty, st)
-  var result: List<String> = []
+fn r2_record_call_param_types(sig: Json, st: R2State) -> R2State
+  let name = r3_resolve_fn_name(r2_j_str(sig, "name"), st)
+  let (bounds, scope) = r64d_apply_callable_bounds(sig, "", st)
+  var fields = st.field_kinds
   var index = 0
-  for code in codes
-    let pass_ref = st.ref_fn_params.contains(name + "::" + text(index))
-    if pass_ref and ends_with(code, ".get()")
-      result = result.push(text::slice(code, 0, code.len() - 6))
-    else
-      result = result.push(code)
+  for param in r2_j_arr(sig, "params")
+    match r2_j_get(param, "ty")
+      Some(ty) =>
+        let kind = r2_j_str(ty, "kind")
+        let raw = r2_j_str(ty, "name")
+        if ["impl_trait", "dyn_trait", "slice", "array", "fn_ptr", "ref"].contains(kind) or ["Bytes", "BytesMut", "Vec"].contains(raw) or bounds.contains(raw)
+          let lowered = r2_lower_type(ty, "", scope)
+          if starts_with(lowered.code, "fn(") or starts_with(lowered.code, "Task<") or ["Bytes", "List<Int>"].contains(lowered.code)
+            fields = fields.insert("__call_param__::" + name + "::" + text(index), lowered.code)
+      None => ()
     index = index + 1
-  (result, prelude, lowered)
+  R2State { ..st, field_kinds: fields }
+
+fn r3b_lower_ref_call_args(callee: Json, args: List<Json>, self_ty: String, st: R2State) -> (List<String>, List<String>, R2State)
+  let name = r3b_ref_callee(callee, self_ty, st)
+  var codes: List<String> = []
+  var prelude: List<String> = []
+  var cur = st
+  var index = 0
+  for arg in args
+    let key = name + "::" + text(index)
+    let expected = cur.field_kinds.get("__call_param__::" + key).unwrap_or("")
+    let kind = r2_j_str(arg, "kind")
+    let scoped_ret = if expected != "" and (kind == "closure" or kind == "async") { expected } else { cur.expected_ret_ty }
+    let lowered = r2_lower_expr(arg, self_ty, R2State { ..cur, expected_ret_ty: scoped_ret }, false)
+    let (code, adapted) = r2_coerce_byte_collection(expected, arg, lowered.code, self_ty, lowered.state)
+    let pass_ref = st.ref_fn_params.contains(key)
+    let value = if pass_ref and ends_with(code, ".get()") { r64f_drop_suffix(code, 6) } else { code }
+    codes = codes + [value]
+    prelude = prelude + lowered.prelude
+    cur = R2State { ..adapted, expected_ret_ty: cur.expected_ret_ty }
+    index = index + 1
+  (codes, prelude, cur)
 
 fn r3b_resolve_mod_alias(seg0: String, st: R2State) -> Option<String>
   match st.mod_aliases.get(seg0)
@@ -809,22 +833,12 @@ fn r3b_lower_bytes_method(rkind: String, r_code: String, r_pre: List<String>, mn
     let arg_c = if ak == "list" { "rs_bytes_from_list(" + List::at(ac, 0) + ")" } else { List::at(ac, 0) }
     let s2 = if ak == "list" { R2State { ..s1, needs_bytes_helper: true } } else { s1 }
     return Some(r2_expr_ok_pre(r2_add_import(s2, "std::bytes"), r3b_assign_bytes_expr(r_code, "bytes::concat(" + rv + ", " + arg_c + ")", s2), r_pre + ap))
-  if mname == "to_be_bytes" and margs.len() == 0
-    let cast_ty = if r2_j_str(recv_ast, "kind") == "cast"
-      match r2_j_get(recv_ast, "ty")
-        Some(t) => r2_j_str(t, "name")
-        None => ""
-    else
-      ""
-    if cast_ty == "u16" or cast_ty == "i16"
-      return Some(r2_expr_ok_pre(R2State { ..st, needs_bytes_helper: true }, "rs_bytes_u16_be(" + rv + ")", r_pre))
-    if cast_ty == "u32" or cast_ty == "i32"
-      return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), "bytes::u32_be(" + rv + ")", r_pre))
-    return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), "bytes::u64_be(" + rv + ")", r_pre))
-  if mname == "truncate" and margs.len() == 1
+  if mname == "truncate" and margs.len() == 1 and (rkind == "list" or rkind == "string" or is_bytes_recv)
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
-    if rkind == "list" or r64n_is_list_slice_expr(recv_ast, r_code, rkind, self_ty, s1)
+    if rkind == "list"
       return Some(r2_expr_ok_pre(r2_add_import(s1, "std::list"), r3b_assign_bytes_expr(r_code, "list::take(" + rv + ", " + List::at(ac, 0) + ")", s1), r_pre + ap))
+    if is_bytes_recv
+      return Some(r2_expr_ok_pre(r2_add_import(s1, "std::bytes"), r3b_assign_bytes_expr(r_code, "bytes::take(" + rv + ", " + List::at(ac, 0) + ").unwrap_or(" + rv + ")", s1), r_pre + ap))
     return Some(r2_expr_ok_pre(r2_add_import(s1, "std::text"), r3b_assign_bytes_expr(r_code, "text::slice(" + rv + ", 0, " + List::at(ac, 0) + ")", s1), r_pre + ap))
   None
 
@@ -879,10 +893,6 @@ fn r3b_lower_math_method(recv_code: String, method: String, acodes: List<String>
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "math::is_nan(" + recv_code + ")", apre))
   if method == "is_finite" and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(st1, "std::math"), "(not math::is_nan(" + recv_code + ") and not math::is_inf(" + recv_code + "))", apre))
-  if method == "wrapping_add" and acodes.len() == 1
-    return Some(r2_expr_ok_pre(st1, "(" + recv_code + " + " + arg_str + ")", apre))
-  if method == "wrapping_mul" and acodes.len() == 1
-    return Some(r2_expr_ok_pre(st1, "(" + recv_code + " * " + arg_str + ")", apre))
   if method == "checked_add" and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, "Some(" + recv_code + " + " + arg_str + ")", apre))
   if method == "is_multiple_of" and acodes.len() == 1

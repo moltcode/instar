@@ -1,5 +1,6 @@
 #include "instar_ffi.h"
 #include "ui.h"
+#include "svg_render.h"
 #include <pthread.h>
 
 #include <math.h>
@@ -453,6 +454,23 @@ typedef struct ImageIdentity {
     size_t size;
     uint8_t pixels[];
 } ImageIdentity;
+
+V ui_native_rasterize_svg(int argc, V *args) {
+    if (argc != 3) return instar_ffi_none();
+    size_t length;
+    const uint8_t *markup = instar_ffi_as_bytes(args[0], &length);
+    int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
+    uint8_t *rgba = ui_svg_rgba(markup, length, width, height);
+    if (!rgba) return instar_ffi_none();
+
+    V bytes = instar_ffi_bytes(rgba, (size_t)width * (size_t)height * 4);
+    free(rgba);
+    LmFrame frame = {lm_top, &bytes, 1};
+    lm_top = &frame;
+    V result = instar_ffi_some(bytes);
+    lm_top = frame.prev;
+    return result;
+}
 
 V ui_native_image_handle(int argc, V *args) {
     (void)argc;

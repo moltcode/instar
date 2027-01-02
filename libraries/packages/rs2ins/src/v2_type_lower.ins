@@ -111,6 +111,12 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       return R2TypeOut { code: "Unit", state: st }
     let (parts, st1) = r2_lower_type_list(elems, self_ty, st)
     return R2TypeOut { code: "(" + text::join(parts, ", ") + ")", state: st1 }
+  if kind == "future"
+    match r2_j_get(ty, "elem")
+      Some(inner) =>
+        let ret = r2_lower_type(inner, self_ty, st)
+        return R2TypeOut { code: "Task<" + ret.code + ">", state: r2_add_import(ret.state, "std::task") }
+      None => return R2TypeOut { code: "Task<Json>", state: r2_add_import(r2_add_import(st, "std::task"), "std::json") }
   if kind == "fn_ptr"
     let (params, st1) = r2_lower_type_list(r2_j_arr(ty, "elems"), self_ty, st)
     let ret = match r2_j_get(ty, "ret")
@@ -126,7 +132,7 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
     let raw = r2_j_str(ty, "raw")
     if raw == "dyn Any" or raw == "dyn Any + Send + Sync" or raw == "dyn std :: any :: Any" or raw.contains("dyn Any")
       return R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") }
-    if raw.contains("Future") or raw.contains("Output =") or raw.contains("Output=")
+    if not r2_j_is_some(ty, "ret") and (raw.contains("Future") or raw.contains("Output =") or raw.contains("Output="))
       return R2TypeOut { code: "Task<Json>", state: r2_add_import(r2_add_import(st, "std::task"), "std::json") }
     if raw.contains("error :: Error") or raw.contains("error::Error")
       return R2TypeOut { code: "String", state: st }
@@ -193,6 +199,9 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   let smart = r2_j_str(ty, "smart_ptr")
 
   if path.len() <= 1
+    match st.type_aliases.get("__callable__::" + name)
+      Some(code) => return R2TypeOut { code: code, state: st }
+      None => ()
     match st.type_aliases.get(name)
       Some(param) if starts_with(param, "$") => return R2TypeOut { code: param, state: st }
       _ => ()
@@ -273,6 +282,11 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
 
   if (smart == "box" or smart == "rc" or smart == "arc" or smart == "cow") and args.len() >= 1
     return r2_lower_type(List::at(args, 0), self_ty, st)
+  if name == "Bound" and args.len() == 1 and not is_local_type
+    let qualified = r2_std_path(path, st)
+    if qualified == "std::ops::Bound" or qualified == "core::ops::Bound" or qualified == "Bound"
+      let inner = r2_lower_type(List::at(args, 0), self_ty, st)
+      return R2TypeOut { code: "ops::Bound<" + inner.code + ">", state: r2_add_import(inner.state, "std::ops") }
   if name == "Range" and args.len() == 1
     let rt = r2_lower_type(List::at(args, 0), self_ty, st)
     return R2TypeOut { code: "(" + rt.code + ", " + rt.code + ")", state: rt.state }

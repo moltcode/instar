@@ -162,6 +162,14 @@ pub struct GenericsAst {
     pub params: Vec<GenericParamAst>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub where_preds: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callable_bounds: Vec<CallableBoundAst>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CallableBoundAst {
+    pub name: String,
+    pub ty: TypeAst,
 }
 
 impl GenericsAst {

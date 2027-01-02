@@ -567,10 +567,18 @@ fn r64e_export_pub_field_meta(cat: R3CrateCatalog) -> (Map<String, String>, Map<
       Some(final_t) =>
         pub_type_set = pub_type_set.insert(final_t, true)
       None => ()
+  var public_payloads: Map<String, Bool> = Map::new()
+  for key in map::keys(cat.enum_companions)
+    let parts = text::split(key, "::")
+    if parts.len() == 2 and pub_type_set.get(List::at(parts, 0)) == Some(true)
+      match cat.enum_companions.get(key)
+        Some(payload) =>
+          public_payloads = public_payloads.insert(payload, true)
+        None => ()
   var pfk: Map<String, String> = Map::new()
   for fk in map::keys(cat.field_kinds)
     let owner = List::at(text::split(fk, "::"), 0)
-    if pub_type_set.get(owner) == Some(true)
+    if pub_type_set.get(owner) == Some(true) or public_payloads.get(owner) == Some(true)
       pfk = match cat.field_kinds.get(fk)
         Some(v) => pfk.insert(fk, v)
         None => pfk
@@ -784,3 +792,17 @@ fn r64e_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
       let s_f2 = if starts_with(rhs_f, "rs_list_insert(") { r2_add_import(r2_add_import(R2State { ..s_f, needs_position_helper: true }, "std::list"), "std::text") } else { s_f }
       return Some(r64e_assign_recv_ast(recv, r_code, rhs_f, self_ty, s_f2, r_pre + ap_f))
   None
+
+fn r2_dep_named_variant(segs: List<String>, st: R2State) -> Option<(String, String)>
+  if segs.len() < 2 { return None }
+  let owner_path = list::take(segs, segs.len() - 1)
+  let owner = match r64_resolve_dep_type_segs(owner_path, st)
+    Some((qualified, _)) => qualified
+    None => r3_resolve_type_name(r2_last_seg(owner_path), st)
+  let raw_variant = r2_last_seg(segs)
+  match st.dep_enum_variants.get(owner + "::" + raw_variant + "::payload")
+    Some(payload) =>
+      match r64e_lookup_enum_variant(owner, raw_variant, st)
+        Some(variant) => Some((variant, payload))
+        None => None
+    None => None

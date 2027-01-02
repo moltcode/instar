@@ -154,13 +154,13 @@ fn r64f_lookup_free_fn_ret_kind(segs: List<String>, last: String, st: R2State) -
     None => ()
   None
 
-fn r64f_is_known_ok_method(rkind: String, st: R2State) -> Bool
+fn r64f_is_known_result_named_method(rkind: String, method: String, st: R2State) -> Bool
   let base = r3_base_type_name(rkind)
   if base == "" or base == "result" or base == "Result"
     return false
-  if st.inherent_methods.get(base + "::ok") == Some(true)
+  if st.inherent_methods.get(base + "::" + method) == Some(true)
     return true
-  match r64f_lookup_fn_ret_kind(base, "ok", st)
+  match r64f_lookup_fn_ret_kind(rkind, method, st)
     Some(_) => return true
     None => ()
   false

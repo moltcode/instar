@@ -1,4 +1,6 @@
+import std::bytes
 import std::env
+import std::int
 import std::notify
 import std::task
 import std::watch
@@ -765,3 +767,18 @@ test wave15_notify_broadcast_and_single_stored_permit
   assert(task::await(notify.notified(), 1s) == Ok(()))
   assert(match task::await(notify.notified(), 20ms) { Err(_) => true, Ok(_) => false })
   notify.close()
+
+test endian_bytes_and_wrapping_integers
+  let signed_min = -9223372036854775807 - 1
+  let encoded = bytes::to_be_bytes(signed_min, 8)
+  assert(bytes::to_list(encoded) == [128, 0, 0, 0, 0, 0, 0, 0])
+  assert(bytes::from_be_bytes(encoded, 8, true) == signed_min)
+  assert(bytes::from_le_bytes(bytes::from_list([254, 255]), 2, true) == -2)
+  assert(bytes::from_le_bytes(bytes::from_list([254, 255]), 2, false) == 65534)
+  assert(bytes::to_list(bytes::to_le_bytes(16909060, 4)) == [4, 3, 2, 1])
+  assert(int::wrapping_add(9223372036854775807, 1, 64, true) == signed_min)
+  assert(int::wrapping_sub(signed_min, 1, 64, true) == 9223372036854775807)
+  assert(int::wrapping_mul(4611686018427387904, 4, 64, true) == 0)
+  assert(int::wrapping_neg(255, 8, false) == 1)
+  assert(int::wrapping_shl(1, 9, 8, false) == 2)
+  assert(int::wrapping_shr(-1, 1, 64, false) == 9223372036854775807)

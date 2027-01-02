@@ -360,6 +360,9 @@ fn r64c_lower_method_ext(recv_ast: Json, r_eff_kind: String, r_code: String, r_p
     let a0_ex = List::at(margs, 0)
     let (ac, ap, s1) = r2_lower_args(margs, self_ty, st)
     let rhs = List::at(ac, 0)
+    if r_eff_kind == "bytes" and r3_infer_expr_kind(a0_ex, self_ty, s1) != "option"
+      let (data, cur) = r2_coerce_byte_collection("Bytes", a0_ex, rhs, self_ty, s1)
+      return Some(r64e_assign_recv_ast(recv_ast, r_code, "bytes::concat(" + r_code + ", " + data + ")", self_ty, r2_add_import(cur, "std::bytes"), r_pre + ap))
     if r3_infer_expr_kind(a0_ex, self_ty, s1) == "option" or r64f_is_option_temp(rhs) or r64f_is_option_map_expr(a0_ex, self_ty, s1)
       let upd_ex = r64e_assign_recv_ast(recv_ast, r_code, r_code + " + [_ex]", self_ty, s1, [])
       let m_stmt = "match " + rhs + "\n  Some(_ex) =>\n    " + upd_ex.code + "\n  None => ()"

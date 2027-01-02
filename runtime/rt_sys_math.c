@@ -128,3 +128,18 @@ V instar_math_lcm(int n, V *args) {
     if (a / gcd > INT64_MAX / b) lm_fail("integer overflow");
     return vi((int64_t)(a / gcd * b));
 }
+
+V instar_int_wrapping_add(int n, V *args) {
+    (void)n;
+    return vi((int64_t)((uint64_t)args[0].i + (uint64_t)args[1].i));
+}
+
+V instar_int_wrapping_sub(int n, V *args) {
+    (void)n;
+    return vi((int64_t)((uint64_t)args[0].i - (uint64_t)args[1].i));
+}
+
+V instar_int_wrapping_mul(int n, V *args) {
+    (void)n;
+    return vi((int64_t)((uint64_t)args[0].i * (uint64_t)args[1].i));
+}

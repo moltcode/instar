@@ -112,6 +112,7 @@ struct R2State
   enum_self_var: String
   gpui_symbols: Map<String, Bool>
   expected_ret_ty: String
+  loop_result: String
   cur_fn_name: String
   current_mut_self: Bool
   needs_ref_helper: Bool
@@ -253,6 +254,7 @@ fn r2_new_state(opts: LowerOptions) -> R2State
     enum_self_var: "",
     gpui_symbols: Map::new(),
     expected_ret_ty: "",
+    loop_result: "",
     cur_fn_name: "",
     current_mut_self: false,
     needs_ref_helper: false,

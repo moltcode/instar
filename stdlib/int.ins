@@ -1,0 +1,33 @@
+extern fn instar_int_wrapping_add(a: Int, b: Int) -> Int
+extern fn instar_int_wrapping_sub(a: Int, b: Int) -> Int
+extern fn instar_int_wrapping_mul(a: Int, b: Int) -> Int
+
+fn int::narrow(value: Int, bits: Int, signed: Bool) -> Int
+  if bits < 1 or bits > 64 { panic("invalid integer bit width") }
+  if bits == 64 { return value }
+  if signed
+    let shift = 64 - bits
+    return (value << shift) >> shift
+  value & (9223372036854775807 >> (63 - bits))
+
+fn int::wrapping_add(a: Int, b: Int, bits: Int, signed: Bool) -> Int
+  int::narrow(instar_int_wrapping_add(a, b), bits, signed)
+
+fn int::wrapping_sub(a: Int, b: Int, bits: Int, signed: Bool) -> Int
+  int::narrow(instar_int_wrapping_sub(a, b), bits, signed)
+
+fn int::wrapping_mul(a: Int, b: Int, bits: Int, signed: Bool) -> Int
+  int::narrow(instar_int_wrapping_mul(a, b), bits, signed)
+
+fn int::wrapping_neg(a: Int, bits: Int, signed: Bool) -> Int
+  int::wrapping_sub(0, a, bits, signed)
+
+fn int::wrapping_shl(a: Int, b: Int, bits: Int, signed: Bool) -> Int
+  if bits < 1 or bits > 64 { panic("invalid integer bit width") }
+  int::narrow(a << ((b & 4294967295) % bits), bits, signed)
+
+fn int::wrapping_shr(a: Int, b: Int, bits: Int, signed: Bool) -> Int
+  let value = int::narrow(a, bits, signed)
+  let shift = (b & 4294967295) % bits
+  if shift == 0 or signed or bits < 64 { return value >> shift }
+  (value >> shift) & (9223372036854775807 >> (shift - 1))

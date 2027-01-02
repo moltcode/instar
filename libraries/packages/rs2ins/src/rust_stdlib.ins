@@ -6,7 +6,7 @@ fn r2_std_use_alias(entry: Json, aliases: Map<String, String>) -> Map<String, St
   let segs = r2_join_path(entry, "path")
   if segs.len() == 0 or r2_j_bool(entry, "is_glob")
     return aliases
-  if not ["url", "uuid", "base64", "serde_json", "x25519_dalek", "std", "tokio"].contains(List::at(segs, 0))
+  if not ["url", "uuid", "base64", "serde_json", "x25519_dalek", "std", "core", "tokio", "bytes"].contains(List::at(segs, 0))
     return aliases
   let path = if r2_last_seg(segs) == "self" and segs.len() > 1
     list::take(segs, segs.len() - 1)
@@ -44,6 +44,7 @@ fn r2_x25519_kind(ty: Json, st: R2State) -> String
 
 fn r2_std_type(path: List<String>, st: R2State) -> Option<R2TypeOut>
   match r2_std_path(path, st)
+    "bytes::Bytes" | "bytes::BytesMut" => Some(R2TypeOut { code: "Bytes", state: st })
     "url::Url" => Some(R2TypeOut { code: "Url", state: r2_add_import(st, "std::url") })
     "url::ParseError" => Some(R2TypeOut { code: "String", state: st })
     "uuid::Uuid" => Some(R2TypeOut { code: "String", state: st })
@@ -76,6 +77,14 @@ fn r2_std_call(path: List<String>, types: List<Json>, args: List<Json>, acodes: 
     return None
   let code = List::at(acodes, 0)
   let arg = List::at(args, 0)
+  let method = r2_last_seg(path)
+  if path.len() >= 2 and ["from_le_bytes", "from_be_bytes"].contains(method)
+    let owner = List::at(path, path.len() - 2)
+    let width = r2_rust_int_bytes(owner)
+    if width > 0
+      let data = if r64l_is_bytes_arg(arg, code, self_ty, st) { code } else { "bytes::from_list(" + code + ")" }
+      let call = "bytes::" + method + "(" + data + ", " + text(width) + ", " + (if starts_with(owner, "i") { "true" } else { "false" }) + ")"
+      return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), call, pre))
   if name == "url::Url::parse"
     return Some(r2_expr_ok_pre(r2_add_import(st, "std::url"), "url::parse(" + code + ")", pre))
   if name == "serde_json::from_slice"
@@ -185,3 +194,131 @@ fn r2_base64_method(recv: Json, method: String, args: List<Json>, self_ty: Strin
     return Some(r2_expr_ok_pre(next, tmp + "_result", output.prelude + [code]))
   let code = "let " + tmp + "_result = " + checked
   Some(r2_expr_ok_pre(cur, tmp + "_result", output.prelude + ["let " + tmp + " = " + output.code, code]))
+
+fn r2_rust_int_bytes(name: String) -> Int
+  match name
+    "i8" | "u8" => 1
+    "i16" | "u16" => 2
+    "i32" | "u32" => 4
+    "i64" | "u64" | "isize" | "usize" => 8
+    _ => 0
+
+fn r2_rust_int_kind(ex: Json, st: R2State) -> String
+  let kind = r2_j_str(ex, "kind")
+  if kind == "path"
+    return st.var_types.get("__rust_int__::" + r2_safe_ident(r2_last_seg(r2_join_path(ex, "path")))).unwrap_or("")
+  if kind == "cast"
+    return match r2_j_get(ex, "ty")
+      Some(ty) => r2_j_str(ty, "name")
+      None => ""
+  if kind == "call"
+    let receiver = r2_j_get(ex, "receiver").unwrap_or(Null)
+    let path = r2_join_path(receiver, "path")
+    if path.len() >= 2 and ["from_le_bytes", "from_be_bytes"].contains(r2_last_seg(path))
+      return List::at(path, path.len() - 2)
+  if kind == "lit"
+    return match r2_j_get(ex, "lit")
+      Some(lit) => if r2_j_str(lit, "kind") == "byte" { "u8" } else { r2_j_str(lit, "suffix") }
+      None => ""
+  if kind == "paren" or kind == "unary"
+    return match r2_j_get(ex, "expr")
+      Some(inner) => r2_rust_int_kind(inner, st)
+      None => ""
+  if kind == "method_call" and starts_with(r2_j_str(ex, "name"), "wrapping_")
+    return match r2_j_get(ex, "receiver")
+      Some(inner) => r2_rust_int_kind(inner, st)
+      None => ""
+  ""
+
+fn r2_record_rust_int(name: String, kind: String, st: R2State) -> R2State
+  let key = "__rust_int__::" + name
+  let types = if r2_rust_int_bytes(kind) > 0 { st.var_types.insert(key, kind) } else { st.var_types.remove(key) }
+  R2State { ..st, var_types: types }
+
+fn r2_std_integer_method(recv: Json, recv_code: String, pre: List<String>, name: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  let encode = ["to_le_bytes", "to_be_bytes"].contains(name) and args.len() == 0
+  let wrapping = (["wrapping_add", "wrapping_sub", "wrapping_mul", "wrapping_shl", "wrapping_shr"].contains(name) and args.len() == 1) or (name == "wrapping_neg" and args.len() == 0)
+  if not encode and not wrapping { return None }
+  let rust_ty = r2_rust_int_kind(recv, st)
+  let width = r2_rust_int_bytes(rust_ty)
+  let recv_kind = r3_infer_expr_kind(recv, self_ty, st)
+  if width == 0 and recv_kind != "" and recv_kind != "int" { return None }
+  let byte_count = if width == 0 { 8 } else { width }
+  if encode
+    let code = "bytes::to_list(bytes::" + name + "(" + recv_code + ", " + text(byte_count) + "))"
+    return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), code, pre))
+  let (codes, arg_pre, cur) = r2_lower_args(args, self_ty, st)
+  let rhs = if codes.len() == 0 { "" } else { ", " + List::at(codes, 0) }
+  let code = "int::" + name + "(" + recv_code + rhs + ", " + text(byte_count * 8) + ", " + (if starts_with(rust_ty, "u") { "false" } else { "true" }) + ")"
+  Some(r2_expr_ok_pre(r2_add_import(cur, "std::int"), code, pre + arg_pre))
+
+fn r2_is_std_bound_variant(path: List<String>, st: R2State) -> Bool
+  let name = r2_last_seg(path)
+  if path.len() < 2 or not ["Included", "Excluded", "Unbounded"].contains(name) { return false }
+  let owner = r2_std_path(list::take(path, path.len() - 1), st)
+  owner == "std::ops::Bound" or owner == "core::ops::Bound" or (owner == "Bound" and st.known_types.get("Bound") == None and st.type_renames.get("Bound") == None)
+
+fn r2_from_method_name(source: String) -> String
+  let separated = text::replace(text::replace(source, "::", "_"), "<", "_")
+  let clean = text::replace(text::replace(text::replace(text::replace(separated, ">", ""), ",", "_"), " ", ""), "(", "tuple_")
+  "from_" + text::lower_ascii(text::replace(clean, ")", ""))
+
+fn r2_from_impl_method(item: Json, st: R2State) -> Option<String>
+  let trait_path = r2_j_get(item, "trait_path").unwrap_or(Null)
+  let args = r2_j_arr(trait_path, "args")
+  if args.len() != 1 { return None }
+  let source = List::at(args, 0)
+  let lowered = r2_lower_type(source, "", st)
+  let base = r2_last_seg(text::split(lowered.code, "::"))
+  let name = if r2_j_str(source, "kind") == "ref" { "ref_" + base } else { base }
+  Some(r2_from_method_name(name))
+
+fn r2_resolve_call_owner(path: List<String>, self_ty: String, st: R2State) -> String
+  match r64_resolve_dep_type_segs(path, st)
+    Some((qualified, _)) => qualified
+    None =>
+      let short = r2_last_seg(path)
+      if short == "Self" { r3_base_type_name(self_ty) } else { r3_resolve_type_name(short, st) }
+
+fn r2_find_conversion(owner: String, arg: Json, self_ty: String, st: R2State) -> Option<String>
+  if owner == "" { return None }
+  let inferred = r3_infer_expr_kind(arg, self_ty, st)
+  let literal = r2_j_get(arg, "lit").unwrap_or(Null)
+  let source_kind = if inferred == "" { r2_j_str(literal, "kind") } else { inferred }
+  let source = match source_kind
+    "int" | "byte" => "Int"
+    "float" => "Float"
+    "bool" => "Bool"
+    "string" | "str" | "char" => "String"
+    "bytes" => "Bytes"
+    _ => r2_last_seg(text::split(inferred, "::"))
+  if source == "" { return None }
+  let from = if r2_j_str(arg, "kind") == "ref" { "ref_" + source } else { source }
+  let candidate = owner + "::" + r2_from_method_name(from)
+  let key = "__from__::" + candidate
+  if st.fn_ret_kinds.get(key) != None or st.dep_fn_ret_kinds.get(key) != None
+    return Some(candidate)
+  if st.dep_fns.get(candidate) != None
+    return Some(candidate)
+  None
+
+fn r2_coerce_byte_collection(expected: String, expr: Json, code: String, self_ty: String, st: R2State) -> (String, R2State)
+  if expected != "Bytes" and expected != "List<Int>" { return (code, st) }
+  let is_bytes = r64l_is_bytes_arg(expr, code, self_ty, st)
+  if expected == "Bytes" and starts_with(code, "bytes::to_list(") and ends_with(code, ")")
+    return (r64f_drop_suffix(r64f_drop_prefix(code, 15), 1), st)
+  if expected == "Bytes" and not is_bytes and (starts_with(code, "[") or starts_with(code, "List::build(") or r3_infer_expr_kind(expr, self_ty, st) == "list")
+    return ("bytes::from_list(" + code + ")", r2_add_import(st, "std::bytes"))
+  if expected == "List<Int>" and is_bytes
+    return ("bytes::to_list(" + code + ")", r2_add_import(st, "std::bytes"))
+  (code, st)
+
+fn r2_lower_value_with_conversion(expr: Json, expected: String, self_ty: String, st: R2State, stmt_pos: Bool) -> R2ExprOut
+  if expected != "" and r2_j_str(expr, "kind") == "method_call" and r2_j_str(expr, "name") == "into" and r2_j_arr(expr, "args").len() == 0
+    let receiver = r2_j_get(expr, "receiver").unwrap_or(Null)
+    match r2_find_conversion(r3_base_type_name(expected), receiver, self_ty, st)
+      Some(method) =>
+        let lowered = r2_lower_expr(receiver, self_ty, r64_note_dep_import(method, st), false)
+        return r2_expr_ok_pre(lowered.state, method + "(" + lowered.code + ")", lowered.prelude)
+      None => ()
+  r2_lower_expr(expr, self_ty, st, stmt_pos)

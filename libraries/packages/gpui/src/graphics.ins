@@ -94,6 +94,11 @@ pub fn RenderImage::new(width: Int, height: Int, rgba: Bytes) -> Result<RenderIm
     return Err("invalid RGBA image dimensions or byte count")
   Ok(RenderImage { width, height, pixels: rgba, handle: gpui::native_image_handle(width, height, rgba) })
 
+pub fn RenderImage::from_svg(data: Bytes, width: Int, height: Int) -> Result<RenderImage, String>
+  match ui::rasterize_svg(data, width, height)
+    Some(rgba) => RenderImage::new(width, height, rgba)
+    None => Err("invalid SVG or raster dimensions")
+
 pub fn RenderImage::size(self) -> Size<Pixels>
   size(px(self.width.to_float()), px(self.height.to_float()))
 

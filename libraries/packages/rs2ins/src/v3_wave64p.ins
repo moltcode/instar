@@ -358,7 +358,7 @@ fn r64p_coerce_update_cx_arg(co0_code: String, ak: String, st: R2State) -> Strin
   if is_cx
     return co0_code
   if ak == "gpui::App" or ak == "App" or vt == "gpui::App"
-    return co0_code + ".context"
+    return co0_code + ".as_context()"
   co0_code
 
 fn r64p_promote_stateful_div(ret_ty: String, body_text: String) -> String

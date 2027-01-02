@@ -1529,3 +1529,16 @@ test audit_wave15_2b_batches_non_spatial_events
   assert(updated.revision == start.revision and updated.scroll_pending and pointer == None)
   let final = updated.flush_scroll()
   assert(final.revision == start.revision + 1 and not final.scroll_pending)
+
+test rasterizes_svg_to_straight_rgba
+  let svg = bytes("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"4\" height=\"2\"><rect width=\"4\" height=\"2\" fill=\"#f00000\" fill-opacity=\"0.5\"/></svg>")
+  match RenderImage::from_svg(svg, 4, 4)
+    Ok(img) =>
+      assert(img.size() == size(px(4.0), px(4.0)))
+      let data = img.as_bytes()
+      assert(data.len() == 64 and data[3] == 0)
+      assert(data[16] >= 238 and data[16] <= 242 and data[17] == 0 and data[18] == 0)
+      assert(data[19] >= 127 and data[19] <= 128)
+    Err(_) => assert(false)
+  assert(match RenderImage::from_svg(bytes("<invalid>"), 4, 4) { Err(_) => true, _ => false })
+  assert(match RenderImage::from_svg(svg, 4096, 4096) { Err(_) => true, _ => false })

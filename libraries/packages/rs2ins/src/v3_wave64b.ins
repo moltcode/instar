@@ -477,7 +477,7 @@ fn r64b_lower_ui_method(r_eff_kind: String, r_code: String, r_pre: List<String>,
       let a0_c = List::at(margs, 0)
       let c0 = List::at(ac, 0)
       let c0_hsla = r64h_is_hsla_code_or_var(a0_c, c0, r_pre + ap, self_ty, s1) or ends_with(c0, ".brand()") or ends_with(c0, ".selection()") or ends_with(c0, ".ink()") or ends_with(c0, ".ink2()") or ends_with(c0, ".ink3()") or ends_with(c0, ".ok()") or ends_with(c0, ".warn()") or ends_with(c0, ".danger()") or ends_with(c0, ".hairline()") or ends_with(c0, ".canvas()") or ends_with(c0, ".control()") or ends_with(c0, ".hover()") or ends_with(c0, ".sheet()") or c0.contains(".opacity(") or ((c0 == "ink" or c0 == "color") and s1.var_types.get(c0) != Some("gpui::Rgba") and s1.var_types.get(c0) != Some("Rgba"))
-      if c0_hsla and not ends_with(c0, ".to_rgba()")
+      if mname != "bg" and c0_hsla and not ends_with(c0, ".to_rgba()")
         return Some(r2_expr_ok_pre(s1, r_code + "." + mname + "((" + c0 + ").to_rgba())", r_pre + ap))
     if mname == "fill" and ac.len() == 3
       let a1_c = List::at(margs, 1)
@@ -584,13 +584,20 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
   let pmv_exp = r64r_export_default_exprs(cat, pmv)
   doc = json::put(doc, "map_val_types", json::from(pmv_exp))
   doc = json::put(doc, "enum_variants", json::from(pev))
+  var companions: Map<String, String> = Map::new()
+  for key in map::keys(pev)
+    match cat.enum_companions.get(key)
+      Some(payload) =>
+        companions = companions.insert(key, payload)
+      None => ()
+  doc = json::put(doc, "enum_payloads", json::from(companions))
   doc = json::put(doc, "mut_fields", json::from(r64g_export_pub_mut_fields(cat)))
   doc = json::put(doc, "cx_param_kinds", json::from(cat.cx_param_kinds))
   var exp_rk: Map<String, String> = Map::new()
   for k in map::keys(cat.fn_ret_kinds)
     match cat.fn_ret_kinds.get(k)
       Some(v) =>
-        if r64c_is_exportable_ret_kind(v)
+        if r64c_is_exportable_ret_kind(v) or (starts_with(k, "__from__::") and cat.field_kinds.get("__pub_type__::" + v) == Some("true"))
           exp_rk = exp_rk.insert(k, v)
       None => ()
   doc = json::put(doc, "fn_ret_kinds", json::from(exp_rk))
@@ -672,14 +679,10 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
   var dfrk = cat.dep_fn_ret_kinds
   for k in map::keys(frk)
     dfrk = match frk.get(k)
+      Some(v) if starts_with(k, "__from__::") =>
+        dfrk.insert("__from__::" + pkg_key + "::" + r64f_drop_prefix(k, 10), v)
       Some(v) => dfrk.insert(k, v).insert(pkg_key + "::" + k, v)
       None => dfrk
-  let dfk_raw = r64b_json_str_map(doc, "field_kinds")
-  var dfk = cat.dep_field_kinds
-  for k in map::keys(dfk_raw)
-    dfk = match dfk_raw.get(k)
-      Some(v) => dfk.insert(k, v).insert(pkg_key + "::" + k, v)
-      None => dfk
   let dle_raw = r64b_json_str_map(doc, "list_elem_types")
   var dle = cat.dep_list_elem_types
   for k in map::keys(dle_raw)
@@ -703,6 +706,12 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
           let qual_v = pkg_key + "::" + owner_e + "::" + v
           dev.insert(k, qual_v).insert(pkg_key + "::" + k, qual_v)
         None => dev
+  let payloads = r64b_json_str_map(doc, "enum_payloads")
+  for key in map::keys(payloads)
+    match payloads.get(key)
+      Some(payload) =>
+        dev = dev.insert(pkg_key + "::" + key + "::payload", pkg_key + "::" + payload)
+      None => ()
   let dmf_raw = r64b_json_bool_map(doc, "mut_fields")
   var dmf_mut = cat.dep_mut_fields
   for k in map::keys(dmf_raw)
@@ -798,6 +807,14 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
       pub_type_syms = pub_type_syms.insert(val, q)
     if pub_type_syms.get(sym_p) == None
       pub_type_syms = pub_type_syms.insert(sym_p, q)
+  let dfk_raw = r64b_json_str_map(doc, "field_kinds")
+  var dfk = cat.dep_field_kinds
+  for k in map::keys(dfk_raw)
+    dfk = match dfk_raw.get(k)
+      Some(v) =>
+        let kind = pub_type_syms.get(v).unwrap_or(v)
+        dfk.insert(k, kind).insert(pkg_key + "::" + k, kind)
+      None => dfk
   for k in map::keys(ta)
     dta = match ta.get(k)
       Some(v) => dta.insert(pkg_key + "::" + k, r64g_qualify_dep_alias_types(v, pkg_key, pub_type_syms))

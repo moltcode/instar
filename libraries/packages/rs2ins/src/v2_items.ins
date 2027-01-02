@@ -327,7 +327,7 @@ fn r3b_extract_fut_params(sig: Json) -> Map<String, String>
     None => ()
   fut_params
 
-fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String, trait_prefix: String, st: R2State) -> (String, Bool, Bool, String, R2State)
+fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String, trait_prefix: String, st: R2State) -> (String, Bool, Bool, String, List<String>, String, R2State)
   let raw_name = r2_j_str(sig, "name")
   let is_w5_trait_method = trait_prefix == "__wave5_trait__"
   let base_name = if is_w5_trait_method
@@ -365,8 +365,14 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   let self_full = if owner != "" and owner_generics != "" { owner + owner_generics } else { owner }
   var params: List<String> = []
   var has_mut_self = false
-  let fut_params = r64d_extract_fut_params_ext(sig)
-  let fn_params = r64d_extract_fn_params(sig, fut_params)
+  let (bound_names, bound_state) = r64d_apply_callable_bounds(sig, self_full, cur)
+  cur = bound_state
+  if bound_names.len() > 0 and starts_with(eff_gparams, "<")
+    let generics = r64l_split_top_commas(r64f_drop_suffix(r64f_drop_prefix(eff_gparams, 1), 1))
+    let kept = generics.keep { not bound_names.contains(List::at(text::split(it, ":"), 0)) }
+    eff_gparams = if kept.len() == 0 { "" } else { "<" + text::join(kept, ", ") + ">" }
+  let fut_params = if bound_names.len() == 0 { r64d_extract_fut_params_ext(sig) } else { Map::new() }
+  let fn_params = if bound_names.len() == 0 { r64d_extract_fn_params(sig, fut_params) } else { Map::new() }
   var idx = 0
   for p in r2_j_arr(sig, "params")
     let pk = r2_j_str(p, "kind")
@@ -381,6 +387,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
       let pty = match r2_j_get(p, "ty")
         Some(t) =>
           let raw_pt = r2_j_str(t, "name")
+          cur = r2_record_rust_int(pname, raw_pt, cur)
           match fn_params.get(raw_pt)
             Some(fn_t) =>
               cur = r2_add_import(cur, "std::task")
@@ -440,7 +447,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   let qualified = if owner != "" and not is_w5_trait_method { owner + owner_generics + "::" + base_name } else { base_name }
   let header = vis + "fn " + qualified + eff_gparams + "(" + text::join(params, ", ") + ") -> " + full_ret
   cur = R2State { ..cur, type_aliases: saved_fn_aliases }
-  return (header, is_async, has_mut_self, ret_code, cur)
+  return (header, is_async, has_mut_self, ret_code, params, eff_gparams, cur)
 
 fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_prefix: String, st: R2State) -> (List<String>, R2State)
   let sig = match r2_j_get(item, "sig")
@@ -483,7 +490,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
     notes = notes + ["// [unsafe fn] verify safety or wrap in [native]"]
     cur = r2_add_diag(cur, "G_UNSAFE", "gap", r2_j_str(sig, "name"), "unsafe function lowered with marker")
     cur = R2State { ..cur, stats: { ..cur.stats, unsafe_markers: cur.stats.unsafe_markers + 1 } }
-  let (header, is_async, has_mut_self, ret_code, st1) = r2_lower_fn_sig(sig, owner, owner_generics, vis, trait_prefix, cur)
+  let (header, is_async, has_mut_self, ret_code, param_defs, helper_gp, st1) = r2_lower_fn_sig(sig, owner, owner_generics, vis, trait_prefix, cur)
   let fn_scope = (if owner != "" { r2_snake_case(r3_base_type_name(owner)) + "_" } else { "" }) + r2_safe_member_name(r2_j_str(sig, "name"))
   cur = R2State { ..st1, expected_ret_ty: ret_code, cur_fn_name: fn_scope, current_mut_self: has_mut_self }
   if has_mut_self
@@ -549,34 +556,7 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   let body_text = if body_lines_eff.len() == 0 { "()" } else { text::join(body_lines_eff, "\n") }
   var fn_out: List<String> = st2.hoisted_items
   if is_async
-    var param_names: List<String> = []
-    var param_defs: List<String> = []
-    var pi = 0
-    for p in r2_j_arr(sig, "params")
-      if r2_j_str(p, "kind") == "self"
-        param_names = param_names + ["self"]
-        param_defs = param_defs + ["self"]
-      else
-        let pn = match r2_j_str(p, "name")
-          "" => "arg" + text(pi)
-          n => r2_safe_ident(n)
-        let fut_params_a = r64d_extract_fut_params_ext(sig)
-        let fn_params_a = r64d_extract_fn_params(sig, fut_params_a)
-        let pty = match r2_j_get(p, "ty")
-          Some(t) =>
-            match fn_params_a.get(r2_j_str(t, "name"))
-              Some(fn_t) => fn_t
-              None =>
-                match fut_params_a.get(r2_j_str(t, "name"))
-                  Some(out_t) => "Task<" + out_t + ">"
-                  None =>
-                    let lt = r2_lower_type(t, owner, st2)
-                    lt.code
-          None => "Json"
-        param_names = param_names + [pn]
-        param_defs = param_defs + [pn + ": " + pty]
-      pi = pi + 1
-    let (helper_gp, _) = r2_lower_generic_params(r2_j_get(sig, "generics"), st2)
+    let param_names = param_defs.map { List::at(text::split(it, ":"), 0) }
     let raw_name = r2_j_str(sig, "name")
     let helper_name = if owner == "" { r3_resolve_fn_name(raw_name, st2) + "_task_body" } else
       owner + owner_generics + "::" + r2_safe_member_name(raw_name) + "_task_body"
@@ -610,7 +590,7 @@ fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
       if r2_j_str(ti, "kind") == "fn"
         match r2_j_get(ti, "sig")
           Some(sig) =>
-            let (hdr, _a, _m, _r, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
+            let (hdr, _a, _m, _r, _params, _gp, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
             cur = s_next
             lines = lines + ["  " + hdr]
             match r2_j_get(ti, "default_body")
@@ -631,7 +611,7 @@ fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
       if r2_j_str(ti, "kind") == "fn"
         match r2_j_get(ti, "sig")
           Some(sig) =>
-            let (hdr, _a, _m, _r, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
+            let (hdr, _a, _m, _r, _params, _gp, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
             cur = s_next
             stub = stub + ["//   " + hdr]
           None => ()
@@ -644,7 +624,7 @@ fn r2_lower_trait(item: Json, st: R2State) -> (List<String>, R2State)
     if r2_j_str(ti, "kind") == "fn"
       match r2_j_get(ti, "sig")
         Some(sig) =>
-          let (hdr, _a, _m, _r, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
+          let (hdr, _a, _m, _r, _params, _gp, s_next) = r2_lower_fn_sig(sig, "", "", "", "", cur)
           cur = s_next
           stub = stub + ["//   " + hdr]
         None => ()
@@ -708,24 +688,10 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
   else
     ""
   if trait_name == "From"
-    let t_args = match r2_j_get(item, "trait_path")
-      Some(tp) => r2_j_arr(tp, "args")
-      None => []
-    if t_args.len() >= 1
-      let src_j = List::at(t_args, 0)
-      let src_kind = r2_j_str(src_j, "kind")
-      let raw_src = if src_kind == "ref"
-        match r2_j_get(src_j, "elem")
-          Some(inner) => "ref_" + r2_j_str(inner, "name")
-          None => "ref"
-      else
-        let src_out = r2_lower_type(src_j, "", cur)
-        cur = src_out.state
-        src_out.code
-      let suffix = text::lower_ascii(text::replace(text::replace(text::replace(text::replace(raw_src, "<", "_"), ">", ""), ",", "_"), " ", ""))
-      prefix = "from_" + suffix
-    else
-      prefix = "from"
+    match r2_from_impl_method(item, cur)
+      Some(method) =>
+        prefix = method
+      None => ()
   for ii in r2_j_arr(item, "items")
     let ik = r2_j_str(ii, "kind")
     if ik == "fn"

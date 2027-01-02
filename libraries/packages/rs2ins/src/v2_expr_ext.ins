@@ -21,6 +21,19 @@ fn r2_is_path_expr(code: String) -> Bool
       return true
   false
 
+fn r2_has_control_transfer(node: Json, loop_value: Bool) -> Bool
+  let kind = r2_j_str(node, "kind")
+  if kind == "closure" or kind == "async" { return false }
+  if loop_value
+    if ["loop", "for", "while", "while_let"].contains(kind) { return false }
+    if kind == "break" { return r2_j_is_some(node, "expr") }
+  else if kind == "try" or kind == "return"
+    return true
+  match node
+    Object(fields) => map::values(fields).any { r2_has_control_transfer(it, loop_value) }
+    Array(items) => items.any { r2_has_control_transfer(it, loop_value) }
+    _ => false
+
 fn r2_inline_closure1_k(clos_ex: Json, val_code: String, elem_kind: String, self_ty: String, st: R2State) -> Option<(List<String>, String, R2State)>
   if r2_j_str(clos_ex, "kind") != "closure" or r2_j_arr(clos_ex, "params").len() != 1
     return None
@@ -41,6 +54,7 @@ fn r2_inline_closure1_k(clos_ex: Json, val_code: String, elem_kind: String, self
     None => ()
   match r2_j_get(clos_ex, "expr")
     Some(body_ex) =>
+      if r2_has_control_transfer(body_ex, false) { return None }
       let bo = r2_lower_expr(body_ex, self_ty, s0, false)
       let pre = ["let " + pname + " = " + val_code] + ppre + bo.prelude
       return Some((pre, bo.code, R2State { ..bo.state, var_kinds: saved_vk, var_types: saved_vt }))
@@ -161,7 +175,10 @@ fn r2_lower_method_inline(recv: Json, r_code: String, r_pre: List<String>, mname
           else
             s2
           return Some(r2_expr_ok_pre(s_res, tmp, r_pre + [stmt]))
-      None => ()
+      None =>
+        let module_name = if is_res_at { "result" } else { "option" }
+        let (codes, pre, cur) = r2_lower_args(margs, self_ty, r2_add_import(s1, "std::" + module_name))
+        return Some(r2_expr_ok_pre(cur, module_name + "::and_then(" + r_code + ", " + List::at(codes, 0) + ")", r_pre + pre))
   if mname == "map_err"
     if r64d_is_identity_closure_expr(a0)
       return Some(r2_expr_ok_pre(st, r_code, r_pre))

@@ -461,7 +461,7 @@ test v3_w64f_pass2_math_bytes_replace_ext_and_gpui
   assert(src.contains("rs_char_indices(s).get(2)"))
   assert(src.contains("rs_bytes_to_list(s.bytes()).all("))
   assert(src.contains("gpui::MouseButton::Left"))
-  assert(src.contains("e.update(cx.context, |v|"))
+  assert(src.contains("e.update(cx.as_context(), |v|"))
   assert(src.contains("Some(_ex) =>"))
   let _ = os::capture("rm", ["-rf", root])
 
@@ -905,7 +905,7 @@ test v3_w64n_closure_shadow_font_gap_and_bytes
   assert(src.contains(".gap(8.0)"))
   assert(src.contains(".gap(4.0)"))
   assert(src.contains(".cursor_pointer()"))
-  assert(src.contains("rs_bytes_to_list("))
+  assert(src.contains("bytes::concat(out, bytes::to_be_bytes(w, 8))"))
   assert(src.contains("if flag"))
   assert(src.contains("-> (Bytes, Int)"))
   let _ = os::capture("rm", ["-rf", root])

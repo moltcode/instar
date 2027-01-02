@@ -19,6 +19,9 @@ typedef struct {
     void (*end)(void *canvas);
 } SvgBackend;
 
+extern const SvgBackend ui_svg_backend;
+uint8_t *ui_svg_rgba(const uint8_t *markup, size_t markup_length, int64_t width, int64_t height);
+
 typedef struct SvgImage SvgImage;
 SvgImage *ui_svg_image(UiDraw draw, float scale, const SvgBackend *backend);
 uint32_t *ui_svg_pixels(SvgImage *image);

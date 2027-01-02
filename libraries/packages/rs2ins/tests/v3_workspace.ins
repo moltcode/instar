@@ -7,6 +7,7 @@
 import std::fs
 import std::map
 import std::path
+import std::process
 
 fn v3_mkdir_p(p: String) -> Unit
   let parts = text::split(p, "/")
@@ -114,3 +115,59 @@ test v3_receiver_aware_map_and_result_collect
   assert(r.source.contains("rs_map_from_pairs(rs_map_entries("))
   let tail = "test run_maps\n  assert(map_opt(Some((1, 41))) == Some(42))\n  assert(map_opt(None) == None)\n  let m: Map<String, Int> = Map::new().insert(\"a\", -1).insert(\"b\", 3)\n  let out = filter_map_entries(m)\n  assert(out.get(\"a\") == None)\n  assert(out.get(\"b\") == Some(6))\n"
   assert(w5_run_instar_test(r.source, tail) == Ok(()))
+
+fn v3_wave15_lower_package(root: String, name: String, cargo_deps: String, rust: String, deps: Map<String, String>, gpui_path: String) -> Result<String, String>
+  let crate_dir = path::join(root, name)
+  v3_mkdir_p(path::join(crate_dir, "src"))
+  let cargo = "[package]\nname = \"" + name + "\"\nversion = \"0.1.0\"\n[dependencies]\n" + cargo_deps
+  let _ = fs::write_file(path::join(crate_dir, "Cargo.toml"), cargo)?
+  let _ = fs::write_file(path::join(crate_dir, "src/lib.rs"), rust)?
+  let ast = crate_dir + "_ast"
+  let package = crate_dir + "_instar"
+  let bin = v2_root() + "/tools/rs2ins_ast/target/release/rs2ins_ast"
+  let _ = os::capture(bin, [crate_dir, "--split-modules", ast])?
+  match rs2ins::lower_crate_dir_with_deps(ast, package, rs2ins::wave5_options(), gpui_path, deps)
+    Ok(_) => Ok(package)
+    Err(error) => Err(error.reason)
+
+fn v3_wave15_run_package(path: String) -> Unit
+  let instar = v2_root() + "/instar"
+  match process::run(instar, ["pkg", "sync", path], path)
+    Ok(result) if result.code == 0 => ()
+    Ok(result) =>
+      eprint(result.stderr)
+      assert(false)
+    Err(reason) =>
+      eprint(reason)
+      assert(false)
+  match process::run(instar, ["run", path], path)
+    Ok(result) if result.code == 0 => ()
+    Ok(result) =>
+      eprint(result.stderr)
+      assert(false)
+    Err(reason) =>
+      eprint(reason)
+      assert(false)
+
+test v3_wave15_linked_conversions_and_enum_payloads
+  let root = fs::temp_dir("rs2ins-linked-payload-").unwrap_or("")
+  assert(root != "")
+  let definitions = "\npub struct Number(pub i64);\nimpl From<i64> for Number \u007b\n    fn from(value: i64) -> Self \u007b Self(value) \u007d\n\u007d\npub enum Event \u007b\n    Created \u007b number: Number \u007d,\n    Empty,\n\u007d\n"
+  let dep = v3_wave15_lower_package(root, "model_example", "", definitions, Map::new(), "").unwrap_or("")
+  assert(dep != "")
+  let usage = "\nuse model_example::\u007bEvent, Number\u007d;\nfn make() -> Event \u007b\n    let number: Number = 7i64.into();\n    model_example::Event::Created \u007b number \u007d\n\u007d\nfn read(event: Event) -> i64 \u007b\n    match event \u007b\n        Event::Created \u007b number \u007d => number.0,\n        Event::Empty => 0,\n    \u007d\n\u007d\nfn main() \u007b\n    assert!(read(make()) == 7);\n    assert!(Number::from(4i64).0 == 4);\n\u007d\n"
+  let deps: Map<String, String> = Map::new().insert("model_example", dep)
+  let package = v3_wave15_lower_package(root, "linked_example", "model_example = \u007b path = \"../model_example\" \u007d\n", usage, deps, "").unwrap_or("")
+  assert(package != "")
+  v3_wave15_run_package(package)
+  let _ = fs::remove_all(root)
+
+test v3_wave15_gpui_colors_ids_and_mutating_paths
+  let root = fs::temp_dir("rs2ins-gpui-colors-").unwrap_or("")
+  assert(root != "")
+  let rust = "\nuse gpui::\u007bself, div, point, px, Hsla, PathBuilder, ElementId\u007d;\nstruct Colors \u007b accent: Hsla \u007d\nimpl Colors \u007b fn ok(&self) -> Hsla \u007b self.accent \u007d \u007d\nstruct State \u007b colors: Colors \u007d\nfn render(state: State) -> impl gpui::IntoElement \u007b\n    let State \u007b colors \u007d = state;\n    let tint = colors.ok().opacity(0.4);\n    let gradient = gpui::linear_gradient(180.0, gpui::linear_color_stop(tint, 0.0), gpui::linear_color_stop(colors.ok(), 1.0));\n    div().id(ElementId::Name(\"key\".into())).bg(gradient)\n\u007d\nfn main() \u007b\n    let mut path = PathBuilder::fill();\n    path.move_to(point(px(0.0), px(0.0)));\n    if true \u007b path.line_to(point(px(1.0), px(1.0))); \u007d\n    path.close();\n    assert!(path.build().is_ok());\n    let state = State \u007b colors: Colors \u007b accent: gpui::black() \u007d \u007d;\n    let _ = render(state);\n\u007d\n"
+  let gpui_path = v2_root() + "/libraries/packages/gpui"
+  let package = v3_wave15_lower_package(root, "colors_example", "gpui = \"0.1\"\n", rust, Map::new(), gpui_path).unwrap_or("")
+  assert(package != "")
+  v3_wave15_run_package(package)
+  let _ = fs::remove_all(root)

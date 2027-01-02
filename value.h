@@ -424,7 +424,7 @@ _Noreturn V lm_panic_at(V reason, const char *function);
 #endif
 #endif
 #ifdef INSTAR_TOOL
-#define LM_COMPILER_HEAP_DEFAULT_MB 1024
+#define LM_COMPILER_HEAP_DEFAULT_MB 8192
 #define LM_COMPILER_HEAP_MAX_MB 8192
 void lm_configure_compiler_heap(void);
 V B_read_line(void);

@@ -185,3 +185,44 @@ test v2_wave15_map_let_chain_named_variant_writeback
   let rust = "\nuse std::collections::HashMap;\nenum Entry \u007b Present \u007b records: Vec<i64>, marker: i64 \u007d, Empty \u007d\nfn demo(flag: bool) -> i64 \u007b\n    let mut map: HashMap<i64, (i64, Entry)> = HashMap::new();\n    map.insert(0, (8, Entry::Present \u007b records: vec![3], marker: 7 \u007d));\n    let mut update = || \u007b\n        if flag && let Some((revision, Entry::Present \u007b records, .. \u007d)) = map.get_mut(&0) \u007b\n            *revision += 2;\n            records.push(4);\n        \u007d\n    \u007d;\n    update();\n    match map.get(&0) \u007b\n        Some((revision, Entry::Present \u007b records, marker \u007d)) => revision * 100 + records.len() as i64 * 10 + marker,\n        _ => 0\n    \u007d\n\u007d\nfn main() \u007b assert!(demo(true) == 1027); assert!(demo(false) == 817); \u007d\n"
   let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
   check_v2_run(lowered.source)
+
+test v2_wave15_callable_bounds_lower_nested_types
+  let rust = "pub struct Scope<'a> \u007b pub label: &'a str \u007d\npub type Callback = for<'a> fn(&Scope<'a>, Option<(i64, u8)>) -> Result<bool, String>;\npub fn use_callback<F>(mut cb: F, scope: Scope<'_>) -> Result<bool, String>\nwhere F: for<'a> FnMut((Scope<'a>, bool), Option<(i64, u8)>) -> Result<bool, String>\n\u007b\n    cb((scope, true), Some((41, 2)))\n\u007d\npub fn inline<F: FnOnce(Option<(i64, bool)>) -> Result<std::sync::Arc<[u8; 2]>, String>>(cb: F) -> Result<std::sync::Arc<[u8; 2]>, String> \u007b\n    cb(None)\n\u007d\n"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  assert(lowered.source.contains("fn((Scope, Bool), Option<(Int, Int)>) -> Result<Bool, String>"))
+  assert(lowered.source.contains("fn(Option<(Int, Bool)>) -> Result<List<Int>, String>"))
+  assert(not lowered.source.contains("'a") and not lowered.source.contains("'_"))
+  match v2_check_instar(lowered.source)
+    Ok(_) => ()
+    Err(reason) =>
+      eprint(lowered.source)
+      eprint(reason)
+      assert(false)
+
+test v2_wave15_local_style_and_nul_escapes
+  let rust = "struct Style \u007b width: i64 \u007d\nimpl Style \u007b fn default() -> Self \u007b Self \u007b width: 7 \u007d \u007d \u007d\nfn style() -> Style \u007b Style::default() \u007d\nfn main() \u007b\n    assert!(style().width == 7);\n    assert!(\"x\\0y\".as_bytes()[1] == 0);\n    assert!('\\0'.to_string().as_bytes().len() == 1);\n\u007d\n"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  assert(not lowered.imports.contains("gpui"))
+  assert(lowered.source.contains("\\u0000"))
+  check_v2_run(lowered.source)
+
+test v2_wave15_keyword_and_value_loop
+  let rust = "fn main() \u007b\n    let mut r#while = 0;\n    let _ov = 9;\n    let r#else = loop \u007b\n        r#while += 1;\n        for _ in 0..1 \u007b break; \u007d\n        if r#while < 3 \u007b continue; \u007d\n        break Some(_ov + r#while);\n    \u007d;\n    let _ = r#else.map(|_ov| _ov + 1);\n    _ = r#else.is_some_and(|r#let| r#let == 12);\n    assert!(r#else.is_some_and(|r#let| r#let == 12));\n\u007d\n"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  check_v2_run(lowered.source)
+
+test v2_wave15_ref_tuple_and_async_result_scope
+  let rust = "struct Count(i64);\nimpl Count \u007b\n    fn new(seed: i64) -> Self \u007b Self(seed) \u007d\n    fn add(&mut self) \u007b self.0 += 1; \u007d\n    fn read(&self) -> i64 \u007b self.0 \u007d\n\u007d\nfn first(value: Option<i64>) -> Option<i64> \u007b\n    value.and_then(|v| \u007b let n = Some(v + 1)?; Some(n + 1) \u007d)\n\u007d\nasync fn run(value: Option<i64>) -> Result<i64, String> \u007b\n    let callback: fn(Option<i64>) -> Option<i64> = |v| Some(v? + 1);\n    let mut count = Count::new(1);\n    count.add();\n    let value = first(callback(value)).unwrap_or(0);\n    tokio::time::sleep(std::time::Duration::from_millis(0)).await;\n    Ok(count.read() + value)\n\u007d\n"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  check_v2_run(lowered.source + "\n\nfn main() -> Unit\n  assert(task::join(run(Some(7))) == Ok(12))\n  assert(task::join(run(None)) == Ok(2))\n")
+
+test v2_wave15_integer_bytes_and_bounds
+  let rust = "use std::ops::Bound;\nfn decode(raw: [u8; 2]) -> i64 \u007b i16::from_be_bytes(raw) as i64 \u007d\nfn encode(value: u32) -> Vec<u8> \u007b let mut buf: Vec<u8> = Vec::new(); buf.extend(value.to_le_bytes()); buf \u007d\nfn read_bound(bound: Bound<i64>) -> i64 \u007b\n    match bound \u007b\n        Bound::Included(value) => value,\n        Bound::Excluded(value) => -value,\n        Bound::Unbounded => 0,\n    \u007d\n\u007d\nfn add(a: u8) -> u8 \u007b a.wrapping_add(2) \u007d\nfn main() \u007b\n    assert!(decode([255, 254]) == -2);\n    assert!(encode(0x01020304).len() == 4);\n    assert!(u32::from_le_bytes([4, 3, 2, 1]) == 0x01020304);\n    assert!(add(255) == 1);\n    assert!(255u8.wrapping_neg() == 1);\n    assert!(read_bound(Bound::Included(7)) == 7);\n    assert!(read_bound(Bound::Excluded(7)) == -7);\n    assert!(read_bound(Bound::Unbounded) == 0);\n\u007d\n"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  check_v2_run(lowered.source)
+
+test v2_wave15_contextual_callback_refs_and_future_outputs
+  let rust = "use std::future::Future;\nstruct Count \u007b ticks: i64 \u007d\nimpl Count \u007b fn reset(&mut self) \u007b self.ticks = 0; \u007d \u007d\nfn edit<R>(count: &mut Count, f: impl FnOnce(&mut Count) -> R) -> R \u007b f(count) \u007d\nfn update() -> i64 \u007b\n    let mut count = Count \u007b ticks: 9 \u007d;\n    count.reset();\n    edit(&mut count, |value| \u007b value.ticks += 4; value.ticks \u007d)\n\u007d\npub fn defer<F, Fut>(f: F) -> impl Future<Output = Result<Option<(i64, bool)>, String>>\nwhere F: FnOnce() -> Fut, Fut: Future<Output = Result<Option<(i64, bool)>, String>>\n\u007b\n    f()\n\u007d\n"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  assert(lowered.source.contains("fn() -> Task<Result<Option<(Int, Bool)>, String>>"))
+  check_v2_run(lowered.source + "\n\nfn main() -> Unit\n  assert(update() == 4)\n")

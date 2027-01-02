@@ -499,11 +499,6 @@ fn r64n_lower_method_pre(ex: Json, recv: Json, r_eff_kind: String, r_code: Strin
   if mname == "contains" and margs.len() == 1 and (r_eff_kind == "set" or starts_with(r_eff_kind, "Set<") or starts_with(match st.var_types.get(r64c_strip_parens(r_code)) { Some(vt) => vt, None => "" }, "Set<"))
     let (ac_sc2, ap_sc2, s_sc2) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::set"))
     return Some(r2_expr_ok_pre(s_sc2, "set::has(" + r_code + ", " + List::at(ac_sc2, 0) + ")", r_pre + ap_sc2))
-  // `Int::to_le_bytes()` / `Int::to_be_bytes()` / `Int::abs_diff(b)` / `Float::partial_cmp(b)`.
-  if mname == "to_le_bytes" and margs.len() == 0
-    return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), "[(" + r_code + ") & 255, ((" + r_code + ") >> 8) & 255]", r_pre))
-  if mname == "to_be_bytes" and margs.len() == 0
-    return Some(r2_expr_ok_pre(r2_add_import(st, "std::bytes"), "rs_bytes_to_list(bytes::u64_be(" + r_code + "))", r_pre))
   if mname == "abs_diff" and margs.len() == 1
     let (ac_ad, ap_ad, s_ad) = r2_lower_args(margs, self_ty, r2_add_import(st, "std::math"))
     return Some(r2_expr_ok_pre(s_ad, "math::abs((" + r_code + ") - (" + List::at(ac_ad, 0) + "))", r_pre + ap_ad))

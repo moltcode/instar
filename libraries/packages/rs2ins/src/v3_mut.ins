@@ -803,12 +803,25 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
       let trait_name = match r2_j_get(item, "trait_path")
         Some(tp) => r2_j_str(tp, "name")
         None => ""
+      if owner != "" and trait_name == "From"
+        match r2_from_impl_method(item, cur)
+          Some(method) =>
+            cur = R2State { ..cur, fn_ret_kinds: cur.fn_ret_kinds.insert("__from__::" + owner + "::" + method, owner) }
+          None => ()
       if owner != ""
-        let impl_fns = r64d_extract_fn_params(item, r64d_extract_fut_params_ext(item))
-        for fpk in map::keys(impl_fns)
-          cur = match impl_fns.get(fpk)
-            Some(ft_s) => R2State { ..cur, field_kinds: cur.field_kinds.insert(owner + "::" + fpk, ft_s) }
-            None => cur
+        let (bound_names, bound_state) = r64d_apply_callable_bounds(item, owner, cur)
+        for name in bound_names
+          match bound_state.type_aliases.get("__callable__::" + name)
+            Some(ty) if starts_with(ty, "fn(") =>
+              cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(owner + "::" + name, ty) }
+            _ => ()
+        if bound_names.len() == 0
+          let impl_fns = r64d_extract_fn_params(item, r64d_extract_fut_params_ext(item))
+          for name in map::keys(impl_fns)
+            match impl_fns.get(name)
+              Some(ty) =>
+                cur = R2State { ..cur, field_kinds: cur.field_kinds.insert(owner + "::" + name, ty) }
+              None => ()
       for ii in r2_j_arr(item, "items")
         if r2_j_str(ii, "kind") == "fn"
           match r2_j_get(ii, "sig")
@@ -865,6 +878,11 @@ fn r3_collect_struct_meta(items: List<Json>, st: R2State) -> R2State
                   Some(blk) => r3_scan_block_mut(blk, owner, cur)
                   None => cur
             None => ()
+    else if kind == "fn"
+      match r2_j_get(item, "sig")
+        Some(sig) =>
+          cur = r2_record_call_param_types(sig, cur)
+        None => ()
     else if kind == "mod" and r2_j_bool(item, "is_inline") and not r2_j_bool(item, "cfg_test")
       cur = r3_collect_struct_meta(r2_j_arr(item, "items"), cur)
     else if kind == "macro_call"

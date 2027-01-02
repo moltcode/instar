@@ -249,6 +249,23 @@ fn r64l_extract_fn_param_types(ty: String) -> List<String>
     return []
   r64l_split_top_commas(inner)
 
+fn r64l_fn_return_type(ty: String) -> String
+  if not starts_with(ty, "fn(") { return "" }
+  let chars = text::chars(ty)
+  var depth = 1
+  var i = 3
+  while i < chars.len()
+    let ch = List::at(chars, i)
+    if ch == "(" { depth = depth + 1 }
+    if ch == ")"
+      depth = depth - 1
+      if depth == 0
+        let tail = text::trim(text::slice(ty, i + 1, chars.len() - i - 1))
+        if starts_with(tail, "->") { return text::trim(r64f_drop_prefix(tail, 2)) }
+        return ""
+    i = i + 1
+  ""
+
 fn r64l_wrap_bytes_fn_args(fn_name: String, args: List<Json>, acodes: List<String>, self_ty: String, st: R2State) -> (List<String>, R2State)
   let fty = match st.var_types.get(fn_name)
     Some(t) => t
@@ -262,20 +279,17 @@ fn r64l_wrap_bytes_fn_args(fn_name: String, args: List<Json>, acodes: List<Strin
   while i < acodes.len()
     let ac = List::at(acodes, i)
     let pt = List::at(ptypes, i)
-    if pt == "Bytes" and not starts_with(ac, "rs_bytes_") and not starts_with(ac, "bytes::")
-      let is_list_arg = starts_with(ac, "[") or (i < args.len() and r3_infer_expr_kind(List::at(args, i), self_ty, cur) == "list")
-      if is_list_arg
-        cur = R2State { ..cur, needs_bytes_helper: true }
-        out = out + ["rs_bytes_from_list(" + ac + ")"]
-      else
-        out = out + [ac]
-    else
-      out = out + [ac]
+    let arg = if i < args.len() { List::at(args, i) } else { Null }
+    let (code, coerced) = r2_coerce_byte_collection(pt, arg, ac, self_ty, cur)
+    out = out + [code]
+    cur = coerced
     i = i + 1
   (out, cur)
 
 fn r64l_is_bytes_arg(arg_ex: Json, ac: String, self_ty: String, st: R2State) -> Bool
   let rc = r64c_strip_parens(ac)
+  if starts_with(rc, "bytes::to_list(") or starts_with(rc, "rs_bytes_to_list(")
+    return false
   if starts_with(rc, "bytes::") or starts_with(rc, "rs_bytes_from_list(") or starts_with(rc, "rs_bytes_slice(") or starts_with(rc, "rs_bytes_get(")
     return true
   if st.var_types.get(rc) == Some("Bytes") or st.var_kinds.get(rc) == Some("bytes")
@@ -798,7 +812,11 @@ fn r64l_lower_path_ui(fixed: List<String>, joined: String, st: R2State) -> Optio
   None
 
 fn r64l_lower_call_ui(joined: String, segs: List<String>, last: String, args: List<Json>, acodes: List<String>, apre: List<String>, st: R2State) -> Option<R2ExprOut>
-  if (joined == "Style::default" or joined == "gpui::Style::default") and acodes.len() == 0
+  let gpui_id = joined == "gpui::ElementId::Name" or (joined == "ElementId::Name" and st.known_types.get("ElementId") == None and (r3_has_gpui_sym("ElementId", st) or st.needs_gpui_import))
+  if gpui_id and acodes.len() == 1
+    return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"), "gpui::element_id(" + List::at(acodes, 0) + ")", apre))
+  let gpui_style = joined == "gpui::Style::default" or (joined == "Style::default" and st.known_types.get("Style") == None and st.type_renames.get("Style") == None and r3_has_gpui_sym("Style", st))
+  if gpui_style and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"), "gpui::style()", apre))
   if (joined == "ScrollHandle::new" or joined == "gpui::ScrollHandle::new") and acodes.len() == 0
     return Some(r2_expr_ok_pre(r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui"), "gpui::scroll_handle(\"scroll\")", apre))

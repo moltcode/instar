@@ -82,7 +82,13 @@ pub fn App::open_window<T: Render>(self, options: WindowOptions, build: fn(Windo
   let handle = make_window_handle(options.window, cx)
   let window = current.get().unwrap_or(options.window)
   let root = entity(build(window, cx))
-  let draw: fn(Context) -> AnyElement = |cx| root.read().render(cx)
+  let draw: fn(Context) -> AnyElement = |cx| {
+    let previous = cx.current_entity.get()
+    cx.current_entity.set(Some(gpui::erase_global(root)))
+    let rendered = root.read().render(cx)
+    cx.current_entity.set(previous)
+    rendered
+  }
   let model = Context { ..cx, app_state: AppState { ..state, root: any_view(WindowRoot { draw }) } }.as_app()
   state.pending_windows.update(|items| items + [OpenWindow { handle, options, model }])
   state.window_registry.update(|items| items + [handle])

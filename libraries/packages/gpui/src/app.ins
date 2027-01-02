@@ -77,9 +77,17 @@ pub struct Context
   propagating: Ref<Bool>
   clipboard: Ref<Option<ClipboardItem>>
   pending_clipboard: Ref<Option<ClipboardItem>>
+  current_entity: Ref<Option<GlobalValue>>
 
 pub fn Context::window(self) -> Option<Window>
   self.current_window.get()
+
+pub fn Context::current_entity<T>(self) -> Option<Entity<T>>
+  match self.current_entity.get()
+    Some(value) =>
+      let item: Entity<T> = gpui::restore_global(value)
+      Some(item)
+    None => None
 
 pub fn Context::stop_propagation(self) -> Unit
   self.propagating.set(false)
@@ -173,7 +181,11 @@ pub fn any_view<R: Render>(view: R) -> AnyView
   AnyView { view }
 
 pub fn AnyView::render(self, cx: Context) -> AnyElement
-  self.view.render(cx)
+  let previous = cx.current_entity.get()
+  cx.current_entity.set(None)
+  let rendered = self.view.render(cx)
+  cx.current_entity.set(previous)
+  rendered
 
 struct EntityElement
   draw: fn(Context) -> AnyElement
@@ -203,7 +215,13 @@ impl Element for EntityElement
 
 // Render with the enclosing scene context each time the element is prepared.
 pub fn Entity::into_any_element<T: Render>(self: Entity<T>) -> AnyElement
-  let draw: fn(Context) -> AnyElement = |cx| self.read().render(cx)
+  let draw: fn(Context) -> AnyElement = |cx| {
+    let previous = cx.current_entity.get()
+    cx.current_entity.set(Some(gpui::erase_global(self)))
+    let rendered = self.read().render(cx)
+    cx.current_entity.set(previous)
+    rendered
+  }
   any_element(EntityElement { draw, rendered: Ref::new(div().into_any_element()) })
 
 pub struct App
@@ -231,7 +249,8 @@ struct AppState
 fn context(window: Ref<Option<Window>>, app_state: AppState) -> Context
   Context { app_state, active: Ref::new<Option<FocusHandle>>(None), current_window: window,
     revision: Ref::new(0), observers: Ref::new<List<Observer>>([]), notifying: Ref::new(false), propagating: Ref::new(true),
-    clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) }
+    clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None),
+    current_entity: Ref::new<Option<GlobalValue>>(None) }
 
 pub fn app<R: Render>(root: R) -> App
   let app_state = AppState { root: any_view(root), assets: Ref::new<Option<dyn AssetSource>>(None), keymap: Ref::new(keymap()), quitting: Ref::new(false), actions: {},

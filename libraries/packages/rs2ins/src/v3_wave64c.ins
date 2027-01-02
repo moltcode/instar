@@ -251,9 +251,6 @@ fn r64c_lower_call_ext(joined: String, segs: List<String>, last: String, acodes:
     return Some(r2_expr_ok_pre(st1, arg_str, apre))
   if (joined == "Rc::make_mut" or joined == "Arc::make_mut" or joined == "std::rc::Rc::make_mut" or joined == "std::sync::Arc::make_mut") and acodes.len() == 1
     return Some(r2_expr_ok_pre(st1, arg_str, apre))
-  if (joined == "canvas" or joined == "gpui::canvas") and acodes.len() == 2 and st1.needs_gpui_import
-    let sg = r2_add_import(R2State { ..st1, needs_gpui_import: true }, "gpui")
-    return Some(r2_expr_ok_pre(sg, "gpui::canvas(|_c| [])", apre))
   if (joined == "env::args" or joined == "std::env::args") and acodes.len() == 0
     return Some(r2_expr_ok_pre(st1, "args()", apre))
   if (joined == "process::exit" or joined == "std::process::exit") and acodes.len() == 1

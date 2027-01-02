@@ -86,6 +86,21 @@ fn r64m_dyn_ctx_rewrite(t: Json, raw_tname: String, st: R2State) -> Option<Strin
         None => ()
   None
 
+fn r64m_emit_render_adapter(owner: String, og: String, items: List<Json>, st: R2State) -> (List<String>, R2State)
+  if og != "" or not st.needs_gpui_import
+    return ([], st)
+  for ii in items
+    if r2_j_str(ii, "kind") == "fn"
+      match r2_j_get(ii, "sig")
+        Some(sig) =>
+          if r2_j_str(sig, "name") == "render"
+            let ps = r2_j_arr(sig, "params")
+            if ps.len() == 3 and r2_j_str(List::at(ps, 0), "kind") == "self"
+              let adapter = "impl gpui::Render for " + owner + "\n  fn render(self, cx: gpui::Context) -> gpui::AnyElement\n    let window = cx.window().unwrap_or(gpui::window(\"\", 0, 0))\n    let current: Option<gpui::Entity<" + owner + ">> = cx.current_entity()\n    let entity = match current\n      Some(existing) => existing\n      None => cx.as_app().new(|_| self)\n    self.render(window, cx.typed(entity))"
+              return ([adapter], st)
+        None => ()
+  ([], st)
+
 fn r64m_emit_render_once_adapter(owner: String, og: String, items: List<Json>, self_ty: String, st: R2State) -> (List<String>, R2State)
   var cur = st
   for ii in items

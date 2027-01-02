@@ -339,6 +339,18 @@ test v3_w64e_gpui_svg_canvas_entity_scroll_and_fluent_map
   assert(src.contains(")(gpui::div())"))
   let _ = os::capture("rm", ["-rf", root])
 
+test v3_w11_2_render_adapter_and_nonempty_canvas_diag
+  let lib_rs = "use gpui::\u007bContext, IntoElement, Render, Window, canvas, div\u007d;\npub struct Sample;\nimpl Render for Sample \u007b fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement \u007b div().child(canvas(|_, _, _| (), |_b, _, _w, _| \u007b let _ = 1; \u007d)) \u007d \u007d\n"
+  let (root, out_dir, rep) = v3b_write_and_transpile("rs2ins-w11-2-", "w11_2_ui", [("src/lib.rs", lib_rs)], [])
+  let src = match fs::read_file(path::join(out_dir, "src/lib.ins"))
+    Ok(s) => s
+    Err(_) => ""
+  assert(src.contains("impl gpui::Render for Sample"))
+  assert(src.contains("cx.current_entity()"))
+  assert(src.contains("self.render(window, cx.typed(entity))"))
+  assert(rep.diagnostics.any(|d| d.code == "G_CANVAS_PAINT"))
+  let _ = os::capture("rm", ["-rf", root])
+
 test v3_w64e_cross_crate_inline_const_enum_and_super_dep
   let root = match fs::temp_dir("rs2ins-w64e-x-")
     Ok(d) => d

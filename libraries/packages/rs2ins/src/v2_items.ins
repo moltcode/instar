@@ -750,6 +750,10 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
     let (ro_ad, s_ro) = r64m_emit_render_once_adapter(owner, og, r2_j_arr(item, "items"), self_out.code, cur)
     cur = s_ro
     blocks = blocks + ro_ad
+  if trait_name == "Render" and cur.opts.target_wave >= 5
+    let (r_ad, s_r) = r64m_emit_render_adapter(owner, og, r2_j_arr(item, "items"), cur)
+    cur = s_r
+    blocks = blocks + r_ad
   if trait_name == "Focusable" and cur.opts.target_wave >= 5
     blocks = blocks + r64n_emit_focusable_adapter(owner, og, cur)
   let s_done = R2State { ..cur, stats: { ..cur.stats, items_total: cur.stats.items_total + 1, items_lowered: cur.stats.items_lowered + 1, impls: cur.stats.impls + 1 } }

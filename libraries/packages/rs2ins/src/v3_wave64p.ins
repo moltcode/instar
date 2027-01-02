@@ -81,7 +81,37 @@ fn r64p_unwrap_px_float(c: String) -> String
     return "(" + c + ").as_float()"
   c
 
+fn r64p_canvas_paint_empty(arg: Json) -> Bool
+  if r2_j_str(arg, "kind") != "closure"
+    return false
+  match r2_j_get(arg, "expr")
+    None => true
+    Some(body) =>
+      let bk = r2_j_str(body, "kind")
+      if bk == "block"
+        let inner = match r2_j_get(body, "block")
+          Some(b) => b
+          None => body
+        let stmts = r2_j_arr(inner, "stmts")
+        if stmts.len() > 0 { return false }
+        match r2_j_get(inner, "expr")
+          None => true
+          Some(expr) =>
+            let ek = r2_j_str(expr, "kind")
+            ek == "tuple" and r2_j_arr(expr, "elems").len() == 0
+      else if bk == "tuple"
+        r2_j_arr(body, "elems").len() == 0
+      else
+        false
+
 fn r64p_lower_call_ui(joined: String, segs: List<String>, last: String, args: List<Json>, acodes: List<String>, apre: List<String>, st: R2State) -> Option<R2ExprOut>
+  if (joined == "canvas" or joined == "gpui::canvas") and acodes.len() == 2 and args.len() == 2 and st.needs_gpui_import
+    let sg = r2_add_import(R2State { ..st, needs_gpui_import: true }, "gpui")
+    let paint_arg = List::at(args, 1)
+    if r64p_canvas_paint_empty(paint_arg)
+      return Some(r2_expr_ok_pre(sg, "gpui::canvas(|_c| [])", apre))
+    let sd = r2_add_diag(sg, "G_CANVAS_PAINT", "gap", joined, "2-arg canvas paint closure requires explicit Canvas::paint_* lowering")
+    return Some(r2_expr_ok_pre(sd, "gpui::canvas(|_c| [])", apre))
   if st.needs_gpui_import and (joined == "math::clamp_f" or joined == "clamp_f") and acodes.len() == 3
     let a0 = List::at(acodes, 0)
     let a1 = List::at(acodes, 1)

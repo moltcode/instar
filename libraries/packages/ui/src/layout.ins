@@ -414,9 +414,9 @@ fn clip_to_bands(layout: Layout, bands: List<Rect>) -> Layout
   if intersections.len() == 0 { intersections.push(rect(0, 0, 0, 0)) }
   Layout { ..layout, bands: intersections.to_list() }
 
-fn decorate(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout) -> Unit
-  let opacity = node.decoration.opacity
-  let (top, bottom) = corner_radii(node, box)
+fn decorate(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout, corners: (Int, Int)) -> Unit
+  let opacity = layout.opacity
+  let (top, bottom) = corners
   // A negative radius encodes separate top and bottom radii on shape commands.
   let rounding = if top == bottom { top } else { -1 - math::min(top, 999) - 1000 * math::min(bottom, 999) }
   if node.blur > 0 and node.shade % 256 != 0
@@ -461,7 +461,7 @@ fn decorate(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout) ->
 
 fn draw_spans(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
   let font = item.node.font_px
-  let opacity = item.node.decoration.opacity
+  let opacity = layout.opacity
   var x = box.x
   for index in 0..item.node.spans.len()
     let span = item.node.spans[index]
@@ -483,7 +483,7 @@ fn draw_spans(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
 fn draw_line(node: Node, label: String, color: Int, box: Rect, clip: Rect, layout: Layout) -> Unit
   let family = node.decoration.font_family.unwrap_or("")
   add_paint(layout, Paint { ..paint(2, box, clip, color),
-    label: family + label, size: node.font_px, stroke_width: node.font_weight, blur: bytes(family).len() }, node.decoration.opacity)
+    label: family + label, size: node.font_px, stroke_width: node.font_weight, blur: bytes(family).len() }, layout.opacity)
 
 fn draw_label(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
   let node = item.node
@@ -518,7 +518,7 @@ fn draw_label(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
     draw_line(node, label, color, text_box, text_clip, layout)
   if focused and node.kind == Input
     let caret = rect(text_box.x + width + 1, baseline - node.font_px + 1, 1, node.font_px + 2)
-    add_paint(layout, paint(0, caret, text_clip, node.ink), node.decoration.opacity)
+    add_paint(layout, paint(0, caret, text_clip, node.ink), layout.opacity)
 
 fn child_main(child: Measured, horizontal: Bool, available: Int) -> Int
   let flow = child.node.flow
@@ -900,12 +900,12 @@ fn placement_batches(children: List<Placement>) -> List<PlacementBatch>
   batches.to_list()
 
 fn child_batches(item: Measured, inner: Rect, viewport: Rect, retained: RetainedLayout) -> List<PlacementBatch>
-  let area = rect(0, 0, inner.w, inner.h)
   let size = (inner.w, inner.h, viewport.w, viewport.h)
   match retained.flows.get()[item.path]
     Some(flow) if flow.size == size => return flow.batches
     _ => ()
   let children: Vec<Placement> = vec::new()
+  let area = rect(0, 0, inner.w, inner.h)
   place_flow_children(item, area, viewport, |item, box| children.push(Placement { item, box }))
   let batches = placement_batches(children.to_list())
   retained.flows.update(|flows| flows.insert(item.path, FlowPlacement { size, batches }))
@@ -921,15 +921,15 @@ fn place_flow_child(child: Measured, box: Rect, clip: Rect, layout: Layout, rela
 fn children_flow(item: Measured, inner: Rect, clip: Rect, layout: Layout, viewport: Rect) -> Unit
   if item.children.len() == 0 { return () }
   let relative_position = item.node.flow.relative_position
-  let emit: fn(Measured, Rect) -> Unit = |child, box| place_flow_child(child, box, clip, layout, relative_position)
   let retained = match layout.retained
     Some(tree) => tree
-    None => return place_flow_children(item, inner, viewport, emit)
+    None => return place_flow_children(item, inner, viewport, |child, box| place_flow_child(child, box, clip, layout, relative_position))
   let local_clip = Rect { ..clip, x: clip.x - inner.x, y: clip.y - inner.y }
   for batch in child_batches(item, inner, viewport, retained)
     if not batch.bounds.map_or(true, |box| intersects(box, local_clip)) { continue }
     for child in batch.children
-      emit(child.item, Rect { ..child.box, x: child.box.x + inner.x, y: child.box.y + inner.y })
+      let box = Rect { ..child.box, x: child.box.x + inner.x, y: child.box.y + inner.y }
+      place_flow_child(child.item, box, clip, layout, relative_position)
 
 fn widget_kind(kind: Widget) -> String
   match kind
@@ -945,6 +945,7 @@ fn widget_id(node: Node) -> String
   if node.element_id != "" { node.element_id } else if node.click_id != "" { node.click_id } else if node.input_id != "" { node.input_id } else { node.scroll_id }
 
 fn key_route(route: KeyRoute, node: Node) -> KeyRoute
+  if node.key_scope == "" and not node.key_listener { return route }
   let contexts = if node.key_scope == "" { route.contexts } else { [node.key_scope] + route.contexts }
   let listeners = if node.key_listener { [node.element_id] + route.listeners } else { route.listeners }
   KeyRoute { contexts, listeners }
@@ -994,33 +995,35 @@ fn place_scrolling(item: Measured, inner: Rect, visible: Rect, hit: Hit, entry: 
   let area = rect(inner.x - offset_x, inner.y - offset_y, inner.w + limit_x, inner.h + limit_y)
   children_flow(item, area, viewport, layout, inner)
 
+fn node_hit(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout) -> Hit
+  Hit { box: visible, bounds: box, clip, path: layout.path, keys: layout.keys, click: node.click_id, input: node.input_id,
+    value: node.label, scroll: "", scroll_limit: 0, horizontal_limit: 0, element: node.element_id,
+    cursor: node.decoration.cursor, occludes: node.flow.occludes, virtual_scroll: node.virtual_scroll }
+
 fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
   let visible = box.clip(clip)
   if visible.w == 0 or visible.h == 0 { return () }
   let inherited = if item.local_text_color == None { target.text_color } else { None }
   var node = match inherited
-    Some(ink) => Node { ..item.node, ink, decoration: Decoration { ..item.node.decoration, text_color: inherited } }
-    None => item.node
+    Some(ink) if ink != item.node.ink or inherited != item.node.decoration.text_color =>
+      Node { ..item.node, ink, decoration: Decoration { ..item.node.decoration, text_color: inherited } }
+    _ => item.node
   let text_color_before = node.decoration.text_color
   for (name, apply) in node.group_hover
     if target.groups[name].unwrap_or(false)
       node = apply(node)
   let text_color = if node.decoration.text_color != text_color_before { node.decoration.text_color } else { inherited }
   let opacity = target.opacity * node.decoration.opacity
-  node = Node { ..node, decoration: Decoration { ..node.decoration, opacity } }
   let groups = if node.group == "" { target.groups } else { target.groups.insert(node.group, over(target.input, visible)) }
   let path = if node.element_id == "" { target.path } else { target.path + [node.element_id] }
   let layout = Layout { ..target, path, groups, opacity, text_color, keys: key_route(target.keys, node) }
   let inner = inset(box, node.flow.padding, node.padding)
-  decorate(node, box, visible, clip, layout)
   let (top, bottom) = corner_radii(node, box)
+  decorate(node, box, visible, clip, layout, (top, bottom))
   let layout = if node.decoration.rounded_clip and node.flow.clip_children and top + bottom > 0
     clip_to_bands(layout, round_bands(box, top, bottom))
   else
     layout
-  let hit = Hit { box: visible, bounds: box, clip, path, keys: layout.keys, click: node.click_id, input: node.input_id, value: node.label, scroll: "", scroll_limit: 0, horizontal_limit: 0,
-    element: node.element_id, cursor: node.decoration.cursor, occludes: node.flow.occludes,
-    virtual_scroll: node.virtual_scroll }
   let entry = LayoutBox {
     id: widget_id(node), kind: widget_kind(node.kind),
     x: visible.x, y: visible.y, w: visible.w, h: visible.h,
@@ -1034,6 +1037,7 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
     let viewport = inner.clip(visible)
     let limit = math::max(0, child.h - inner.h)
     let offset = math::clamp(layout.input.offsets[node.scroll_id].unwrap_or(0), 0, limit)
+    let hit = node_hit(node, box, visible, clip, layout)
     layout.hits.push(Hit { ..hit, box: viewport, bounds: inner, clip: viewport, scroll: node.scroll_id, scroll_limit: limit })
     layout.nodes.push(LayoutBox { ..entry, x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
     place(child, rect(inner.x, inner.y - offset, inner.w, math::max(inner.h, child.h)), viewport, layout)
@@ -1041,11 +1045,12 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
       let thumb = math::min(inner.h, math::max(18, inner.h * inner.h / child.h))
       let y = inner.y + offset * (inner.h - thumb) / limit
       let bar = rect(inner.x + inner.w - 4, y, 3, thumb)
-      add_paint(layout, Paint { ..paint(0, bar, viewport, node.ink / 256 * 256 + 94), radius: 2 }, node.decoration.opacity)
+      add_paint(layout, Paint { ..paint(0, bar, viewport, node.ink / 256 * 256 + 94), radius: 2 }, opacity)
   else if node.flow.scroll_y or node.flow.scroll_x
-    place_scrolling(item, inner, visible, hit, entry, layout)
+    place_scrolling(item, inner, visible, node_hit(node, box, visible, clip, layout), entry, layout)
   else
-    if node.click_id != "" or node.input_id != "" or node.element_id != "" or hit.cursor != 0 or node.key_scope != "" or hit.occludes { layout.hits.push(hit) }
+    if node.click_id != "" or node.input_id != "" or node.element_id != "" or node.decoration.cursor != 0 or node.key_scope != "" or node.flow.occludes
+      layout.hits.push(node_hit(node, box, visible, clip, layout))
     layout.nodes.push(entry)
     if text_widget(node.kind)
       draw_label(Measured { ..item, node }, inner, visible, layout)
@@ -1054,7 +1059,7 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
       match node.painter
         Some(paint_custom) =>
           for command in paint_custom(inner, child_clip)
-            add_paint(layout, Paint { ..command, clip: command.clip.clip(child_clip) }, node.decoration.opacity)
+            add_paint(layout, Paint { ..command, clip: command.clip.clip(child_clip) }, opacity)
         None => children_flow(item, inner, child_clip, layout, inner)
 
 pub fn layout(root: Node, width: Int, height: Int, input: Interaction, font: fn(String, Int) -> Int) -> Frame

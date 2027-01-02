@@ -628,26 +628,53 @@ test audit_div_wrap_height_and_font
   assert(glyphs.any(|ink| ink.label == "monospaceraw" and ink.blur == 9))
   assert(glyphs.any(|ink| ink.label == "monospacestyled" and ink.blur == 9))
 
+struct ScrollPolishProbe
+  row: LayoutId
+  observed: Ref<List<Int>>
+
+impl Element for ScrollPolishProbe
+  fn as_node(self) -> ui::Node
+    div().size(0.0).as_node()
+
+  fn prepaint_in(self, window: Window, cx: App) -> Unit
+    let observed = self.observed
+    let y = window.layout_bounds(self.row).map_or(-1, |area| area.origin.y.as_float().to_int())
+    window.on_mouse_event(OnMouseDown(|event, phase, window, cx| {
+      if phase.bubble() { observed.update(|values| values + [y]) }
+    }))
+
 struct ScrollPolishView
   handle: ScrollHandle
   renders: Ref<Int>
   clicked: Ref<String>
+  observed: Ref<List<Int>>
 
 impl Render for ScrollPolishView
   fn render(self, cx: Context) -> AnyElement
     self.renders.update(|count| count + 1)
     let clicked = self.clicked
+    let observed = self.observed
+    let window = cx.window().unwrap_or_else(|| panic("missing scroll window"))
+    let third = window.request_element_layout(
+      div().id(element_id("third")).h(20.0).on_click(|event, cx| clicked.set("third")).child("third"))
+    window.on_mouse_event(OnMouseDown(|event, phase, window, cx| {
+      if phase.bubble() {
+        let y = window.layout_bounds(third).map_or(-1, |area| area.origin.y.as_float().to_int())
+        observed.update(|values| values + [y])
+      }
+    }))
     let scroll = div().id(element_id("scroll")).max_h(relative(0.5)).overflow_y_scroll().track_scroll(self.handle)
       .child(div().id(element_id("first")).h(20.0).on_click(|event, cx| clicked.set("first")).child("first"))
       .child(div().h(20.0).child("second"))
-      .child(div().id(element_id("third")).h(20.0).on_click(|event, cx| clicked.set("third")).child("third"))
-    div().child(scroll).into_any_element()
+      .child(window.layout_element(third))
+    div().child(scroll).child(any_element(ScrollPolishProbe { row: third, observed })).into_any_element()
 
 test audit_div_scroll
   let handle = scroll_handle("track")
   let renders = Ref::new(0)
   let clicked = Ref::new("")
-  let model = app(ScrollPolishView { handle, renders, clicked })
+  let observed = Ref::new<List<Int>>([])
+  let model = app(ScrollPolishView { handle, renders, clicked, observed })
   let state = desktop(model, 100, 40)
   assert(handle.max_offset() == 40 and handle.offset() == 0 and handle.bounds().size.height == px(20.0))
   assert(state.scene.frame.nodes.any(|entry| entry.text == "first"))
@@ -658,9 +685,13 @@ test audit_div_scroll
   assert(target.element == "third" and target.bounds.y == 5 and target.box.h == 15)
   assert(at_pointer(next.scene, 3, 20).len() == 0)
   let _ = next.button_down(3, 5, 4096).button_up(3, 5, 4096)
-  assert(clicked.get() == "third")
+  assert(clicked.get() == "third" and observed.get() == [5, 5])
+  let within_row = next.wheel(3, 5, 0, 2 * 1024).flush_scroll()
+  assert(renders.get() == 1 and handle.offset() == 37)
+  let _ = within_row.button_down(3, 5, 4096)
+  assert(observed.get() == [5, 5, 3, 3])
   model.context.notify()
-  let next = next.wheel(3, 3, 0, 5 * 1024).flush_scroll()
+  let next = within_row.wheel(3, 3, 0, 5 * 1024).flush_scroll()
   assert(renders.get() == 2 and handle.offset() == 40 and next.scene.frame.nodes.any(|entry| entry.text == "third"))
   assert(handle.offset_point() == point(px(0.0), px(-40.0)))
   assert(not next.scene.frame.nodes.any(|entry| entry.text == "first"))

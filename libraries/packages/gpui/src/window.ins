@@ -662,6 +662,9 @@ fn LiveWindow::close_native(self) -> Unit
   self.handle.context.current_window.set(None)
   let _ = send(self.events, Finish)
 
+fn submit_frame(commands: List<ui::Paint>) -> Bool with Arena
+  gpui::shell_present(ui::geometry(commands), ui::labels(commands), ui::image_pixels(commands))
+
 fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
   let start = if profile { time::mono_ns() } else { 0 }
   let events = match call(self.events, |reply| Drain(reply), 5s)
@@ -696,7 +699,7 @@ fn LiveWindow::present(self, profile: Bool) -> Result<LiveWindow, String>
   if events.len() > 0 or self.seen != state.revision { gpui::shell_cursor(state.cursor()) }
   if self.seen != state.revision
     let commands = state.scene.frame.paint
-    if not gpui::shell_present(ui::geometry(commands), ui::labels(commands), ui::image_pixels(commands))
+    if not submit_frame(commands)
       return Err("could not present GPUI scene")
     if profile { gpui::shell_sample(event_end - start, layout_end - event_end, time::mono_ns() - layout_end) }
   Ok(LiveWindow { ..self, desktop: state, seen: state.revision, clipboard: system })

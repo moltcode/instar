@@ -465,7 +465,7 @@ fn invoke_call(s: Buffer, o: Buffer, name: String, receiver: String, spawning: S
   if key=="List::sort" && k=="" {return sort_call(s,o,item(a,0),item(a,1),t);};
   if key=="Map::entries" && !js_target() {
     let layout=record_layout(s,lookup(s,"c_function"),outer(arg(t,0)));
-    return temp(s,o,t,"lm_map_entries("+item(a,0)+",&"+layout+")");
+    return temp(s,o,t,"B_Map_entries("+item(a,0)+",&"+layout+")");
   };
   if has("kill link unlink is_alive exit monitor sys::info",n) && !has("Pid AnyPid",outer(ty(s,item(a,0)))) {bad(s,"expected a process ID");};
   if spawning!="" {

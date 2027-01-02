@@ -198,7 +198,7 @@ V B_List_take(V list, V length) {
     return lm_return(&frame, roots[1]);
 }
 
-V lm_map_entries(V map, const LmRecordLayout *layout) {
+V B_Map_entries(V map, const LmRecordLayout *layout) {
     V roots[] = {lm_map_pairs(map), VUNIT, VUNIT, VUNIT};
     LmFrame frame = {lm_top, roots, 4};
     lm_top = &frame;

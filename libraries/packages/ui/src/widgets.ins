@@ -15,8 +15,11 @@ pub fn Rect::contains(self, x: Int, y: Int) -> Bool
 pub fn Rect::clip(self, other: Rect) -> Rect
   let x = math::max(self.x, other.x)
   let y = math::max(self.y, other.y)
-  rect(x, y, math::min(self.x + self.w, other.x + other.w) - x,
-    math::min(self.y + self.h, other.y + other.h) - y)
+  let w = math::max(0, math::min(self.x + self.w, other.x + other.w) - x)
+  let h = math::max(0, math::min(self.y + self.h, other.y + other.h) - y)
+  if x == self.x and y == self.y and w == self.w and h == self.h { return self }
+  if x == other.x and y == other.y and w == other.w and h == other.h { return other }
+  Rect { x, y, w, h }
 
 pub fn rgba(r: Int, g: Int, b: Int, a: Int) -> Int
   ((r * 256 + g) * 256 + b) * 256 + a
@@ -149,6 +152,8 @@ pub struct Decoration
   text_wrap: Bool
   text_nowrap: Bool
   text_centered: Bool
+  // A retained painter must depend only on its bounds and clip for the life of the layout.
+  retained_painter: Option<Bool>
 
 pub fn decoration() -> Decoration
   Decoration { active: None, hover: None, cursor: 0, role: "", text_size: None,

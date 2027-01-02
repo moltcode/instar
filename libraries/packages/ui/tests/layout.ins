@@ -26,3 +26,27 @@ test active_and_hover_colors_respect_pointer_state
   let over = Interaction { ..controls, mouse: Some((3, 3)) }
   assert(frame(root, 10, 10, over).paint[0].fill == hover)
   assert(frame(root, 10, 10, Interaction { ..over, pressed: true }).paint[0].fill == active)
+
+test retained_layout_keeps_stationary_paint_and_routes
+  let paints = Ref::new(0)
+  let live_paints = Ref::new(0)
+  let static_draw: fn(Rect, Rect) -> List<Paint> = |area, clip| { paints.set(paints.get() + 1); [] }
+  let live_draw: fn(Rect, Rect) -> List<Paint> = |area, clip| { live_paints.set(live_paints.get() + 1); [] }
+  let static_node = col([]).w(30).h(20).on_click("sibling")
+  let sibling = Node { ..static_node, decoration: Decoration { ..static_node.decoration, retained_painter: Some(true) },
+    painter: Some(static_draw) }
+  let live = Node { ..col([]).w(30).h(10), painter: Some(live_draw) }
+  let scrolling = scroll("scroll", col([col([]).h(75), ui::text("last").h(20)])).w(50).h(40)
+  let root = row([scrolling, col([sibling, live]).w(30)])
+  let layout = retain_frame_layout(root, 80, 40, rect(0, 0, 80, 40))
+  let input = Interaction { ..interaction(), mouse: Some((55, 10)) }
+  let first = layout.frame(input)
+  let shifted = Interaction { ..input, offsets: {"scroll": 57} }
+  let next = layout.frame(shifted)
+  assert(paints.get() == 1 and live_paints.get() == 2)
+  assert(hit(first, 55, 10) == hit(next, 55, 10))
+  assert(next == frame(root, 80, 40, shifted))
+  let moved = Interaction { ..shifted, mouse: Some((10, 10)) }
+  let updated = layout.frame(moved)
+  assert(paints.get() == 3 and live_paints.get() == 4)
+  assert(updated == frame(root, 80, 40, moved))

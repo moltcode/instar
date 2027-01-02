@@ -1,4 +1,3 @@
-import std::list
 import std::math
 import std::option
 import std::text
@@ -12,7 +11,7 @@ struct ActionRoutes
 
 struct RetainedScene
   layout: ui::RetainedLayout
-  root: Option<AnyElement>
+  callbacks: List<fn(Window, App, Bool) -> Unit>
   layouts: Map<Int, AnyElement>
   mouse_listeners: List<MouseEventListener>
 
@@ -90,8 +89,20 @@ fn collect_layout_bounds(frame: ui::Frame, previous: Map<String, Bounds<Pixels>>
   var placed = previous
   for entry in frame.nodes
     if entry.id.starts_with("$layout:")
-      placed = placed.insert(entry.id, rect_bounds(ui::rect(entry.x, entry.y, entry.w, entry.h)))
+      let extent = size(px(entry.w.to_float()), px(entry.h.to_float()))
+      placed = placed.insert(entry.id, bounds(position(entry.x, entry.y), extent))
   placed
+
+fn append_window_paint(frame: ui::Frame, quads: List<ui::Paint>, tips: List<ui::Paint>,
+    window: Window, before_tip: Int) -> ui::Frame
+  if quads.len() == 0 and tips.len() == 0 and window.quads.len() == before_tip { return frame }
+  let paint: Vec<ui::Paint> = vec::new()
+  paint.extend(frame.paint)
+  paint.extend(quads)
+  paint.extend(tips)
+  for index in before_tip..window.quads.len()
+    paint.push(window.quads[index])
+  ui::Frame { ..frame, paint: paint.to_list() }
 
 fn App::scene_in(self, width: Int, height: Int, controls: ui::Interaction, content_mask: Option<ContentMask>) -> Scene
   self.build_scene(width, height, controls, content_mask, false)
@@ -139,13 +150,14 @@ fn App::build_scene(self, width: Int, height: Int, controls: ui::Interaction, co
   let retained = if early_quads > 0
     None
   else
-    let replay = quads.len() > 0 or window.layouts.get().len() > 0 or window.mouse_listeners.get().len() > 0
-    retained.map(|layout| RetainedScene { layout, root: if replay { Some(root) } else { None },
-      layouts, mouse_listeners })
+    retained.map(|layout| {
+      let callbacks: Vec<fn(Window, App, Bool) -> Unit> = vec::new()
+      root.record_scroll_paint(callbacks)
+      RetainedScene { layout, callbacks: callbacks.to_list(), layouts, mouse_listeners }
+    })
   let before_tip = window.quads.len()
   let tips = tooltip_paint(frame, mouse_window, self, handlers, input, viewport, mask)
-  let tip_quads = list::drop(window.quads.to_list(), before_tip)
-  let frame = ui::Frame { ..frame, paint: frame.paint + quads + tips + tip_quads }
+  let frame = append_window_paint(frame, quads, tips, window, before_tip)
   window.action_routes.set(Some(ActionRoutes { frame, listeners: handlers }))
   source.animation_starts.set(window.animation_starts.get())
   self.context.current_window.set(current)
@@ -164,10 +176,12 @@ fn update_scroll_handles(frame: ui::Frame, handles: List<ScrollHandle>, input: u
     handle.viewport.set(None)
   for hit in frame.hits
     if hit.scroll != ""
-      let offset = math::clamp(offsets[hit.scroll].unwrap_or(0), 0, hit.scroll_limit)
-      let horizontal = math::clamp(horizontal_offsets[hit.scroll].unwrap_or(0), 0, hit.horizontal_limit)
-      offsets = offsets.insert(hit.scroll, offset)
-      horizontal_offsets = horizontal_offsets.insert(hit.scroll, horizontal)
+      let old_offset = offsets[hit.scroll]
+      let old_horizontal = horizontal_offsets[hit.scroll]
+      let offset = math::clamp(old_offset.unwrap_or(0), 0, hit.scroll_limit)
+      let horizontal = math::clamp(old_horizontal.unwrap_or(0), 0, hit.horizontal_limit)
+      if old_offset != Some(offset) { offsets = offsets.insert(hit.scroll, offset) }
+      if old_horizontal != Some(horizontal) { horizontal_offsets = horizontal_offsets.insert(hit.scroll, horizontal) }
       for handle in handles
         if handle.id == hit.scroll
           let use_x = handle.horizontal.get()
@@ -195,17 +209,15 @@ fn Scene::scroll_frame(self, app: App, input: ui::Interaction) -> Option<Scene> 
   let current = app.context.window()
   let mouse_window = Some(window)
   app.context.current_window.set(mouse_window)
-  match retained.root
-    Some(root) =>
-      root.prepaint(window, app)
-      root.paint(window, app)
-    None => ()
+  for callback in retained.callbacks
+    callback(window, app, true)
+  for callback in retained.callbacks
+    callback(window, app, false)
   let quads = window.quads.to_list()
   let before_tip = window.quads.len()
   let tips = tooltip_paint(frame, mouse_window, app, self.listeners, input, self.viewport, self.clip)
-  let tip_quads = list::drop(window.quads.to_list(), before_tip)
   app.context.current_window.set(current)
-  let frame = ui::Frame { ..frame, paint: frame.paint + quads + tips + tip_quads }
+  let frame = append_window_paint(frame, quads, tips, window, before_tip)
   window.action_routes.set(Some(ActionRoutes { frame, listeners: self.listeners }))
   let controls = update_scroll_handles(frame, self.scroll_handles, input)
   Some(Scene { ..self, frame, controls, mouse_window })

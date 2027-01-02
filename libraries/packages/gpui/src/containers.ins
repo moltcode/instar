@@ -28,6 +28,9 @@ pub fn Anchored::snap_to_window_with_margin(self, margin: Pixels) -> Anchored
   Anchored { ..self, layout: ui::AnchorLayout { ..self.layout, margin: Some(pixel_int(margin.f0)) } }
 
 impl Element for Anchored
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    self.child.record_scroll_paint(callbacks)
+
   fn as_node(self) -> ui::Node
     ui::Node { ..self.child.as_node(), anchor: Some(self.layout) }
   fn prepare(self, controls: ui::Interaction) -> Unit
@@ -50,6 +53,9 @@ pub fn deferred<E: Element>(child: E) -> Deferred
   Deferred { child: any_element(child) }
 
 impl Element for Deferred
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    self.child.record_scroll_paint(callbacks)
+
   fn as_node(self) -> ui::Node
     ui::Node { ..self.child.as_node(), deferred: true }
   fn prepare(self, controls: ui::Interaction) -> Unit
@@ -133,6 +139,10 @@ fn scroll_item_offset(strategy: ScrollStrategy, row_y: Int, row_height: Int, vie
       else { offset }
 
 impl Element for UniformList
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    for row in self.visible.get().rows
+      row.record_scroll_paint(callbacks)
+
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.prepare_in(controls, None)
 

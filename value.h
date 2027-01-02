@@ -117,6 +117,7 @@ typedef struct {
 V lm_record_new(const LmRecordLayout *, V *);
 V lm_record_update(V, const LmRecordLayout *, int, const int *, const V *);
 V lm_record_field(V, const LmRecordLayout *, int);
+const LmRecordLayout *lm_record_layout(V);
 V invoke(V, int, V *);
 bool equal(V, V);
 V record(const char *, int, const char **, V *, V);

@@ -18,6 +18,11 @@ pub trait Element
     ()
   fn paint_in(self, window: Window, cx: App) -> Unit
     ()
+  // Record imperative hooks in tree order. Declarative elements already paint through UI layout.
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    callbacks.push(|window, cx, prepaint| {
+      if prepaint { self.prepaint_in(window, cx) } else { self.paint_in(window, cx) }
+    })
   fn listeners(self) -> List<Listeners>
     []
   fn scroll_handles(self) -> List<ScrollHandle>
@@ -30,6 +35,9 @@ pub fn any_element<E: Element>(element: E) -> AnyElement
   AnyElement { element }
 
 impl Element for AnyElement
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    self.element.record_scroll_paint(callbacks)
+
   fn as_node(self) -> ui::Node
     self.element.as_node()
 
@@ -707,6 +715,10 @@ fn Div::resolved(self) -> Div
     _ => self
 
 impl Element for Div
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    for child in self.prepared().children
+      child.record_scroll_paint(callbacks)
+
   fn as_flex_child(self, horizontal: Bool) -> ui::Node
     let self = self.resolved()
     let node = self.build_node()
@@ -793,15 +805,24 @@ pub fn TextElement::font_size(self, font_size: Int) -> TextElement
   TextElement { ..self, font_size }
 
 impl Element for TextElement
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    ()
+
   fn as_node(self) -> ui::Node
     let node = ui::text(self.value).fg(self.ink.packed()).size(self.font_size)
     ui::Node { ..node, decoration: ui::Decoration { ..node.decoration, text_wrap: true } }
 
 impl Element for String
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    ()
+
   fn as_node(self) -> ui::Node
     label(self).as_node()
 
 impl Element for SharedString
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    ()
+
   fn as_node(self) -> ui::Node
     label(self.as_text()).as_node()
 
@@ -815,6 +836,9 @@ pub fn scroll<E: Element>(id: String, height: Int, child: E) -> ScrollView
   ScrollView { id, height, child: any_element(child), handle: None }
 
 impl Element for ScrollView
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    self.child.record_scroll_paint(callbacks)
+
   fn as_node(self) -> ui::Node
     ui::scroll(self.id, self.child.as_node()).h(self.height)
 

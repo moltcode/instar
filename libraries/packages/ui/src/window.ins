@@ -129,8 +129,8 @@ struct Update
 extern fn ui::native_open(title: String, width: Int, height: Int, pid: Pid<DesktopMsg>) -> Bool;
 extern fn ui::native_pump() -> Bool;
 extern fn ui::native_close() -> Unit;
-extern fn ui::native_present(geometry: List<List<Int>>, labels: List<String>, pixels: List<Option<Bytes>>) -> Bool;
-extern fn ui::native_capture(path: String, width: Int, height: Int, scale: Int, geometry: List<List<Int>>, labels: List<String>, pixels: List<Option<Bytes>>) -> Bool;
+extern fn ui::native_present(commands: List<Paint>) -> Bool;
+extern fn ui::native_capture(path: String, width: Int, height: Int, scale: Int, commands: List<Paint>) -> Bool;
 extern fn ui::native_clipboard(value: String) -> Unit;
 extern fn ui::native_text_width(value: String, size: Int, weight: Int, family: String, slant: Int) -> Int;
 extern fn ui::native_text_width_revision() -> Int
@@ -171,7 +171,7 @@ pub fn image_pixels(commands: List<Paint>) -> List<Option<Bytes>>
   commands.map(|p| p.image_pixels)
 
 pub fn capture(path: String, width: Int, height: Int, scale: Int, picture: Frame) -> Result<Unit, String>
-  if ui::native_capture(path, width, height, scale, geometry(picture.paint), labels(picture.paint), image_pixels(picture.paint))
+  if ui::native_capture(path, width, height, scale, picture.paint)
     Ok(())
   else
     Err("could not render desktop PNG")
@@ -236,7 +236,7 @@ fn render_window(pid: Pid<DesktopMsg>) -> Result<Unit, String>
       Some(value) => ui::native_clipboard(value)
       None => ()
     if snapshot.revision != revision
-      if not ui::native_present(geometry(snapshot.paint), labels(snapshot.paint), image_pixels(snapshot.paint))
+      if not ui::native_present(snapshot.paint)
         return Err("could not present desktop frame")
       revision = snapshot.revision
     sleep(12ms)

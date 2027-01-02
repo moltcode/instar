@@ -228,21 +228,40 @@ static _Thread_local void *tl_page_cache[LM_PAGE_CACHE_MAX];
 static _Thread_local int tl_page_cache_len = 0;
 static _Thread_local int tl_page_cache_cap = LM_PAGE_CACHE_MAX;
 
+static void page64k_release(void *p) {
+#ifdef __APPLE__
+    mach_vm_deallocate(mach_task_self(), (mach_vm_address_t)(uintptr_t)p, LM_PAGE_BYTES);
+#else
+    free(p);
+#endif
+}
+
 void lm_set_thread_page_cache_cap(int cap) {
     if (cap < 0) cap = 0;
     if (cap > LM_PAGE_CACHE_MAX) cap = LM_PAGE_CACHE_MAX;
     tl_page_cache_cap = cap;
     while (tl_page_cache_len > tl_page_cache_cap)
-        free(tl_page_cache[--tl_page_cache_len]);
+        page64k_release(tl_page_cache[--tl_page_cache_len]);
 }
 
 static void *page64k_alloc(void) {
     if (tl_page_cache_len > 0)
         return tl_page_cache[--tl_page_cache_len];
+#ifdef __APPLE__
+    // Map the aligned page directly. Darwin malloc can leave a freed aligned
+    // block resident alongside unrelated small allocations in the same span.
+    mach_vm_address_t address = 0;
+    if (mach_vm_map(mach_task_self(), &address, LM_PAGE_BYTES, LM_PAGE_BYTES - 1U,
+                    VM_FLAGS_ANYWHERE, MEMORY_OBJECT_NULL, 0, FALSE,
+                    VM_PROT_DEFAULT, VM_PROT_DEFAULT, VM_INHERIT_DEFAULT) != KERN_SUCCESS)
+        lm_oom();
+    return (void *)(uintptr_t)address;
+#else
     void *p = NULL;
     if (posix_memalign(&p, LM_PAGE_BYTES, LM_PAGE_BYTES) != 0 || !p)
         lm_oom();
     return p;
+#endif
 }
 
 static void page64k_free(void *p) {
@@ -251,12 +270,12 @@ static void page64k_free(void *p) {
         tl_page_cache[tl_page_cache_len++] = p;
         return;
     }
-    free(p);
+    page64k_release(p);
 }
 
 static void page64k_cache_drain(void) {
     while (tl_page_cache_len > 0)
-        free(tl_page_cache[--tl_page_cache_len]);
+        page64k_release(tl_page_cache[--tl_page_cache_len]);
 }
 
 static inline ArcBlob *blob_new(size_t n, const void *src) {

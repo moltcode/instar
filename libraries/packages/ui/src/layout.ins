@@ -76,6 +76,8 @@ struct Measured
   local_text_color: Option<Int>
   lines: Option<List<TextLine>>
   children: List<Measured>
+  cacheable: Bool
+  scrolls: List<String>
 
 struct OverlayPaint
   keys: KeyRoute
@@ -104,6 +106,27 @@ struct ScrollExtent
   size: (Int, Int)
   extent: (Int, Int)
 
+struct PlacementContext
+  box: Rect
+  clip: Rect
+  mouse: Option<(Int, Int)>
+  pressed: Bool
+  focus: String
+  opacity: Float
+  text_color: Option<Int>
+  groups: Map<String, Bool>
+  bands: List<Rect>
+  path: List<String>
+  keys: KeyRoute
+  offsets: List<(Int, Int)>
+
+struct PlacedSubtree
+  context: PlacementContext
+  paint: List<Paint>
+  hits: List<Hit>
+  nodes: List<LayoutBox>
+  hover_regions: List<Rect>
+
 // The geometry is independent of scroll offsets. Visible descendants are
 // projected into the current viewport each time a frame is composed.
 pub struct RetainedLayout
@@ -112,6 +135,8 @@ pub struct RetainedLayout
   font_revision: Int
   flows: Ref<Map<String, FlowPlacement>>
   extents: Ref<Map<String, ScrollExtent>>
+  placed: Ref<Map<String, PlacedSubtree>>
+  previous_input: Ref<Option<Interaction>>
 
 struct Layout
   text_color: Option<Int>
@@ -124,6 +149,7 @@ struct Layout
   overlays: Vec<OverlayPaint>
   input: Interaction
   retained: Option<RetainedLayout>
+  cache_placements: Bool
   paint: Vec<Paint>
   hits: Vec<Hit>
   nodes: Vec<LayoutBox>
@@ -274,10 +300,16 @@ fn measure(raw: Node, font: fn(String, Int, Int, String, Int) -> Int, inherited:
   let inner_height = constrain_height(node.flow, full_height, available_height) -
     2 * node.padding - node.flow.padding.top - node.flow.padding.bottom
   let children: Vec<Measured> = vec::new()
-  for index in 0..node.children.len()
-    children.push(measure(node.children[index], font, text_style,
+  for index in 0..raw.children.len()
+    children.push(measure(raw.children[index], font, text_style,
       math::max(0, inner_width), math::max(0, inner_height), path + "/{index}"))
   let children = children.to_list()
+  var scrolls = if node.kind == Scroll or node.flow.scroll_x or node.flow.scroll_y { [node.scroll_id] } else { [] }
+  var cacheable = not node.deferred and node.group_hover.len() == 0 and
+    node.painter.map_or(true, |_| node.decoration.retained_painter == Some(true))
+  for child in children
+    cacheable = cacheable and child.cacheable
+    if child.scrolls.len() > 0 { scrolls = scrolls + child.scrolls }
   var w = 0
   var h = 0
   var text_w = 0
@@ -318,7 +350,7 @@ fn measure(raw: Node, font: fn(String, Int, Int, String, Int) -> Int, inherited:
   let height = if node.height < 0 { h + 2 * node.padding + node.flow.padding.top + node.flow.padding.bottom } else { node.height }
   let width = if node.width < 0 { w + 2 * node.padding + node.flow.padding.left + node.flow.padding.right } else { node.width }
   Measured {
-    path, node, text_w, children, advances, local_text_color: local.text_color, lines: None,
+    path, node, text_w, children, advances, local_text_color: local.text_color, lines: None, cacheable, scrolls,
     w: constrain_width(node.flow, width, available_width),
     h: constrain_height(node.flow, height, available_height),
   }
@@ -431,15 +463,15 @@ fn decorate(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout, co
   let hover = node.decoration.hover.unwrap_or(if node.over % 256 != 0 { node.over } else { node.fill })
   let active = if layout.input.pressed { node.decoration.active.unwrap_or(hover) } else { hover }
   if active != node.fill or node.group != "" { layout.hover_regions.push(visible) }
-  let fill = if over(layout.input, visible) { active } else { node.fill }
+  let fill = if active != node.fill and over(layout.input, visible) { active } else { node.fill }
   match node.gradient
-    Some(gradient) if not over(layout.input, visible) or fill == node.fill =>
+    Some(gradient) if fill == node.fill =>
       add_paint(layout, Paint { ..paint(8, box, clip, gradient.first), stroke: gradient.last,
         stroke_width: gradient.start, radius: rounding, blur: gradient.angle, size: gradient.end_at }, opacity)
     _ => ()
   if fill % 256 != 0 or node.stroke_width > 0
-    add_paint(layout, Paint { ..paint(0, box, clip, fill), stroke: node.stroke,
-      stroke_width: node.stroke_width, radius: rounding }, opacity)
+    add_paint(layout, Paint { kind: 0, box, clip, fill, stroke: node.stroke,
+      stroke_width: node.stroke_width, radius: rounding, blur: 0, label: "", size: 0 }, opacity)
   let edges = node.decoration
   let side_borders = edges.border_top + edges.border_bottom + edges.border_left + edges.border_right
   let layout = if side_borders > 0 and top + bottom > 0
@@ -459,20 +491,21 @@ fn decorate(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout, co
   if right > 0
     add_paint(layout, paint(0, rect(box.x + box.w - right, box.y, right, box.h), visible, node.stroke), opacity)
 
-fn draw_spans(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
-  let font = item.node.font_px
+fn draw_spans(node: Node, spans: List<TextSpan>, advances: List<Int>, box: Rect, clip: Rect, layout: Layout) -> Unit
+  let font = node.font_px
   let opacity = layout.opacity
   var x = box.x
-  for index in 0..item.node.spans.len()
-    let span = item.node.spans[index]
-    let width = item.advances[index]
+  for index in 0..spans.len()
+    let span = spans[index]
+    let width = advances[index]
     let ink = span.ink
     let y = box.y
     if span.background % 256 != 0
-      add_paint(layout, paint(0, rect(x, y - font, width, node_line_height(item.node)), clip, span.background), opacity)
-    let family = if span.family == "" { item.node.decoration.font_family.unwrap_or("") } else { span.family }
+      add_paint(layout, paint(0, rect(x, y - font, width, node_line_height(node)), clip, span.background), opacity)
+    let family = if span.family == "" { node.decoration.font_family.unwrap_or("") } else { span.family }
     let glyphs = Rect { ..box, x, w: width }
-    add_paint(layout, Paint { ..paint(2, glyphs, clip, ink), label: family + span.value,
+    let label = if family == "" { span.value } else { family + span.value }
+    add_paint(layout, Paint { kind: 2, box: glyphs, clip, fill: ink, stroke: 0, label,
       size: font, stroke_width: span.weight, radius: span.slant, blur: bytes(family).len() }, opacity)
     if span.underline
       add_paint(layout, paint(0, rect(x, y + 1, width, 1), clip, ink), opacity)
@@ -482,11 +515,11 @@ fn draw_spans(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
 
 fn draw_line(node: Node, label: String, color: Int, box: Rect, clip: Rect, layout: Layout) -> Unit
   let family = node.decoration.font_family.unwrap_or("")
-  add_paint(layout, Paint { ..paint(2, box, clip, color),
-    label: family + label, size: node.font_px, stroke_width: node.font_weight, blur: bytes(family).len() }, layout.opacity)
+  let label = if family == "" { label } else { family + label }
+  add_paint(layout, Paint { kind: 2, box, clip, fill: color, stroke: 0, radius: 0,
+    label, size: node.font_px, stroke_width: node.font_weight, blur: bytes(family).len() }, layout.opacity)
 
-fn draw_label(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
-  let node = item.node
+fn draw_label(item: Measured, node: Node, inner: Rect, clip: Rect, layout: Layout) -> Unit
   let focused = node.input_id != "" and node.input_id == layout.input.focus
   let placeholder = node.label == "" and node.kind == Input
   let label = if placeholder { node.placeholder } else { node.label }
@@ -507,13 +540,13 @@ fn draw_label(item: Measured, inner: Rect, clip: Rect, layout: Layout) -> Unit
         let x = if center { inner.x + (inner.w - line.width) / 2 } else { text_box.x }
         let box = Rect { ..text_box, x, y: top + index * line_height }
         if line.spans.len() > 0
-          draw_spans(Measured { ..item, node: Node { ..node, spans: line.spans }, advances: line.advances }, box, text_clip, layout)
+          draw_spans(node, line.spans, line.advances, box, text_clip, layout)
         else if line.value != ""
           draw_line(node, line.value, color, box, text_clip, layout)
       return ()
     None => ()
   if node.spans.len() > 0
-    draw_spans(item, text_box, text_clip, layout)
+    draw_spans(node, node.spans, item.advances, text_box, text_clip, layout)
   else if label != ""
     draw_line(node, label, color, text_box, text_clip, layout)
   if focused and node.kind == Input
@@ -548,6 +581,8 @@ fn cross_size(child: Measured, align: Alignment, horizontal: Bool, space: Int) -
   if horizontal { constrain_height(flow, resolved, space) } else { constrain_width(flow, resolved, space) }
 
 fn inset(box: Rect, edges: Insets, padding: Int) -> Rect
+  if padding == 0 and edges.left == 0 and edges.top == 0 and edges.right == 0 and edges.bottom == 0
+    return box
   rect(box.x + edges.left + padding, box.y + edges.top + padding,
     box.w - edges.left - edges.right - 2 * padding,
     box.h - edges.top - edges.bottom - 2 * padding)
@@ -566,11 +601,53 @@ fn anchor_box(anchor: AnchorLayout, item: Measured, inner: Rect, viewport: Rect,
       rect(math::clamp(left, viewport.x + margin, math::max(viewport.x + margin, viewport.x + viewport.w - item.w - margin)),
         math::clamp(top, viewport.y + margin, math::max(viewport.y + margin, viewport.y + viewport.h - item.h - margin)), item.w, item.h)
 
+fn placement_outputs(layout: Layout) -> Layout
+  Layout { ..layout, paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
+
+fn offsets_for(input: Interaction, id: String) -> (Int, Int)
+  (input.horizontal_offsets[id].unwrap_or(0), input.offsets[id].unwrap_or(0))
+
+fn place_cached(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
+  if not item.cacheable or not intersects(box, clip)
+    return place(item, box, clip, layout)
+  // Cache whole branches through their parent. Ordinary leaves are cheaper to
+  // emit directly, while assets would otherwise run their painter again.
+  if item.children.len() == 0 and item.node.painter.map_or(true, |_| false)
+    return place(item, box, clip, layout)
+  let retained = match layout.retained
+    Some(tree) => tree
+    None => return place(item, box, clip, layout)
+  let input = layout.input
+  if item.scrolls.len() > 0
+    let previous = match retained.previous_input.get()
+      Some(value) => value
+      None => return place(item, box, clip, layout)
+    if item.scrolls.any(|id| offsets_for(input, id) != offsets_for(previous, id))
+      return place(item, box, clip, layout)
+  let context = PlacementContext { box, clip, mouse: input.mouse, pressed: input.pressed, focus: input.focus,
+    opacity: layout.opacity, text_color: layout.text_color, groups: layout.groups, bands: layout.bands,
+    path: layout.path, keys: layout.keys, offsets: item.scrolls.map(|id| offsets_for(input, id)) }
+  let placed = match retained.placed.get()[item.path]
+    Some(value) if value.context == context => value
+    _ =>
+      let target = placement_outputs(Layout { ..layout, cache_placements: false })
+      place(item, box, clip, target)
+      let value = PlacedSubtree { context, paint: target.paint.to_list(), hits: target.hits.to_list(),
+        nodes: target.nodes.to_list(), hover_regions: target.hover_regions.to_list() }
+      retained.placed.update(|items| items.insert(item.path, value))
+      value
+  layout.paint.extend(placed.paint)
+  layout.hits.extend(placed.hits)
+  layout.nodes.extend(placed.nodes)
+  layout.hover_regions.extend(placed.hover_regions)
+
 fn place_child(item: Measured, box: Rect, clip: Rect, layout: Layout) -> Unit
   if item.node.deferred
     // Deferred overlays escape the parent's clip, while retaining its logical event path.
     layout.overlays.push(OverlayPaint { item, box, clip: layout.viewport, keys: layout.keys,
       path: layout.path, groups: layout.groups, opacity: layout.opacity, bands: [], text_color: layout.text_color })
+  else if layout.cache_placements
+    place_cached(item, box, clip, layout)
   else
     place(item, box, clip, layout)
 
@@ -993,7 +1070,7 @@ fn place_scrolling(item: Measured, inner: Rect, visible: Rect, hit: Hit, entry: 
     scroll: node.scroll_id, scroll_limit: limit_y, horizontal_limit: limit_x })
   layout.nodes.push(entry)
   let area = rect(inner.x - offset_x, inner.y - offset_y, inner.w + limit_x, inner.h + limit_y)
-  children_flow(item, area, viewport, layout, inner)
+  children_flow(item, area, viewport, Layout { ..layout, cache_placements: false }, inner)
 
 fn node_hit(node: Node, box: Rect, visible: Rect, clip: Rect, layout: Layout) -> Hit
   Hit { box: visible, bounds: box, clip, path: layout.path, keys: layout.keys, click: node.click_id, input: node.input_id,
@@ -1014,9 +1091,13 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
       node = apply(node)
   let text_color = if node.decoration.text_color != text_color_before { node.decoration.text_color } else { inherited }
   let opacity = target.opacity * node.decoration.opacity
-  let groups = if node.group == "" { target.groups } else { target.groups.insert(node.group, over(target.input, visible)) }
-  let path = if node.element_id == "" { target.path } else { target.path + [node.element_id] }
-  let layout = Layout { ..target, path, groups, opacity, text_color, keys: key_route(target.keys, node) }
+  let layout = if node.group == "" and node.element_id == "" and opacity == target.opacity and
+      text_color == target.text_color and node.key_scope == "" and not node.key_listener
+    target
+  else
+    let groups = if node.group == "" { target.groups } else { target.groups.insert(node.group, over(target.input, visible)) }
+    let path = if node.element_id == "" { target.path } else { target.path + [node.element_id] }
+    Layout { ..target, path, groups, opacity, text_color, keys: key_route(target.keys, node) }
   let inner = inset(box, node.flow.padding, node.padding)
   let (top, bottom) = corner_radii(node, box)
   decorate(node, box, visible, clip, layout, (top, bottom))
@@ -1040,7 +1121,8 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
     let hit = node_hit(node, box, visible, clip, layout)
     layout.hits.push(Hit { ..hit, box: viewport, bounds: inner, clip: viewport, scroll: node.scroll_id, scroll_limit: limit })
     layout.nodes.push(LayoutBox { ..entry, x: viewport.x, y: viewport.y, w: viewport.w, h: viewport.h })
-    place(child, rect(inner.x, inner.y - offset, inner.w, math::max(inner.h, child.h)), viewport, layout)
+    place(child, rect(inner.x, inner.y - offset, inner.w, math::max(inner.h, child.h)), viewport,
+      Layout { ..layout, cache_placements: false })
     if limit > 0 and inner.h > 0 and inner.w > 8
       let thumb = math::min(inner.h, math::max(18, inner.h * inner.h / child.h))
       let y = inner.y + offset * (inner.h - thumb) / limit
@@ -1053,7 +1135,7 @@ fn place(item: Measured, box: Rect, clip: Rect, target: Layout) -> Unit
       layout.hits.push(node_hit(node, box, visible, clip, layout))
     layout.nodes.push(entry)
     if text_widget(node.kind)
-      draw_label(Measured { ..item, node }, inner, visible, layout)
+      draw_label(item, node, inner, visible, layout)
     else
       let child_clip = if node.flow.clip_children { visible } else { clip }
       match node.painter
@@ -1083,7 +1165,7 @@ fn measure_root(root: Node, box: Rect, font: fn(String, Int, Int, String, Int) -
       Placement { item: reflow(item, area.w, area.h, font), box: area }
 
 fn compose_frame(root: Placement, viewport: Rect, input: Interaction, retained: Option<RetainedLayout>) -> Frame
-  let target = Layout { input, retained, path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport, keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
+  let target = Layout { input, retained, cache_placements: retained.map_or(false, |_| true), path: [], groups: {}, text_color: None, opacity: 1.0, bands: [], viewport, keys: KeyRoute { contexts: [], listeners: [] }, overlays: vec::new(), paint: vec::new(), hits: vec::new(), nodes: vec::new(), hover_regions: vec::new() }
   place_child(root.item, root.box, viewport, target)
   var index = 0
   while index < target.overlays.len()
@@ -1101,10 +1183,13 @@ fn retain_layout(root: Node, width: Int, height: Int, mask: Rect, font: fn(Strin
     font_revision: Int) -> RetainedLayout with Arena
   let box = rect(0, 0, width, height)
   RetainedLayout { root: measure_root(root, box, font), viewport: box.clip(mask), font_revision,
-    flows: Ref::new<Map<String, FlowPlacement>>({}), extents: Ref::new<Map<String, ScrollExtent>>({}) }
+    flows: Ref::new<Map<String, FlowPlacement>>({}), extents: Ref::new<Map<String, ScrollExtent>>({}),
+    placed: Ref::new<Map<String, PlacedSubtree>>({}), previous_input: Ref::new<Option<Interaction>>(None) }
 
 pub fn RetainedLayout::frame(self, input: Interaction) -> Frame
-  compose_frame(self.root, self.viewport, input, Some(self))
+  let frame = compose_frame(self.root, self.viewport, input, Some(self))
+  self.previous_input.set(Some(input))
+  frame
 
 // Return routed hits in front-to-back order, including the first blocking surface.
 pub fn pointer_hits(frame: Frame, x: Int, y: Int) -> List<Hit>

@@ -29,6 +29,9 @@ pub fn CanvasElement::size(self, width: Pixels, height: Pixels) -> CanvasElement
   self.w(width.f0).h(height.f0)
 
 impl Element for CanvasElement
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    ()
+
   fn as_node(self) -> ui::Node
     let draw = self.draw
     let painter: fn(ui::Rect, ui::Rect) -> List<ui::Paint> = |area, clip| {
@@ -152,6 +155,9 @@ impl Styled for AssetElement
     self.style
 
 impl Element for AssetElement
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    ()
+
   fn prepare(self, controls: ui::Interaction) -> Unit
     self.prepare_in(controls, None)
 
@@ -195,7 +201,7 @@ impl Element for AssetElement
     ]
     let node = div().with_style(self.style).as_node()
     ui::Node { ..node, kind: Custom, painter: Some(painter),
-      decoration: ui::Decoration { ..node.decoration, role: "img" } }
+      decoration: ui::Decoration { ..node.decoration, role: "img", retained_painter: Some(true) } }
 
 pub struct PaintQuad
   bounds: Bounds<Pixels>

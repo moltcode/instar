@@ -11,6 +11,10 @@
 #include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#include <mach/mach_vm.h>
+#endif
 #ifndef INSTAR_TOOL
 #include "runtime/rt.h"
 #endif
@@ -606,6 +610,11 @@ V lm_record_field(V v, const LmRecordLayout *layout, int offset) {
             return o->data[offset];
     }
     return field(v, layout->keys[offset]);
+}
+const LmRecordLayout *lm_record_layout(V v) {
+    if (v.kind != V_RECORD) return NULL;
+    Obj *o = obj(v);
+    return o->flags & OBJ_STATIC_RECORD ? o->layout : NULL;
 }
 static V dynamic_record(const char *s, int n, V base) {
     int len = base.kind == V_RECORD ? size(base) : n;

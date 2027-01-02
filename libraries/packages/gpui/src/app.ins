@@ -194,6 +194,9 @@ struct EntityElement
   rendered: Ref<AnyElement>
 
 impl Element for EntityElement
+  fn record_scroll_paint(self, callbacks: Vec<fn(Window, App, Bool) -> Unit>) -> Unit
+    self.rendered.get().record_scroll_paint(callbacks)
+
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
     match cx
       Some(context) =>

@@ -92,69 +92,130 @@ static bool dimensions(int64_t width, int64_t height, int64_t scale) {
            width <= 4096 / scale && height <= 4096 / scale;
 }
 
-static UiDraw *commands(V geometry, V labels, V images, size_t *count) {
-    int length = instar_ffi_list_len(geometry);
-    if (length != instar_ffi_list_len(labels) ||
-        (images.kind != V_UNIT && length != instar_ffi_list_len(images))) return NULL;
-    UiDraw *draws = calloc(length ? (size_t)length : 1, sizeof(*draws));
-    if (!draws) return NULL;
-    for (int i = 0; i < length; i++) {
-        V row = v_list_at(geometry, i);
-        if (instar_ffi_list_len(row) != 15) {
-            free(draws);
-            return NULL;
-        }
-        int64_t d[15];
-        for (int j = 0; j < 15; j++) {
-            d[j] = instar_ffi_as_int(v_list_at(row, j));
-            if (j != 9 && j != 10 && (d[j] < -1000000 || d[j] > 1000000)) {
-                free(draws);
-                return NULL;
+enum PaintField {
+    PAINT_KIND, PAINT_BOX, PAINT_CLIP, PAINT_FILL, PAINT_STROKE,
+    PAINT_BORDER, PAINT_RADIUS, PAINT_BLUR, PAINT_SIZE, PAINT_LABEL, PAINT_PIXELS,
+    PAINT_FIELDS
+};
+
+static const char *const paint_fields[] = {
+    "kind", "box", "clip", "fill", "stroke", "stroke_width", "radius", "blur", "size", "label", "image_pixels",
+};
+static const char *const rect_fields[] = {"x", "y", "w", "h"};
+
+typedef struct {
+    const LmRecordLayout *layout;
+    int offsets[PAINT_FIELDS];
+} DrawFields;
+
+static const LmRecordLayout *draw_layout(DrawFields *fields, V value, const char *const *keys, int count) {
+    const LmRecordLayout *layout = lm_record_layout(value);
+    if (layout && fields->layout != layout) {
+        fields->layout = layout;
+        for (int i = 0; i < count; i++) {
+            fields->offsets[i] = -1;
+            for (int slot = 0; slot < layout->count; slot++) {
+                if (strcmp(keys[i], layout->keys[slot]) != 0) continue;
+                fields->offsets[i] = slot;
+                break;
             }
-        }
-        if (d[0] < UI_RECT || d[0] > UI_GRADIENT ||
-            (d[0] == UI_TEXT && (d[14] < 1 || d[14] > 256 || d[13] < 0)) ||
-            (d[0] == UI_SHADOW && d[13] <= 0)) {
-            free(draws);
-            return NULL;
-        }
-        draws[i] = (UiDraw){
-            .kind = (int)d[0], .box = {d[1], d[2], d[3], d[4]}, .clip = {d[5], d[6], d[7], d[8]},
-            .fill = (uint32_t)d[9], .stroke = (uint32_t)d[10], .border = d[11],
-            .radius = d[12], .blur = d[13], .size = d[14],
-        };
-        draws[i].label = instar_ffi_as_string(v_list_at(labels, i), &draws[i].length);
-        V pixels;
-        if (d[0] == UI_RGBA_IMAGE && images.kind != V_UNIT &&
-            instar_ffi_as_some(v_list_at(images, i), &pixels)) {
-            size_t size;
-            draws[i].image_pixels = instar_ffi_as_bytes(pixels, &size);
-            draws[i].image_handle = (uint64_t)d[10];
-            if (d[11] < 1 || d[11] > 4096 || d[12] < 1 || d[12] > 4096 ||
-                size != (size_t)d[11] * d[12] * 4 || d[10] <= 0) {
-                free(draws);
-                return NULL;
-            }
-        }
-        if (d[0] == UI_TEXT && (size_t)d[13] > draws[i].length) {
-            free(draws);
-            return NULL;
         }
     }
-    *count = (size_t)length;
-    return draws;
+    return layout;
+}
+
+static inline V draw_field(V value, const LmRecordLayout *layout, const DrawFields *fields,
+                           const char *const *keys, int field) {
+    if (!layout) return opt_field(value, keys[field]);
+    int offset = fields->offsets[field];
+    return offset < 0 ? VUNIT : ((const LmItems *)value.ptr)->items[offset];
+}
+
+static bool draw_rect(V value, DrawFields *fields, int64_t *out) {
+    const LmRecordLayout *layout = draw_layout(fields, value, rect_fields, 4);
+    for (int i = 0; i < 4; i++) {
+        V field = draw_field(value, layout, fields, rect_fields, i);
+        if (field.kind != V_INT || field.i < -1000000 || field.i > 1000000) return false;
+        out[i] = field.i;
+    }
+    return true;
+}
+
+static bool decode_draw(V paint, UiDraw *draw, DrawFields *fields, DrawFields *rects) {
+    const LmRecordLayout *layout = draw_layout(fields, paint, paint_fields, PAINT_FIELDS);
+    int64_t d[15];
+    if (!draw_rect(draw_field(paint, layout, fields, paint_fields, PAINT_BOX), rects, d + 1) ||
+        !draw_rect(draw_field(paint, layout, fields, paint_fields, PAINT_CLIP), rects, d + 5)) return false;
+    static const int scalar_slots[] = {0, 9, 10, 11, 12, 13, 14};
+    static const enum PaintField scalars[] = {
+        PAINT_KIND, PAINT_FILL, PAINT_STROKE, PAINT_BORDER, PAINT_RADIUS, PAINT_BLUR, PAINT_SIZE,
+    };
+    for (size_t i = 0; i < sizeof(scalars) / sizeof(scalars[0]); i++) {
+        int slot = scalar_slots[i];
+        V field = draw_field(paint, layout, fields, paint_fields, scalars[i]);
+        if (field.kind != V_INT) return false;
+        d[slot] = field.i;
+        if (slot != 9 && slot != 10 && (field.i < -1000000 || field.i > 1000000)) return false;
+    }
+    if (d[0] < UI_RECT || d[0] > UI_GRADIENT ||
+        (d[0] == UI_TEXT && (d[14] < 1 || d[14] > 256 || d[13] < 0)) ||
+        (d[0] == UI_SHADOW && d[13] <= 0)) return false;
+    *draw = (UiDraw){
+        .kind = (int)d[0], .box = {d[1], d[2], d[3], d[4]}, .clip = {d[5], d[6], d[7], d[8]},
+        .fill = (uint32_t)d[9], .stroke = (uint32_t)d[10], .border = d[11],
+        .radius = d[12], .blur = d[13], .size = d[14],
+    };
+    V label = draw_field(paint, layout, fields, paint_fields, PAINT_LABEL);
+    if (label.kind != V_STRING) return false;
+    draw->label = instar_ffi_as_string(label, &draw->length);
+    V pixels;
+    if (d[0] == UI_RGBA_IMAGE && instar_ffi_as_some(draw_field(paint, layout, fields, paint_fields, PAINT_PIXELS), &pixels)) {
+        if (pixels.kind != V_BYTES || d[11] < 1 || d[11] > 4096 ||
+            d[12] < 1 || d[12] > 4096 || d[10] <= 0) return false;
+        size_t size;
+        draw->image_pixels = instar_ffi_as_bytes(pixels, &size);
+        draw->image_handle = (uint64_t)d[10];
+        if (size != (size_t)d[11] * d[12] * 4) return false;
+    }
+    return d[0] != UI_TEXT || (size_t)d[13] <= draw->length;
+}
+
+typedef struct {
+    UiDraw *draws;
+    size_t capacity;
+} DrawBuffer;
+
+static _Thread_local DrawBuffer present_buffer;
+
+// The draw array borrows labels and pixels from paint until the renderer returns.
+static bool commands(V paint, DrawBuffer *buffer, size_t *count) {
+    if (paint.kind != V_LIST) return false;
+    size_t length = (size_t)instar_ffi_list_len(paint);
+    if (length > buffer->capacity) {
+        if (length > SIZE_MAX / sizeof(*buffer->draws)) return false;
+        UiDraw *draws = realloc(buffer->draws, length * sizeof(*draws));
+        if (!draws) return false;
+        *buffer = (DrawBuffer){draws, length};
+    }
+    DrawFields fields = {0}, rects = {0};
+    for (size_t i = 0; i < length; i++) {
+        if (!decode_draw(v_list_at(paint, (int)i), &buffer->draws[i], &fields, &rects)) return false;
+    }
+    *count = length;
+    return true;
 }
 
 V ui_native_capture(int argc, V *args) {
-    if (argc != 6 && argc != 7) return instar_ffi_bool(false);
+    if (argc != 5) return instar_ffi_bool(false);
     int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
     int64_t scale = instar_ffi_as_int(args[3]);
     if (!dimensions(width, height, scale)) return instar_ffi_bool(false);
     char *path = copy_c_string(args[0]);
     size_t count;
-    UiDraw *draws = commands(args[4], args[5], argc == 7 ? args[6] : VUNIT, &count);
-    bool ok = path && draws && ui_capture(path, (int)width, (int)height, (int)scale, draws, count);
-    free(draws);
+    DrawBuffer buffer = {0};
+    bool ok = path && commands(args[4], &buffer, &count) &&
+        ui_capture(path, (int)width, (int)height, (int)scale, buffer.draws, count);
+    free(buffer.draws);
     free(path);
     return instar_ffi_bool(ok);
 }
@@ -185,16 +246,17 @@ V ui_native_close(int argc, V *args) {
     (void)argc;
     (void)args;
     ui_close();
+    free(present_buffer.draws);
+    present_buffer = (DrawBuffer){0};
     return instar_ffi_unit();
 }
 
 V ui_native_present(int argc, V *args) {
+    if (argc != 1) return instar_ffi_bool(false);
     const char *bench = getenv("INSTAR_UI_BENCH");
     ui_render_metrics = (UiRenderMetrics){.enabled = bench && *bench && strcmp(bench, "0")};
     size_t count;
-    UiDraw *draws = commands(args[0], args[1], argc == 3 ? args[2] : VUNIT, &count);
-    bool ok = draws && ui_present(draws, count);
-    free(draws);
+    bool ok = commands(args[0], &present_buffer, &count) && ui_present(present_buffer.draws, count);
     return instar_ffi_bool(ok);
 }
 
@@ -535,6 +597,14 @@ V ui_native_sample(int argc, V *args) {
     uint64_t upload = ui_render_metrics.upload_ns, submit = ui_render_metrics.submit_ns;
     uint64_t paint = render > upload + submit ? render - upload - submit : 0;
     uint64_t frame[] = {event, layout, paint, upload, submit, event + layout + render};
+    const char *format = getenv("INSTAR_UI_BENCH");
+    if (format && strcmp(format, "csv") == 0)
+        fprintf(stderr, "INSTAR_UI_FRAME %llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu\n",
+            (unsigned long long)ui_frame_clock(), (unsigned long long)event, (unsigned long long)layout,
+            (unsigned long long)paint, (unsigned long long)upload, (unsigned long long)submit,
+            (unsigned long long)frame[5], (unsigned long long)ui_render_metrics.atlas_uploads,
+            (unsigned long long)ui_render_metrics.texture_allocations,
+            (unsigned long long)ui_render_metrics.instance_allocations);
     for (size_t i = 0; i < sizeof(frame) / sizeof(frame[0]); i++) samples[i][count] = frame[i];
     atlas_uploads += ui_render_metrics.atlas_uploads;
     texture_allocations += ui_render_metrics.texture_allocations;
@@ -546,9 +616,9 @@ V ui_native_sample(int argc, V *args) {
             fprintf(stderr, " %s=%.3f/%.3f/%.3f", names[i], samples[i][count / 2 - 1] / 1e6,
                 samples[i][(95 * count + 99) / 100 - 1] / 1e6, samples[i][(99 * count + 99) / 100 - 1] / 1e6);
         }
-        fprintf(stderr, " atlas_uploads=%llu texture_allocations=%llu instance_allocations=%llu\n",
+        fprintf(stderr, " atlas_uploads=%llu texture_allocations=%llu instance_allocations=%llu heap_bytes=%lld\n",
             (unsigned long long)atlas_uploads, (unsigned long long)texture_allocations,
-            (unsigned long long)instance_allocations);
+            (unsigned long long)instance_allocations, (long long)lm_heap_live_bytes(lm_get_heap()));
         count = atlas_uploads = texture_allocations = instance_allocations = 0;
     }
     return VUNIT;

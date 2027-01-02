@@ -153,6 +153,12 @@ printable keys and named keys such as Return and Escape.
 For this demo, `--input focus-id=key` focuses a pane and dispatches a keystroke.
 The JSON includes the current focus, revision and visible layout boxes.
 The PNG checks run without a window via Metal on macOS or Cairo on Linux.
+Pass `--scale 2` to capture at Retina resolution with the same logical layout.
+Register a GPUI `AssetSource` with `App::with_assets` to resolve `svg().path(...)`
+within the app. Set `text_color(...)` to tint the SVG's visible pixels.
+Use `Canvas::paint_tiled_image` to repeat a `RenderImage` at its logical size,
+and `WindowOptions::unified_titlebar(true)` to extend macOS content under the
+native window controls.
 At this compiler version, list both `gpui` and `ui` in the app manifest so
 the package loader resolves the dependency and native bridge.
 

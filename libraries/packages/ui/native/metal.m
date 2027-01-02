@@ -6,6 +6,7 @@
 #include <simd/simd.h>
 
 #include "ui.h"
+#include "svg_render.h"
 #include "shaders.h"
 
 enum { ATLAS_SIZE = 2048 };
@@ -291,16 +292,11 @@ static NSImage *raw_image(UiDraw draw) {
 
 static NSImage *load_image(UiDraw d) {
     if (d.kind == UI_RGBA_IMAGE) return raw_image(d);
-    NSData *data = nil;
-    if (d.kind == UI_SVG) {
-        data = [NSData dataWithBytes:d.label length:d.length];
-    } else {
-        char *path = ui_copy_path(d);
-        if (!path) return nil;
-        NSString *name = [NSString stringWithUTF8String:path];
-        free(path);
-        if (name) data = [NSData dataWithContentsOfFile:name];
-    }
+    char *path = ui_copy_path(d);
+    if (!path) return nil;
+    NSString *name = [NSString stringWithUTF8String:path];
+    free(path);
+    NSData *data = name ? [NSData dataWithContentsOfFile:name] : nil;
     return data.length ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
 }
 
@@ -314,6 +310,53 @@ static void path_op(void *context, char command, const double *p) {
     case 'Z': CGContextClosePath(ctx); break;
     }
 }
+
+static void *svg_begin(uint32_t *pixels, int w, int h) {
+    CGColorSpaceRef color = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    if (!color) return NULL;
+    CGContextRef ctx = CGBitmapContextCreate(pixels, w, h, 8, w * 4, color,
+        kCGBitmapByteOrder32Little | kCGImageAlphaPremultipliedFirst);
+    CGColorSpaceRelease(color);
+    if (ctx) {
+        CGContextTranslateCTM(ctx, 0, h);
+        CGContextScaleCTM(ctx, 1, -1);
+    }
+    return ctx;
+}
+
+static bool svg_draw(void *canvas, SvgMatrix m, const SvgSegment *path, size_t count, SvgStyle style) {
+    CGContextRef ctx = canvas;
+    CGContextSaveGState(ctx);
+    CGContextConcatCTM(ctx, CGAffineTransformMake(m.a, m.b, m.c, m.d, m.x, m.y));
+    CGContextBeginPath(ctx);
+    for (size_t i = 0; i < count; i++) path_op(ctx, path[i].op, path[i].p);
+    UiColor fill = ui_color(style.fill), stroke = ui_color(style.stroke);
+    bool stroked = stroke.a > 0 && style.width > 0;
+    if (stroked) {
+        CGContextSetRGBStrokeColor(ctx, stroke.r, stroke.g, stroke.b, stroke.a);
+        CGContextSetLineWidth(ctx, style.width);
+        CGContextSetLineCap(ctx, (CGLineCap)style.cap);
+        CGContextSetLineJoin(ctx, (CGLineJoin)style.join);
+        CGContextSetMiterLimit(ctx, style.miter_limit);
+    }
+    if (fill.a > 0) {
+        CGContextSetRGBFillColor(ctx, fill.r, fill.g, fill.b, fill.a);
+        CGPathDrawingMode mode = style.even_odd ? (stroked ? kCGPathEOFillStroke : kCGPathEOFill)
+                                                : (stroked ? kCGPathFillStroke : kCGPathFill);
+        CGContextDrawPath(ctx, mode);
+    } else if (stroked) {
+        CGContextStrokePath(ctx);
+    }
+    CGContextRestoreGState(ctx);
+    return true;
+}
+
+static void svg_end(void *canvas) {
+    CGContextFlush(canvas);
+    CGContextRelease(canvas);
+}
+
+static const SvgBackend svg_backend = {svg_begin, svg_draw, svg_end};
 
 static bool paint_path(CGContextRef ctx, UiDraw draw, size_t width, size_t height) {
     CGContextTranslateCTM(ctx, 0, height);
@@ -343,7 +386,32 @@ static void paint_asset_image(CGContextRef ctx, UiDraw d, float scale, size_t wi
     [NSGraphicsContext restoreGraphicsState];
 }
 
+static id<MTLTexture> upload_texture(id<MTLDevice> device, MTLPixelFormat format,
+                                     size_t w, size_t h, const void *pixels) {
+    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:format
+                                                                                  width:w height:h mipmapped:NO];
+    id<MTLTexture> texture = [[device newTextureWithDescriptor:desc] autorelease];
+    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:pixels bytesPerRow:w * 4];
+    return texture;
+}
+
 static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale) {
+    if (d.kind == UI_SVG || d.kind == UI_SVG_PATH) {
+        SvgImage *svg = ui_svg_image(d, scale, &svg_backend);
+        if (!svg) return nil;
+        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatBGRA8Unorm, ui_svg_width(svg),
+                                                ui_svg_height(svg), ui_svg_pixels(svg));
+        ui_svg_release(svg);
+        return texture;
+    }
+    if (d.kind == UI_RGBA_IMAGE && d.size == UI_IMAGE_REPEAT) {
+        int w, h;
+        uint8_t *pixels = ui_decode_rgba(d, &w, &h);
+        if (!pixels) return nil;
+        id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm, w, h, pixels);
+        free(pixels);
+        return texture;
+    }
     NSImage *image = d.kind == UI_PATH ? nil : load_image(d);
     if (d.kind != UI_PATH && (!image || image.size.width <= 0 || image.size.height <= 0)) return nil;
     size_t w = (size_t)fmin(4096, ceil(d.box.w * scale));
@@ -359,11 +427,7 @@ static id<MTLTexture> asset_texture(id<MTLDevice> device, UiDraw d, float scale)
         CGContextRelease(ctx);
         return nil;
     }
-    MTLTextureDescriptor *desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
-                                                                                  width:w height:h mipmapped:NO];
-    id<MTLTexture> texture = [[device newTextureWithDescriptor:desc] autorelease];
-    [texture replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0
-                  withBytes:CGBitmapContextGetData(ctx) bytesPerRow:w * 4];
+    id<MTLTexture> texture = upload_texture(device, MTLPixelFormatRGBA8Unorm, w, h, CGBitmapContextGetData(ctx));
     CGContextRelease(ctx);
     return texture;
 }
@@ -400,8 +464,8 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
                 NSString *key = d.kind == UI_PATH
                     ? [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%@", d.kind, d.box.w, d.box.h,
                          d.box.x, d.box.y, d.border, d.fill, source]
-                    : [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%@", d.kind, d.box.w, d.box.h,
-                         d.size, d.border, d.radius, d.fill, source];
+                    : [NSString stringWithFormat:@"%d:%g:%g:%g:%g:%g:%u:%u:%@", d.kind, d.box.w, d.box.h,
+                         d.size, d.kind <= UI_SVG_PATH ? 0.f : d.border, d.radius, d.fill, d.stroke, source];
                 id<MTLTexture> texture = textures[key];
                 if (!texture) {
                     texture = asset_texture(r.device, d, scale);
@@ -411,8 +475,11 @@ static bool render(Renderer r, id<MTLCommandBuffer> commands, id<MTLTexture> tar
                 [asset_indices addObject:@(instances.length / sizeof(Instance))];
                 [assets addObject:texture];
                 item.uv = (simd_float4){0, 0, 1, 1};
-                // Raw image dimensions use radius and border in the wire shape.
+                bool repeat = d.kind == UI_RGBA_IMAGE && d.size == UI_IMAGE_REPEAT;
                 item.flags.y = d.kind == UI_PATH ? 0 : d.blur;
+                item.flags.z = repeat || d.kind <= UI_SVG_PATH ? ui_asset_opacity(d) : 1;
+                item.flags.w = repeat ? 1 : 0;
+                if (repeat) item.uv = (simd_float4){0, 0, d.box.w / texture.width, d.box.h / texture.height};
             }
             [instances appendBytes:&item length:sizeof(item)];
         }
@@ -681,7 +748,7 @@ static bool update_viewport(void) {
     if (width == selected->width && height == selected->height && scale == selected->scale && visible == selected->visible)
         return true;
     selected->layer.contentsScale = scale;
-    selected->layer.drawableSize = CGSizeMake(width * scale, height * scale);
+    selected->layer.drawableSize = [selected->view convertSizeToBacking:NSMakeSize(width, height)];
     if (!ui_post(selected->view.actor, UI_RESIZE, width, height, (int)lroundf(scale * 1000), "", 0)) return false;
     selected->width = width;
     selected->height = height;
@@ -690,7 +757,7 @@ static bool update_viewport(void) {
     return true;
 }
 
-bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id) {
+bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id, bool unified_titlebar) {
     if (![NSThread isMainThread] || ui_select_window(id)) return false;
     selected = calloc(1, sizeof(*selected));
     if (!selected) return false;
@@ -707,10 +774,15 @@ bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id)
         [app finishLaunching];
 
         NSRect frame = NSMakeRect(0, 0, width, height);
-        selected->window = [[NSWindow alloc] initWithContentRect:frame
-            styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                      NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable
+        NSWindowStyleMask style = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+        if (unified_titlebar) style |= NSWindowStyleMaskFullSizeContentView;
+        selected->window = [[NSWindow alloc] initWithContentRect:frame styleMask:style
               backing:NSBackingStoreBuffered defer:NO];
+        if (unified_titlebar) {
+            selected->window.titlebarAppearsTransparent = YES;
+            selected->window.titleVisibility = NSWindowTitleHidden;
+        }
         selected->window.releasedWhenClosed = NO;
         selected->window.title = [NSString stringWithUTF8String:title];
         selected->window.contentMinSize = NSMakeSize(420, 300);

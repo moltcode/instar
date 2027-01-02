@@ -28,6 +28,7 @@ ui = { path = "../../../libraries/packages/ui" }
 MANIFEST
 cat > "$work/paint/src/main.ins" <<'INSTAR'
 import gpui
+import std::encoding
 
 struct Sample {}
 
@@ -41,14 +42,68 @@ impl gpui::Render for Sample
       .child(gpui::div().size_full().bg(gpui::rgb(0, 255, 0)))
     gpui::div().bg(gpui::Rgba::black()).child(gradient).child(clip).into_any_element()
 
+struct FixtureAssets {}
+
+impl gpui::AssetSource for FixtureAssets
+  fn list(self, prefix: gpui::SharedUri) -> Result<List<gpui::SharedUri>, String>
+    Ok([])
+
+  fn load(self, path: gpui::SharedUri) -> Result<Option<Bytes>, String>
+    let body = match path
+      "icons/masked.svg" =>
+        "<defs><mask id='hole' maskUnits='userSpaceOnUse'><rect width='24' height='24' fill='white'/><circle cx='12' cy='12' r='4' fill='black'/></mask></defs><g mask='url(#hole)' transform='translate(2 0)'><rect x='2' y='4' width='16' height='16' rx='2'/></g>"
+      "icons/arc.svg" =>
+        "<path d='M12 3 A9 9 0 1 1 12 21 a9 9 0 1 1 0-18z' fill='none' stroke='currentColor' stroke-width='2' stroke-linecap='round'/>"
+      "icons/curves.svg" =>
+        "<g transform='translate(24 24) rotate(180)' style='fill:none; stroke:#111; stroke-width:2; stroke-linejoin:round; stroke-linecap:round'><path d='M2 6 C4 0 8 0 10 6 S16 12 18 6 M2 17 q3 -6 6 0 t6 0 T20 17'/></g>"
+      "icons/shapes.svg" =>
+        "<g fill='none' stroke='#333' stroke-width='2' stroke-linejoin='bevel'><line x1='3' y1='5' x2='20' y2='5'/><polyline points='3,11 8,13 13,11 20,13'/></g><polygon points='3,18 20,18 12,23'/>"
+      "icons/relative.svg" =>
+        "<defs><mask id='half' maskContentUnits='objectBoundingBox' style='mask-type:alpha'><rect width='.5' height='1' fill='black'/></mask></defs><path d='M4 4h16V20H4v-4l0-12Z' mask='url(#half)'/>"
+      _ => return Ok(None)
+    Ok(Some(bytes("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'>" + body + "</svg>")))
+
+struct IconSample
+  dark: Bool
+
+fn fixture_value<T>(result: Result<T, String>) -> T
+  match result
+    Ok(value) => value
+    Err(reason) => panic(reason)
+
+impl gpui::Render for IconSample
+  fn render(self, cx: gpui::Context) -> gpui::AnyElement
+    let pattern = if self.dark { "28323eff2b3541ff2c3642ff29333fff" } else { "eee7d9fff3ede1fff4eee2fff0e9dcff" }
+    let tile = fixture_value(gpui::RenderImage::new(2, 2, fixture_value(encoding::hex_decode(pattern))))
+    let canvas = gpui::canvas(|area| [area.paint_tiled_image(area.bounds, tile)])
+      .size(gpui::px(272.0), gpui::px(96.0))
+    let ink = if self.dark { gpui::rgb(149, 201, 255) } else { gpui::rgb(29, 79, 153) }
+    let row = gpui::div().flex().gap(16.0).child(
+        gpui::svg().path("icons/masked.svg").text_color(ink)).child(
+        gpui::svg().path("icons/arc.svg").text_color(ink)).child(
+        gpui::svg().path("icons/curves.svg").text_color(ink)).child(
+        gpui::svg().path("icons/shapes.svg").text_color(ink)).child(
+        gpui::svg().path("icons/relative.svg").text_color(ink)).child(
+        gpui::svg().path("icons/shapes.svg").text_color(gpui::rgba(0, 0, 0, 0)))
+    let overlay = gpui::div().absolute().left_0().top_0().size_full().flex().flex_col()
+      .justify_center().items_center().child(row)
+    gpui::div().size_full().child(canvas).child(overlay).into_any_element()
+
 fn main() -> Unit
-  match gpui::app(Sample {}).run(gpui::window_options("Paint", 80, 40))
+  let result = match env::get("INSTAR_ICON_MODE")
+    Some(mode) =>
+      gpui::app(IconSample { dark: mode == "dark" }).with_assets(FixtureAssets {})
+        .run(gpui::window_options("Icons", 272, 96).unified_titlebar(true))
+    None => gpui::app(Sample {}).run(gpui::window_options("Paint", 80, 40))
+  match result
     Ok(_) => ()
     Err(reason) => panic(reason)
 INSTAR
 "$tool" pkg sync "$work/paint"
 "$tool" build "$work/paint" -o "$work/paint-demo"
 "$tool" ui shot "$work/paint-demo" --out "$work/paint.png"
+INSTAR_ICON_MODE=light "$tool" ui shot "$work/paint-demo" --scale 2 --out "$work/icon-light.png"
+INSTAR_ICON_MODE=dark "$tool" ui shot "$work/paint-demo" --scale 2 --out "$work/icon-dark.png"
 
 python3 - "$work" <<'PY'
 import json
@@ -134,5 +189,35 @@ assert 115 <= r <= 132 and g == 0 and 123 <= b <= 140 and a == 255
 assert paint(35, 20) == (0, 0, 255, 255)
 assert paint(40, 0) == (0, 0, 0, 255)
 assert paint(60, 20) == (0, 255, 0, 255)
-print("PASS GPUI pixel goldens, glyphs, clipping, focus, shortcut actions, theme and gradients")
+for theme, ink, tile in [
+    ("light", (29, 79, 153, 255), [(238, 231, 217, 255), (243, 237, 225, 255),
+                                  (244, 238, 226, 255), (240, 233, 220, 255)]),
+    ("dark", (149, 201, 255, 255), [(40, 50, 62, 255), (43, 53, 65, 255),
+                                   (44, 54, 66, 255), (41, 51, 63, 255)]),
+]:
+    _, icon = capture("icon-" + theme, 544, 192)
+
+    def grain(x, y):
+        return tile[(y // 2 % 2) * 2 + (x // 2 % 2)]
+
+    for x, y in [(0, 0), (1, 1), (2, 0), (0, 2), (2, 2), (5, 7), (542, 190)]:
+        assert icon(x, y) == grain(x, y), (theme, "tile", x, y, icon(x, y), grain(x, y))
+
+    # The centered row starts at (24, 36). Pixel positions below are in device pixels.
+    def local(x, y, index=0):
+        return (2 * (24 + index * 40 + x), 2 * (36 + y))
+
+    for x, y, index in [(6, 12, 0), (12, 3, 1), (11, 5, 3), (10, 20, 3), (8, 10, 4)]:
+        pos = local(x, y, index)
+        assert icon(*pos) == ink, (theme, "ink", pos, icon(*pos), ink)
+    for x, y, index in [(14, 12, 0), (12, 12, 1), (16, 10, 4), (11, 5, 5)]:
+        pos = local(x, y, index)
+        assert icon(*pos) == grain(*pos), (theme, "hole", pos, icon(*pos), grain(*pos))
+    assert sum(icon(x, y) == ink for x in range(208, 256) for y in range(72, 120)) > 40
+
+print("PASS GPUI pixel goldens, glyphs, clipping, focus, shortcut actions, theme, gradients, Retina SVGs and tiles")
 PY
+
+if [ -n "${INSTAR_GPUI_CAPTURE_DIR:-}" ]; then
+    cp "$work/icon-light.png" "$work/icon-dark.png" "$INSTAR_GPUI_CAPTURE_DIR/"
+fi

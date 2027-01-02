@@ -252,15 +252,20 @@ pub fn Window::dispatch_action(self, action: dyn Action, app: App) -> Bool
 pub struct WindowOptions
   window: Window
   resizable: Bool
+  unified_titlebar: Bool
   min_width: Int
   min_height: Int
 pub type Application = App
 
 pub fn window_options(title: String, width: Int, height: Int) -> WindowOptions
-  WindowOptions { window: window(title, width, height), resizable: true, min_width: 1, min_height: 1 }
+  WindowOptions { window: window(title, width, height), resizable: true, unified_titlebar: false, min_width: 1, min_height: 1 }
 
 pub fn WindowOptions::resizable(self, enabled: Bool) -> WindowOptions
   WindowOptions { ..self, resizable: enabled }
+
+// Extend macOS content beneath the native window controls.
+pub fn WindowOptions::unified_titlebar(self, enabled: Bool) -> WindowOptions
+  WindowOptions { ..self, unified_titlebar: enabled }
 
 pub fn WindowOptions::min_size(self, width: Int, height: Int) -> WindowOptions
   WindowOptions { ..self, min_width: math::clamp(width, 1, self.window.width),
@@ -471,7 +476,7 @@ type WindowMsg
   Drain(Reply<List<PlatformEvent>>)
   Finish
 
-extern fn gpui::shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>, id: Int) -> Bool
+extern fn gpui::shell_open(title: String, width: Int, height: Int, pid: Pid<WindowMsg>, id: Int, unified_titlebar: Bool) -> Bool
 extern fn gpui::shell_select(id: Int) -> Bool
 extern fn gpui::shell_pump() -> Bool
 extern fn gpui::shell_close() -> Unit
@@ -588,7 +593,7 @@ fn open_native(request: OpenWindow) -> Result<LiveWindow, String>
   let options = request.options
   let window = options.window
   let events = spawn window_events([])
-  if not gpui::shell_open(window.title, window.width, window.height, events, request.handle.id)
+  if not gpui::shell_open(window.title, window.width, window.height, events, request.handle.id, options.unified_titlebar)
     let _ = send(events, Finish)
     request.handle.context.current_window.set(None)
     return Err("could not open a GPUI desktop window")
@@ -723,7 +728,7 @@ fn run_shot(window: Window, model: App) -> Result<Unit, String>
         state = state.shot_step(spec)?
       None => ()
   match env::get("INSTAR_UI_OUT")
-    Some(path) => state.scene.capture(path, math::clamp(env_int("INSTAR_UI_SCALE", 1), 1, 4))?
+    Some(path) => state.scene.capture(path, scale)?
     None => ()
   match env::get("INSTAR_UI_LAYOUT")
     Some(path) =>
@@ -737,7 +742,7 @@ fn run_shot(window: Window, model: App) -> Result<Unit, String>
   Ok(())
 
 pub fn run(window: Window, model: App) -> Result<Unit, String>
-  run_window(WindowOptions { window, resizable: true, min_width: 1, min_height: 1 }, model)
+  run_window(WindowOptions { window, resizable: true, unified_titlebar: false, min_width: 1, min_height: 1 }, model)
 
 fn run_window(options: WindowOptions, model: App) -> Result<Unit, String>
   let app = model.context.app_state

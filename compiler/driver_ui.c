@@ -18,11 +18,11 @@ struct UiAction {
     const char *spec; /* "id" for click, "id=text" for input */
 };
 
-static int parse_dim(const char *raw, const char *flag) {
+static int parse_dim(const char *raw, int max, const char *flag) {
     char *end = NULL;
     errno = 0;
     long v = strtol(raw, &end, 10);
-    if (errno || !*raw || *end || v < 1 || v > 4096)
+    if (errno || !*raw || *end || v < 1 || v > max)
         die(flag);
     return (int)v;
 }
@@ -59,11 +59,11 @@ static bool is_ui_env_key(const char *entry) {
 int instar_driver_ui(const char *root, const char *executable, int argc, char **argv) {
     if (argc < 2 || strcmp(argv[0], "shot") != 0)
         die("usage: instar ui shot <APP> [--out frame.png] [--layout out.json] "
-            "[--width W] [--height H] [--dark] [--click id] [--input id=text]");
+            "[--width W] [--height H] [--scale 1..4] [--dark] [--click id] [--input id=text]");
     const char *app = NULL;
     const char *out_png = NULL;
     const char *out_layout = NULL;
-    int width = 0, height = 0;
+    int width = 0, height = 0, scale = 1;
     bool dark = false;
     struct UiAction actions[UI_MAX_ACTIONS];
     int action_n = 0;
@@ -72,9 +72,11 @@ int instar_driver_ui(const char *root, const char *executable, int argc, char **
         if (!strcmp(argv[i], "--out") && i + 1 < argc) out_png = argv[++i];
         else if (!strcmp(argv[i], "--layout") && i + 1 < argc) out_layout = argv[++i];
         else if (!strcmp(argv[i], "--width") && i + 1 < argc)
-            width = parse_dim(argv[++i], "--width must be 1..4096");
+            width = parse_dim(argv[++i], 4096, "--width must be 1..4096");
         else if (!strcmp(argv[i], "--height") && i + 1 < argc)
-            height = parse_dim(argv[++i], "--height must be 1..4096");
+            height = parse_dim(argv[++i], 4096, "--height must be 1..4096");
+        else if (!strcmp(argv[i], "--scale") && i + 1 < argc)
+            scale = parse_dim(argv[++i], 4, "--scale must be 1..4");
         else if (!strcmp(argv[i], "--dark")) dark = true;
         else if (!strcmp(argv[i], "--click") && i + 1 < argc) {
             if (action_n == UI_MAX_ACTIONS) die("at most 64 UI actions");
@@ -144,6 +146,7 @@ int instar_driver_ui(const char *root, const char *executable, int argc, char **
     char num[32];
     if (width > 0) { snprintf(num, sizeof num, "%d", width); ADD_ENV("INSTAR_UI_WIDTH", num); }
     if (height > 0) { snprintf(num, sizeof num, "%d", height); ADD_ENV("INSTAR_UI_HEIGHT", num); }
+    if (scale > 1) { snprintf(num, sizeof num, "%d", scale); ADD_ENV("INSTAR_UI_SCALE", num); }
     if (dark) ADD_ENV("INSTAR_UI_DARK", "1");
     snprintf(num, sizeof num, "%d", action_n);
     ADD_ENV("INSTAR_UI_ACTION_COUNT", num);

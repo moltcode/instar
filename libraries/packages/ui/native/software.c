@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "ui.h"
+#include "svg_render.h"
 
 #include <cairo.h>
 #include <dlfcn.h>
@@ -12,18 +13,6 @@
 #include <unistd.h>
 
 typedef struct {
-    double x, y, width, height;
-} UiRsvgRect;
-
-typedef struct {
-    bool tried;
-    void *(*new_from_data)(const uint8_t *, size_t, void **);
-    void *(*new_from_file)(const char *, void **);
-    int (*render_document)(void *, cairo_t *, const UiRsvgRect *, void **);
-    void (*unref)(void *);
-} UiRsvgApi;
-
-typedef struct {
     bool tried;
     void *(*new_from_file_at_scale)(const char *, int, int, int, void **);
     int (*get_width)(const void *);
@@ -33,31 +22,6 @@ typedef struct {
     int (*get_rowstride)(const void *);
     void (*unref)(void *);
 } UiPixbufApi;
-
-static UiRsvgApi ui_rsvg_api(void) {
-    static UiRsvgApi api;
-    if (!api.tried) {
-        api.tried = true;
-        void *lib = dlopen("librsvg-2.so.2", RTLD_LAZY | RTLD_LOCAL);
-        if (lib) {
-            *(void **)&api.new_from_data = dlsym(lib, "rsvg_handle_new_from_data");
-            *(void **)&api.new_from_file = dlsym(lib, "rsvg_handle_new_from_file");
-            *(void **)&api.render_document = dlsym(lib, "rsvg_handle_render_document");
-            *(void **)&api.unref = dlsym(lib, "g_object_unref");
-            if (!api.unref) {
-                void *gobj = dlopen("libgobject-2.0.so.0", RTLD_LAZY | RTLD_LOCAL);
-                if (gobj) *(void **)&api.unref = dlsym(gobj, "g_object_unref");
-            }
-            if (!api.new_from_data || !api.new_from_file || !api.render_document || !api.unref) {
-                api.new_from_data = NULL;
-                api.new_from_file = NULL;
-                api.render_document = NULL;
-                api.unref = NULL;
-            }
-        }
-    }
-    return api;
-}
 
 static UiPixbufApi ui_pixbuf_api(void) {
     static UiPixbufApi api;
@@ -356,27 +320,77 @@ static bool paint_path(cairo_t *ctx, UiDraw draw) {
     return true;
 }
 
+static void *svg_begin(uint32_t *pixels, int w, int h) {
+    cairo_surface_t *image = cairo_image_surface_create_for_data((unsigned char *)pixels, CAIRO_FORMAT_ARGB32,
+                                                                 w, h, w * 4);
+    cairo_t *ctx = cairo_create(image);
+    cairo_surface_destroy(image);
+    if (cairo_status(ctx) == CAIRO_STATUS_SUCCESS) return ctx;
+    cairo_destroy(ctx);
+    return NULL;
+}
+
+static bool svg_draw(void *canvas, SvgMatrix transform, const SvgSegment *path, size_t count, SvgStyle style) {
+    cairo_t *ctx = canvas;
+    cairo_matrix_t matrix = {transform.a, transform.b, transform.c, transform.d, transform.x, transform.y};
+    cairo_save(ctx);
+    cairo_set_matrix(ctx, &matrix);
+    for (size_t i = 0; i < count; i++) path_op(ctx, path[i].op, path[i].p);
+    UiColor fill = ui_color(style.fill), stroke = ui_color(style.stroke);
+    if (fill.a > 0) {
+        cairo_set_fill_rule(ctx, style.even_odd ? CAIRO_FILL_RULE_EVEN_ODD : CAIRO_FILL_RULE_WINDING);
+        cairo_set_source_rgba(ctx, fill.r, fill.g, fill.b, fill.a);
+        cairo_fill_preserve(ctx);
+    }
+    if (stroke.a > 0 && style.width > 0) {
+        cairo_set_source_rgba(ctx, stroke.r, stroke.g, stroke.b, stroke.a);
+        cairo_set_line_width(ctx, style.width);
+        cairo_set_line_cap(ctx, (cairo_line_cap_t)style.cap);
+        cairo_set_line_join(ctx, (cairo_line_join_t)style.join);
+        cairo_set_miter_limit(ctx, style.miter_limit);
+        cairo_stroke(ctx);
+    } else {
+        cairo_new_path(ctx);
+    }
+    cairo_restore(ctx);
+    return cairo_status(ctx) == CAIRO_STATUS_SUCCESS;
+}
+
+static void svg_end(void *canvas) {
+    cairo_t *ctx = canvas;
+    cairo_surface_flush(cairo_get_target(ctx));
+    cairo_destroy(ctx);
+}
+
+static const SvgBackend svg_backend = {svg_begin, svg_draw, svg_end};
+
 static void asset(Surface s, UiDraw d) {
     if (d.box.w <= 0 || d.box.h <= 0 || d.clip.w <= 0 || d.clip.h <= 0) return;
-    UiRsvgApi rsvg = ui_rsvg_api();
-    char *path = (d.kind == UI_SVG || d.kind == UI_RGBA_IMAGE || d.kind == UI_PATH) ? NULL : ui_copy_path(d);
     cairo_surface_t *image = NULL;
-    void *svg = NULL;
+    SvgImage *svg = NULL;
+    bool repeat = d.kind == UI_RGBA_IMAGE && d.size == UI_IMAGE_REPEAT;
     if (d.kind == UI_RGBA_IMAGE) {
         image = raw_image(d);
-    } else if (d.kind == UI_IMAGE && path) {
-        int w = (int)fminf(4096, ceilf(d.box.w * s.scale));
-        int h = (int)fminf(4096, ceilf(d.box.h * s.scale));
-        if (d.size == 3) w = h = -1;
-        image = decode_image(path, w, h);
-    } else if (d.kind == UI_SVG && rsvg.new_from_data) {
-        svg = rsvg.new_from_data((const uint8_t *)d.label, d.length, NULL);
-    } else if (path && rsvg.new_from_file) {
-        svg = rsvg.new_from_file(path, NULL);
+    } else if (d.kind == UI_IMAGE) {
+        char *path = ui_copy_path(d);
+        if (path) {
+            int w = (int)fminf(4096, ceilf(d.box.w * s.scale));
+            int h = (int)fminf(4096, ceilf(d.box.h * s.scale));
+            if (d.size == UI_IMAGE_SCALE_DOWN) w = h = -1;
+            image = decode_image(path, w, h);
+            free(path);
+        }
+    } else if (d.kind == UI_SVG || d.kind == UI_SVG_PATH) {
+        svg = ui_svg_image(d, s.scale, &svg_backend);
+        if (svg) {
+            int w = ui_svg_width(svg), h = ui_svg_height(svg);
+            image = cairo_image_surface_create_for_data((unsigned char *)ui_svg_pixels(svg), CAIRO_FORMAT_ARGB32,
+                                                         w, h, w * 4);
+        }
     }
-    free(path);
-    if (d.kind != UI_PATH && !svg && (!image || cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)) {
+    if (d.kind != UI_PATH && (!image || cairo_surface_status(image) != CAIRO_STATUS_SUCCESS)) {
         if (image) cairo_surface_destroy(image);
+        ui_svg_release(svg);
         return;
     }
 
@@ -406,18 +420,23 @@ static void asset(Surface s, UiDraw d) {
         bool drawn = true;
         if (d.kind == UI_PATH) {
             drawn = paint_path(ctx, d);
-        } else if (svg) {
-            const UiRsvgRect viewport = {d.box.x, d.box.y, d.box.w, d.box.h};
-            drawn = rsvg.render_document(svg, ctx, &viewport, NULL) != 0;
         } else {
             double w = cairo_image_surface_get_width(image), h = cairo_image_surface_get_height(image);
-            UiRect fit = ui_fit_image(d.box, w, h, (int)d.size);
+            UiRect fit = repeat ? (UiRect){d.box.x, d.box.y, w, h} :
+                         svg ? d.box : ui_fit_image(d.box, w, h, (int)d.size);
             cairo_translate(ctx, fit.x, fit.y);
             cairo_scale(ctx, fit.w / w, fit.h / h);
             cairo_set_source_surface(ctx, image, 0, 0);
-            cairo_pattern_set_extend(cairo_get_source(ctx), CAIRO_EXTEND_PAD);
-            cairo_rectangle(ctx, 0, 0, w, h);
-            cairo_fill(ctx);
+            cairo_pattern_t *pattern = cairo_get_source(ctx);
+            if (repeat) {
+                cairo_pattern_set_extend(pattern, CAIRO_EXTEND_REPEAT);
+                cairo_pattern_set_filter(pattern, CAIRO_FILTER_NEAREST);
+                cairo_paint(ctx);
+            } else {
+                cairo_pattern_set_extend(pattern, CAIRO_EXTEND_PAD);
+                cairo_rectangle(ctx, 0, 0, w, h);
+                cairo_fill(ctx);
+            }
         }
         drawn = drawn && cairo_status(ctx) == CAIRO_STATUS_SUCCESS;
         cairo_destroy(ctx);
@@ -441,8 +460,8 @@ static void asset(Surface s, UiDraw d) {
         }
         cairo_surface_destroy(layer);
     }
-    if (svg) rsvg.unref(svg);
     if (image) cairo_surface_destroy(image);
+    ui_svg_release(svg);
 }
 
 bool ui_rasterize(uint8_t *rgba, int width, int height, int scale, const UiDraw *draws, size_t count) {

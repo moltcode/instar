@@ -333,8 +333,12 @@ fn push_paint(layout: Layout, command: Paint) -> Unit
 fn add_paint(layout: Layout, command: Paint, opacity: Float) -> Unit
   if opacity == 1.0
     push_paint(layout, command)
-  else if command.kind >= 3 and command.kind <= 6
-    // Image and SVG commands carry transparency in their otherwise unused fill.
+  else if command.kind == 3 or command.kind == 4
+    // SVG reserves fill for tint and stores inverse opacity in stroke_width.
+    let alpha = math::round((255 - command.stroke_width).to_float() * opacity).to_int()
+    push_paint(layout, Paint { ..command, stroke_width: 255 - alpha })
+  else if command.kind == 5 or command.kind == 6
+    // Raster images carry transparency in their otherwise unused fill.
     let alpha = math::round((255 - command.fill % 256).to_float() * opacity).to_int()
     push_paint(layout, Paint { ..command, fill: 255 - alpha })
   else

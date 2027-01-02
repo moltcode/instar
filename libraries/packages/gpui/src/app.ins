@@ -216,6 +216,7 @@ type AppVisibilityRequest
 
 struct AppState
   root: AnyView
+  assets: Ref<Option<dyn AssetSource>>
   keymap: Ref<Keymap>
   quitting: Ref<Bool>
   actions: Map<String, fn(Context) -> Unit>
@@ -233,11 +234,17 @@ fn context(window: Ref<Option<Window>>, app_state: AppState) -> Context
     clipboard: Ref::new<Option<ClipboardItem>>(None), pending_clipboard: Ref::new<Option<ClipboardItem>>(None) }
 
 pub fn app<R: Render>(root: R) -> App
-  let app_state = AppState { root: any_view(root), keymap: Ref::new(keymap()), quitting: Ref::new(false), actions: {},
+  let app_state = AppState { root: any_view(root), assets: Ref::new<Option<dyn AssetSource>>(None), keymap: Ref::new(keymap()), quitting: Ref::new(false), actions: {},
     globals: Ref::new<Map<Int, GlobalValue>>({}), global_revision: Ref::new(0), foreground: foreground_executor(),
     pending_windows: Ref::new<List<OpenWindow>>([]), window_registry: Ref::new<List<AnyWindowHandle>>([]),
     activation: Ref::new<Option<Bool>>(None), visibility_requests: Ref::new<List<AppVisibilityRequest>>([]) }
   context(Ref::new<Option<Window>>(None), app_state).as_app()
+
+// The source is shared by this application's windows, including capture scenes.
+pub fn App::with_assets<S: AssetSource>(self, source: S) -> App
+  let erased: dyn AssetSource = source
+  self.context.app_state.assets.set(Some(erased))
+  self
 
 pub fn Context::as_app(self) -> App
   App { context: self }

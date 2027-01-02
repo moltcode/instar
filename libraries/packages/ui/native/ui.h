@@ -9,6 +9,7 @@ typedef struct { float x, y, w, h; } UiRect;
 typedef struct { float r, g, b, a; } UiColor;
 
 enum { UI_RECT, UI_SHADOW, UI_TEXT, UI_SVG, UI_SVG_PATH, UI_IMAGE, UI_RGBA_IMAGE, UI_PATH, UI_GRADIENT };
+enum { UI_IMAGE_CONTAIN, UI_IMAGE_COVER, UI_IMAGE_FILL, UI_IMAGE_SCALE_DOWN, UI_IMAGE_REPEAT };
 enum { UI_RESIZE, UI_POINTER, UI_PRESS, UI_WHEEL, UI_INSERT, UI_KEY, UI_LEAVE, UI_RELEASE, UI_WHEEL_X = 9, UI_MODIFIERS };
 
 typedef struct {
@@ -26,13 +27,15 @@ static inline UiColor ui_color(uint32_t rgba) {
 }
 
 static inline float ui_asset_opacity(UiDraw draw) {
-    return draw.kind == UI_PATH ? 1.f : 1.f - (draw.fill & 255) / 255.f;
+    if (draw.kind == UI_SVG || draw.kind == UI_SVG_PATH) return 1.f - draw.border / 255.f;
+    if (draw.kind == UI_IMAGE || draw.kind == UI_RGBA_IMAGE) return 1.f - (draw.fill & 255) / 255.f;
+    return 1.f;
 }
 
 bool ui_png(const char *path, int width, int height, const uint8_t *rgba, size_t stride);
 bool ui_post(uint64_t pid, int kind, int a, int b, int c, const char *value, size_t length);
 
-bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id);
+bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id, bool unified_titlebar);
 bool ui_select_window(int64_t id);
 void ui_activate(bool force);
 void ui_configure(bool resizable, int min_width, int min_height);

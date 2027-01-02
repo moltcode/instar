@@ -14,15 +14,20 @@ pub fn Canvas::fill(self, area: Bounds<Pixels>, color: Rgba, radius: Pixels) -> 
     stroke: 0, stroke_width: 0, radius: math::max(0, pixel_int(radius.f0)), blur: 0, label: "", size: 0 }
 
 pub fn canvas(draw: fn(Canvas) -> List<ui::Paint>) -> CanvasElement
-  CanvasElement { draw, width: 32, height: 32 }
+  CanvasElement { draw, style: asset_style(32.0, 32.0) }
 
 pub struct CanvasElement
   draw: fn(Canvas) -> List<ui::Paint>
-  width: Int
-  height: Int
+  style: Style
+
+impl Styled for CanvasElement
+  fn with_style(self, style: Style) -> CanvasElement
+    CanvasElement { ..self, style }
+  fn get_style(self) -> Style
+    self.style
 
 pub fn CanvasElement::size(self, width: Pixels, height: Pixels) -> CanvasElement
-  CanvasElement { ..self, width: pixel_int(width.f0), height: pixel_int(height.f0) }
+  self.w(width.f0).h(height.f0)
 
 impl Element for CanvasElement
   fn as_node(self) -> ui::Node
@@ -32,7 +37,8 @@ impl Element for CanvasElement
       let extent = size(px(area.w.to_float()), px(area.h.to_float()))
       draw(Canvas { bounds: bounds(origin, extent), clip })
     }
-    ui::custom(painter).w(self.width).h(self.height)
+    let node = div().with_style(self.style).as_node()
+    ui::Node { ..node, kind: Custom, painter: Some(painter) }
 
 pub struct AssetElement
   source: String
@@ -40,6 +46,7 @@ pub struct AssetElement
   style: Style
   fit: ObjectFit
   image: Option<RenderImage>
+  resolved_svg: Option<Ref<Option<String>>>
   animations: Option<ElementAnimations<AssetElement>>
 
 pub struct Transformation
@@ -88,6 +95,11 @@ pub fn RenderImage::size(self) -> Size<Pixels>
 pub fn RenderImage::as_bytes(self) -> Bytes
   encoding::hex_decode(self.encoded).unwrap_or(bytes(""))
 
+// Repeat at the image's logical size, anchored to area even when clipped.
+pub fn Canvas::paint_tiled_image(self, area: Bounds<Pixels>, image: RenderImage) -> ui::Paint
+  ui::Paint { kind: 6, box: bound_rect(area), clip: self.clip, fill: 0, stroke: 0,
+    stroke_width: image.width, radius: image.height, blur: 0, label: image.encoded, size: 4 }
+
 pub trait StyledImage
   fn object_fit(self, fit: ObjectFit) -> Self
 
@@ -100,7 +112,7 @@ fn asset_style(width: Float, height: Float) -> Style
 
 pub fn image(value: RenderImage) -> AssetElement
   AssetElement { source: value.encoded, kind: 6, style: asset_style(value.width.to_float(), value.height.to_float()),
-    fit: Contain, image: Some(value), animations: None }
+    fit: Contain, image: Some(value), resolved_svg: None, animations: None }
 
 pub fn asset_svg<S: AssetSource>(assets: S, path: SharedUri) -> Result<Option<AssetElement>, String>
   match assets.load(path)?
@@ -111,17 +123,18 @@ pub fn asset_svg<S: AssetSource>(assets: S, path: SharedUri) -> Result<Option<As
     None => Ok(None)
 
 pub fn svg() -> AssetElement
-  AssetElement { source: "", kind: 3, style: asset_style(24.0, 24.0), fit: Contain, image: None, animations: None }
+  AssetElement { source: "", kind: 3, style: asset_style(24.0, 24.0), fit: Contain, image: None, resolved_svg: None, animations: None }
 
 pub fn img<S: TextValue>(path: S) -> AssetElement
-  AssetElement { source: path.as_text(), kind: 5, style: asset_style(64.0, 64.0), fit: Contain, image: None, animations: None }
+  AssetElement { source: path.as_text(), kind: 5, style: asset_style(64.0, 64.0), fit: Contain, image: None, resolved_svg: None, animations: None }
 
 pub fn AssetElement::path<S: TextValue>(self, path: S) -> AssetElement
   let kind = if self.kind >= 5 { 5 } else { 4 }
-  AssetElement { ..self, kind, source: path.as_text(), image: None }
+  let resolved_svg = if kind == 4 { Some(Ref::new<Option<String>>(None)) } else { None }
+  AssetElement { ..self, kind, source: path.as_text(), image: None, resolved_svg }
 
 pub fn AssetElement::svg_markup<S: TextValue>(self, markup: S) -> AssetElement
-  AssetElement { ..self, kind: 3, source: markup.as_text(), image: None }
+  AssetElement { ..self, kind: 3, source: markup.as_text(), image: None, resolved_svg: None }
 
 pub fn AssetElement::size(self, width: Pixels, height: Pixels) -> AssetElement
   self.w(width.f0).h(height.f0)
@@ -141,12 +154,24 @@ impl Element for AssetElement
     self.prepare_in(controls, None)
 
   fn prepare_in(self, controls: ui::Interaction, cx: Option<Context>) -> Unit
-    match self.animations
+    let element = match self.animations
       Some(animations) if animations.steps.len() > 0 =>
         let base = AssetElement { ..self, animations: without_animation_steps(animations) }
         let value = animate_element(base, animations.steps, cx.and_then(|cx| cx.window()))
         animations.prepared.set(Some(value))
-      _ => ()
+        value
+      _ => self
+    match element.resolved_svg
+      Some(slot) =>
+        let source = cx.and_then(|context| context.app_state.assets.get())
+        let markup = match source
+          Some(assets) =>
+            match assets.load(element.source)
+              Ok(Some(data)) => utf8(data)
+              _ => None
+          None => None
+        slot.set(markup)
+      None => ()
 
   fn as_node(self) -> ui::Node
     let self = match self.animations
@@ -157,9 +182,14 @@ impl Element for AssetElement
     let (width, height) = match self.image
       Some(value) => (value.width, value.height)
       None => (0, 0)
+    let markup = self.resolved_svg.and_then(|slot| slot.get())
+    let kind = if markup == None { self.kind } else { 3 }
+    let label = markup.unwrap_or(self.source)
+    let tint = if kind == 3 or kind == 4 { self.style.decoration.text_color } else { None }
     let painter: fn(ui::Rect, ui::Rect) -> List<ui::Paint> = |box, clip| [
-      ui::Paint { kind: self.kind, box, clip, fill: 0, stroke: 0, stroke_width: width,
-        radius: height, blur: math::max(0, pixel_int(self.style.radius_px)), label: self.source, size: fit_code(self.fit) }
+      ui::Paint { kind, box, clip, fill: tint.unwrap_or(0), stroke: if tint == None { 0 } else { 1 },
+        stroke_width: width, radius: height, blur: math::max(0, pixel_int(self.style.radius_px)),
+        label, size: fit_code(self.fit) }
     ]
     let node = div().with_style(self.style).as_node()
     ui::Node { ..node, kind: Custom, painter: Some(painter),

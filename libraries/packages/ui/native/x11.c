@@ -231,7 +231,8 @@ static void selection_notify(const XSelectionEvent *event) {
     if (data) XFree(data);
 }
 
-bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id) {
+bool ui_open(const char *title, int width, int height, uint64_t pid, int64_t id, bool unified_titlebar) {
+    (void)unified_titlebar;
     if (ui_select_window(id)) return false;
     selected = calloc(1, sizeof(*selected));
     if (!selected) return false;

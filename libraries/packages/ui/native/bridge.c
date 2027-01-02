@@ -145,12 +145,13 @@ V ui_native_capture(int argc, V *args) {
 }
 
 V ui_native_open(int argc, V *args) {
-    if (argc != 4 && argc != 5) return instar_ffi_bool(false);
-    int64_t id = argc == 5 ? instar_ffi_as_int(args[4]) : 0;
+    if (argc < 4 || argc > 6) return instar_ffi_bool(false);
+    int64_t id = argc >= 5 ? instar_ffi_as_int(args[4]) : 0;
     int64_t width = instar_ffi_as_int(args[1]), height = instar_ffi_as_int(args[2]);
     if (!dimensions(width, height, 1)) return instar_ffi_bool(false);
     char *title = copy_c_string(args[0]);
-    bool ok = title && ui_open(title, (int)width, (int)height, instar_ffi_pid(args[3]), id);
+    bool unified_titlebar = argc == 6 && instar_ffi_as_bool(args[5]);
+    bool ok = title && ui_open(title, (int)width, (int)height, instar_ffi_pid(args[3]), id, unified_titlebar);
     free(title);
     return instar_ffi_bool(ok);
 }

@@ -5,7 +5,6 @@ import std::option
 import std::text
 import std::time
 import std::vec
-import std::vec
 import ui
 
 pub struct Window
@@ -536,7 +535,7 @@ fn Desktop::hover_changed(self, mouse: Option<(Int, Int)>) -> Bool
 fn Desktop::pointer(self, x: Int, y: Int, flags: Int) -> Desktop
   let event = MouseMoveEvent { position: position(x, y), modifiers: modifiers(flags), pressed_button: self.pressed_button }
   self.scene.dispatch_mouse(PointerMove(event), self.app, (), |model| move_at(model, self.scene, x, y, event))
-  self
+  self.move_hover(Some((x, y)))
 
 fn Desktop::move_hover(self, mouse: Option<(Int, Int)>) -> Desktop
   Desktop { ..self, controls: ui::Interaction { ..self.controls, mouse } }
@@ -592,7 +591,7 @@ fn Desktop::platform(self, kind: Int, x: Int, y: Int, delta: Int, value: String)
           self.app.context.current_window.set(Some(Window { ..window, width: x, height: y, scale }))
         None => ()
       Desktop { ..self, width: x, height: y, dirty: true }
-    1 => self.move_hover(Some((x, y))).pointer(x, y, delta)
+    1 => self.pointer(x, y, delta)
     2 => self.button_down(x, y, delta)
     4 => self.key(value, delta, Some(value))
     5 => self.key(value, delta, None)

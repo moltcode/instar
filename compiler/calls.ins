@@ -169,6 +169,26 @@ fn indirect_call(s: Buffer, o: Buffer, x: String, want: String, statement: Bool)
 fn invoke_closure(s: Buffer, o: Buffer, f: String, ret: String, args: Buffer) -> String {
   return temp(s,o,ret,"invoke("+f+","+text(len(args))+","+values(s,args)+")");
 }
+fn inherent_method(s: Buffer, n: String, t: String, at: Int) -> String {
+  let suffix=outer(t)+":"+n;
+  if lookup(s,"has_inherent_method:"+suffix)=="" {return "";};
+  let methods=subbuffer(s,"inherent_methods:"+suffix);
+  var found="";
+  var i=0;
+  while i<len(methods) {
+    let key=item(methods,i);
+    if receiver_matches(lookup(s,"receiver:"+key),t,lookup(s,"inherent_vars:"+key),buffer()) {
+      if found!="" && at>=0 {problem(s,at,"L003","ambiguous inherent method "+n);};
+      found=key;
+    };
+    i=i+1;
+  };
+  if found!="" {
+    check_owner(s,"type",outer(t),at,n);
+    check_owner(s,"member",found,at,n);
+  };
+  return found;
+}
 fn method(s: Buffer, n: String, t: String, at: Int) -> String {
   let caller=lookup(s,"fn");
   if lookup(s,"default_method:"+caller)!="" {
@@ -176,6 +196,8 @@ fn method(s: Buffer, n: String, t: String, at: Int) -> String {
     if key!="" {return key;};
   };
   let k=outer(t);
+  let specialized=inherent_method(s,n,t,at);
+  if specialized!="" {return specialized;};
   let member=namespace_name(s,"member",k+"::"+n,at);
   if lookup(s,"receiver:"+member)!="" {
     check_owner(s,"type",k,at,n);
@@ -219,7 +241,15 @@ fn method(s: Buffer, n: String, t: String, at: Int) -> String {
     let own=outer(item(split(lookup(s,"params:"+n)),0));
     if at>=0 && own!=k && !named(lookup(s,"vars:"+n),own) && library_home(ns+"::"+n)!="" {unknown_call(s,n,t,at);};
   };
-  let free=namespace_name(s,"value",n,at);
+  let free=namespace_name(s,"value",n,-1);
+  if lookup(s,"ret:"+free)=="" {
+    let hidden=lookup(s,"hidden:value:"+n);
+    let receiver=item(split(lookup(s,"params:"+hidden)),0);
+    if hidden!="" && receiver!="" && receiver_matches(receiver,t,lookup(s,"vars:"+hidden),buffer()) {
+      private_access(s,at,n);
+      return hidden;
+    };
+  };
   if k=="List" && n=="sort" && lookup(s,"ret:"+free)=="" {return "List::sort";};
   return free;
 }

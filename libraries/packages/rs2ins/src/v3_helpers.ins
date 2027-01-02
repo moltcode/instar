@@ -556,6 +556,10 @@ fn r3_infer_expr_kind(ex: Json, self_ty: String, st: R2State) -> String
     return ""
   if k == "method_call"
     let m = r2_j_str(ex, "name")
+    if ["elapsed", "duration_since", "saturating_duration_since"].contains(m)
+      let clock = r2_clock_kind(r2_j_get(ex, "receiver").unwrap_or(Null), st)
+      if clock == "SystemTime" { return "result" }
+      if clock == "Instant" { return "Duration" }
     if m == "subscribe"
       match r2_j_get(ex, "receiver")
         Some(rv) if r3_base_type_name(r3_infer_expr_kind(rv, self_ty, st)) == "WatchSender" => return "WatchReceiver"

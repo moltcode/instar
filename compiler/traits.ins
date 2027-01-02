@@ -178,6 +178,49 @@ fn trait_function_body(s: Buffer, ds: Buffer, key: String, body: String, end: St
   push(ds,key);
 }
 
+fn inherent_implementation(s: Buffer, ds: Buffer, receiver: String, vars: String) -> Unit {
+  let owner=outer(receiver);
+  if !has("struct type",lookup(s,"kind:"+owner)) {bad(s,"inherent impl requires a struct or union");};
+  validate(s,receiver,vars);
+  let names=split(vars);
+  var i=0;
+  while i<len(names) {
+    let name=item(names,i);
+    if !occurs(name,receiver) {bad(s,"implementation parameter "+name+" must occur in its receiver");};
+    i=i+1;
+  };
+  let id="0::inherent::"+fresh(s);
+  need(s,"{");
+  while !eat(s,"}") {
+    let public=eat(s,"pub");
+    need(s,"fn");
+    let name=ident(s,false);
+    let key=id+"::"+name;
+    let candidates=subbuffer(s,"inherent_methods:"+owner+":"+name);
+    i=0;
+    while i<len(candidates) {
+      let previous=item(candidates,i);
+      let pattern=lookup(s,"receiver:"+previous);
+      let previous_vars=lookup(s,"inherent_vars:"+previous);
+      if receiver_matches(pattern,receiver,previous_vars,buffer()) && receiver_matches(receiver,pattern,vars,buffer()) {
+        bad(s,"duplicate inherent method "+owner+"::"+name);
+      };
+      i=i+1;
+    };
+    trait_signature(s,key,name,receiver,vars);
+    put(s,"own_vars:"+key,text(len(names)));
+    put(s,"inherent_vars:"+key,vars);
+    if !public {put(s,"private:member:"+key,"@"+lookup(s,"module"));};
+    let body=text(pos(s));
+    skip_block(s);
+    trait_function_body(s,ds,key,body,text(pos(s)));
+    push(candidates,key);
+    put(s,"has_inherent_method:"+owner+":"+name,"yes");
+    eat(s,";");
+  };
+  put(s,"self_type","");
+}
+
 fn defer_implementation(s: Buffer, at: Int) -> Unit {
   var angles=0;
   while peek(s)!="{" || angles!=0 {
@@ -329,6 +372,7 @@ fn implementation(s: Buffer, ds: Buffer, at: Int) -> Unit {
   let vars=list_names(s);
   put(s,"generics",vars);
   let trait=read_type(s);
+  if peek(s)=="{" {inherent_implementation(s,ds,trait,vars);return ();};
   validate_trait(s,trait,vars);
   need(s,"for");
   let receiver=read_type(s);

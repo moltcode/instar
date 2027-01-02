@@ -13,7 +13,7 @@ fn r64_item_vis(item: Json, st: R2State) -> String
   let v = r2_j_str(item, "vis")
   if v == "pub"
     return "pub "
-  if v == "pub(crate)" or v == "pub(super)"
+  if starts_with(v, "pub(") and v != "pub(self)" and v != "pub(in self)"
     return "pub "
   if st.crate_mode and v == ""
     let raw_n = r2_j_str(item, "name")

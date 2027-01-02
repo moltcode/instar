@@ -607,6 +607,10 @@ impl Converter {
                 .iter()
                 .filter_map(|a| match a {
                     GenericArgument::Type(t) => Some(self.convert_type(t)),
+                    GenericArgument::Const(_) => Some(TypeAst {
+                        kind: "const_arg".to_string(),
+                        ..Default::default()
+                    }),
                     _ => None,
                 })
                 .collect(),

@@ -8,6 +8,11 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
   var variant_counts: Map<String, Int> = Map::new()
   for item in items
     let kind = r2_j_str(item, "kind")
+    if ["struct", "enum", "type_alias", "trait"].contains(kind)
+      let slots = r2_const_type_slots(item)
+      if slots != ""
+        let owner = r3_resolve_decl_type(r2_j_str(item, "name"), cur)
+        cur = R2State { ..cur, known_types: cur.known_types.insert("__const_slots__::" + owner, slots) }
     if kind == "struct"
       let name = r2_j_str(item, "name")
       let fk = r2_j_str(item, "fields_kind")
@@ -149,7 +154,8 @@ fn r2_collect_catalog(items: List<Json>, st: R2State) -> R2State
           Some(t) =>
             if r2_j_str(t, "name") != raw_name
               let lt = r2_lower_type(t, "", cur)
-              cur = R2State { ..lt.state, type_aliases: lt.state.type_aliases.insert(raw_name, lt.code) }
+              let key = if cur.crate_mode { r3_resolve_decl_type(raw_name, cur) } else { raw_name }
+              cur = R2State { ..lt.state, type_aliases: lt.state.type_aliases.insert(key, lt.code) }
           None => ()
       else
         cur = r64b_record_generic_alias(item, cur)
@@ -334,7 +340,8 @@ fn r3b_extract_fut_params(sig: Json) -> Map<String, String>
 fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String, trait_prefix: String, st: R2State) -> (String, Bool, Bool, String, List<String>, String, R2State)
   let raw_name = r2_j_str(sig, "name")
   let is_w5_trait_method = trait_prefix == "__wave5_trait__"
-  let base_name = if is_w5_trait_method
+  let is_inherent_impl = trait_prefix == "__inherent_impl__"
+  let base_name = if is_w5_trait_method or is_inherent_impl
     r2_safe_member_name(raw_name)
   else if trait_prefix != "" and starts_with(trait_prefix, "from_") and raw_name == "from"
     r2_safe_member_name(trait_prefix)
@@ -392,6 +399,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
         Some(t) =>
           let raw_pt = r2_j_str(t, "name")
           cur = r2_record_rust_int(pname, raw_pt, cur)
+          cur = r2_record_clock(pname, t, "", cur)
           match fn_params.get(raw_pt)
             Some(fn_t) =>
               cur = r2_add_import(cur, "std::task")
@@ -448,7 +456,7 @@ fn r2_lower_fn_sig(sig: Json, owner: String, owner_generics: String, vis: String
   let full_ret = if is_async { "Task<" + ret_code + ">" } else { ret_code }
   if is_async
     cur = r2_add_import(cur, "std::task")
-  let qualified = if owner != "" and not is_w5_trait_method { owner + owner_generics + "::" + base_name } else { base_name }
+  let qualified = if owner != "" and not is_w5_trait_method and not is_inherent_impl { owner + owner_generics + "::" + base_name } else { base_name }
   let header = vis + "fn " + qualified + eff_gparams + "(" + text::join(params, ", ") + ") -> " + full_ret
   cur = R2State { ..cur, type_aliases: saved_fn_aliases }
   return (header, is_async, has_mut_self, ret_code, params, eff_gparams, cur)
@@ -563,7 +571,9 @@ fn r2_lower_fn_item(item: Json, owner: String, owner_generics: String, trait_pre
   if is_async
     let param_names = param_defs.map { List::at(text::split(it, ":"), 0) }
     let raw_name = r2_j_str(sig, "name")
-    let helper_name = if owner == "" { r3_resolve_fn_name(raw_name, st2) + "_task_body" } else
+    let helper_name = if trait_prefix == "__inherent_impl__"
+      r2_safe_member_name(raw_name) + "_task_body"
+    else if owner == "" { r3_resolve_fn_name(raw_name, st2) + "_task_body" } else
       owner + owner_generics + "::" + r2_safe_member_name(raw_name) + "_task_body"
     fn_out = fn_out + ["fn " + helper_name + helper_gp + "(" + text::join(param_defs, ", ") + ") -> " + ret_code + "\n" + r2_indent(body_text, 2)]
     let call_expr = if owner != "" and param_names.len() > 0 and List::at(param_names, 0) == "self"
@@ -655,7 +665,7 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
   let trait_name = match r2_j_get(item, "trait_path")
     Some(tp) => r2_j_str(tp, "name")
     None => ""
-  let safe_trait = if trait_name == "" { "" } else { r2_safe_type_name(trait_name) }
+  let safe_trait = if trait_name == "" { "" } else { r3_resolve_type_name(trait_name, cur) }
   let trait_mode = match cur.trait_info.get(safe_trait)
     Some(m) => m
     None => ""
@@ -667,7 +677,7 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
   if trait_name != "" and cur.opts.target_wave >= 5 and trait_mode == "wave5" and r2_impl_params_ok(r2_j_get(item, "generics"), self_out.code)
     let trait_args_res = match r2_j_get(item, "trait_path")
       Some(tp) =>
-        let raw_args = r2_j_arr(tp, "args")
+        let raw_args = r2_type_arguments(tp, safe_trait, cur)
         if raw_args.len() > 0
           let (la, s_a) = r2_lower_type_list(raw_args, self_out.code, cur)
           cur = s_a
@@ -694,6 +704,8 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
     return ([text::join(lines, "\n")], s_done)
   if trait_name != "" and cur.opts.emit_comments
     blocks = blocks + ["// impl " + trait_name + " for " + self_out.code]
+  let specialized = cur.opts.target_wave >= 5 and trait_name == "" and self_out.code != owner + og
+  var specialized_methods: List<String> = []
   var prefix = if ["Display", "Debug", "Default", "Drop"].contains(trait_name)
     text::lower_ascii(trait_name)
   else if trait_name != "" and trait_name != "From" and cur.opts.target_wave >= 5
@@ -708,6 +720,12 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
   for ii in r2_j_arr(item, "items")
     let ik = r2_j_str(ii, "kind")
     if ik == "fn"
+      let sig = r2_j_get(ii, "sig").unwrap_or(Null)
+      if specialized and r2_j_arr(sig, "params").any(|param| r2_j_str(param, "kind") == "self")
+        let (methods, next) = r2_lower_fn_item(ii, self_out.code, "", "__inherent_impl__", cur)
+        cur = next
+        specialized_methods = specialized_methods + methods.map { r2_indent(it, 2) }
+        continue
       let (fn_blocks0, s_next) = r2_lower_fn_item(ii, owner, og, prefix, cur)
       let fn_blocks = if trait_name != "" and r64r_is_pub_owner(owner, cur)
         fn_blocks0.map { if starts_with(it, "fn ") { "pub " + it } else { it } }
@@ -732,6 +750,8 @@ fn r2_lower_impl(item: Json, st: R2State) -> (List<String>, R2State)
       let cvis = r64_item_vis(ii, cur)
       blocks = blocks + [cvis + "fn " + owner + og + "::" + cname + "() -> " + ct + "\n  " + val]
       cur = R2State { ..cur, stats: { ..cur.stats, consts: cur.stats.consts + 1 } }
+  if specialized_methods.len() > 0
+    blocks = blocks + [text::join(["impl" + og + " " + self_out.code] + specialized_methods, "\n")]
   if trait_name == "RenderOnce" and cur.opts.target_wave >= 5
     let (ro_ad, s_ro) = r64m_emit_render_once_adapter(owner, og, r2_j_arr(item, "items"), self_out.code, cur)
     cur = s_ro

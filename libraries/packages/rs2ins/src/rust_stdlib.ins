@@ -13,9 +13,9 @@ fn r2_std_use_alias(entry: Json, aliases: Map<String, String>) -> Map<String, St
   else
     segs
   let module_path = text::join(path, "::")
-  if List::at(segs, 0) == "std" and not ["std::fs", "std::path", "std::env", "std::process", "std::f32"].any(|prefix| module_path == prefix or starts_with(module_path, prefix + "::"))
+  if List::at(segs, 0) == "std" and not ["std::fs", "std::path", "std::env", "std::process", "std::f32", "std::cmp", "std::sync::atomic", "std::time"].any(|prefix| module_path == prefix or starts_with(module_path, prefix + "::"))
     return aliases
-  if List::at(segs, 0) == "tokio" and not (module_path == "tokio::sync::Notify" or starts_with(module_path, "tokio::sync::watch"))
+  if List::at(segs, 0) == "tokio" and not (module_path == "tokio::sync::Notify" or starts_with(module_path, "tokio::sync::watch") or starts_with(module_path, "tokio::task") or starts_with(module_path, "tokio::time") or module_path == "tokio::spawn")
     return aliases
   let name = match r2_j_opt_str(entry, "alias")
     Some(alias_name) => alias_name
@@ -31,6 +31,23 @@ fn r2_std_path(segs: List<String>, st: R2State) -> String
     Some(prefix) =>
       if segs.len() == 1 { prefix } else { prefix + "::" + text::join(list::drop(segs, 1), "::") }
     None => text::join(segs, "::")
+
+fn r2_is_serde_value_member(path: List<String>, st: R2State) -> Bool
+  if path.len() < 2 { return false }
+  let owner = list::take(path, path.len() - 1)
+  if r2_std_path(owner, st) == "serde_json::Value" { return true }
+  owner == ["Value"] and st.known_types.get("Value") == None and st.type_renames.get("Value") == None
+
+fn r2_serde_value_variant(path: List<String>, st: R2State) -> String
+  if not r2_is_serde_value_member(path, st) { return "" }
+  match r2_last_seg(path)
+    "Null" => "Null"
+    "Number" => "Decimal"
+    "String" => "Text"
+    "Bool" => "Boolean"
+    "Array" => "Array"
+    "Object" => "Object"
+    _ => ""
 
 fn r2_x25519_kind(ty: Json, st: R2State) -> String
   if r2_j_str(ty, "kind") == "ref"
@@ -50,6 +67,9 @@ fn r2_std_type(path: List<String>, st: R2State) -> Option<R2TypeOut>
     "uuid::Uuid" => Some(R2TypeOut { code: "String", state: st })
     "serde_json::Value" => Some(R2TypeOut { code: "Json", state: r2_add_import(st, "std::json") })
     "serde_json::Error" => Some(R2TypeOut { code: "String", state: st })
+    "tokio::task::AbortHandle" => Some(R2TypeOut { code: "TaskAbortHandle", state: r2_add_import(st, "std::task") })
+    "std::cmp::Ordering" | "core::cmp::Ordering" | "std::sync::atomic::Ordering" => Some(R2TypeOut { code: "Int", state: st })
+    "std::time::SystemTimeError" => Some(R2TypeOut { code: "String", state: st })
     "std::fs::File" | "fs::File" => Some(R2TypeOut { code: "File", state: r2_add_import(st, "std::fs") })
     "std::fs::Metadata" | "fs::Metadata" => Some(R2TypeOut { code: "StatInfo", state: r2_add_import(st, "std::fs") })
     "std::fs::DirEntry" | "fs::DirEntry" => Some(R2TypeOut { code: "DirEntry", state: r2_add_import(st, "std::fs") })
@@ -99,6 +119,9 @@ fn r2_std_call(path: List<String>, types: List<Json>, args: List<Json>, acodes: 
       "match json::decode(_input) \u007b Ok(_raw) => json::into<" + target.code + ">(_raw), Err(_error) => Err(_error) \u007d"
     let convert = "let " + tmp + " = match utf8(" + data + ") \u007b Some(_input) => " + decode + ", None => Err(\"invalid UTF-8 JSON\") \u007d"
     return Some(r2_expr_ok_pre(next, tmp, pre + [convert]))
+  if name == "serde_json::to_vec"
+    let cur = r2_add_import(st, "std::json")
+    return Some(r2_expr_ok_pre(cur, "Ok(bytes(json::encode(json::from(" + code + "))))", pre))
   if name == "x25519_dalek::PublicKey::from" or name == "x25519_dalek::StaticSecret::from"
     let arg_kind = r3_infer_expr_kind(arg, self_ty, st)
     if name == "x25519_dalek::PublicKey::from" and (arg_kind == "x25519_secret" or r2_j_str(arg, "kind") == "ref")
@@ -157,6 +180,46 @@ fn r2_std_path_method(method: String, receiver: String, args: List<Json>, self_t
   let state = if module == "" { cur } else { r2_add_import(cur, module) }
   let code = if target == "" { receiver } else { target + "(" + text::join([receiver] + params, ", ") + ")" }
   Some(r2_expr_ok_pre(state, code, pre + args_pre))
+
+fn r2_clock_kind(ex: Json, st: R2State) -> String
+  let kind = r2_j_str(ex, "kind")
+  if kind == "path" and r2_join_path(ex, "path").len() == 1
+    let name = r2_safe_ident(r2_last_seg(r2_join_path(ex, "path")))
+    return st.var_types.get("__clock__::" + name).unwrap_or("")
+  if kind == "ref" or kind == "paren"
+    return r2_clock_kind(r2_j_get(ex, "expr").unwrap_or(Null), st)
+  if kind == "call"
+    let callee = r2_j_get(ex, "receiver").unwrap_or(Null)
+    let segments = r2_join_path(callee, "path")
+    let clock = r2_std_path(segments, st)
+    if ["std::time::SystemTime::now", "SystemTime::now"].contains(clock) { return "SystemTime" }
+    if ["std::time::Instant::now", "tokio::time::Instant::now", "Instant::now", "tokio::time::Instant::from_std", "Instant::from_std"].contains(clock) { return "Instant" }
+  ""
+
+fn r2_record_clock(name: String, ty: Json, inferred: String, st: R2State) -> R2State
+  let path = r2_std_path(r2_join_path(ty, "path"), st)
+  let clock = match path
+    "std::time::SystemTime" | "SystemTime" => "SystemTime"
+    "std::time::Instant" | "tokio::time::Instant" | "Instant" => "Instant"
+    _ => inferred
+  let key = "__clock__::" + name
+  let types = if clock == "" { st.var_types.remove(key) } else { st.var_types.insert(key, clock) }
+  R2State { ..st, var_types: types }
+
+fn r2_clock_method(recv: Json, code: String, pre: List<String>, method: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
+  let since = ["duration_since", "saturating_duration_since"].contains(method) and args.len() == 1
+  if not since and (method != "elapsed" or args.len() != 0) { return None }
+  let clock = r2_clock_kind(recv, st)
+  if clock == "" { return None }
+  let (codes, arg_pre, scope) = r2_lower_args(args, self_ty, st)
+  let epoch = clock == "SystemTime"
+  let earlier = if since { List::at(codes, 0) } else { code }
+  let later = if since { code } else if epoch { "time::epoch_ms()" } else { "time_now_ms()" }
+  let (expr, next) = if epoch
+    ("time::epoch_duration_since(" + later + ", " + earlier + ")", r2_add_import(scope, "std::time"))
+  else
+    ("Duration::ms(math::max(0, (" + later + ") - (" + earlier + ")))", r2_add_import(scope, "std::math"))
+  Some(r2_expr_ok_pre(next, expr, pre + arg_pre))
 
 fn r2_base64_method(recv: Json, method: String, args: List<Json>, self_ty: String, st: R2State) -> Option<R2ExprOut>
   if args.len() != 1 or (method != "encode" and method != "decode") or r2_j_str(recv, "kind") != "path"
@@ -260,6 +323,52 @@ fn r2_is_std_bound_variant(path: List<String>, st: R2State) -> Bool
   let owner = r2_std_path(list::take(path, path.len() - 1), st)
   owner == "std::ops::Bound" or owner == "core::ops::Bound" or (owner == "Bound" and st.known_types.get("Bound") == None and st.type_renames.get("Bound") == None)
 
+fn r2_ordering_value(path: List<String>, st: R2State) -> Option<String>
+  if path.len() < 2 { return None }
+  let owner = r2_std_path(list::take(path, path.len() - 1), st)
+  let builtin = owner == "Ordering" and st.type_renames.get("Ordering") == None and st.known_types.get("Ordering") == None
+  let variant = r2_last_seg(path)
+  if builtin or ["std::cmp::Ordering", "core::cmp::Ordering", "cmp::Ordering"].contains(owner)
+    match variant
+      "Less" => return Some("-1")
+      "Equal" => return Some("0")
+      "Greater" => return Some("1")
+      _ => ()
+  if builtin or ["std::sync::atomic::Ordering", "core::sync::atomic::Ordering"].contains(owner)
+    if ["Acquire", "Release", "AcqRel", "SeqCst", "Relaxed"].contains(variant)
+      return Some("0")
+  None
+
+fn r2_exhaustive_ordering(arms: List<Json>, st: R2State) -> Bool
+  if arms.len() != 3 or arms.any { r2_j_is_some(it, "guard") }
+    return false
+  let values = arms.map(|arm| {
+    let pat = r2_j_get(arm, "pat").unwrap_or(Null)
+    if r2_j_str(pat, "kind") == "path" { r2_ordering_value(r2_join_path(pat, "path"), st).unwrap_or("") } else { "" }
+  })
+  values.contains("-1") and values.contains("0") and values.contains("1")
+
+fn r2_rust_callback(path: List<String>, st: R2State) -> Option<String>
+  let qualified = r2_std_path(path, st)
+  if ["str::is_empty", "String::is_empty", "std::string::String::is_empty", "core::str::is_empty"].contains(qualified)
+    return Some("|_value| _value.len() == 0")
+  if ["str::len", "String::len", "std::string::String::len", "core::str::len"].contains(qualified)
+    return Some("|_value| _value.len()")
+  if ["Option::is_some", "std::option::Option::is_some", "core::option::Option::is_some"].contains(qualified)
+    return Some("|_value| match _value \u007b Some(_) => true, None => false \u007d")
+  if path.len() < 2 { return None }
+  let owner = r2_std_path(list::take(path, path.len() - 1), st)
+  if not (owner == "Ordering" and st.type_renames.get("Ordering") == None and st.known_types.get("Ordering") == None) and not ["std::cmp::Ordering", "core::cmp::Ordering", "cmp::Ordering"].contains(owner)
+    return None
+  match r2_last_seg(path)
+    "is_lt" => Some("|_order| _order < 0")
+    "is_le" => Some("|_order| _order <= 0")
+    "is_eq" => Some("|_order| _order == 0")
+    "is_ne" => Some("|_order| _order != 0")
+    "is_gt" => Some("|_order| _order > 0")
+    "is_ge" => Some("|_order| _order >= 0")
+    _ => None
+
 fn r2_from_method_name(source: String) -> String
   let separated = text::replace(text::replace(source, "::", "_"), "<", "_")
   let clean = text::replace(text::replace(text::replace(text::replace(separated, ">", ""), ",", "_"), " ", ""), "(", "tuple_")
@@ -317,9 +426,12 @@ fn r2_coerce_byte_collection(expected: String, expr: Json, code: String, self_ty
 
 fn r2_coerce_rust_display(expr: Json, code: String, self_ty: String, st: R2State) -> String
   let kind = r3_base_type_name(r3_infer_expr_kind(expr, self_ty, st))
-  if st.inherent_methods.get(kind + "::display_str") == Some(true)
+  if r2_has_rust_display(kind, st)
     return "(" + code + ").display_str()"
   code
+
+fn r2_has_rust_display(owner: String, st: R2State) -> Bool
+  st.inherent_methods.get(owner + "::display_str") == Some(true) or st.dep_fn_ret_kinds.get("__display__::" + owner) == Some("string")
 
 fn r2_lower_value_with_conversion(expr: Json, expected: String, self_ty: String, st: R2State, stmt_pos: Bool) -> R2ExprOut
   if expected != "" and r2_j_str(expr, "kind") == "method_call" and r2_j_str(expr, "name") == "into" and r2_j_arr(expr, "args").len() == 0

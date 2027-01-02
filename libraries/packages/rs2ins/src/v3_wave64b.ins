@@ -616,6 +616,11 @@ fn r64b_write_exports_json(out_dir: String, pkg_name: String, cat: R3CrateCatalo
         if r64c_is_exportable_ret_kind(v) or (starts_with(k, "__from__::") and cat.field_kinds.get("__pub_type__::" + v) == Some("true"))
           exp_rk = exp_rk.insert(k, v)
       None => ()
+  for key in map::keys(types)
+    let qualified = types.get(key).unwrap_or("")
+    let owner = r2_last_seg(text::split(qualified, "::"))
+    if cat.inherent_methods.get(owner + "::display_str") == Some(true)
+      exp_rk = exp_rk.insert("__display__::" + owner, "string")
   doc = json::put(doc, "fn_ret_kinds", json::from(exp_rk))
   let _ = fs::write_file(path::join(out_dir, "rs2ins_exports.json"), json::encode(doc))
 
@@ -697,6 +702,8 @@ fn r64b_load_dep_exports_json(pkg_key: String, dep_pkg_dir: String, cat: R3Crate
     dfrk = match frk.get(k)
       Some(v) if starts_with(k, "__from__::") =>
         dfrk.insert("__from__::" + pkg_key + "::" + r64f_drop_prefix(k, 10), v)
+      Some(v) if starts_with(k, "__display__::") =>
+        dfrk.insert("__display__::" + pkg_key + "::" + r64f_drop_prefix(k, 13), v)
       Some(v) => dfrk.insert(k, v).insert(pkg_key + "::" + k, v)
       None => dfrk
   let dle_raw = r64b_json_str_map(doc, "list_elem_types")

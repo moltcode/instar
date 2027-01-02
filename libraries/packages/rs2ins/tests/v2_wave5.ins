@@ -3,15 +3,17 @@
 // pattern, closure, type-alias, and macro lowerings compile and run.
 
 import std::fs
+import std::process
 
 fn w5_run_instar_test(code: String, test_tail: String) -> Result<Unit, String>
   let dir = fs::temp_dir("rs2ins-w5-run-")?
   let ins_path = dir + "/out.ins"
   let _ = fs::write_file(ins_path, code + "\n\n" + test_tail)?
-  let res = os::capture(v2_root() + "/instar", ["test", ins_path])
+  let res = process::run(v2_root() + "/instar", ["test", ins_path], dir)
   let _ = fs::remove_all(dir)
   match res
-    Ok(_) => Ok(())
+    Ok(output) if output.code == 0 => Ok(())
+    Ok(output) => Err(output.stderr)
     Err(msg) => Err(msg)
 
 test w5_generic_trait_default_and_dyn_runs

@@ -136,6 +136,98 @@ fn check_v2_run(code: String) -> Unit
       eprint(reason)
       assert(false)
 
+test v2_rust_ordering_duration_json_and_abort_handle
+  let rust = "
+use std::cmp::Ordering as Rank;
+use std::time::\u007bDuration, Instant, SystemTime, UNIX_EPOCH\u007d;
+use tokio::task::AbortHandle;
+fn score(rank: Rank) -> i64 \u007b
+    match rank \u007b Rank::Less => 1, Rank::Equal => 2, Rank::Greater => 3 \u007d
+\u007d
+fn below(rank: Option<Rank>) -> bool \u007b rank.map(Rank::is_lt).unwrap_or(false) \u007d
+fn empty_name(name: Option<String>) -> bool \u007b name.map(String::is_empty).unwrap_or(false) \u007d
+fn deadlines(now: Instant, later: Instant) -> Duration \u007b later.duration_since(now) \u007d
+fn epoch(now: SystemTime) -> Result<Duration, std::time::SystemTimeError> \u007b now.duration_since(UNIX_EPOCH) \u007d
+fn seconds(now: SystemTime) -> u64 \u007b now.duration_since(UNIX_EPOCH).map_or(0, |span| span.as_secs()) \u007d
+fn packed(n: i64) -> Result<Vec<u8>, serde_json::Error> \u007b serde_json::to_vec(&n) \u007d
+fn byte_order(a: &[u8], b: &[u8]) -> bool \u007b a < b \u007d
+async fn work() -> i64 \u007b tokio::time::sleep(Duration::from_secs(1)).await; 99 \u007d
+fn cancel_task(handle: AbortHandle) \u007b handle.abort(); \u007d
+"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  let checks = "
+fn main() -> Unit
+  assert(score(-1) == 1 and score(0) == 2 and score(1) == 3)
+  assert(below(Some(-1)) and not below(Some(0)))
+  assert(empty_name(Some(\"\")) and not empty_name(Some(\"a\")))
+  assert(deadlines(100, 125) == 25ms)
+  assert(epoch(125) == Ok(125ms))
+  assert(epoch(-1) == Err(\"timestamp precedes reference\"))
+  assert(seconds(2125) == 2 and seconds(-1) == 0)
+  assert(packed(42) == Ok(bytes(\"42\")))
+  assert(byte_order(bytes(\"a\"), bytes(\"ab\")))
+  assert(byte_order(bytes(\"z\"), bytes(\"é\")))
+  let worker = work()
+  cancel_task(worker.abort_handle())
+  let cancelled = match task::await(worker, 2s)
+    Err(_) => true
+    Ok(_) => false
+  assert(cancelled)
+"
+  check_v2_run(lowered.source + checks)
+
+test v2_const_type_slots_preserve_following_type_arguments
+  let rust = "
+struct Mark<const N: usize, T> \u007b value: T \u007d
+const LIMIT: usize = 3;
+type Fixed = Mark<LIMIT, i64>;
+fn literal(input: Mark<2, i64>) -> i64 \u007b input.value \u007d
+fn named(input: Fixed) -> i64 \u007b input.value \u007d
+trait Read<const N: usize, T> \u007b fn read(&self) -> T; \u007d
+impl Read<LIMIT, i64> for Fixed \u007b fn read(&self) -> i64 \u007b self.value \u007d \u007d
+"
+  let lowered = v2_lower_sample(rust, rs2ins::wave5_options())
+  check_v2_run(lowered.source + "\nfn main() -> Unit\n  let value = Mark \u007b value: 9 \u007d\n  assert(literal(value) == 9 and named(value) == 9 and value.read() == 9)\n")
+
+test v2_custom_with_and_discarded_async_value
+  let rust = "
+struct Counter \u007b value: i64 \u007d
+impl Counter \u007b
+    fn with(&self, f: impl FnOnce(i64) -> i64) -> i64 \u007b f(self.value) \u007d
+\u007d
+async fn worker() -> i64 \u007b 42 \u007d
+fn start() \u007b let _ = tokio::spawn(async \u007b let value = worker().await; value + 1 \u007d); \u007d
+fn launch() \u007b tokio::spawn(async \u007b let value = worker().await; value + 1 \u007d); \u007d
+fn main() \u007b
+    start();
+    launch();
+    let counter = Counter \u007b value: 41 \u007d;
+    assert!(counter.with(|value| value + 1) == 42);
+\u007d
+"
+  check_v2_run(v2_lower_sample(rust, rs2ins::wave5_options()).source)
+
+test v2_string_pattern_arrays_and_bound_or_patterns
+  let rust = "
+fn split(value: &str) -> Option<(&str, &str)> \u007b value.split_once(['é', 'T']) \u007d
+fn first(value: &str) -> Option<usize> \u007b value.find(['T', 'é']) \u007d
+fn sign(value: Option<char>) -> i64 \u007b
+    match value \u007b
+        Some(held @ ('+' | '-')) => if held == '-' \u007b -1 \u007d else \u007b 1 \u007d,
+        _ => 0,
+    \u007d
+\u007d
+fn main() \u007b
+    assert!(split(\"xéyzT\") == Some((\"x\", \"yzT\")));
+    assert!(first(\"αxéT\") == Some(3));
+    assert!(split(\"plain\") == None);
+    assert!(sign(Some('-')) == -1);
+    assert!(sign(Some('+')) == 1);
+    assert!(sign(Some('?')) == 0);
+\u007d
+"
+  check_v2_run(v2_lower_sample(rust, rs2ins::wave5_options()).source)
+
 test v2_wave15_guard_result_and_scrutinee_evaluation
   let rust = "\nenum Value \u007b Atom(String), Nil \u007d\nfn check(x: Value) -> bool \u007b matches!(x, Value::Atom(v) if v == \"nil\") \u007d\nfn range(x: i64) -> bool \u007b matches!(x, n @ 1..=10 if n > 4) \u007d\nfn main() \u007b\n    assert!(check(Value::Atom(\"nil\".to_string())));\n    assert!(!check(Value::Atom(\"some\".to_string())));\n    assert!(!check(Value::Nil));\n    assert!(!range(3));\n    assert!(range(5));\n    assert!(!range(11));\n\u007d\n"
   let lowered = v2_lower_sample(rust, rs2ins::wave5_options())

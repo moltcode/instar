@@ -209,6 +209,7 @@ fn method_module(k: String) -> String {
   if k=="Vec" {return "vec";};
   if k=="String" || k=="TextBuilder" {return "text";};
   if k=="Bytes" || k=="BytesBuilder" {return "bytes";};
+  if k=="Duration" {return "time";};
   if k=="Json" {return "json";};
   if k=="std::dom::Signal" {return "std::dom";};
   return "";

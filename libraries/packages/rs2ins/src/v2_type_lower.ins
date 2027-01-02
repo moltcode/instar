@@ -50,6 +50,23 @@ fn r2_prim_type(name: String) -> Option<String>
 fn r2_is_byte_elem(t: Json) -> Bool
   r2_j_str(t, "kind") == "path" and r2_j_str(t, "name") == "u8"
 
+fn r2_const_type_slots(item: Json) -> String
+  let generics = r2_j_get(item, "generics").unwrap_or(Null)
+  let params = r2_j_arr(generics, "params").keep { r2_j_str(it, "kind") != "lifetime" }
+  let slots = params.map { if r2_j_str(it, "kind") == "const" { "c" } else { "t" } }
+  if slots.contains("c") { text::join(slots, "") } else { "" }
+
+fn r2_type_arguments(ty: Json, owner: String, st: R2State) -> List<Json>
+  let raw = r2_j_arr(ty, "args")
+  let slots = st.known_types.get("__const_slots__::" + owner).unwrap_or("")
+  var args: List<Json> = []
+  var i = 0
+  for arg in raw
+    if r2_j_str(arg, "kind") != "const_arg" and (slots.len() != raw.len() or r2_slice_bytes(slots, i, 1) != "c")
+      args = args + [arg]
+    i = i + 1
+  args
+
 fn r2_lower_type_list(types: List<Json>, self_ty: String, st: R2State) -> (List<String>, R2State)
   var out: List<String> = []
   var cur = st
@@ -195,7 +212,9 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
 
   let name = r2_j_str(ty, "name")
   let path = r2_join_path(ty, "path")
-  let args = r2_j_arr(ty, "args")
+  let resolved_opt = r74_local_qualified_type(path, st)
+  let mapped = resolved_opt.unwrap_or(r3_resolve_type_name(name, st))
+  let args = r2_type_arguments(ty, mapped, st)
   let smart = r2_j_str(ty, "smart_ptr")
 
   if path.len() <= 1
@@ -391,14 +410,11 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
   if name == "c_int" or name == "CInt" or name == "c_uint" or name == "c_long" or name == "c_ulong"
     return R2TypeOut { code: "Int", state: st }
 
-  let skip_alias = match st.type_renames.get(name)
-    Some(ren) => ren != name and st.known_enums.get(ren) == Some(true)
-    None => false
-  if not skip_alias
-    match st.type_aliases.get(name)
+  if args.len() == 0
+    let alias_key = if st.crate_mode and (resolved_opt != None or st.type_renames.get(name) != None) { mapped } else { name }
+    match st.type_aliases.get(alias_key)
       Some(aliased) =>
-        if args.len() == 0
-          return R2TypeOut { code: aliased, state: st }
+        return R2TypeOut { code: aliased, state: r64b_note_type_imports(aliased, st) }
       None => ()
   // Bind explicit cross-crate dep::* paths, including re-exported modules.
   if path.len() >= 2
@@ -451,11 +467,6 @@ fn r2_lower_type(ty: Json, self_ty: String, st: R2State) -> R2TypeOut
       return R2TypeOut { code: eff_gty, state: s_gpui }
     None => ()
 
-  let resolved_opt = r74_local_qualified_type(path, st)
-
-  let mapped = match resolved_opt
-    Some(r) => r
-    None => r3_resolve_type_name(name, st)
   let st_dep = r64b_note_type_imports(mapped, st)
   if args.len() > 0
     let (largs, st1) = r2_lower_type_list(args, self_ty, st_dep)

@@ -17,6 +17,21 @@ fn v3_mkdir_p(p: String) -> Unit
       cur = if cur == "" { "/" + seg } else if cur == "." { seg } else { cur + "/" + seg }
       let _ = fs::mkdir(cur, 493)
 
+test v3_specialized_inherent_methods_and_module_aliases
+  let lib = "mod numbers;\nmod words;\nmod helpers;\npub struct Packet<T> \u007b pub payload: T \u007d\npub fn result() -> i64 \u007b numbers::count() + words::count() \u007d\n"
+  let numbers = "use crate::Packet;\nuse crate::helpers::step;\nstruct Local \u007b count: i64 \u007d\nimpl Local \u007b fn current(&self) -> i64 \u007b self.count \u007d \u007d\nimpl Packet<i64> \u007b pub(super) fn score(&self) -> i64 \u007b self.payload + 1 \u007d \u007d\npub(super) fn count() -> i64 \u007b\n    let from_import = Some(1i64).map(step).unwrap_or(0);\n    let step = |n: i64| n + 4;\n    let from_local = Some(1i64).map(step).unwrap_or(0);\n    let local = Local \u007b count: 2 \u007d;\n    Packet \u007b payload: local.current() \u007d.score() + from_import + from_local\n\u007d\n"
+  let words = "use crate::Packet;\ntype Local = Packet<String>;\nimpl Local \u007b pub(super) fn score(&self) -> i64 \u007b self.payload.len() as i64 \u007d \u007d\nimpl<T> Packet<Vec<T>> \u007b pub(super) fn score(&self) -> i64 \u007b self.payload.len() as i64 \u007d \u007d\npub(super) fn count() -> i64 \u007b Packet \u007b payload: \"abc\".to_string() \u007d.score() + Packet \u007b payload: vec![1i64, 2] \u007d.score() \u007d\n"
+  let helpers = "pub(in crate) fn step(n: i64) -> i64 \u007b n + 6 \u007d\n"
+  let files = [("src/lib.rs", lib), ("src/numbers.rs", numbers), ("src/words.rs", words), ("src/helpers.rs", helpers)]
+  let (root, out_dir, _) = v3b_write_and_transpile("rs2ins-methods-", "packet_demo", files, [])
+  let _ = fs::write_file(path::join(out_dir, "src/main.ins"), "fn main() -> Unit\n  assert(result() == 20)\n")
+  match os::capture(v2_root() + "/instar", ["run", out_dir])
+    Ok(_) => ()
+    Err(error) =>
+      eprint(error)
+      assert(false)
+  let _ = fs::remove_all(root)
+
 test v3_multifile_crate_graph_and_collision_prefixing
   let root = match fs::temp_dir("rs2ins-v3-crate-")
     Ok(d) => d
@@ -162,6 +177,40 @@ test v3_wave15_linked_conversions_and_enum_payloads
   v3_wave15_run_package(package)
   let _ = fs::remove_all(root)
 
+test v3_display_conversion_uses_dependency_metadata
+  let root = fs::temp_dir("rs2ins-dep-display-").unwrap_or("")
+  assert(root != "")
+  let definitions = "
+pub struct Problem \u007b\u007d
+pub enum Value \u007b Null, Bool(bool) \u007d
+impl std::fmt::Display for Problem \u007b
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result \u007b
+        write!(f, \"finished\")
+    \u007d
+\u007d
+"
+  let dep = v3_wave15_lower_package(root, "display_base", "", definitions, Map::new(), "").unwrap_or("")
+  assert(dep != "")
+  let rust = "
+use display_base::\u007bProblem, Value\u007d;
+use serde_json::Value as Document;
+fn message(issue: Problem) -> String \u007b issue.to_string() \u007d
+fn custom(value: Value) -> bool \u007b
+    match value \u007b Value::Bool(found) => found, Value::Null => false \u007d
+\u007d
+fn main() \u007b
+    assert!(message(Problem \u007b\u007d) == \"finished\");
+    assert!(custom(Value::Bool(true)));
+    assert!(!custom(Value::Null));
+    assert!(Document::Bool(true).as_bool() == Some(true));
+\u007d
+"
+  let deps: Map<String, String> = Map::new().insert("display_base", dep)
+  let package = v3_wave15_lower_package(root, "display_client", "display_base = \u007b path = \"../display_base\" \u007d\n", rust, deps, "").unwrap_or("")
+  assert(package != "")
+  v3_wave15_run_package(package)
+  let _ = fs::remove_all(root)
+
 test v3_wave15_gpui_colors_ids_and_mutating_paths
   let root = fs::temp_dir("rs2ins-gpui-colors-").unwrap_or("")
   assert(root != "")
@@ -189,6 +238,7 @@ pub use internal::\u007bPacket, packet, CAPACITY\u007d;
   let facade_rs = "
 pub use model_base::*;
 pub use model_base::internal::Packet as Aliased;
+pub use model_base::internal as api;
 pub mod nested \u007b
     pub use model_base::\u007bPacket as Nested, packet as create\u007d;
 \u007d
@@ -199,7 +249,7 @@ use model_base::Packet as Private;
   assert(facade != "")
   let exports = fs::read_file(facade + "/rs2ins_exports.json").unwrap_or("")
   assert(exports.contains("crate::Aliased") and exports.contains("crate::Packet") and not exports.contains("crate::Private"))
-  let next_rs = "pub use model_facade::\u007bAliased as PublicPacket, packet\u007d;\npub use model_facade::nested::*;\npub use model_facade::Count;\n"
+  let next_rs = "pub use model_facade::\u007bAliased as PublicPacket, packet, api\u007d;\npub use model_facade::nested::*;\npub use model_facade::Count;\npub use api::Packet as ModulePacket;\n"
   let facade_dep = "model_facade = \u007b path = \"../model_facade\" \u007d\n"
   let next = v3_wave15_lower_package(root, "model_next", facade_dep, next_rs, Map::new().insert("model_facade", facade), "").unwrap_or("")
   assert(next != "")
@@ -211,6 +261,9 @@ fn main() \u007b
     let count: Count = n.value;
     assert!(count == 8);
     assert!(make().value == 8);
+    let through_module: model_next::ModulePacket = model_next::api::packet();
+    let also: model_next::api::Packet = through_module;
+    assert!(also.value == 8);
 \u007d
 "
   let next_dep = "model_next = \u007b path = \"../model_next\" \u007d\n"

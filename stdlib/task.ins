@@ -8,6 +8,9 @@ type TaskHolder<T>
 struct Task<T>
   holder: Pid<TaskHolder<T>>
 
+struct TaskAbortHandle
+  cancel_work: fn() -> Unit
+
 extern fn instar_task_cores() -> Int
 extern fn instar_task_async<T>(work: fn() -> T) -> Pid<TaskHolder<T>>
 extern fn instar_task_await<T>(holder: Pid<TaskHolder<T>>, timeout: Duration) -> Result<T, String>
@@ -36,6 +39,16 @@ fn task::join<T>(t: Task<T>) -> T
 
 fn task::cancel<T>(t: Task<T>) -> Unit
   instar_task_cancel(t.holder)
+
+fn Task<T>::abort(self) -> Unit
+  task::cancel(self)
+
+fn Task<T>::abort_handle(self) -> TaskAbortHandle
+  TaskAbortHandle { cancel_work: || task::cancel(self) }
+
+fn TaskAbortHandle::abort(self) -> Unit
+  let cancel = self.cancel_work
+  cancel()
 
 fn task::await_all<T>(tasks: List<Task<T>>, timeout: Duration) -> List<Result<T, String>>
   tasks.map { task::await(it, timeout) }

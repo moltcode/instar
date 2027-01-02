@@ -199,7 +199,7 @@ fn r2_is_iter_expr(ex: Json) -> Bool
   false
 
 fn r2_pat_extract_let_else(pat: Json, self_ty: String, st: R2State) -> (String, String, String)
-  if r2_pat_has_struct(pat) or r2_j_str(pat, "kind") == "slice"
+  if r2_pat_needs_bindings(pat) or r2_j_str(pat, "kind") == "slice"
     return ("", "", "")
   let pattern = r2_lower_pat(pat, self_ty, st)
   let names = r64c_collect_pat_idents(pat)

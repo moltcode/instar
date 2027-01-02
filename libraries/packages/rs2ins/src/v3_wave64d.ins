@@ -74,7 +74,7 @@ fn r64d_format_display_code(raw_code: String, ty_kind: String, st: R2State) -> S
     return "(" + raw_code + ").label()"
   if st.inherent_methods.get(base + "::kind_str") == Some(true)
     return "(" + raw_code + ").kind_str()"
-  if st.inherent_methods.get(base + "::display_str") == Some(true) or st.inherent_methods.get(base + "::display_fmt") == Some(true)
+  if r2_has_rust_display(base, st) or st.inherent_methods.get(base + "::display_fmt") == Some(true)
     return "(" + raw_code + ").display_str()"
   if st.inherent_methods.get(base + "::to_string") == Some(true)
     let rk2 = st.fn_ret_kinds.get(base + "::to_string")

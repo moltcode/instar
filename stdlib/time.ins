@@ -10,10 +10,18 @@ extern fn instar_sys_duration_millis(value: Duration) -> Int
 fn time::duration_millis(value: Duration) -> Int
   instar_sys_duration_millis(value)
 
+fn time::as_secs(value: Duration) -> Int
+  time::duration_millis(value) / 1000
+
 fn time::now_ms() -> Int
   time_now_ms()
 fn time::epoch_ms() -> Int
   instar_sys_time_epoch_ms()
+
+fn time::epoch_duration_since(later: Int, earlier: Int) -> Result<Duration, String>
+  if later < earlier { return Err("timestamp precedes reference") }
+  Ok(Duration::ms(later - earlier))
+
 fn time::mono_ns() -> Int
   instar_sys_time_mono_ns()
 fn time::mono_ms() -> Int

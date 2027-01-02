@@ -361,6 +361,9 @@ fn r3_assign_crate_names(mod_json: Json, cat: R3CrateCatalog) -> R3CrateCatalog
       else
         safe
       cur = R3CrateCatalog { ..cur, type_home: cur.type_home.insert(base + "::" + raw, final_name) }
+      let slots = r2_const_type_slots(item)
+      if slots != ""
+        cur = R3CrateCatalog { ..cur, known_types: cur.known_types.insert("__const_slots__::" + final_name, slots) }
       let iv = r2_j_str(item, "vis")
       if iv == "pub" or iv == "pub(crate)" or iv == "pub(super)"
         cur = R3CrateCatalog { ..cur, pub_types: cur.pub_types.insert(base + "::" + raw, true) }
@@ -809,7 +812,7 @@ fn r3_populate_catalog_meta(mod_json: Json, cat: R3CrateCatalog, opts: LowerOpti
   for item in items
     if r2_j_str(item, "kind") == "type_alias"
       let raw_ta = r2_j_str(item, "name")
-      match st.type_aliases.get(raw_ta)
+      match st.type_aliases.get(r3_resolve_decl_type(raw_ta, st))
         Some(al_code) =>
           eta = eta.insert(base + "::" + raw_ta, al_code)
         None => ()

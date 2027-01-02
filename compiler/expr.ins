@@ -540,7 +540,7 @@ fn parse_expr(s: Buffer, o: Buffer, min: Int, want: String, tail: Bool, statemen
         if p<=4 {
           compared=true;
           if p==4 {
-            if !has("Int Float Duration String Bool",typ) && outer(typ)!="Tuple" {bad(s,"cannot order "+typ);};
+            if !has("Int Float Duration String Bytes Bool",typ) && outer(typ)!="Tuple" {bad(s,"cannot order "+typ);};
             comparable(s,typ,"order",buffer());
           } else {comparable(s,typ,"eq",buffer());};
           typ="Bool";

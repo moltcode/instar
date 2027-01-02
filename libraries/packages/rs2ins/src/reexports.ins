@@ -1,5 +1,6 @@
 import std::map
 import std::text
+import std::list
 
 fn r2_public_exports(pkg: String, home: Map<String, String>, public: Map<String, Bool>) -> Map<String, String>
   var exports: Map<String, String> = Map::new()
@@ -19,11 +20,30 @@ fn r2_reexport_target(pkg: String, target: String, glob: Bool, deps: Map<String,
     return first + r2_slice_bytes(target, List::at(parts, 0).len(), target.len() - List::at(parts, 0).len())
   pkg + "::" + target
 
+fn r2_dep_module_members(deps: Map<String, String>, wanted: Map<String, Bool>) -> Map<String, List<String>>
+  var modules: Map<String, List<String>> = Map::new()
+  if wanted.len() == 0 { return modules }
+  for key in map::keys(deps)
+    let parts = text::split(key, "::")
+    var prefix = ""
+    for part in list::take(parts, parts.len() - 1)
+      prefix = if prefix == "" { part } else { prefix + "::" + part }
+      if wanted.get(prefix) == Some(true)
+        modules = modules.insert(prefix, modules.get(prefix).unwrap_or([]) + [key])
+  modules
+
 fn r2_flatten_reexports(pkg: String, declarations: Map<String, String>, deps: Map<String, String>, cat: R3CrateCatalog) -> Map<String, String>
   var exports = declarations
   let prefix = pkg + "::"
   let named = map::keys(cat.public_reexports)
   let glob_modules = map::keys(cat.glob_reexports)
+  var wanted: Map<String, Bool> = Map::new()
+  for name in named
+    let path = cat.public_reexports.get(name).unwrap_or("")
+    let target = r2_reexport_target(pkg, path, false, cat.dep_pkgs)
+    if not starts_with(target, prefix) and deps.get(target) == None
+      wanted = wanted.insert(r2_reexport_target(pkg, path, true, cat.dep_pkgs), true)
+  let dep_modules = r2_dep_module_members(deps, wanted)
   while true
     let previous = exports
     for name in named
@@ -35,7 +55,13 @@ fn r2_flatten_reexports(pkg: String, declarations: Map<String, String>, deps: Ma
       match value
         Some(resolved) =>
           exports = exports.insert(name, resolved)
-        None => ()
+        None =>
+          let module = r2_reexport_target(pkg, path, true, cat.dep_pkgs)
+          for member in dep_modules.get(module).unwrap_or([])
+            let suffix = r64f_drop_prefix(member, module.len())
+            let alias = if starts_with(name, "crate::") { r64f_drop_prefix(name, 7) + suffix } else { name + suffix }
+            if declarations.get(alias) == None and cat.public_reexports.get(alias) == None
+              exports = exports.insert(alias, deps.get(member).unwrap_or(""))
     for mod_name in glob_modules
       for glob in cat.glob_reexports.get(mod_name).unwrap_or([])
         let target = r2_reexport_target(pkg, glob, true, cat.dep_pkgs)

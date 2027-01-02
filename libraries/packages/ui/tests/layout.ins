@@ -48,5 +48,10 @@ test retained_layout_keeps_stationary_paint_and_routes
   assert(next == frame(root, 80, 40, shifted))
   let moved = Interaction { ..shifted, mouse: Some((10, 10)) }
   let updated = layout.frame(moved)
-  assert(paints.get() == 3 and live_paints.get() == 4)
+  // Stationary retained subtrees without hover regions keep their cached paint across mouse moves.
+  assert(paints.get() == 2 and live_paints.get() == 4)
   assert(updated == frame(root, 80, 40, moved))
+  let pressed = Interaction { ..moved, pressed: true }
+  let repainted = layout.frame(pressed)
+  assert(paints.get() == 4 and live_paints.get() == 6)
+  assert(repainted == frame(root, 80, 40, pressed))
